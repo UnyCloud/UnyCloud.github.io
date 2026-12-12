@@ -1,0 +1,29 @@
+@startuml
+!include _style.puml
+title Polling vs DAQ vs STIM（VZC-1 变体A：请求 0x7A0 / 响应 0x7A1）
+
+participant "Master\nCANape / pyXCP" as M
+participant "Slave VZC-1\nXcp_MainFunction 5 ms" as S
+
+== A · Polling：一问一答，每个信号一次往返 ==
+M -> S : F4 02 00 00 20 48 01 70\nSHORT_UPLOAD 2 B @0x70014820
+note right of S : 请求要等下一拍\nXcp_MainFunction\n才被处理（≤5 ms）
+S --> M : FF B2 0C  → 3250 rpm
+M -> S : F4 02 00 00 22 48 01 70
+S --> M : FF AB FC  → -85.3 A
+note over M, S : 50 个信号轮询一轮 ≈ 50 × 5 ms = 250 ms\n第 1 个与第 50 个信号的采样时刻相差约 245 ms，且无时间戳
+
+== B · DAQ：先配表，ECU 按事件主动推送 ==
+M -> S : D6 / D5 / D4 / D3 / E2+E1 / E0 / DE 02 / DD 01
+S --> M : 每条命令各回一个 FF
+loop 每次 Xcp_Event(0)（5 ms @CPU1）
+  S -> M : 00 | TS 2 B | Spd | Curr   ← ODT0 带时间戳
+  S -> M : 01 | TrqCmd 4 B | DcVolt 2 B
+end
+note over M, S : 同一事件的所有 ODT 来自同一时刻的快照\n时间戳只出现在每个周期的第一个 ODT
+
+== C · STIM：Master → Slave 反向注入 ==
+M -> S : E0 02 02 00 00 00 01 00\nDAQ2 方向=STIM，挂 Event 0
+M -> S : 03 | TrqOverride f32\nSTIM DTO（PID ≤ 0xBF）
+note right of S : 先进 STIM 缓冲\n下一次 Xcp_Event(0)\n才写入 ECU RAM
+@enduml

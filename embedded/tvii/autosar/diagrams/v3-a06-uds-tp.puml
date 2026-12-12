@@ -1,0 +1,24 @@
+@startuml
+skinparam backgroundColor #0D1726
+skinparam shadowing false
+skinparam sequenceArrowThickness 2
+title a06 · ISO 15765-2 (CanTp) 多帧流控与 UDS 刷写诊断状态机 UML 时序图
+
+participant "诊断仪 Tester\n(上位机/OBD)" as P0
+participant "CanIf / CanTp\n(ISO 15765-2)" as P1
+participant "Dcm 引擎\n(会话/安全/调度)" as P2
+participant "App / OTA\n(验签/烧写回调)" as P3
+
+P0 -> P2 : 1. 单帧 SF: $10 02 (进编程会话) + $27 Seed/Key 解锁
+P2 --> P0 : 正响应 $50 02 / $67 (会话定时 S3=5000ms 启动)
+P0 -> P1 : 2. 首帧 FF: $36 01 + 大块固件 (总长 > 7/62 字节)
+P1 --> P0 : 3. 流控 FC (CTS, BS=块大小, STmin=最小间隔)
+P0 -> P1 : 4. 连续帧 CF (SN=1,2..F,0 递增) → 拼装完整 SDU
+P1 -> P2 : 5. PduR_CanTpRxIndication 移交完整请求给 Dcm
+P2 -> P3 : 6. Dcm 调业务异步擦写/烧写 (耗时 > P2 50ms)
+P2 --> P0 : 7. [P2即将超时] 自动发 NRC 0x78 (RCRRP) 续命至 P2*!
+P3 --> P2 : 8. 烧写完成返回 E_OK → Dcm 发出最终正响应 $76 01
+P2 --> P0 : [异常红线] SN跳号丢包/CRC错/未解锁 → 返 NRC 0x73/0x33/0x72!
+
+note over P0,P3 : 记住三组定时参数：N_Bs/N_Cr 管 CanTp 分包传输；P2/P2* 管 Dcm 响应与 0x78 续命；S3 管非默认会话保活！
+@enduml

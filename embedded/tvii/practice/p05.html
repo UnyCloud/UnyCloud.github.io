@@ -1,0 +1,470 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="从需求到硬件怎么逐层确认？"><title>p05 时钟、引脚和 CAN 的核对方法 | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="../chip/deep.css"><link rel="stylesheet" href="can-timing.css"><script src="can-timing.js" defer></script><script src="p05.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script>  <link rel="stylesheet" href="../shared/v3-stage.css"/>
+  <script src="../shared/v4-wave-labs.js" defer></script>
+</head>
+<body style="--acc:#72c8ff"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn">☰ 目录</label><a class="home hide-sm" href="index.html">实践卷目录</a><a class="home" href="../index.html">⌂ 总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell"><aside id="sidebar" aria-label="通用实践"><div class="vol-h">通用实践 · 6 章</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li><li><a href="p01.html"><span class="no">p01</span><span>开发资料怎么分工</span></a></li><li><a href="p02.html"><span class="no">p02</span><span>双核启动分析方法</span></a></li><li><a href="p03.html"><span class="no">p03</span><span>存储和镜像基础</span></a></li><li><a href="p04.html"><span class="no">p04</span><span>调试接口、符号与 SVD</span></a></li><li><a href="p05.html" class="active" aria-current="page"><span class="no">p05</span><span>时钟、引脚和 CAN 的核对方法</span></a></li><li><a href="p06.html"><span class="no">p06</span><span>安全/HSM 与 OTA 的常见边界</span></a></li></ol><div class="vol-nav"><a href="../minimum/index.html">最小系统</a><a href="../index.html#part-p">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">脱敏的通用实践 · p05</div>
+<h1>时钟、引脚和 CAN 的核对方法<br><em>“总线上有波形，应用却没数据”，怎样一层一层查</em></h1>
+<p class="lede">接手一个别人写的项目，最常见的第一个故障是：示波器上有帧，分析仪能解码，应用里的信号值却一动不动。没人能保证任何一层“应该是对的”，所以不能靠猜，也不能靠把配置工具里的参数再填一遍。本篇给出一套通用做法：把 CAN 通路切成九层，每层只取一条可复核的证据，并且说清楚这条证据能证明什么、不能证明什么；时钟和引脚这两个最容易被误判的层，单独展开。例子用课堂板 HB-1 的 CANB 通路和一个本站构造的“假想项目”。</p>
+<div class="notice"><strong>证据范围：</strong>控制器寄存器、地址和位时序规则摘自 CYT2BL Datasheet（D1，002-28876 Rev.*J）、Registers TRM（D2，002-29852 Rev.*E）和 Body Entry Architecture TRM（D3，002-19314 Rev.*J），标 <span class="ev ds">原厂手册</span>；API 名称、需求编号按 AUTOSAR CP R22-11 的 CAN Driver、CAN Interface、COM 规范核对。课堂板 HB-1 是据一份真实原理图改写的假想板卡，标 <span class="ev board">假想板卡</span>。“假想项目”的目录、配置片段、读数全部为本站构造，标 <span class="ev hyp">假想示例</span>，与任何真实工程无关。本篇只讲只读观察：不改寄存器、不连接硬件、不依赖任何具体调试工具。</div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#why">场景：三种常见症状</a></li>
+<li><a href="#ledger">先立规矩：证据账本与五级证据</a></li>
+<li><a href="#layers">九层取证模型</a></li>
+<li><a href="#lever">证据杠杆：一条证据能证明几层</a></li>
+<li><a href="#phy">物理层与收发器模式</a></li>
+<li><a href="#pin">引脚复用：从网络名到 HSIOM 的证据链</a></li>
+<li><a href="#clk">时钟与位时序：从目标速率逆推</a></li>
+<li><a href="#ctrl">控制器状态与消息 RAM、过滤</a></li>
+<li><a href="#sw">软件四站：驱动、CanIf、PduR、Com</a></li>
+<li><a href="#case">假想项目演练：三个埋好的错误</a></li>
+<li><a href="#lab">交互：分层核对清单生成器</a></li>
+<li><a href="#tpl">记录模板与结论措辞</a></li>
+<li><a href="#debug">排障速查表</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#sources">来源与边界</a></li>
+</ol></nav>
+
+
+
+
+
+<div class="v3-intro-banner" id="p05-ledger-microscope-sec">
+  <span class="v3-badge">V3 显微镜标杆 · 大白话 → 芯片/工程级实战</span>
+  
+  <section id="v4-lab-p05-triage" class="v4-wave-lab lab" aria-label="p05 · CAN 九层二分法工位排障决策台"></section>
+<h2>🔬 互动实验室：时钟、引脚与 CAN 跨层对账显微镜</h2>
+  <p>把最容易各配各的“时钟真值、引脚四元组/极性、CAN 采样点”放进同一张总账单，一秒找出哪层悄悄脱节！</p>
+</div>
+
+<div id="p05-ledger-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🧪 实验 ① · p05 时钟 + 引脚/极性 + CAN 位时序三账联动法</h3>
+    <div class="v3-controls">
+      <select class="v3-select" id="v3p05-sc" aria-label="选择实战剧本">
+          <option value="ok">✅ 正常对账：40MHz 单源时钟 → 引脚/STB 极性对齐 → 500k/2M 眼图精准</option>
+          <option value="clk_drift">💥 惨案 1：Mcu 改了分频器没通知 CAN 模块，发出 250kbps 打崩总线</option>
+          <option value="stb_inv">💥 惨案 2：收发器 STB 高低有效极性搞反，软件以为开启实则休眠</option>
+          <option value="sp_mismatch">⚠ 惨案 3：经典 CAN 通了但 2M/5M FD 爆错——采样点偏移或漏配 TDC</option>
+      </select>
+      <button type="button" class="v3-btn primary" id="v3p05-auto">▶ 自动慢放三表对账</button>
+      <button type="button" class="v3-btn" id="v3p05-next">⏭ 下一步</button>
+      <button type="button" class="v3-btn" id="v3p05-reset">↺ 重置</button>
+    </div>
+  </div>
+  <div class="v3-microscope-stage">
+    <svg class="v3-stage-svg" viewBox="0 0 680 185" role="img" aria-label="p05 时钟 + 引脚/极性 + CAN 位时序三账联动法">
+      <rect width="680" height="185" rx="10" fill="#0B131E"/>
+          <path id="w-p5-1" class="v3-wire" d="M 166 86 L 270 86" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="218" y="76" fill="#8FB0D0" font-size="10.5" text-anchor="middle">源头精确频率</text>
+          <path id="w-p5-2" class="v3-wire" d="M 410 86 L 514 86" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="462" y="76" fill="#8FB0D0" font-size="10.5" text-anchor="middle">通道与模式拉通</text>
+          <path id="w-p5-3" class="v3-wire" d="M 584 124 L 584 156 L 96 156 L 96 124" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="340" y="148" fill="#8FB0D0" font-size="10.5" text-anchor="middle">示波器量 2.00μs / 0.50μs 终裁</text>
+          <g id="b-p5-clk" class="v3-box"><rect x="26" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#2EC4B6" stroke-width="1.8"/><text x="96" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">第 1 账：时钟真值</text><text x="96" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">ECO→40M 单源引用</text></g>
+          <g id="b-p5-pin" class="v3-box"><rect x="270" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#4CC9F0" stroke-width="1.8"/><text x="340" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">第 2 账：引脚极性</text><text x="340" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">脚号/HSIOM/STB极性</text></g>
+          <g id="b-p5-can" class="v3-box"><rect x="514" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#F7B801" stroke-width="1.8"/><text x="584" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">第 3 账：CAN 时序</text><text x="584" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">500k/2M SP+TDC</text></g>
+      <g id="v3p05-orb" class="v3-orb" style="opacity:0">
+        <rect x="-76" y="-14" width="152" height="28" rx="14" fill="#1B3B5A" stroke="#7DE8F8" stroke-width="1.6"/>
+        <text id="v3p05-orb-txt" x="0" y="4" fill="#E6F1FF" font-size="11" font-weight="700" text-anchor="middle">准备就绪</text>
+      </g>
+    </svg>
+    <small id="v3p05-svg-cap" class="v3-svg-caption">点击“自动慢放”或切换实战剧本，用显微镜透视关键信号与工程边界。</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="v3p05-m-clk"><small>时钟源头</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3p05-m-pin"><small>引脚与极性</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3p05-m-can"><small>CAN 位时序</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3p05-m-sync"><small>三账一致性</small><strong>—</strong></div>
+  </div>
+  <div id="v3p05-verdict" class="v3-verdict">提示：切换不同惨案剧本，直观对比合规做法与量产高频踩坑。</div>
+</div>
+
+<div id="p05-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🛡 实验 ② · 逐行工程审计器（合规做法 vs 血泪反例）</h3>
+    <div style="display:flex;gap:.4rem;flex-wrap:wrap">
+      <button type="button" class="v3-btn primary" data-audit-mode="good">✅ 合规标杆配置</button>
+      <button type="button" class="v3-btn danger" data-audit-mode="bad">💥 高危排雷反例</button>
+    </div>
+  </div>
+  <div class="v3-audit-grid">
+    <div class="v3-audit-list" data-audit-list></div>
+    <div class="v3-verdict" data-audit-detail>点击左侧任一行配置/代码，查看逐行工程裁决。</div>
+  </div>
+</div>
+
+<div class="v3-diagram-grid">
+  <figure class="v3-diagram-card">
+    <img src="diagrams/v3-p05-ledger.svg" alt="p05 时钟 + 引脚/极性 + CAN 位时序三账联动法" loading="lazy">
+    <figcaption>
+      <span><strong>高清 PlantUML 图解：</strong>p05 时钟 + 引脚/极性 + CAN 位时序三账联动法</span>
+      <span class="v3-diagram-actions">
+        <button type="button" class="v3-btn primary" data-v3-zoom-src="diagrams/v3-p05-ledger.svg" data-v3-zoom-title="p05 时钟 + 引脚/极性 + CAN 位时序三账联动法">🔍 180% 放大查看</button>
+        <a class="v3-btn" href="diagrams/v3-p05-ledger.puml" download style="text-decoration:none">⬇ .puml 源码</a>
+      </span>
+    </figcaption>
+  </figure>
+</div>
+
+
+<h2 id="why">一、场景：三种常见症状</h2>
+<p>先把“CAN 不通”拆成三种不同的症状，因为它们指向完全不同的层。接手陌生项目时，第一步不是打开配置工具，而是弄清楚你面对的是哪一种。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">症状</th><th scope="col">现象</th><th scope="col">第一怀疑方向</th><th scope="col">本篇位置</th></tr></thead><tbody>
+<tr><td>S1 收不到</td><td>示波器和分析仪都看到对端的帧；应用里的信号值不变</td><td>接收路径：HB-1 是否真的“听到”了，听到后卡在哪一层</td><td>主线，全篇</td></tr>
+<tr><td>S2 发不出</td><td>应用已经发出请求，总线上没有这一帧</td><td>发送路径：控制器没起来、收发器没醒、PDU 没上线</td><td>第三、四、八节</td></tr>
+<tr><td>S3 时好时坏</td><td>大多数时候正常，偶尔丢帧、偶尔值是旧的</td><td>时序余量、缓冲深度、主函数周期、过滤范围</td><td>第六、七、八节</td></tr>
+</tbody></table></div>
+<p>本篇以 S1 为主线，因为它的取证路径最长，几乎经过每一层；S2 和 S3 可以看作 S1 的子集或变形。设想这样一个场景：课堂板 HB-1 的 CANB 通路上，分析仪每隔 100 ms 注入一帧标准帧 0x2E5，示波器看到差分波形完整，分析仪的状态栏里“有应答”，可应用里对应的命令信号始终是初值。同事说“应该是 CanIf 的 PDU 没配对”，另一位说“是不是时钟不对”。两种说法都有可能，也都没有证据。<span class="ev hyp">假想示例</span></p>
+<p>这一类问题的难点不在技术深度，而在<strong>信息不对称</strong>：你不知道项目里哪些配置是有人验证过的，哪些只是从别的项目复制来的。九层中任意一层都可能“看起来对”——配置工具里的值是对的，生成物里却是旧的；生成物是新的，映像里却是上一次编译的。所以本篇反复强调同一个习惯：<strong>每个结论后面都挂一条证据，并写明证据属于哪一级</strong>。养成这个习惯之后，多数“玄学”问题会在 20 分钟内收敛到一层。</p>
+<p>本篇的目标是让你做到四件事：把问题切成层；每层只看一条证据；说得清这条证据能下什么结论、不能下什么结论；把过程写成别人能复查的账本。如果你对 HB-1 和各章内容还不熟，可以先读 <a href="../chip/c08.html">c08 CAN FD</a> 的位时序与寄存器、<a href="../autosar/a03.html">a03 CAN 通信栈</a> 的软件分层，以及 <a href="../bringup/b06.html">b06</a> 里“从零配置并验收一遍”的完整步骤；本篇与它们的区别是：那几篇告诉你<em>应该怎么配</em>，本篇告诉你<em>面对一个别人配的东西，怎么判断它对不对</em>。</p>
+
+<h2 id="ledger">二、先立规矩：证据账本与五级证据</h2>
+<p>资料太多、来源太杂，是接手项目时最容易误判的根源。<a href="../manual/m00.html">m00</a> 把资料分成了几层，本篇把它们落到“证据”上，分五级。关键规则只有一条：<strong>低一级的证据不能冒充高一级的结论</strong>。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">级别</th><th scope="col">是什么</th><th scope="col">能证明</th><th scope="col">不能证明</th><th scope="col">典型误用</th></tr></thead><tbody>
+<tr><td>E1 手册事实</td><td>D1/D2/D3、AUTOSAR 规范里写明的规则、数字、地址</td><td>器件或标准允许什么、规定什么</td><td>这个项目有没有这样用</td><td>“手册说支持 FD，所以这个项目开了 FD”</td></tr>
+<tr><td>E2 源码事实</td><td>读到的源文件、头文件、启动脚本</td><td>代码这样写了</td><td>代码被编译进了当前映像并被执行</td><td>“函数里调了初始化，所以初始化了”（可能在死分支里）</td></tr>
+<tr><td>E3 配置意图</td><td>配置工程里的参数、网络矩阵、需求表</td><td>有人希望系统这样工作</td><td>生成物与之一致</td><td>“工具里填的是 250，所以总线是 250”</td></tr>
+<tr><td>E4 生成物</td><td>生成出来的配置结构、编译产出的常量、映像里的数据</td><td>编译器实际拿到了什么</td><td>寄存器此刻是什么</td><td>“映像里的常量对，所以寄存器对”（可能没写进去，或被后面覆盖）</td></tr>
+<tr><td>E5 运行事实</td><td>此刻读到的寄存器、波形、断点命中、计数、日志</td><td>此刻发生了什么</td><td>别的时候、别的条件下也这样</td><td>“量到一次位宽对，就说时钟没问题”</td></tr>
+</tbody></table></div>
+<p>三条使用规则。第一，<strong>结论的级别不得高于支撑它的最低一级证据</strong>：只有 E3 的结论只能写“按配置意图应为……”，不能写“实际为……”。第二，<strong>排错是从 E5 开始、向 E4、E3 回溯的</strong>：先看运行事实，发现与预期不符，再去看生成物和配置，才知道是哪一级出了错；反过来从配置往运行推，常常看了一天配置，最后发现配置没问题，只是映像是旧的。第三，<strong>E1 永远要最先查，也最容易被省略</strong>：不知道寄存器的复位值、读写属性，就无法解读 E5 的读数（<a href="../manual/m03.html">m03</a>、<a href="../manual/m04.html">m04</a> 就是为这一步准备的）。</p>
+<p>所谓“账本”，就是把每一层的观察按下面五列记下来：层、观察对象、证据级别、读数或现象、能下的结论。第十二节给出一份可复制的模板。账本的价值在于，换一个人接着查时不会重复你做过的事，也不会误信你没证明过的事。</p>
+<div class="warnbox"><strong>边界：</strong>本篇的每一个“观察点”都是只读的：看波形、读寄存器、读计数、查日志、设只读断点。不要在排查中顺手修改寄存器值来“试一下”，那会把 E5 的证据污染掉；需要实验性修改时，先把当前读数记录下来，再在授权的台架上做，并重新采集。</div>
+
+<h2 id="layers">三、九层取证模型</h2>
+<p>从 HB-1 的 CANB 看，一帧从总线上走到应用，依次经过九层。下面这张图自下而上排列，每层右边标出了最直接的观察手段。</p>
+<figure class="diagram inline-svg" role="img" aria-label="九层取证模型：自下而上依次为物理总线、引脚复用、收发器模式、外设时钟、控制器与位时序、消息 RAM 与过滤、Can 驱动与硬件对象、CanIf PduR Com、应用。每层右侧标出观察手段：示波器与分析仪、寄存器读数、断点与计数、变量读取。">
+<svg viewBox="0 0 820 420" width="100%" xmlns="http://www.w3.org/2000/svg">
+<rect width="820" height="420" fill="#0d1726"/>
+<g font-size="13" fill="#e2eaf2">
+<text x="40" y="18" fill="#9bb3c9" font-size="12">层（自上而下：越靠近应用越高）</text>
+<text x="470" y="18" fill="#9bb3c9" font-size="12">最直接的观察手段（证据级别）</text>
+<rect x="40" y="26" width="400" height="36" rx="6" fill="rgba(143,227,197,.10)" stroke="#8fe3c5"/><text x="56" y="49">L9  应用：信号值被读取</text>
+<text x="470" y="49">变量读数、日志（E5）</text>
+<rect x="40" y="68" width="400" height="36" rx="6" fill="rgba(143,227,197,.10)" stroke="#8fe3c5"/><text x="56" y="91">L8  CanIf · PduR · Com</text>
+<text x="470" y="91">断点/计数、Det 记录（E5），配置与生成物（E3/E4）</text>
+<rect x="40" y="110" width="400" height="36" rx="6" fill="rgba(143,227,197,.10)" stroke="#8fe3c5"/><text x="56" y="133">L7  Can 驱动：硬件对象 HOH</text>
+<text x="470" y="133">回调到达时的 Mailbox 参数（E5），源码（E2）</text>
+<rect x="40" y="152" width="400" height="36" rx="6" fill="rgba(185,200,255,.10)" stroke="#b9c8ff"/><text x="56" y="175">L6  消息 RAM · 接收过滤</text>
+<text x="470" y="175">GFC、NDAT1、RXF0S 读数（E5）</text>
+<rect x="40" y="194" width="400" height="36" rx="6" fill="rgba(185,200,255,.10)" stroke="#b9c8ff"/><text x="56" y="217">L5  控制器状态与位时序</text>
+<text x="470" y="217">CCCR、NBTP、ECR、PSR 读数（E5）</text>
+<rect x="40" y="236" width="400" height="36" rx="6" fill="rgba(242,193,139,.10)" stroke="#f2c18b"/><text x="56" y="259">L4  外设时钟（clk_can）</text>
+<text x="470" y="259">分频器寄存器换算、位宽实测（E5）</text>
+<rect x="40" y="278" width="400" height="36" rx="6" fill="rgba(242,193,139,.10)" stroke="#f2c18b"/><text x="56" y="301">L3  收发器模式</text>
+<text x="470" y="301">STB 电平 + RXD 波形（E5），器件手册（E1）</text>
+<rect x="40" y="320" width="400" height="36" rx="6" fill="rgba(242,193,139,.10)" stroke="#f2c18b"/><text x="56" y="343">L2  引脚复用</text>
+<text x="470" y="343">HSIOM、GPIO 配置读数（E5）+ 引脚波形</text>
+<rect x="40" y="362" width="400" height="36" rx="6" fill="rgba(242,193,139,.10)" stroke="#f2c18b"/><text x="56" y="385">L1  物理总线</text>
+<text x="470" y="385">示波器差分波形、分析仪解码（E5）</text>
+<path d="M452 380 V50" stroke="#70d5d0" stroke-width="1.4" marker-end="url(#p5a)"/>
+</g>
+<defs><marker id="p5a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#70d5d0"/></marker></defs>
+<text x="462" y="408" fill="#70d5d0" font-size="12">取证方向：自下而上，先硬件后软件</text>
+</svg>
+<figcaption>图 1：CAN 通路的九层取证模型。简化图。橙色为硬件前端，蓝色为控制器，绿色为软件。层次划分依据 <a href="../chip/c08.html">c08</a> 与 <a href="../autosar/a03.html">a03</a>。</figcaption></figure>
+<p>下面的总表把九层的“问什么、看什么、能下什么结论、不能下什么结论”一次摆出来。它是全篇的骨架；后面各节只对容易出错的几层展开。表中的寄存器地址以 CAN1 通道 0 为例（通道 y 加 0x200×y；CAN0 把 0x4054 换成 0x4052，见 <a href="../chip/c08.html#regs">c08 寄存器入口</a>），只做读取。<span class="ev ds">原厂手册</span></p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">层</th><th scope="col">要回答的问题</th><th scope="col">最小运行证据（E5）</th><th scope="col">通过后能下的结论</th><th scope="col">不能下的结论</th></tr></thead><tbody>
+<tr><td>L1 物理总线</td><td>总线上有没有合规的帧？</td><td>示波器差分波形；分析仪解码出 ID、DLC，无错误帧</td><td>对端确实发了这帧，网络本身能承载帧</td><td>HB-1 收到了这帧</td></tr>
+<tr><td>L2 引脚复用</td><td>RX、TX 引脚是否真的接到 CAN 实例？</td><td>HSIOM 与 GPIO 配置读数；RX 引脚上有跟随总线的数字波形</td><td>引脚到外设的连接成立</td><td>驱动使用的就是这个实例</td></tr>
+<tr><td>L3 收发器模式</td><td>收发器是否处于正常模式？</td><td>STB 引脚电平；收发器 RXD 随总线翻转</td><td>电平转换通路可用</td><td>极性方向对不对（需器件手册）</td></tr>
+<tr><td>L4 外设时钟</td><td>控制器实际拿到多少 MHz？</td><td>分频器寄存器读数换算；用实测位宽反推</td><td>clk_can 的实际值</td><td>位时序一定对</td></tr>
+<tr><td>L5 控制器与位时序</td><td>控制器是否上线、位时序是否与网络一致？</td><td>CCCR.INIT=0；NBTP 解码；ECR 计数不涨；节点能应答</td><td>控制器在正常参与总线通信</td><td>过滤会放行这帧</td></tr>
+<tr><td>L6 消息 RAM 与过滤</td><td>这帧落到了哪里？</td><td>GFC；NDAT1、RXF0S 在注入前后的变化</td><td>这帧被某个缓冲或 FIFO 收下了</td><td>驱动把它交给了上层</td></tr>
+<tr><td>L7 驱动与硬件对象</td><td>驱动是否取走并映射到正确的 HOH？</td><td>CanIf_RxIndication 被调用，Mailbox 中的 Hoh、CanId 与预期一致</td><td>驱动层交付正确</td><td>CanIf 里有匹配的 PDU</td></tr>
+<tr><td>L8 CanIf · PduR · Com</td><td>PDU 有没有被路由到信号？</td><td>PDU 模式；上层接收指示命中；I-PDU 组已启动；解包主函数运行</td><td>信号已由 Com 更新</td><td>应用读到的值就是业务意义上的值</td></tr>
+<tr><td>L9 应用</td><td>应用读的是不是这个信号？</td><td>变量读数；字节序与缩放核对</td><td>端到端成立</td><td>别的工况也成立</td></tr>
+</tbody></table></div>
+<p>表中最后一列最值得反复看。“不能下的结论”其实就是“下一层该查什么”：你在 L5 取得了好证据，也不能说过滤一定放行；你在 L7 看到回调命中，也不能说 CanIf 配了 PDU。取证做到哪一层停下，就把结论停在哪一层。</p>
+
+<h2 id="lever">四、证据杠杆：一条证据能证明几层</h2>
+<p>九层逐个查太慢。聪明的做法是先找一两条“杠杆证据”，一次证明多层，把问题一下子分到上半场或下半场。S1 主线里有三条很有用的杠杆。</p>
+<figure class="diagram inline-svg" role="img" aria-label="证据杠杆图：横轴是九层 L1 到 L9。节点应答 ACK 覆盖 L1 到 L5；NDAT1 或 RXF0S 在注入帧后变化覆盖 L1 到 L6；CanIf_RxIndication 的 Mailbox 正确覆盖 L1 到 L7；Com 信号更新覆盖 L1 到 L8；应用读到值覆盖 L1 到 L9。">
+<svg viewBox="0 0 820 250" width="100%" xmlns="http://www.w3.org/2000/svg">
+<rect width="820" height="250" fill="#0d1726"/>
+<g font-size="12" fill="#e2eaf2">
+<g fill="#9bb3c9"><text x="175" y="22">L1</text><text x="231" y="22">L2</text><text x="287" y="22">L3</text><text x="343" y="22">L4</text><text x="399" y="22">L5</text><text x="455" y="22">L6</text><text x="511" y="22">L7</text><text x="567" y="22">L8</text><text x="623" y="22">L9</text></g>
+<text x="12" y="52">杠杆 A：节点应答 ACK</text>
+<rect x="165" y="36" width="280" height="22" rx="4" fill="rgba(242,193,139,.35)" stroke="#f2c18b"/>
+<text x="12" y="92">杠杆 B：RXF0S / NDAT1 变化</text>
+<rect x="165" y="76" width="336" height="22" rx="4" fill="rgba(185,200,255,.35)" stroke="#b9c8ff"/>
+<text x="12" y="132">杠杆 C：Mailbox 参数正确</text>
+<rect x="165" y="116" width="392" height="22" rx="4" fill="rgba(143,227,197,.30)" stroke="#8fe3c5"/>
+<text x="12" y="172">Com 信号被更新</text>
+<rect x="165" y="156" width="448" height="22" rx="4" fill="rgba(143,227,197,.30)" stroke="#8fe3c5"/>
+<text x="12" y="212">应用读到期望值</text>
+<rect x="165" y="196" width="504" height="22" rx="4" fill="rgba(143,227,197,.30)" stroke="#8fe3c5"/>
+<text x="690" y="52" fill="#f2c18b">只证明硬件前端与控制器</text>
+<text x="690" y="92" fill="#b9c8ff">再加过滤与消息 RAM</text>
+<text x="690" y="132" fill="#8fe3c5">再加驱动映射</text>
+</g></svg>
+<figcaption>图 2：证据杠杆。每条横杠覆盖它能同时证明的层。简化图，层号与图 1 一致。</figcaption></figure>
+<p><strong>杠杆 A：待测节点自己发出了 ACK。</strong>CAN 的应答位由接收方在帧的应答槽里发出一个显性位。只要 HB-1 在这一帧上应答了，就说明：控制器已经离开初始化状态，不在只听不发的监视模式（监视模式下控制器只发隐性位，不会应答）；位时序与对端兼容，否则帧会在途中因错误被判无效；RX 方向能把总线电平送进控制器；TX 方向也能把显性位送回总线，因此收发器处于正常模式。换句话说，<strong>一个 ACK 同时证明了 L1 到 L5</strong>。更重要的一点是：协议规定每个节点对任何正确接收的帧都会应答，与这帧会不会被验收过滤放行无关，所以 ACK 说明不了 L6。<span class="ev ds">原厂手册</span> 监视模式位 CCCR.MON 见 <a href="../chip/c08.html#regs">c08</a>；ACK 的通用规则出自 ISO 11898-1，本站没有该标准原文。<span class="ev todo">待核实</span></p>
+<p><strong>杠杆 B：注入一帧，看 RXF0S 或 NDAT1 变不变。</strong>RXF0S 是 Rx FIFO 0 的状态寄存器，填充级会随收到的帧增加；NDAT1 里每一位对应一个专用接收缓冲的“新数据”标志。若注入 0x2E5 之后 NDAT1 的对应位置 1（或 RXF0S 填充级加一），就证明帧已经过了过滤、落进消息 RAM，<strong>L1 到 L6 成立</strong>。反过来，ACK 正常、而两者都不变，问题就被限定在 L6：过滤没放行，或者放行到了别的缓冲。</p>
+<p><strong>杠杆 C：回调到达时看 Mailbox。</strong>CanIf 的接收指示函数 <code>CanIf_RxIndication</code> 的参数里带一个 Mailbox，里面有硬件对象句柄 Hoh 和 CAN ID（R22-11 CAN Interface SWS §8.4.3，第 110 页）。在这个函数入口处读到 Hoh 与 CanId 同时正确，就证明驱动层交付无误，<strong>L1 到 L7 成立</strong>。<span class="ev ds">原厂手册</span> CanIf 收到后会用 CanIfRxPduCanId 与 Mailbox 中去掉最高两位的 CanId 比较（SWS_CANIF_00877，第 42 页），这就是为什么“ID 填错”表现为“回调有、上层没有”。</p>
+<p>实际使用时，这三条杠杆是二分法的三个切点：先看 ACK（A），再看 RXF0S（B），再看回调（C）。三次判断就能把九层压到一两层以内。注意每次判断都要有明确的“注入前后”对比，不能只看单次读数。</p>
+
+<h2 id="phy">五、物理层与收发器模式：L1 与 L3 一起查</h2>
+<p>物理层和收发器放在一起讲，因为它们共用同一套观察手段——示波器和分析仪——而且最常见的误判恰恰发生在这两者的交界处：“波形看起来没问题”被当成“收发器没问题”。</p>
+<h3>L1：总线上到底有没有合规的帧</h3>
+<p>三个动作，先静后动。<strong>断电静态测量：</strong>两端各有一个 120 Ω 终端电阻的 CAN 总线，在断电状态下量 CAN_H 与 CAN_L 之间应接近 60 Ω；只有一端有终端则约 120 Ω；开路则很大。这是 ISO 11898-2 的通用常识，用来排除“根本没终端”或“终端装了三个”这类线束问题。<span class="ev todo">待核实</span> 本站没有该标准原文，具体阻值范围按所用收发器规格书。<strong>上电空闲电平：</strong>总线空闲（隐性）时 CAN_H 与 CAN_L 的差分约为 0，常见是各自约 2.5 V（5 V 供电的收发器）；<strong>看一帧：</strong>显性时 CAN_H 升高、CAN_L 降低，差分大约 2 V 量级。精确的门限看所装收发器的手册，本站手头没有。<span class="ev todo">待核实</span> 这一级的证据是“总线本身没问题”，也就是 L1 成立，没有别的含义。</p>
+<p>分析仪能解码，只能说明帧的边沿落在了分析仪的采样点上，并不等于波形质量过关：分析仪的采样点通常比较宽容，振铃或边沿过缓的波形也可能解出来，而 HB-1 的控制器采样点不同，同样的波形它未必解得出。所以“分析仪能看见”只能写成“对端发出了这一帧”。</p>
+<h3>L3：收发器是否在正常模式</h3>
+<p>控制器不管收发器，这一点在 <a href="../chip/c08.html">c08</a> 和 <a href="../autosar/a11.html">a11</a> 都强调过。HB-1 上三路 CAN 的收发器管理方式完全不同，取证手段也就不同。<span class="ev board">假想板卡</span></p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">通路</th><th scope="col">收发器怎么管</th><th scope="col">L3 的证据</th><th scope="col">要补的资料</th></tr></thead><tbody>
+<tr><td>CANB</td><td>独立收发器，一根待机控制脚 P5.1（STB）</td><td>STB 引脚实测电平；收发器 RXD 随总线翻转</td><td>STB 高电平是“待机”还是“正常”：需要器件手册 <span class="ev todo">待核实</span></td></tr>
+<tr><td>CANA</td><td>SBC 内置收发器，经 SPI 写 SBC 寄存器切换</td><td>读 SBC 状态寄存器（经 SPI，只读）；SPI 事务本身要先成立</td><td>SBC 的寄存器与默认模式 <span class="ev todo">待核实</span></td></tr>
+<tr><td>ICAN</td><td>无收发器，板内与协处理器直连</td><td>没有 L3；TX/RX 引脚波形就是总线</td><td>对端复位时总线是否被卡在显性（c08 §10.3）</td></tr>
+</tbody></table></div>
+<p>L3 最容易写出过强结论的地方是极性。STB 引脚的有效电平由器件决定：对一类收发器，高电平是待机；对另一类，高电平却是正常。在没有手册的情况下，<strong>示波器上 RXD 随总线翻转，才是“它在正常模式”的证据；只看到 STB 引脚是高或低，只能说明软件写了个电平</strong>。复位期间 STB 被板上下拉电阻拉低（<a href="../bringup/b00.html">b00</a>），这个电平对应哪种模式，也要按同一规则判断，而不是凭经验。</p>
+<h3>用两路波形分开 L1、L2、L3</h3>
+<p>最有效的方法是同时用示波器抓两路：一路是控制器的 TX 引脚或 RX 引脚（数字电平），一路是总线上的 CAN_H（或差分）。四种组合给出四种解释：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">TX 引脚</th><th scope="col">总线差分</th><th scope="col">RX 引脚</th><th scope="col">说明什么</th></tr></thead><tbody>
+<tr><td>有翻转</td><td>无变化</td><td>—</td><td>发送方向断在收发器：未进正常模式、供电缺失、或线没接上</td></tr>
+<tr><td>无翻转</td><td>无变化</td><td>—</td><td>控制器没有开始发送：不在 L3，回到 L5 查控制器状态；也可能是引脚复用（L2）</td></tr>
+<tr><td>—</td><td>有帧</td><td>无翻转</td><td>接收方向断在收发器到 MCU 之间：收发器未进正常模式，或 RX 线断，或引脚没有配成输入</td></tr>
+<tr><td>—</td><td>有帧</td><td>跟随总线</td><td>L1、L2（RX 方向）、L3（RX 方向）成立，问题在控制器之后</td></tr>
+</tbody></table></div>
+<p>最后一行是 S1 里最希望看到的状态。它的价值在于<strong>把问题彻底推到了 MCU 内部</strong>：之后所有的怀疑都不需要再看示波器了，改用寄存器和软件证据。</p>
+
+<h2 id="pin">六、引脚复用：从网络名到 HSIOM 的证据链</h2>
+<p>引脚复用是 L2，也是接手别人项目时最容易被“配置工具里看起来是对的”蒙住的一层。完整的证据链有七步，每一步都可以独立验证，而每一步的出错方式都不同。下面用 HB-1 的 CANB_TXD 和 CANB_RXD 完整走一遍。<span class="ev board">假想板卡</span> 查表方法在 <a href="../manual/m05.html">m05</a>，寄存器入口在 <a href="../chip/c06.html">c06</a>，这里只强调“取证”。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">步</th><th scope="col">问题</th><th scope="col">证据来源（级别）</th><th scope="col">HB-1 例</th><th scope="col">出错方式</th></tr></thead><tbody>
+<tr><td>①</td><td>网络连到哪一个封装脚</td><td>原理图（板级资料，按 E1 对待）</td><td>CANB_TXD → 38 脚；CANB_RXD → 39 脚</td><td>读错页、读到旧版原理图</td></tr>
+<tr><td>②</td><td>该脚是哪个端口</td><td>D1 引脚表，64-LQFP 列（E1）</td><td>38 脚 = P14.0；39 脚 = P14.1</td><td>看了 176 脚或 100 脚封装的列</td></tr>
+<tr><td>③</td><td>这个端口脚有哪些功能、在哪一列</td><td>D1 表 14（E1）</td><td>CAN1_0_TX / CAN1_0_RX 在 ACT#9 列</td><td>列名与寄存器编码混淆；PDF 转文本后列错位</td></tr>
+<tr><td>④</td><td>该列对应的 HSIOM 编码</td><td>D1 表 13、表 16 与脚注（E1）</td><td>ACT#9 → 9 + 12 = 21（0x15）</td><td>把列序号直接写进寄存器</td></tr>
+<tr><td>⑤</td><td>HSIOM 寄存器地址与位段</td><td>D2 HSIOM 寄存器表（E1）</td><td>HSIOM_PRT14_PORT_SEL0 @ 0x403000E0，P14.0 在位 [4:0]，P14.1 在位 [12:8]</td><td>端口步长、位段算错一位</td></tr>
+<tr><td>⑥</td><td>驱动模式与输入缓冲</td><td>D2 GPIO_PRTx_CFG（E1）</td><td>GPIO_PRT14_CFG @ 0x40310744：TX 强驱动，RX 高阻并打开输入缓冲</td><td>RX 脚没开输入缓冲，读回恒为 0</td></tr>
+<tr><td>⑦</td><td>此刻寄存器里是什么</td><td>只读读数（E5）</td><td>PORT_SEL0 低两个字节应为 0x15，0x15</td><td>被后面的代码覆盖成别的功能</td></tr>
+</tbody></table></div>
+<p>表中 ③④ 的 ACT#9、21，是按 <a href="../bringup/b05.html">b05</a> 对 D1 表 14/16 的查表结果引用的；<strong>请读者自己对着手册重做一遍，不要直接相信本表</strong>。这正是本篇的主张：任何一个中间数字，除非你亲手查过，否则它只是 E3 级的“据说”。<span class="ev ds">原厂手册</span>（地址推算：HSIOM 基址 0x4030_0000、端口步长 0x10；GPIO 基址 0x4031_0000、端口步长 0x80、CFG 偏移 0x44，见 <a href="../manual/m03.html">m03</a>）</p>
+<h3>四个最常见的 L2 误判</h3>
+<ol>
+<li><strong>用列序号当编码。</strong>D1 表 14 的列名里有 ACT#n 和 DS#n，但寄存器写的是表 13 里的编码：ACT#0–3 对应 8–11，ACT#4–15 对应 16–27；DeepSleep 的三列要看表头里的 HCon# 数字，而不是列名里的序号（D1 表 13、表 14 脚注 5，<a href="../manual/m05.html">m05</a>）。读到寄存器里是“9”而不是“21”，意味着有人把列序号直接写进了寄存器。</li>
+<li><strong>RX 脚没有打开输入缓冲。</strong>输入缓冲关闭时，引脚读回恒为 0，控制器看到的是一根永远被拉成显性的 RX。CAN 控制器在退出初始化后，需要先在 RX 上看到一段连续的隐性电平才算“同步到总线”，RX 恒为显性时它永远等不到，所以既不会收帧，也不会应答。<span class="ev ds">原厂手册</span> 总线同步的通用规则出自 ISO 11898-1，本站未取得原文。<span class="ev todo">待核实</span></li>
+<li><strong>同一个脚被两个功能争抢。</strong>HSIOM 一个脚一次只能选一个功能。如果项目里有两处配置同时涉及 P14.0（比如 CAN1_0 的 TX 和 SCB2 的 RX），后执行的那一处会覆盖先执行的。取证办法是：读到的 PORT_SEL0 值是哪个功能，就说明最后写入的是哪个，再去源码里找所有写这个寄存器的位置。</li>
+<li><strong>查了系列最大表，没查本封装列。</strong>D1 表 14 给出的是系列各封装的脚号；某个功能在 176 脚封装上有，在 64-LQFP 上可能没有引出。例如 CAN1 的第二路在 64-LQFP 上，对应的 P23.0、P23.1 就没有引出脚（<a href="../bringup/b06.html">b06</a> 引脚速览）。设计文档里选了一个本封装没有的脚，是接手项目时很常见的低级但致命的错误。</li>
+</ol>
+<p>L2 取证的 E5 级证据有两条，要分开记：<strong>读寄存器</strong>只能证明“配置存在”，<strong>RX 引脚上的波形跟随总线</strong>才能证明“连通存在”。前者可以被后续代码覆盖，后者才是最终结果。两条合起来才是 L2 成立。</p>
+
+<h2 id="clk">七、时钟与位时序：从目标速率逆推</h2>
+<p>时钟（L4）和位时序（L5）放在同一节，因为它们之间的关系是乘除法：控制器真实的位速率 = clk_can ÷（预分频 × 每位 tq 数）。接手陌生项目时，最稳妥的方法是<strong>反过来算</strong>：从你想要的网络速率出发，往回逆推每一层应该是多少，再逐层读出真实值与之对照，第一个对不上的地方就是错误所在。</p>
+<h3>逆推法：五步</h3>
+<div class="calc">目标速率                    → 250 kbit/s（网络规范给定）
+每位 tq 数（网络规范）       → 16 tq，采样点约 81 %
+预分频                      → 由驱动按 clk_can / (速率 × 16) 推出
+clk_can（应有值）           → 20 MHz → 预分频 = 5
+分频器寄存器（应有值）       → CLK_PERI 60 MHz 经 ÷3 → INT8_DIV = 3 − 1 = 2</div>
+<p>每一步都要用 E5 读数去验证，而不是只查配置：读 NBTP 解码，得到预分频和各段；读分频器控制寄存器，换算出 clk_can；必要时用示波器量 TX 位宽，反推实际速率。时钟怎么配见 <a href="../bringup/b04.html">b04</a>；HB-1 的假想方案（20 MHz、16 tq、预分频 5）见 <a href="../bringup/b06.html#s3">b06 步骤 3</a>；本篇在此基础上的新东西是“怎么从实测倒推时钟”。<span class="ev hyp">假想示例</span></p>
+<h3>例：从位宽实测倒推 clk_can</h3>
+<p>设想一个假想项目：读 NBTP 得到 <code>0x0404_0B02</code>，解码后 NSJW = 2、NBRP = 4、NTSEG1 = 11、NTSEG2 = 2；所有字段按“写入值 + 1”读取，所以 SJW = 3 tq、预分频 5、Seg1 段 12 tq、Seg2 段 3 tq，每位总共 1 + 12 + 3 = 16 tq。用示波器量 TX 引脚上最短的位宽，得到 5.33 µs，也就是实际速率 187.5 kbit/s，而不是网络规定的 250 kbit/s。</p>
+<div class="calc">实际每位 mtq = 预分频 × 每位 tq = 5 × 16 = 80 mtq
+clk_can（实际）= 80 mtq ÷ 5.333 µs = 15.0 MHz
+应有值 20 MHz → 实际只有 75 %
+15 MHz = 60 MHz ÷ 4 → 分频器除数是 4，不是 3
+INT8_DIV 写入值 3（被当成了分频数），应写 2：除数 = 1 + INT8_DIV</div>
+<p>这个错误的本质是“寄存器里存的是除数减一”（D2 第 1163 页：整数分频按 1 + INT8_DIV）。位时序寄存器一点错也没有，错在 L4。如果只检查 NBTP，就会得出“位时序没问题”的结论，然后去怀疑过滤或软件，白白浪费时间。<span class="ev ds">原厂手册</span></p>
+<h3>三个常见的“假时钟”</h3>
+<ul>
+<li><strong>把 CPU 频率当成 CAN 时钟。</strong>CPU 跑 120 MHz，外设时钟只有 60 MHz，CAN 通道的时钟又是外设时钟分频出来的。控制器只看自己拿到的那一路，与 CPU 频率没有直接关系（<a href="../chip/c05.html">c05</a>、<a href="../minimum/s02.html">s02</a>）。</li>
+<li><strong>分频器没有分配。</strong>外设时钟需要把一个分频器分配给具体的外设通道；没分配的通道没有时钟，控制器根本不会上线。这一步在配置工具里很容易被忽略，因为它不在 CAN 驱动的配置里，而在 Mcu 或供应商扩展里。<span class="ev todo">待核实</span></li>
+<li><strong>用了内部低精度振荡器。</strong>IMO 精度为 ±4%（D1 表 50/51）。250 kbit/s、16 tq 时，每个节点允许的时钟偏差只有 0.73%（<a href="../minimum/s02.html">s02</a>），所以 IMO 做 CAN 时钟，单节点自环能过、接上真实网络就报错。</li>
+</ul>
+<h3>位时序五项检查</h3>
+<ol>
+<li>每位 mtq（clk_can ÷ 速率）必须是整数，并且能被每位 tq 数整除；否则预分频不是整数，实际速率偏离。</li>
+<li>采样点 = (1 + PropSeg + Seg1) ÷ 总 tq，必须与网络规范一致；单节点“看起来合理”的采样点没有意义。</li>
+<li>SJW 不得大于 Seg2，不得大于 Seg1。</li>
+<li>时钟容限：最大允许偏差由 SJW 和相位段共同决定，按 s02 的公式计算；估算出的容限要大于两端振荡器实际精度之和。</li>
+<li>FD 要分别核对名义阶段和数据阶段：先证明名义阶段与对端兼容，再单独验证数据阶段的位时序、速率切换（BRSE）和延迟补偿（TDC）；两个节点都叫“500 kbit/s”并不足以说明采样点一致。</li>
+</ol>
+<p>下面这个小工具把四个参数拖一拖，就能感受位时间怎么分配。它只用于教学，范围不代表控制器允许的设置。</p>
+<section class="practice-timing" id="can-timing" aria-labelledby="timing-heading" hidden>
+<h3 id="timing-heading">动手练习：拖动观察位时间</h3>
+<p>这里的范围只用于教学，不代表控制器允许的设置。同步段固定为 1 TQ；此模型不校验 SJW、传播延迟与 FD 数据相位。</p>
+<div class="timing-inputs">
+<label>外设输入时钟 <span data-read="clock">20 MHz</span><input name="clock" type="range" min="5" max="40" value="20" step="1"></label>
+<label>有效分频 <span data-read="divider">2</span><input name="divider" type="range" min="1" max="8" value="2" step="1"></label>
+<label>时间段 1 <span data-read="tseg1">15 TQ</span><input name="tseg1" type="range" min="1" max="24" value="15" step="1"></label>
+<label>时间段 2 <span data-read="tseg2">4 TQ</span><input name="tseg2" type="range" min="1" max="12" value="4" step="1"></label>
+</div>
+<div class="timing-scale" aria-hidden="true"><span class="timing-sync"></span><span class="timing-tseg1"></span><span class="timing-tseg2"></span><span class="timing-marker"></span></div>
+<div class="timing-key" aria-hidden="true"><span>同步段</span><span>时间段 1</span><span>时间段 2</span><span>白线：采样点</span></div>
+<output id="timing-result" aria-live="polite">20 TQ/位 · 500 kbit/s · 80% 采样点</output>
+<div class="timing-actions"><button type="button" data-preset="half">模拟输入时钟减半</button><button type="button" data-preset="reset">恢复教材例题</button></div>
+</section>
+<noscript><p class="notice">纸面版：速率 = 外设时钟 ÷（有效分频 × 每位 TQ 数），每位 TQ 数 = 1 + 时间段 1 + 时间段 2，采样点 = (1 + 时间段 1) ÷ 每位 TQ 数。外设时钟 20 MHz、分频 2、时间段 1 为 15、时间段 2 为 4，得 20 TQ/位、500 kbit/s、80%；时钟减半到 10 MHz 而其余不变，则变为 250 kbit/s。</p></noscript>
+<p>把输入时钟减半，速率也减半，而采样点不变：这正是“时钟错了，配置工具里的位时序参数却全都对”的典型形态。所以取证时要同时记下 E5 级的 clk_can 实测换算值，而不是只抄配置。</p>
+<div class="quiz">
+<details><summary>练习 1：NBTP 读到 0x0204_0A01，clk_can 是 20 MHz，网络速率是多少？</summary><p>字段解码：NSJW = 1，NBRP = 4，NTSEG1 = 10，NTSEG2 = 1，加一后分别是 SJW 2、预分频 5、Seg1 段 11、Seg2 段 2，每位 1 + 11 + 2 = 14 tq。每位 mtq = 5 × 14 = 70，速率 = 20 MHz ÷ 70 ≈ 285.7 kbit/s，既不是 250 也不是 500。说明这套位时序不是为 20 MHz 算的；先怀疑时钟或参数来源，而不是直接改过滤。</p></details>
+<details><summary>练习 2：用示波器量到 TX 最短位宽 8 µs，NBTP 解码为预分频 4、每位 16 tq，clk_can 实际是多少？</summary><p>每位 mtq = 4 × 16 = 64，64 ÷ 8 µs = 8 MHz。8 MHz 正好是内部振荡器 IMO 的标称频率，应怀疑 CAN 通道的时钟没有切到 PLL 下游的分频器，仍停在 IMO 直通上：它可能是复位默认，也可能是 Flash 引导交接的时钟（交接时钟由 TOC2_FLAGS.CLOCK_CONFIG 决定，也可能是 25 或 50 MHz，见 <a href="../minimum/s02.html">s02</a>）。</p></details>
+<details><summary>练习 3：为什么“读配置工具里的速率”不算 L4 的证据？</summary><p>配置工具里的数字属于 E3 配置意图；L4 的证据要读分频器寄存器、读 NBTP，换算出 clk_can 并用实测位宽复核，属于 E5。两者之间还隔着生成和编译（E4），任何一步都可能不一致。</p></details>
+</div>
+
+<h2 id="ctrl">八、控制器状态与消息 RAM、过滤：L5 与 L6</h2>
+<p>前面各层查完、波形都对之后，问题就进入了 MCU 内部。这一节只靠寄存器读数（E5）和手册规则（E1）工作。表中地址以 CAN1 通道 0 为例，只做读取；寄存器的读写属性、读后清零等细节见 <a href="../chip/c08.html#regs">c08</a> 与 <a href="../manual/m04.html">m04</a>。<span class="ev ds">原厂手册</span></p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">寄存器</th><th scope="col">地址</th><th scope="col">看什么</th><th scope="col">读数怎么解读</th></tr></thead><tbody>
+<tr><td>CCCR</td><td>0x40540018</td><td>INIT[0]、MON[5]</td><td>复位值为 0x1：<strong>INIT = 1 表示控制器没有参与总线</strong>。离开初始化要由软件清零，所以读到 INIT = 1 的第一反应是“软件没把控制器带起来”，去查 L8 的状态管理，而不是怀疑硬件。MON = 1 是总线监视模式，只听不发，不会应答</td></tr>
+<tr><td>NBTP</td><td>0x4054001C</td><td>NSJW、NBRP、NTSEG1、NTSEG2</td><td>所有字段按“写入值 + 1”解读；按上一节的逆推法对照 clk_can</td></tr>
+<tr><td>ECR</td><td>0x40540040</td><td>TEC（发送错误计数）、REC（接收错误计数）</td><td>两者都是 0 且帧在跑：位时序大概率没问题；TEC 一直涨：发送侧有问题（常见是没有节点应答或位时序不匹配）；REC 在涨：接收到的帧在位层面出错</td></tr>
+<tr><td>PSR</td><td>0x40540044</td><td>LEC（上一次错误码）、ACT、EP、EW、BO</td><td>BO = 1 总线关闭；EP = 1 错误被动。<strong>LEC 等位读后清零</strong>，调试器窗口每刷新一次就读一次，会把想看的错误码“看没了”</td></tr>
+<tr><td>GFC</td><td>0x40540080</td><td>ANFS[5:4]、ANFE[3:2]</td><td>复位值 0：不匹配任何过滤元素的标准帧和扩展帧<strong>都收进 Rx FIFO 0</strong>；要拒收需把对应字段设为 2 或 3（D2 §2.3.9.6.19，第 77 页）</td></tr>
+<tr><td>NDAT1</td><td>0x40540098</td><td>各专用接收缓冲的“新数据”位</td><td>注入前后对比；对应位置 1 说明帧落进了那个专用缓冲</td></tr>
+<tr><td>RXF0S</td><td>0x405400A4</td><td>Rx FIFO 0 的填充级等</td><td>注入前后对比；填充级加一说明帧落进了 FIFO 0</td></tr>
+</tbody></table></div>
+<h3>读数的三个陷阱</h3>
+<ol>
+<li><strong>读了就清。</strong>PSR 里的 LEC 等位是读后清零或读后置位类型；调试窗口自动刷新会替你读掉。想要稳定的错误码，应当让软件在错误中断里读一次并保存，而不是靠窗口盯。<span class="ev ds">原厂手册</span>（D2 第 65 页标注）</li>
+<li><strong>被软件抢先消费。</strong>驱动的接收主函数每 4 ms 把 FIFO 里的帧取走一次，你注入一帧再去读 RXF0S，可能已经被取走，填充级永远是 0，于是得出“没收到”的错误结论。正确做法是先让软件不再消费（例如在授权台架上暂停轮询任务），再注入、再读；或者读软件自己的计数，而不是硬件寄存器。</li>
+<li><strong>只看一次读数。</strong>任何寄存器读数都必须有“注入前”和“注入后”两个值；单次读到“填充级 = 0”，既可能是没收到，也可能是刚被取走。</li>
+</ol>
+<h3>消息 RAM 与过滤：帧到了哪里</h3>
+<p>M_CAN 把所有收到并通过过滤的帧存进消息 RAM。消息 RAM 的区段（过滤元素、Rx FIFO、专用 Rx 缓冲、Tx 缓冲）由各自的配置寄存器给出起始地址和元素数，<strong>控制器不检查区段是否重叠或越界</strong>；越界访问会使通道进入初始化状态（D3 §23.4.1）。同一组内几个通道共享一块消息 RAM，所以只在一个通道上自洽还不够，还要把同组其他通道的区段一起画出来（<a href="../bringup/b06.html#s4">b06 步骤 4</a>）。<span class="ev ds">原厂手册</span> 配置前还要把消息 RAM 清零，否则残留数据可能被当成“意外的过滤元素”（D3 §23.4）。</p>
+<p>过滤元素有三种匹配方式：范围、双 ID、ID 加掩码。元素按顺序检查，<strong>第一个命中的元素决定结果</strong>，后面的不再看。所以一个范围过宽的元素排在前面，会把本该属于后面元素的帧截走，表现为“专用缓冲永远没有新数据，FIFO 里却有”。过滤失败常见三种形态：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">现象</th><th scope="col">最小证据</th><th scope="col">可能原因</th></tr></thead><tbody>
+<tr><td>ACK 正常，RXF0S 与 NDAT1 注入前后都不变</td><td>杠杆 A 成立、杠杆 B 不成立</td><td>GFC 设成拒收，且没有元素匹配这个 ID；或过滤元素类型、ID 位数（标准/扩展）填错</td></tr>
+<tr><td>NDAT1 不变，RXF0S 填充级加一</td><td>注入前后对比</td><td>被另一个更靠前的元素指到了 FIFO；或期望的专用缓冲元素没有生效</td></tr>
+<tr><td>名单外 ID 也进了 FIFO</td><td>注入一个名单外的 ID，RXF0S 变化</td><td>GFC 仍是复位值 0；FIFO 容易被占满，导致需要的帧偶尔丢失</td></tr>
+</tbody></table></div>
+<p>第三行在 S3（时好时坏）里特别重要：GFC 没改，名单外的报文把 FIFO 挤满，FIFO 溢出的帧直接丢失，而且不产生总线错误；一旦网络负载上升就出问题，实验室里单节点测试永远看不出来。</p>
+
+<h2 id="sw">九、软件四站：驱动、CanIf、PduR、Com</h2>
+<p>硬件取证到 L6 为止；从这里开始，证据来自断点、计数、日志和源码，主要是 E2、E4 加少量 E5。一帧从消息 RAM 走到信号，要经过四站，每一站都有自己的“关口”。下面的规则全部来自 R22-11 规范原文，每条后面标了需求编号或页码。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">站</th><th scope="col">关口（规范规则）</th><th scope="col">取证办法</th><th scope="col">典型失败</th></tr></thead><tbody>
+<tr><td>① Can 驱动</td><td>轮询模式下，接收由周期函数 Can_MainFunction_Read 取走（CAN Driver SWS，第 85 页）；中断模式下由接收中断取走</td><td>在 CanIf_RxIndication 入口设断点或计数；看 Mailbox 的 Hoh 与 CanId</td><td>主函数没被调度；中断没有路由到该核</td></tr>
+<tr><td>② CanIf</td><td>用 CanIfRxPduCanId 与 Mailbox 的 CanId（去掉最高两位）比较，同时比较 ID 类型（SWS_CANIF_00877，第 42 页）；PDU 通道默认处于 CANIF_OFFLINE，此时<strong>不调用上层的接收指示</strong>（SWS_CANIF_00864、00073，第 61 页）；收到的长度小于配置长度且开启长度检查时丢弃并向 Det 报运行时错误 CANIF_E_INVALID_DATA_LENGTH（SWS_CANIF_00168）</td><td>读生成物里的 PDU 表；调用 CanIf_GetPduMode（第 91 页）看通道模式；查 Det 记录</td><td>ID 填错或生成物过期；没有人把通道切到 ONLINE；变长帧被长度检查丢掉</td></tr>
+<tr><td>③ PduR</td><td>按路由表把 CanIf 的 PDU 转给 Com；表里没有这条路径就不会到达</td><td>核对路由路径的源和目的引用；在路由函数处计数</td><td>路由路径缺失，或指向了别的 PDU</td></tr>
+<tr><td>④ Com</td><td>所有 I-PDU 组默认处于停止状态，Com_Init 不会自动启动（SWS_Com_00444，第 35 页）；停止的 I-PDU 关闭接收处理（SWS_Com_00684，第 49 页）；DEFERRED 方式在 Com_MainFunctionRx 里才解包（第 115 页）</td><td>确认谁调用了 Com_IpduGroupStart、是否启动了对应组；确认主函数是否运行</td><td>I-PDU 组没启动；主函数周期过长或没调度</td></tr>
+</tbody></table></div>
+<p>关口②里“默认 OFFLINE”最值得记住。很多人遇到“回调命中、上层却没动静”会去怀疑 PduR 的路由，其实 CanIf 在通道还是 OFFLINE 时根本不会通知上层。谁把通道切到 ONLINE，由所用的 EcuM、BswM 或 CanSM 配置决定（<a href="../autosar/a11.html">a11</a>），本篇不预设固定的调用者。总线关闭后，CanIf 会把通道切到 CANIF_TX_OFFLINE，此时仍可接收、不再发送（SWS_CANIF_00866，第 61–62 页）。</p>
+<p>Com 的 I-PDU 组也是同样的道理：Com 初始化之后所有组都是停止的，信号值停在初值上，不会有任何错误提示。S1 里“信号值始终是初值”的第一嫌疑，恰恰是 I-PDU 组没有启动；而不是前面更复杂的过滤或位时序。</p>
+<h3>Det：沿途留下的线索</h3>
+<p>每个模块遇到参数错误或运行时错误，都会通过 Det 报告模块号、API 号和错误码。接手陌生项目时，先看 Det 的记录或其钩子函数有没有被命中：它给出的往往不是原因，而是一个“出事了的 API”，把范围一下子缩小到一两个函数。例如 CanIf 报 CANIF_E_PARAM_HOH，说明驱动给 CanIf 的硬件对象句柄超出了配置范围，通常意味着两个模块的生成物版本不一致。<span class="ev ds">原厂手册</span> 这些错误码取自 CAN Interface SWS 错误表；未启用 Det 的项目里它们不会出现，这时要靠计数和断点。</p>
+<h3>时间点：别把“请求接受”当“数据到达”</h3>
+<p>接收路径上有四个先后出现的时间点，每个都要独立判断：帧在总线上结束；控制器把它存进消息 RAM；驱动把它交给 CanIf（轮询模式最多晚一个 Can_MainFunction_Read 周期）；Com 解包并更新信号（DEFERRED 方式最多再晚一个 Com_MainFunctionRx 周期）。在这几个周期之内读信号，读到旧值是正常的。要判断“丢帧”，必须先定义观察窗口、计数的读取方式和可接受延迟，不能凭一帧偶然出现或不出现下结论。</p>
+
+<h2 id="case">十、假想项目演练：三个埋好的错误</h2>
+<p>现在把上面的方法放到一个假想项目里走一遍。项目叫 DemoNode（本站构造），用 CAN1 通道 0 接收一帧命令，网络矩阵规定：命令帧标准 ID 为 0x1A7，8 字节，由网关每 100 ms 发一次。症状是 S1：总线上有帧，应用里命令信号始终是初值。<span class="ev hyp">假想示例</span></p>
+<h3>先看项目长什么样</h3>
+<p>面对一个陌生的目录树，第一件事是弄清楚“哪些文件是什么级别的证据”。假想项目的结构如下，名字都是随手取的，真实项目的命名几乎不会相同，重要的是分类思路：</p>
+<div class="calc">DemoNode/
+  docs/        网络矩阵、需求表          → E3 配置意图
+  config/      配置工具的工程文件         → E3 配置意图
+  generated/   由配置生成的源与头文件     → E4 生成物
+  src/         应用与集成代码、启动代码   → E2 源码事实
+  build/       映像、符号表、链接映射     → E4 生成物
+  logs/        台架上的采集记录           → E5 运行事实</div>
+<p>三条规矩：只有 E5 说明“此刻发生了什么”；E3 与 E4 对不上时，先怀疑生成物过期；任何结论写下来时都要带上映像版本（编译时间或校验值），否则两天后没人知道这个读数对应哪一次编译。</p>
+<h3>第一轮：杠杆证据</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">编号</th><th scope="col">观察（E5）</th><th scope="col">能下的结论</th></tr></thead><tbody>
+<tr><td>O1</td><td>示波器差分波形正常；分析仪状态栏显示每帧都有应答</td><td>杠杆 A：L1–L5 成立（应答者只可能是待测节点）</td></tr>
+<tr><td>O2</td><td>暂停驱动的轮询任务后，注入 3 帧，RXF0S 填充级由 0 变为 3</td><td>杠杆 B：L6 成立，帧已落进 FIFO 0</td></tr>
+<tr><td>O3</td><td>恢复运行，在 CanIf_RxIndication 入口设断点，命中；Mailbox 中 Hoh = 4，CanId = 0x1A7</td><td>杠杆 C：L7 成立，驱动交付正确</td></tr>
+</tbody></table></div>
+<p>三次判断之后，问题已经被限定在 L8 与 L9，也就是 CanIf、PduR、Com 和应用，硬件部分可以放下了。注意，这一步没有碰过任何配置工具。</p>
+<h3>第二轮：回溯 E4 与 E3</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">编号</th><th scope="col">观察</th><th scope="col">能下的结论</th></tr></thead><tbody>
+<tr><td>O4</td><td>生成物里 CanIf 的接收 PDU 表：CanId 常量为 421（0x1A5），类型标准，硬件对象引用 4（E4）</td><td>与 O3 的 CanId 0x1A7 对不上，CanIf 找不到匹配的 PDU</td></tr>
+<tr><td>O5</td><td>配置工程里这一项为 423（0x1A7）（E3）；生成物目录的时间戳早于配置工程的最后修改（E4）</td><td>配置是对的，生成物是旧的：只重新生成了 Can，没有重新生成 CanIf</td></tr>
+</tbody></table></div>
+<p>这是错误一：<strong>E3 与 E4 不一致</strong>。如果只看配置工具，得出“配置没问题”的结论，会把问题归给硬件。解决办法是重新生成全部模块并重新编译，然后用 O3 的方法再验证一次回调。</p>
+<h3>第三轮：修好错误一之后，现象不变</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">编号</th><th scope="col">观察</th><th scope="col">能下的结论</th></tr></thead><tbody>
+<tr><td>O6</td><td>CanIf 匹配了 PDU，但上层的接收指示没有被调用；调用 CanIf_GetPduMode 读到 CANIF_OFFLINE</td><td>错误二：通道模式仍是默认的 OFFLINE（SWS_CANIF_00864），上层不会被通知（SWS_CANIF_00073）</td></tr>
+<tr><td>O7</td><td>找到谁调用 CanIf_SetPduMode，发现只在“有通信请求”时才切 ONLINE，而这个请求在本台架上从没发出</td><td>根因在 L8 之外的状态管理（网络请求没有发出），不是 CanIf 本身</td></tr>
+</tbody></table></div>
+<h3>第四轮：修好错误二之后，信号仍不变</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">编号</th><th scope="col">观察</th><th scope="col">能下的结论</th></tr></thead><tbody>
+<tr><td>O8</td><td>Com 的接收指示被调用，信号缓冲不变；查谁调用 Com_IpduGroupStart，没有一处启动这一组</td><td>错误三：I-PDU 组停止，Com 关闭接收处理（SWS_Com_00444、SWS_Com_00684）</td></tr>
+<tr><td>O9</td><td>启动 I-PDU 组后，在下一个 Com_MainFunctionRx 周期之后信号值更新</td><td>L8 成立；再核对字节序与缩放，才算 L9 成立</td></tr>
+</tbody></table></div>
+<div class="quiz">
+<details><summary>想一想：为什么不能一开始就改 CanIf 的 PDU 配置？</summary><p>因为那时只有“信号没变”这一条运行事实，没有任何一层的证据，也就不知道哪一层有问题。杠杆 A、B、C 三条证据用不了十分钟，就把硬件全部排除；之后的 O4 到 O8 每一步都只在上一步的基础上再拆一层。如果一开始就改配置，改对了你也不知道为什么，改错了还多出一个新变量。</p></details>
+<details><summary>想一想：三个错误如果同时存在，修好一个以后现象有没有变化？</summary><p>没有变化，信号值依然停在初值。这正是分层取证有价值的地方：用“信号变没变”这一条现象判断，你会觉得每次修改都白费；用证据账本，每修一个，账本里就多一行“已证实”，下一步该查哪一层一目了然。</p></details>
+<details><summary>想一想：O2 为什么要先暂停轮询任务？</summary><p>因为驱动的接收主函数会周期性地把 FIFO 里的帧取走；不暂停，注入后读到的填充级可能已经归零，错误地得出“没收到”的结论。观察手段不能与被观察对象互相干扰。</p></details>
+</div>
+
+<h2 id="lab">十一、交互：分层核对清单生成器</h2>
+<p>把九层的取证状态逐层标出来，工具会告诉你<strong>最早没有证据的一层</strong>和对应的下一步，并生成一份可以复制的证据账本。三个杠杆按钮会一次把它能证明的层标为“已证实”，演示证据杠杆。这个工具不连接任何设备，只做纸面推演。<span class="ev hyp">假想示例</span></p>
+<div class="lab" id="p05-lab">
+<div class="lab-row"><label for="p05-sym">症状</label><select id="p05-sym">
+<option value="S1">S1 收不到：总线有帧，应用没数据</option>
+<option value="S2">S2 发不出：请求已发，总线没帧</option>
+<option value="S3">S3 时好时坏：偶尔丢帧、偶尔旧值</option>
+</select>
+<button type="button" id="p05-a">杠杆 A：节点应答（L1–L5）</button>
+<button type="button" id="p05-b">杠杆 B：RXF0S 变化（L1–L6）</button>
+<button type="button" id="p05-c">杠杆 C：Mailbox 正确（L1–L7）</button>
+<button type="button" id="p05-case">载入第十节的前三轮</button>
+<button type="button" id="p05-clear">清空</button></div>
+<div id="p05-rows" class="lab-rows"></div>
+<div class="lab-row"><button type="button" id="p05-run">生成结论与账本</button></div>
+<output id="p05-out" class="lab-out" aria-live="polite">选择症状，给每一层标出状态，然后点“生成结论与账本”。</output>
+</div>
+<noscript><p class="notice">纸面版：自下而上逐层写出“证据级别（E1–E5）、读数或现象、结论”三列，状态分已证实、推断、未证实、矛盾、未检查。最早一个不是“已证实”的层，就是下一步要查的层。ACK 证明 L1–L5，注入后 RXF0S 或 NDAT1 变化证明 L1–L6，CanIf_RxIndication 的 Mailbox 正确证明 L1–L7；三种“推断”不得写成“已证实”。</p></noscript>
+<p>使用提示：状态只有五种。<strong>已证实</strong>要求有 E5 级读数或可复现的观察；<strong>推断</strong>是由手册规则加较低级证据推出来的（例如“配置值正确，所以应当如此”）；<strong>未证实</strong>是只有猜测；<strong>矛盾</strong>是两条证据互相冲突，例如生成物与配置工程不一致；<strong>未检查</strong>是还没看。工具把“推断”“未证实”“矛盾”“未检查”都当作“没有证据”处理，因为只有“已证实”的层才能当作下一步的基础。</p>
+
+<h2 id="tpl">十二、记录模板与结论措辞</h2>
+<p>排查结束后，最有价值的不是“最后改了什么”，而是一份别人能复查的账本。下面是最小可用的表头，一行一个观察，复制到任何文本或表格工具里都能用：</p>
+<div class="calc">层 | 观察对象 | 级别 | 读数 / 现象 | 对应版本 | 结论 | 状态
+L4 | CAN1 通道 0 的分频器寄存器 | E5 | 读回除数 = 4 | 映像 2026-xx-xx 构建 | clk_can = 15 MHz，与 20 MHz 不符 | 已证实
+L5 | NBTP | E5 | 0x0404_0B02 | 同上 | 预分频 5、16 tq、采样点 81.25 % | 已证实
+L8 | CanIf 接收 PDU 表 | E4 | CanId = 421 | 同上 | 与回调参数 0x1A7 不一致 | 矛盾</div>
+<p>“对应版本”那一列经常被省略，却是最容易出事的一列：同一块板、同一个现象，换了一次编译结果可能完全不同。可以用编译时间、映像校验值或配置的版本号，只要能区分“哪一次”。结论措辞也有规范，下面是三档对照：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">档位</th><th scope="col">什么时候用</th><th scope="col">坏例子</th><th scope="col">好例子</th></tr></thead><tbody>
+<tr><td>已证实</td><td>有 E5 级读数，条件、对象、版本都写得清</td><td>“时钟没问题”</td><td>“对映像 X，读分频器除数为 3，换算 clk_can = 20 MHz，实测位宽 4.0 µs 与之一致”</td></tr>
+<tr><td>推断</td><td>由手册规则 + 较低级证据推出，没有直接读数</td><td>“位时序肯定是对的”</td><td>“配置工程里为 250 kbit/s、3+9+3 tq（E3）；按手册规则应写入 NBTP = 0x0404_0B02，尚未读回确认”</td></tr>
+<tr><td>未证实</td><td>只有猜测或传闻</td><td>“应该是过滤的问题”</td><td>“怀疑过滤元素未放行 0x1A7；尚无 GFC、RXF0S 读数”</td></tr>
+</tbody></table></div>
+<p>写“已证实”前自问三个问题：这条证据是亲手看到的吗？它对应的是哪个对象、哪个版本？同样的条件下重复一次结果会一样吗？三个回答只要有一个说不清，就降到“推断”。</p>
+
+<h2 id="debug">十三、排障速查表</h2>
+<p>按症状找“第一条要取的证据”。表里每一行都能从前面的章节追溯到出处，不再重复解释。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">症状</th><th scope="col">第一条证据</th><th scope="col">下一步</th></tr></thead><tbody>
+<tr><td>总线有帧、分析仪显示 HB-1 有应答，应用不变</td><td>杠杆 A 成立；取杠杆 B：注入前后的 RXF0S 或 NDAT1</td><td>B 不成立：查 GFC 与过滤元素（L6）；B 成立：取杠杆 C，在 CanIf_RxIndication 入口看 Mailbox</td></tr>
+<tr><td>HB-1 没有应答</td><td>CCCR 的 INIT、MON；RX 引脚波形</td><td>INIT = 1：查状态管理有没有带起控制器；RX 不翻转：回到 L2/L3</td></tr>
+<tr><td>TX 引脚有翻转，总线无变化</td><td>收发器 STB 电平与器件手册</td><td>确认极性后再看供电；不要先改 CanIf</td></tr>
+<tr><td>实测位宽与配置速率不符</td><td>NBTP 解码；分频器寄存器换算 clk_can</td><td>clk_can 不对：查分频器的除数编码和分配；NBTP 不对：查位时序参数来源</td></tr>
+<tr><td>回调命中，Mailbox 的 CanId 与配置不一致</td><td>生成物里的 CanId 常量；配置工程里的值</td><td>E3 与 E4 不一致：重新生成全部模块并重新编译</td></tr>
+<tr><td>回调命中，上层不被通知</td><td>CanIf_GetPduMode 的返回值</td><td>OFFLINE：查谁、在什么条件下调用 CanIf_SetPduMode</td></tr>
+<tr><td>上层被通知，信号不变</td><td>I-PDU 组是否启动；Com_MainFunctionRx 是否运行</td><td>未启动：查谁调用 Com_IpduGroupStart；已启动：核对字节序、位偏移与缩放</td></tr>
+<tr><td>偶尔丢帧</td><td>RXF0S 填充级是否满；GFC 是否仍为复位值</td><td>设为拒收名单外的帧；缩短读周期或加深 FIFO；核对两个通道的消息 RAM 区段有无重叠</td></tr>
+<tr><td>只在接入真实网络后出错</td><td>示波器量位宽；采样点是否与网络规范一致</td><td>排除 IMO 做时钟；核对每位 tq 数与采样点</td></tr>
+<tr><td>只改一个模块的配置就“全乱了”</td><td>各模块生成物的时间戳或版本</td><td>全部重新生成，再比对 E3 与 E4</td></tr>
+</tbody></table></div>
+
+<h2 id="quiz">十四、自测</h2>
+<div class="quiz">
+<details><summary>1. 为什么说待测节点自己发出的 ACK 同时证明了 L1 到 L5，却证明不了 L6？</summary><p>应答位由接收方在应答槽里发出显性位。能发出它，说明控制器已离开初始化、不在监视模式、位时序与对端兼容、RX 与 TX 两个方向都通、收发器在正常模式；但协议规定每个节点对任何正确接收的帧都会应答，与这帧会不会被验收过滤放行无关，所以 ACK 说明不了过滤（L6）。</p></details>
+<details><summary>2. NBTP = 0x0204_0A01，clk_can = 20 MHz，网络速率是多少？这个结果说明什么？</summary><p>解码：SJW 2，预分频 5，Seg1 段 11，Seg2 段 2，每位 14 tq，每位 mtq = 70，速率 ≈ 285.7 kbit/s。既不是常见的 250 也不是 500，说明这组位时序不是为 20 MHz 算的，应先核对时钟与参数来源。</p></details>
+<details><summary>3. 回调命中、Mailbox 正确，上层却没有动静。至少举出两个可能原因，并说明各自的证据。</summary><p>一，CanIf 通道仍为默认的 CANIF_OFFLINE，上层不会被通知（SWS_CANIF_00864、00073）；证据是 CanIf_GetPduMode 的返回值。二，Rx PDU 的 CanIfRxPduCanId 与 Mailbox 的 CanId 不匹配，CanIf 找不到 PDU；证据是生成物里的 CanId 常量。还有：长度检查丢弃（看 Det 记录）、PduR 路由缺失、Com 的 I-PDU 组没有启动。</p></details>
+<details><summary>4. 为什么观察 RXF0S 前要先考虑“软件是否在同时消费”？</summary><p>驱动的接收主函数会周期性地把 FIFO 里的帧取走，你注入后再去读，填充级可能已归零，得出“没收到”的错误结论。观察手段不能与被观察对象互相干扰：先让软件不消费，或者读软件自己的计数。</p></details>
+<details><summary>5. “配置工具里写的是 250 kbit/s”算几级证据？它能替代读 NBTP 吗？</summary><p>E3，配置意图。它说明有人希望这样，不说明生成物里是这样（E4），更不说明此刻寄存器里是这样（E5）。要证明位时序，必须读 NBTP 并解码，再用实测位宽复核。</p></details>
+<details><summary>6. 为什么 IMO 做 CAN 时钟时“单节点自环能过，接上真实网络就出错”？</summary><p>自环只有自己一个节点，时钟偏差对自己不构成偏差；接上网络后，本节点与对端的偏差之和必须小于位时序允许的容限。250 kbit/s、16 tq 时容限约 0.73%，而 IMO 的精度是 ±4%（D1 表 50/51），远超容限。</p></details>
+<details><summary>7. 你查到 HSIOM 寄存器里是 9，而手册上 CAN 的 TX 在 ACT#9 列。这说明什么？</summary><p>说明有人把列序号直接写进了寄存器。ACT#n（n ≥ 4）对应的编码是 n + 12，ACT#9 应为 21（0x15）；写 9 等于选了另一个功能（ACT#1 的位置）。取证办法是回到 D1 表 13 与表 14 的脚注重新对一遍。</p></details>
+</div>
+
+<h2 id="sources">十五、来源与边界</h2>
+<p class="source"><strong>原厂资料：</strong>CYT2BL Datasheet 002-28876 Rev.*J：表 1、表 2（CAN FD 组与通道）、表 13、表 14、表 16 与脚注（HSIOM 编码与功能列）、SID631（clk_can 上限）、表 50/51（IMO 精度）；Registers TRM 002-29852 Rev.*E：CAN 寄存器列表（第 26–28 页）、读后清零类型说明（第 65 页）、GFC（§2.3.9.6.19，第 77 页）、PERI 分频器控制寄存器 INT8_DIV 字段（第 1163 页）、HSIOM 与 GPIO 寄存器；Body Entry Architecture TRM 002-19314 Rev.*J：§23.2.2（时钟）、§23.3.1（初始化与总线关闭）、§23.4–23.4.1（消息 RAM 规则）。芯片细节整理见本站 <a href="../chip/c08.html">c08</a>，引脚查找见 <a href="../manual/m05.html">m05</a>。</p>
+<p class="source"><strong>AUTOSAR CP R22-11：</strong>CAN Driver（Can_MainFunction_Read，第 85 页）；CAN Interface（CanIf_RxIndication §8.4.3，第 110 页；CanIf_SetPduMode，第 90 页；CanIf_GetPduMode，第 91 页；SWS_CANIF_00877，第 42 页；SWS_CANIF_00864、00073，第 61 页；SWS_CANIF_00866，第 61–62 页；SWS_CANIF_00168，第 66 页）；COM（SWS_Com_00444，第 35 页；SWS_Com_00684，第 49 页；Com_RxIndication，第 109 页；Com_MainFunctionRx，第 115 页）。</p>
+<p class="source"><strong>相关章节：</strong><a href="../chip/c05.html">c05 时钟树</a> · <a href="../chip/c06.html">c06 GPIO 与 HSIOM</a> · <a href="../chip/c08.html">c08 CAN FD</a> · <a href="../autosar/a03.html">a03 CAN 通信栈</a> · <a href="../autosar/a11.html">a11 网络状态与收发器</a> · <a href="../bringup/b04.html">b04 配置时钟</a> · <a href="../bringup/b05.html">b05 配置 Port</a> · <a href="../bringup/b06.html">b06 配置 CAN</a>。</p>
+<p class="source">本篇属于“可手工推导的示意”：课堂板 HB-1 的引脚与收发器连接来自原理图改写（<span class="ev board">假想板卡</span>）；DemoNode 项目、目录、读数、ID、速率全部为本站构造（<span class="ev hyp">假想示例</span>），与任何真实工程无关；没有用实际工具生成、没有编译、没有上板。<span class="ev todo">待核实</span>项：ISO 11898-1/-2 原文（ACK 规则、总线同步规则、总线电平门限）本站没有；CANB 收发器 STB 的有效极性；SBC 的寄存器与默认模式；外设分频器到 CAN 通道的分配方式；监视模式下是否应答的具体章节号；PduR 的路由行为需对照所用版本的规范与供应商实现。</p>
+<div class="pager"><a href="p04.html">← 调试接口、符号与 SVD</a><a class="nx" href="p06.html">安全/HSM 与 OTA 的常见边界 →</a></div>
+<section class="v4-bench-check" id="v4-bench-p05" data-check-key="p05">
+  <h3><span class="v4-badge">工位核对清单</span> p05 CAN / CAN FD 九层二分排障工位清单</h3>
+  <p class="v4-lead">边点板边打勾（进度自动保存在当前浏览器，支持离线工位复核）：</p>
+  <ul class="v4-check-list">
+    <li><input type="checkbox" id="v4chk-p05-1"><label for="v4chk-p05-1">【物理层示波器抓图】同时测 CANH/CANL 差分波形与眼图，排除终端缺失、反接、振铃与共模偏移。</label></li>
+    <li><input type="checkbox" id="v4chk-p05-2"><label for="v4chk-p05-2">【锁定收发器状态】核对 STB/EN/WAKE 引脚电平与供电电压，确认未处于 Standby/Sleep 静默态。</label></li>
+    <li><input type="checkbox" id="v4chk-p05-3"><label for="v4chk-p05-3">【读回控制器 PSR/ECR】读 CANFD_PSR.LEC/DLEC/BO 与 TEC/REC，区分无 ACK、采样点偏与位冲突。</label></li>
+    <li><input type="checkbox" id="v4chk-p05-4"><label for="v4chk-p05-4">【核对过滤与路由】确认 Rx Filter ID/Mask、CanIf PduId 与 PduR 路由表逐级一一对应。</label></li>
+    <li><input type="checkbox" id="v4chk-p05-5"><label for="v4chk-p05-5">【注入错误帧压测】故意短路 CANH-CANL 触发 Bus-Off，验证 CanSM 按规范完成快/慢恢复无死锁。</label></li>
+  </ul>
+  <div class="v4-check-bar"><span class="v4-check-stat">工位已核对：0 / 5</span><button type="button" class="v4-check-reset">清空本页勾选</button></div>
+</section>
+
+</main></div><script src="../shared/v3-stage.js" defer></script>
+<script src="wave5-prac-v3.js" defer></script>
+</body></html>

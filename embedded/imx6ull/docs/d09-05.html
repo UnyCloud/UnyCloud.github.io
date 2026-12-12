@@ -1,0 +1,184 @@
+<!doctype html><html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DMA 与 Cache 一致性：谁负责 flush，谁负责 invalidate · 卷 09 | i.MX6ULL 学习手册</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/viz.css">
+<link rel="stylesheet" href="../assets/iviz.css">
+<link rel="stylesheet" href="../assets/anim2.css">
+<link rel="stylesheet" href="../assets/anim.css">
+<link rel="stylesheet" href="../assets/cpu3.css">
+<link rel="stylesheet" href="../assets/ikit.css">
+<link rel="stylesheet" href="../assets/doc-compat.css">
+<link rel="stylesheet" href="../assets/mobile.css">
+<script src="../assets/readmode.js"></script>
+<script src="../assets/ikit.js" defer></script>
+<script src="../assets/anime.iife.min.js" defer></script>
+<script src="../assets/viz.js" defer></script>
+<script src="../assets/iviz.js" defer></script>
+<script src="../assets/anim2.js" defer></script>
+<script src="../assets/cpu3.js" defer></script>
+<script src="../assets/cpu-cycle.js" defer></script>
+<script src="../assets/catalog.js" defer></script>
+<script src="../assets/sidebar.js" defer></script>
+</head><body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+    <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+    <div class="spacer"></div>
+    <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home hide-sm" href="../juan/j09.html">☰ 本卷目录</a>
+  <a class="home" href="../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+<aside id="sidebar" data-root="../" data-page="docs/d09-05.html"></aside>
+<main class="doc">
+  <div class="doc-kicker">卷 09<span>·</span>驱动体系<span>·</span>09.11</div>
+  <h1>DMA 与 Cache 一致性：谁负责 flush，谁负责 invalidate</h1>
+  
+  <div class="doc-chips">
+    <span class="hot">◆ 一读</span>
+    <span>纯读约 3 小时</span>
+    <span>左侧是本卷目录</span>
+    <span>理论为主 · 实作可跳</span>
+  </div>
+
+<p class="lead"><strong>大白话类比</strong>：把主内存（DDR）想象成公司仓库总账本，CPU 的 Cache 是老板手边的私人草稿本，DMA 则是直接进仓库拉货的搬运工。老板把发货单改完只记在自己草稿本里，搬运工直接去仓库照旧总账发货——货全发错了！反过来，搬运工把新货登记到总账，老板光看自己草稿本以为货还没到。</p>
+<p>DMA 让硬件替你搬数据，代价是<strong>它绕过了 CPU，也就绕过了 Cache</strong>。两类只在板子上才复现的灵异事件，解法永远只有一句话：<strong>CPU 写完给 DMA 看之前先 <code>clean/flush</code>（把草稿抄回总账）；DMA 写完给 CPU 看之前先 <code>invalidate</code>（撕掉旧草稿重看总账）</strong>。</p>
+
+<p>这两件事的解法是固定的：<strong>谁写、给谁看、方向是什么</strong>。把这三个问题答对，一致性就不会出错。</p>
+
+<h2 id="s1">先玩一下：一次没有同步的 DMA</h2>
+
+<p>点「自动播放」。第 4 步开始出问题：CPU 还在读 Cache 里的旧值，而内存已经被 DMA 改过了。注意修复发生在最后两步。</p>
+
+<div class="ikit" data-type="seq" data-json='{"title":"DMA 与 Cache 的竞态","badge":"seq",
+"actors":[{"name":"CPU（带 Cache）","start":"运行"},{"name":"DMA 引擎","start":"待命"}],
+"steps":[
+{"label":"CPU 写 buffer[i] = 0xAA","states":["脏 cache","待命"],"note":"写只落在 L1/L2 Cache，内存里还是旧值。","dir":"r"},
+{"label":"启动 DMA：从 buffer 读","states":["等待完成","读内存"],"note":"DMA 看到的是内存，不是 Cache——读到的是旧数据。"},
+{"label":"DMA 完成，写 status=1","states":["等中断","写内存"],"note":"DMA 直接写内存，相应 cache line 里仍是旧值。"},
+{"label":"CPU 读 status","states":["读 cache","完成"],"note":"命中旧 cache line，读到 0——于是「DMA 好像没完成」。","dir":"r"},
+{"label":"修复：DMA 前 flush，DMA 后 invalidate","states":["同步","待命"],"note":"写方向 flush（clean），读方向 invalidate。顺序不能反。"},
+{"label":"CPU 重新读 status = 1","states":["正确","完成"],"note":"invalidate 后强制回内存取，才看见 DMA 写的结果。"}]}'></div>
+
+<p>这类 bug 的典型症状是「加一条 <code>printf</code> 就好了」「换个编译优化等级就坏了」——因为 printf 或优化改变了 Cache 的时序。看到这种描述，第一个怀疑对象就是 DMA 一致性。</p>
+
+<h2 id="s2">一、两种内存，两种 API</h2>
+
+<table>
+<thead><tr><th>类型</th><th>分配方式</th><th>是否可缓存</th><th>适用</th></tr></thead>
+<tbody>
+<tr><td><b>一致性内存</b>（coherent）</td><td><code>dma_alloc_coherent()</code></td><td>通常 uncached，CPU 与设备看到同一份</td><td>长期存在的描述符环、控制块</td></tr>
+<tr><td><b>流式内存</b>（streaming）</td><td>普通 <code>kmalloc</code>/页，再用 <code>dma_map_single()</code> 映射</td><td>可缓存，需显式同步</td><td>一次性的数据缓冲，性能更好</td></tr>
+</tbody></table>
+
+<p>一致性内存省心但慢（每次 CPU 访问都打到内存）；流式内存快，但你必须自己管同步。<strong>不能混用</strong>：把 <code>dma_alloc_coherent</code> 拿到的指针再去做 <code>dma_map_single</code>，是典型错误。</p>
+
+<div class="ikit" data-type="code" data-json='{"title":"流式 DMA 的正确写法","badge":"code",
+"regs":[{"n":"dma","v":"0"},{"n":"ret","v":"0"},{"n":"len","v":"4096"}],
+"lines":[
+{"c":"buf = kmalloc(len, GFP_KERNEL);","set":{"len":"4096"},"note":"普通可缓存内存。"},
+{"c":"dma = dma_map_single(dev, buf, len, DMA_TO_DEVICE);","set":{"dma":"0x8F000000"},"note":"映射并隐含一次 clean（把脏 cache 写回内存），返回设备能用的地址。"},
+{"c":"if (dma_mapping_error(dev, dma)) { ... }","set":{"ret":"-ENOMEM"},"note":"映射可能失败，尤其在 swiotlb/bounce buffer 场景。"},
+{"c":"writel(dma, dev->regs + DMA_SRC); writel(len, ...); writel(START, ...);","set":{"ret":"0"},"note":"把设备地址写进寄存器，启动传输。"},
+{"c":"/* 等完成中断 */","set":{"ret":"0"},"note":"中断里只标记完成，不做数据拷贝。"},
+{"c":"dma_unmap_single(dev, dma, len, DMA_TO_DEVICE);","set":{"ret":"0"},"note":"解除映射；DMA_FROM_DEVICE 时会隐含 invalidate。"}]}'></div>
+
+<p>如果缓冲要反复用（比如环形队列），不要每次 map/unmap，而是 map 一次、每次传输前后用 <code>dma_sync_single_for_device()</code> / <code>dma_sync_single_for_cpu()</code>。这样避免映射开销，也能精确控制 flush 与 invalidate。</p>
+
+<h2 id="s3">二、Cache line 的代价</h2>
+
+<p>Cache 的操作单位是<strong>行</strong>（Cortex-A7 通常是 64 字节，具体以 TRM 为准），不是字节。所以你要同步 1 个字节，实际可能冲刷 64 字节；缓冲区没对齐时，还会跨两行。</p>
+
+<div class="ikit" data-type="param" data-json='{"title":"buffer 大小与对齐 → 实际 flush 字节","badge":"param",
+"fields":[{"k":"len","label":"有效数据","min":1,"max":4096,"step":1,"val":100,"unit":"B"},
+{"k":"line","label":"Cache 行","min":32,"max":128,"step":32,"val":64,"unit":"B"},
+{"k":"n","label":"每秒传输次数","min":1,"max":100000,"step":1,"val":1000,"unit":"次"}],
+"outs":[
+{"label":"实际冲刷字节（未对齐）","expr":"(ceil(V.len / V.line) + 1) * V.line","unit":" B"},
+{"label":"放大倍数","expr":"(ceil(V.len / V.line) + 1) * V.line / V.len","unit":" ×"},
+{"label":"每秒额外带宽","expr":"((ceil(V.len / V.line) + 1) * V.line - V.len) * V.n","unit":" B/s"},
+{"label":"若按行对齐后","expr":"ceil(V.len / V.line) * V.line","unit":" B"}],
+"bar":{"expr":"min(((ceil(V.len / V.line) + 1) * V.line / V.len) * 10, 100)"},
+"verdict":{"expr":"V.len % V.line == 0","ok":"正好按行对齐，没有额外冲刷","bad":"未对齐：多冲一行，高频传输时开销可观"},
+"note":"把 len 拖到 64/128/192 这些整行值，再看「放大倍数」。这就是为什么 DMA 缓冲要用 dma_alloc_coherent 或按行对齐分配。"}'></div>
+
+<h2 id="s4">三、四个必须记住的顺序</h2>
+
+<ul>
+  <li><b>写方向（CPU → 设备）</b>：先写数据，再 <code>dma_map</code>/<code>sync_for_device</code>（clean），最后启动 DMA。</li>
+  <li><b>读方向（设备 → CPU）</b>：DMA 完成后先 <code>sync_for_cpu</code>（invalidate），再读数据。</li>
+  <li><b>描述符</b>：描述符在 coherent 内存里最安全；若在可缓存内存，必须每改一次就 clean 一次。</li>
+  <li><b>顺序保证</b>：<code>writel()</code> 后加 <code>wmb()</code> 或使用 <code>readl()</code> 回读，防止编译器/CPU 重排导致「先启动、后写地址」。</li>
+</ul>
+
+<div class="cal warn"><span class="h">误解：ARM 是弱一致性，只加 barrier 就够了</span>barrier 管的是 CPU 访问顺序，不负责 Cache 与内存的一致。flush/invalidate 是另一件事，两者都要做。</div>
+
+<div class="cal tip"><span class="h">最快的自证方法</span>把同一段代码在「关闭 D-cache」下跑一遍，如果 bug 消失，就是一致性问题，而不是逻辑问题。裸机阶段可以这样定位；Linux 下则检查你是否漏了 <code>dma_sync_*</code>。</div>
+
+<h2 id="s4b">四、两种 DMA 内存的真实内核代码对照（直接抄进驱动）</h2>
+<pre><code>/* 写法 A：一致性内存（省心、零同步负担，适合长期复用的描述符环） */
+dma_addr_t dma_handle;
+void *cpu_buf = dma_alloc_coherent(dev, 4096, &amp;dma_handle, GFP_KERNEL);
+if (!cpu_buf) return -ENOMEM;
+/* 直接把 dma_handle 写给外设 DMA 寄存器，CPU 读写 cpu_buf 永远与外设一致 */
+writel(dma_handle, regs + DMA_RING_BASE);
+/* 退出时释放 */
+dma_free_coherent(dev, 4096, cpu_buf, dma_handle);
+
+/* 写法 B：流式 DMA 映射（高性能、可命中 Cache，适合大块单次数据搬运） */
+void *buf = kmalloc(4096, GFP_KERNEL);
+memset(buf, 0x5A, 4096);  /* 1. CPU 先写数据（此时还在 Cache 里！） */
+
+/* 2. 映射并隐含 clean：强制把 Cache 刷回 DDR，交出缓冲所有权给设备 */
+dma_addr_t addr = dma_map_single(dev, buf, 4096, DMA_TO_DEVICE);
+if (dma_mapping_error(dev, addr)) { kfree(buf); return -EIO; }
+
+/* 3. 启动硬件 DMA（writel 自带写内存屏障，防止乱序启动） */
+writel(addr, regs + DMA_SRC);
+writel(4096, regs + DMA_LEN);
+writel(1,    regs + DMA_START);
+
+/* 4. 等完成中断后，解除映射拿回缓冲所有权（若为 DMA_FROM_DEVICE 会自动 invalidate） */
+dma_unmap_single(dev, addr, 4096, DMA_TO_DEVICE);
+kfree(buf);</code></pre>
+
+<h2 id="s5">动手（可选）：制造并修掉一次不一致</h2>
+
+<div class="cal q"><span class="h">只在 🔧 实作模式展开</span>需要板子；没有板子可只读上面的时序。</div>
+
+<ol>
+  <li>用 coherent 缓冲做一次 DMA，确认正常。</li>
+  <li>换成 <code>kmalloc</code> + <code>dma_map_single</code>，故意在启动 DMA 前<strong>不</strong>做 clean，把 CPU 刚写的标志位交给设备读。</li>
+  <li>观察设备读到旧值（可通过设备回读寄存器或逻辑分析仪确认）。</li>
+  <li>补上 <code>dma_sync_single_for_device</code>，bug 消失；再把读方向也补上 invalidate，验证状态字正确。</li>
+</ol>
+
+<h2 id="s6">离开这一篇，你应该能</h2>
+
+<ul class="qa">
+  <li>解释 coherent 与 streaming 两种 DMA 内存的差别与适用场景。</li>
+  <li>说出「写方向 flush、读方向 invalidate」的原因，以及顺序为什么不能反。</li>
+  <li>估算未对齐缓冲带来的额外冲刷量。</li>
+</ul>
+
+<p>驱动体系这一卷到此结束。下一卷换成用户态视角：不写驱动，能不能也点灯、也能扛住一千个连接。</p>
+
+
+
+
+<div class="rm-bridge">
+  <div class="rb-h">🧭 延伸对照：直达对应芯片手册白板 / 实战指南</div>
+  <div class="rb-links"><a href="../rm/c46.html"><code>白板</code> RM46 SDMA 全片 DMA 白板 →</a><a href="../rm/c15.html"><code>白板</code> RM15 APBH 专用 DMA →</a><a href="../rm/c12.html"><code>白板</code> RM12 A7 Cache 维护 →</a></div>
+</div>
+<nav class="pager">
+  <a href="d09-04.html"><span>← 上一篇</span><b>块设备与 eMMC：gendisk、请求队列与分区</b></a>
+  <a class="nx" href="d10-01.html"><span>下一篇 →</span><b>文件 IO 与 mmap：从 read 到直接映射寄存器</b></a>
+</nav>
+<footer class="doc-foot">本篇属于《i.MX6ULL · 从比特到产品》十四卷主线，共 113 篇。左侧是本卷篇目；「动手 / 实作」段落默认折叠，右下角可一键展开。</footer>
+</main>
+</div>
+</body></html>

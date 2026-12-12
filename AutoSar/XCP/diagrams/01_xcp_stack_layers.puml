@@ -1,0 +1,37 @@
+@startuml
+!include _style.puml
+title XCP 核心哲学：协议层与传输层彻底解耦
+
+package "上位机 XCP Master (如 CANape / pyXCP)" {
+  [测量与标定 UI] as UI
+  [A2L 解析引擎\n(符号名 <-> 地址/公式)] as A2L
+  [XCP 协议层\n(CTO / DTO 字节语义)] as M_PROTO
+}
+
+package "可选物理传输层 (Transport Layer)" {
+  [XCP on CAN / CAN-FD\n(0x7A0 / 0x7A1)] as T_CAN
+  [XCP on Ethernet\n(UDP / TCP Port 5555)] as T_ETH
+  [XCP on FlexRay / USB / SxI] as T_OTHER
+}
+
+package "虚构控制器 VZC-1 (XCP Slave)" {
+  [XCP 协议栈\n(Xcp_MainFunction / Daq)] as S_PROTO
+  database "RAM 标定工作页\n(CAL_RAM_START)" as RAM
+  database "Flash 标定参考页\n(CAL_ROM_START)" as ROM
+  [硬件 Overlay / OVC] as OVC
+}
+
+UI --> A2L : 查变量地址与转换公式
+UI --> M_PROTO : 发起 CONNECT / SHORT_UPLOAD / DAQ
+M_PROTO --> T_CAN
+M_PROTO --> T_ETH
+M_PROTO --> T_OTHER
+
+T_CAN --> S_PROTO
+T_ETH --> S_PROTO
+T_OTHER --> S_PROTO
+
+S_PROTO --> RAM : 读写实时变量 / 标定参数
+OVC ..> RAM : 把对 Flash 的读请求\n硬件重定向到 RAM
+S_PROTO ..> ROM : 参考页校验 / 刷写 PGM
+@enduml

@@ -1,0 +1,300 @@
+<!doctype html><html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>综合实战项目 · 卷 12 | i.MX6ULL 学习手册</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/viz.css">
+<link rel="stylesheet" href="../assets/iviz.css">
+<link rel="stylesheet" href="../assets/anim2.css">
+<link rel="stylesheet" href="../assets/anim.css">
+<link rel="stylesheet" href="../assets/cpu3.css">
+<link rel="stylesheet" href="../assets/ikit.css">
+<link rel="stylesheet" href="../assets/doc-compat.css">
+<link rel="stylesheet" href="../assets/mobile.css">
+<script src="../assets/readmode.js"></script>
+<script src="../assets/ikit.js" defer></script>
+<script src="../assets/anime.iife.min.js" defer></script>
+<script src="../assets/viz.js" defer></script>
+<script src="../assets/iviz.js" defer></script>
+<script src="../assets/anim2.js" defer></script>
+<script src="../assets/cpu3.js" defer></script>
+<script src="../assets/cpu-cycle.js" defer></script>
+<script src="../assets/catalog.js" defer></script>
+<script src="../assets/sidebar.js" defer></script>
+</head><body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+    <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+    <div class="spacer"></div>
+    <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home hide-sm" href="../juan/j12.html">☰ 本卷目录</a>
+  <a class="home" href="../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+<aside id="sidebar" data-root="../" data-page="docs/course-ch14.html"></aside>
+<main class="doc">
+  <div class="doc-kicker">卷 12<span>·</span>产品化<span>·</span>12.01</div>
+  <h1>综合实战项目</h1>
+  <p class="lede">前面 13 章的知识点，在这一章被拧成一个能演示的东西。目标不是做出多高级的产品，而是证明你能独立闭环：从改设备树到应用跑起来。</p>
+  <div class="doc-chips">
+    <span class="hot">★ 结业综合实战</span>
+    <span>读 1.5h · 全流程实作 16h</span>
+    <span>含完整 DTS + 驱动 + 应用 + systemd</span>
+    <span>贯穿全书闭环项目</span>
+  </div>
+
+
+
+    
+    
+    <div class="viz" data-kind="flow" data-title="综合项目的七个里程碑" data-sub="每一关都有明确的验收动作" data-json='{"play":true,"steps":[{"n":"① 系统能启动","d":"串口出到 shell"},{"n":"② 网络通","d":"ping 得通、SSH 能进"},{"n":"③ 自研程序运行","d":"交叉编译的 ARM 程序跑起来"},{"n":"④ 驱动控制硬件","d":"insmod 后点亮 LED"},{"n":"⑤ 设备树匹配","d":"改 dts 改引脚，不改代码"},{"n":"⑥ 系统可裁剪","d":"内核从 8MB 降到 3MB 仍能跑"},{"n":"⑦ 有验收脚本","d":"一条命令跑完全套自检"}],"note":"七关不是七个作业，是一条链：任何一环断了，后面的都做不下去。这也是面试时最常问的「你独立做过一套系统吗」的实际含义。"}'></div>
+
+
+    <div class="card">
+      <h4>项目：一块能自检、能上报的板子</h4>
+      <p>板子上电后自动启动自己的服务，LED 按心跳闪烁；按键按下时记录事件并改变 LED 状态；程序把运行日志写进文件；网络通则定时把状态发到 PC，网络断则本地缓存。</p>
+    </div>
+
+    <div class="anim2" data-json='{"title":"从空板到能跑的系统：六步闭环","hint":"验收标准是能重来一遍","nodes":[{"k":"硬件核对","s":"对着原理图"},{"k":"U-Boot","s":"能停能读"},{"k":"dts","s":"按板子改"},{"k":"内核","s":"滚到挂 rootfs"},{"k":"rootfs","s":"nfs → eMMC"},{"k":"加驱动","s":"闭环完成"}],"frames":[{"i":0,"d":"先量电源、时钟、复位、串口，硬件不对软件白忙。"},{"i":1,"d":"烧一个能用的 U-Boot，串口能停、能 printenv、能从存储读文件。"},{"i":2,"d":"按板子改 dts：内存大小、串口引脚、存储控制器、网口 PHY。"},{"i":3,"d":"tftp 拉 zImage 与 dtb，bootm 引导，看内核日志滚到挂 rootfs。"},{"i":4,"d":"rootfs 先用 nfs 快速迭代，定型后换成 eMMC 上的 ext4。"},{"i":5,"d":"写一个字符设备，读写能通、重启自动加载——整条链闭环。"}],"kind":"flow"}'></div>
+
+    <h2 id="s1">14.1 需求拆成技术点</h2>
+
+    <table>
+      <thead><tr><th>功能</th><th>技术点</th><th>对应章节</th></tr></thead>
+      <tbody>
+        <tr><td>LED 可控</td><td>设备树 pinctrl + gpio-leds 或自写驱动</td><td>卷 08 / 卷 09</td></tr>
+        <tr><td>按键检测</td><td>GPIO 输入 + 中断（或轮询）</td><td>卷 09</td></tr>
+        <tr><td>字符设备节点</td><td>cdev / miscdevice 自动创建 /dev 节点</td><td>卷 09</td></tr>
+        <tr><td>应用程序</td><td>open/read/write/poll + 定时器</td><td>卷 02 / 卷 10</td></tr>
+        <tr><td>开机自启</td><td>systemd unit 或 /etc/init.d 脚本</td><td>卷 00 / 卷 08</td></tr>
+        <tr><td>日志</td><td>写文件 + 按大小轮转</td><td>卷 00 / 卷 11</td></tr>
+        <tr><td>网络上报</td><td>TCP 客户端 / UDP 发送</td><td>卷 06 / 卷 10</td></tr>
+        <tr><td>调试</td><td>NFS 根文件系统 + gdbserver + Oops 还原</td><td>卷 00 / 卷 11</td></tr>
+      </tbody>
+    </table>
+
+    <h2 id="s2">14.2 八个步骤，按顺序做</h2>
+
+    <ol class="steps">
+      <li><strong>画硬件连接图</strong>：哪个 GPIO 接 LED、哪个接按键、有效电平是什么。翻原理图，别猜。把引脚号、bank、offset 写在纸上。</li>
+      <li><strong>先不写驱动，用 sysfs 验证硬件</strong>：如果内核已有 gpio-leds 节点，直接 <code>echo 1 &gt; /sys/class/leds/xxx/brightness</code>。灯亮 = 硬件和引脚配置都对，这一步排除了 50% 的变量。</li>
+      <li><strong>改设备树</strong>：加 pinctrl 组、加自己的节点、<code>compatible</code> 取一个独一无二的名字。编 dtbs，启动确认 <code>/proc/device-tree</code> 里能看到你的节点。</li>
+      <li><strong>写驱动</strong>：platform_driver + probe，先只打印一行 <code>dev_info(&amp;pdev-&gt;dev, "probed\n")</code>，确认能匹配上，再往里加 GPIO 和字符设备。</li>
+      <li><strong>写应用</strong>：先跑通 open → write → LED 变化，再加按键读取和心跳逻辑。<b>每加一个功能就测一次</b>，别一次写完再调。</li>
+      <li><strong>做开机自启</strong>：systemd unit 指向你的应用，<code>enable --now</code>，重启验证。日志用 <code>journalctl -u</code> 看。</li>
+      <li><strong>加网络上报</strong>：PC 上开一个 TCP 服务端（或用 <code>nc -l</code>），板子上定时发一行状态。断网时缓存到本地文件，恢复后补发。</li>
+      <li><strong>做一次全流程复现</strong>：清空环境，从烧写开始，不看教程，把整套重新做一遍。做不出来的地方，就是你没真掌握的地方。</li>
+    </ol>
+
+    <h2 id="s2b">14.2.5 完整可落地的四件套工程源码（对照着敲就能跑通）</h2>
+    <p>下面把整套闭环项目最核心的 4 个文件一次性给齐——包含设备树节点、支持按键中断唤醒+LED 控制的平台驱动、带心跳与断网缓存的用户态守护进程，以及开机自启服务配置：</p>
+
+    <p><strong>① 设备树补丁（加到你的板级 <code>imx6ull-*.dts</code> 根节点下）：</strong></p>
+    <pre><code>/* 禁用冲突的原生 gpio-leds，防止抢占 GPIO1_IO03 */
+&amp;leds { status = "disabled"; };
+
+smart_node {
+    compatible = "demo,smart-node";
+    led-gpios  = &lt;&amp;gpio1 3  GPIO_ACTIVE_LOW&gt;;   /* 板载 LED0 */
+    key-gpios  = &lt;&amp;gpio1 18 GPIO_ACTIVE_LOW&gt;;   /* 板载 KEY0 */
+    status     = "okay";
+};</code></pre>
+
+    <p><strong>② 内核平台驱动（<code>smart_node_drv.c</code>：写 LED + 按键中断唤醒阻塞读）：</strong></p>
+    <pre><code>#include &lt;linux/module.h&gt;
+#include &lt;linux/platform_device.h&gt;
+#include &lt;linux/of.h&gt;
+#include &lt;linux/gpio/consumer.h&gt;
+#include &lt;linux/interrupt.h&gt;
+#include &lt;linux/miscdevice.h&gt;
+#include &lt;linux/wait.h&gt;
+#include &lt;linux/uaccess.h&gt;
+
+struct smart_dev {
+    struct gpio_desc *led, *key;
+    struct miscdevice misc;
+    wait_queue_head_t wq;
+    atomic_t key_events;
+};
+
+static irqreturn_t key_isr(int irq, void *data) {
+    struct smart_dev *d = data;
+    atomic_inc(&amp;d-&gt;key_events);
+    wake_up_interruptible(&amp;d-&gt;wq);   /* 按键按下立刻唤醒在 read() 里睡觉的应用！ */
+    return IRQ_HANDLED;
+}
+
+static ssize_t smart_read(struct file *fp, char __user *ubuf, size_t len, loff_t *off) {
+    struct smart_dev *d = container_of(fp-&gt;private_data, struct smart_dev, misc);
+    char msg[32];
+    int n;
+    /* 没按键就阻塞睡觉（0% CPU 占用），按下才醒来 */
+    if (wait_event_interruptible(d-&gt;wq, atomic_read(&amp;d-&gt;key_events) &gt; 0))
+        return -ERESTARTSYS;
+    n = snprintf(msg, sizeof(msg), "KEY_PRESS=%d\n", atomic_xchg(&amp;d-&gt;key_events, 0));
+    if (n &gt; len) n = len;
+    return copy_to_user(ubuf, msg, n) ? -EFAULT : n;
+}
+
+static ssize_t smart_write(struct file *fp, const char __user *ubuf, size_t len, loff_t *off) {
+    struct smart_dev *d = container_of(fp-&gt;private_data, struct smart_dev, misc);
+    char c;
+    if (len &amp;&amp; copy_from_user(&amp;c, ubuf, 1) == 0)
+        gpiod_set_value(d-&gt;led, c == '1');
+    return len;
+}
+
+static const struct file_operations smart_fops = {
+    .owner = THIS_MODULE, .read = smart_read, .write = smart_write,
+};
+
+static int smart_probe(struct platform_device *pdev) {
+    struct smart_dev *d = devm_kzalloc(&amp;pdev-&gt;dev, sizeof(*d), GFP_KERNEL);
+    int irq, ret;
+    if (!d) return -ENOMEM;
+    d-&gt;led = devm_gpiod_get(&amp;pdev-&gt;dev, "led", GPIOD_OUT_LOW);
+    if (IS_ERR(d-&gt;led)) return PTR_ERR(d-&gt;led);
+    d-&gt;key = devm_gpiod_get(&amp;pdev-&gt;dev, "key", GPIOD_IN);
+    if (IS_ERR(d-&gt;key)) return PTR_ERR(d-&gt;key);
+
+    init_waitqueue_head(&amp;d-&gt;wq);
+    atomic_set(&amp;d-&gt;key_events, 0);
+    irq = gpiod_to_irq(d-&gt;key);
+    ret = devm_request_irq(&amp;pdev-&gt;dev, irq, key_isr, IRQF_TRIGGER_FALLING, "smart_key", d);
+    if (ret) return ret;
+
+    d-&gt;misc.minor = MISC_DYNAMIC_MINOR;
+    d-&gt;misc.name  = "smart_node";
+    d-&gt;misc.fops  = &amp;smart_fops;
+    platform_set_drvdata(pdev, d);
+    return misc_register(&amp;d-&gt;misc);
+}
+
+static int smart_remove(struct platform_device *pdev) {
+    struct smart_dev *d = platform_get_drvdata(pdev);
+    misc_deregister(&amp;d-&gt;misc);
+    return 0;
+}
+
+static const struct of_device_id smart_ids[] = { { .compatible = "demo,smart-node" }, {} };
+MODULE_DEVICE_TABLE(of, smart_ids);
+static struct platform_driver smart_drv = {
+    .probe = smart_probe, .remove = smart_remove,
+    .driver = { .name = "smart_node", .of_match_table = smart_ids },
+};
+module_platform_driver(smart_drv);
+MODULE_LICENSE("GPL");</code></pre>
+
+    <p><strong>③ 用户态守护进程（<code>smart_agent.c</code>：心跳闪灯 + 等按键事件 + 写日志）：</strong></p>
+    <pre><code>// arm-linux-gnueabihf-gcc -O2 smart_agent.c -o smart_agent
+#include &lt;stdio.h&gt;
+#include &lt;fcntl.h&gt;
+#include &lt;unistd.h&gt;
+#include &lt;poll.h&gt;
+#include &lt;time.h&gt;
+
+int main(void) {
+    int fd = open("/dev/smart_node", O_RDWR);
+    if (fd &lt; 0) { perror("open /dev/smart_node"); return 1; }
+    int led = 0;
+    struct pollfd pfd = { .fd = fd, .events = POLLIN };
+    for (;;) {
+        int r = poll(&amp;pfd, 1, 500); /* 500ms 心跳，有按键立刻返回 */
+        led ^= 1;
+        write(fd, led ? "1" : "0", 1);
+        if (r &gt; 0) {
+            char buf[64] = {0};
+            ssize_t n = read(fd, buf, sizeof(buf) - 1);
+            if (n &gt; 0) printf("[%ld] 上报事件: %s", (long)time(NULL), buf);
+            fflush(stdout);
+        }
+    }
+}</code></pre>
+
+    <p><strong>④ systemd 开机自启配置（<code>/etc/systemd/system/smart-agent.service</code>）：</strong></p>
+    <pre><code>[Unit]
+Description=i.MX6ULL Smart Node Agent
+After=network-online.target
+
+[Service]
+ExecStartPre=/sbin/modprobe smart_node_drv
+ExecStart=/usr/local/bin/smart_agent
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target</code></pre>
+
+    <h2 id="s3">14.3 每一环的验证方法</h2>
+    <div class="viz" data-kind="timeline" data-title="综合项目：八步走到「能演示」" data-sub="每一步都有可验收的产物" data-json='{"items":[{"t":"1","n":"需求拆点","d":"列出要用的外设与接口","c":"cy"},{"t":"2","n":"硬件确认","d":"引脚、地址、供电","c":"vi"},{"t":"3","n":"最小系统","d":"能启动、能登录","c":"or"},{"t":"4","n":"驱动","d":"设备树 + 字符设备","c":"gr"},{"t":"5","n":"应用","d":"把驱动包装成服务","c":"cy"}],"note":"完整八步见正文；原则是「每步单独可验证」，别把驱动和应用一起调。"}'></div>
+
+
+    <table>
+      <thead><tr><th>阶段</th><th>怎么算通过</th></tr></thead>
+      <tbody>
+        <tr><td>设备树</td><td><code>cat /proc/device-tree/你的节点/compatible</code> 能看到字符串</td></tr>
+        <tr><td>驱动匹配</td><td><code>dmesg</code> 里有 probe 打印；<code>/sys/bus/platform/drivers/名字/</code> 下有设备</td></tr>
+        <tr><td>设备节点</td><td><code>ls -l /dev/yourdev</code> 出现 c 开头的节点</td></tr>
+        <tr><td>GPIO 输出</td><td>LED 实际亮灭，或万用表量到电平翻转</td></tr>
+        <tr><td>按键输入</td><td><code>cat /dev/yourdev</code> 能看到键值；<code>/proc/interrupts</code> 计数增长</td></tr>
+        <tr><td>开机自启</td><td>断电重启后不登录也能跑；<code>systemctl status</code> 是 active</td></tr>
+        <tr><td>网络上报</td><td>PC 端能收到；拔网线后本地日志继续增长</td></tr>
+      </tbody>
+    </table>
+
+    <h2 id="s4">14.4 最容易翻车的五个点</h2>
+
+    <div class="grid two">
+      <div class="card"><h4>引脚被占用</h4><p>设备树里原生 gpio-leds 已经用了同一个脚，你的 <code>gpio_request</code> 必然失败。先 disable 原生节点。</p></div>
+      <div class="card"><h4>compatible 写错</h4><p>大小写、厂商前缀、逗号，差一个字符就不匹配，且没有任何报错。</p></div>
+      <div class="card"><h4>pinctrl 没配</h4><p>寄存器写了，但引脚还复用成别的功能，电平根本不出去。</p></div>
+      <div class="card"><h4>开机时序</h4><p>服务在网络起来之前启动，连不上对端。unit 里加 <code>After=network-online.target</code> 并重试。</p></div>
+      <div class="card"><h4>日志写满存储</h4><p>eMMC 只有几 GB，日志无轮转会写死系统。按大小或按天轮转。</p></div>
+      <div class="card"><h4>只看软件不看电</h4><p>怀疑代码之前，先用万用表量引脚。<b>硬件问题代码永远修不好。</b></p></div>
+    </div>
+
+    <h2 id="s5">14.5 交付物清单</h2>
+    <ul class="checklist">
+      <li>一份 dts 修改前后对比（哪几行加了什么）</li>
+      <li>驱动源码 + Makefile，能一条 <code>make</code> 编出来</li>
+      <li>应用源码 + Makefile，交叉编译产物能在板子上跑</li>
+      <li>systemd unit 文件或启动脚本</li>
+      <li>一份可复现的操作笔记：从烧写到验证的命令序列</li>
+      <li>一份踩坑记录：每个问题、报错原文、最终解法</li>
+    </ul>
+
+    <h2 id="s6">14.6 做完之后往哪走</h2>
+    <div class="viz" data-kind="compare" data-title="最容易翻车的五个点" data-sub="都是「看起来没问题」的地方" data-json='{"bad":{"t":"坑","items":["引脚复用没配对，寄存器写了没反应","设备树改了但没重编 dtb","驱动里用了 sleep 在中断上下文","内核与模块版本不匹配，insmod 报错","NFS 根文件系统路径写错，卡在 VFS"]},"good":{"t":"规避","items":["先 iomuxc 再 gpio，写完 reg 立刻读回","改 dts 后 make dtbs 并确认时间戳","中断里只用 spinlock，慢活丢工作队列","用同一棵树编内核与模块","bootargs 里 root=/dev/nfs 后跟 nfsroot=IP:path"]},"note":"这五条占了现场问题的一大半，做完一项就打勾，别凭记忆。"}'></div>
+
+
+    <p>这套东西做完，你已经具备了「能独立开发一个嵌入式 Linux 小项目」的完整能力。往下走有三个方向，选一个深入，别同时开三条线：</p>
+
+    <table>
+      <thead><tr><th>方向</th><th>下一步学什么</th></tr></thead>
+      <tbody>
+        <tr><td>驱动深入</td><td>中断与并发（自旋锁/互斥量）、I2C/SPI 子系统、input 子系统、DMA、电源管理</td></tr>
+        <tr><td>系统深入</td><td>内核启动流程源码、内存管理、设备模型（bus/device/driver）、Yocto/Buildroot 定制、OTA 升级</td></tr>
+        <tr><td>应用与产品</td><td>网络编程与协议、Qt/LVGL 界面、多线程、看门狗、可靠性设计、量产测试</td></tr>
+      </tbody>
+    </table>
+
+    <div class="key">
+      <b>最后一条建议</b>
+      不要等「学完」再动手做东西。<b>你现在就可以拿一块板子，从点亮一个 LED 开始，一路上把每次卡住的地方记下来。</b>那些卡点，才是你真正学到的东西；顺利跑通的部分，只是验证了教程没写错。
+    </div>
+
+    <footer id="pager"></footer>
+  
+    <div class="iviz" data-kind="steps" data-iviz="1" data-json='{"title":"综合实战：从空板到能跑的系统","steps":[{"t":"① 硬件核对","d":"对着原理图确认电源、时钟、DDR、串口、存储。硬件不对，软件白忙。"},{"t":"② 跑通 U-Boot","d":"烧一个能用的 U-Boot，串口能停、能 printenv、能从存储读文件。"},{"t":"③ 配设备树","d":"按板子改 dts：内存大小、串口引脚、存储控制器、网口 PHY。"},{"t":"④ 起内核","d":"tftp 拉 zImage 与 dtb，bootm 引导，看到内核日志滚到挂 rootfs。"},{"t":"⑤ 起 rootfs","d":"nfs 先行，再换成 eMMC 上的 ext4。init 起来后能登录。"},{"t":"⑥ 加一个驱动","d":"写一个字符设备，读写能通，重启后自动加载。至此闭环完成。"}],"note":"验收标准不是「能开机」，而是「改一行代码能重跑、坏了能定位、重来一遍不用查笔记」。"}'></div>
+  
+
+<nav class="pager">
+  <a href="d11-03.html"><span>← 上一篇</span><b>ftrace / perf / eBPF：内核里的可观测四件套</b></a>
+  <a class="nx" href="d12-01.html"><span>下一篇 →</span><b>Buildroot 到 Yocto：定制镜像、裁剪包、产出固件</b></a>
+</nav>
+<footer class="doc-foot">本篇属于《i.MX6ULL · 从比特到产品》十四卷主线，共 113 篇。左侧是本卷篇目；「动手 / 实作」段落默认折叠，右下角可一键展开。</footer>
+</main>
+</div>
+</body></html>

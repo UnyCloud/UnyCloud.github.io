@@ -1,0 +1,182 @@
+<!doctype html><html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>上下文切换 · 卷 04 | i.MX6ULL 学习手册</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/viz.css">
+<link rel="stylesheet" href="../assets/iviz.css">
+<link rel="stylesheet" href="../assets/anim2.css">
+<link rel="stylesheet" href="../assets/anim.css">
+<link rel="stylesheet" href="../assets/cpu3.css">
+<link rel="stylesheet" href="../assets/ikit.css">
+<link rel="stylesheet" href="../assets/doc-compat.css">
+<link rel="stylesheet" href="../assets/mobile.css">
+<script src="../assets/readmode.js"></script>
+<script src="../assets/ikit.js" defer></script>
+<script src="../assets/anime.iife.min.js" defer></script>
+<script src="../assets/viz.js" defer></script>
+<script src="../assets/iviz.js" defer></script>
+<script src="../assets/anim2.js" defer></script>
+<script src="../assets/cpu3.js" defer></script>
+<script src="../assets/cpu-cycle.js" defer></script>
+<script src="../assets/catalog.js" defer></script>
+<script src="../assets/sidebar.js" defer></script>
+</head><body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+    <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+    <div class="spacer"></div>
+    <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home hide-sm" href="../juan/j04.html">☰ 本卷目录</a>
+  <a class="home" href="../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+<aside id="sidebar" data-root="../" data-page="docs/course-32.html"></aside>
+<main class="doc">
+  <div class="doc-kicker">卷 04<span>·</span>操作系统<span>·</span>04.06</div>
+  <h1>上下文切换</h1>
+  <p class="lede">调度器决定「该换 B 了」，但真正执行「换人」的是 switch_to 里那几行汇编：保存 callee-saved、换栈、把返回地址指向 B 上次离开的地方。这一课把它拆开，再算清真实代价——你会发现大头根本不在寄存器保存上。</p>
+  <div class="doc-chips">
+    <span class="hot">★ 一读</span>
+    <span>纯读约 1 小时</span>
+    <span>左侧是本卷目录</span>
+    <span>理论为主 · 实作可跳</span>
+  </div>
+
+<details class="lab-embed" open>
+  <summary><span class="pill">先玩再读</span><span>互动动画：单核上下文切换与中断抢占演示</span><span class="tip">按「触发按键中断」看硬件如何瞬间打断当前进程并无缝恢复</span><a class="open-full" href="../viz/scheduler.html" target="_blank" onclick="event.stopPropagation()">↗ 全屏玩</a></summary>
+  <iframe src="../viz/scheduler.html" loading="lazy" style="height:680px" title="互动动画：单核上下文切换与中断抢占演示"></iframe>
+</details>
+
+
+
+
+    
+    
+
+    <div class="anim2" data-json='{"title":"上下文切换：五行汇编换一个人","hint":"逐帧看数据怎么走，可暂停单步","kind":"flow","nodes":[{"k":"① 保存当前栈指针"},{"k":"② 压入返回地址"},{"k":"③ 切换页表"},{"k":"④ 恢复新任务栈指针"},{"k":"⑤ 弹出并返回"}],"frames":[{"i":0,"d":"把 sp 写进旧任务的 task_struct，下一个恢复点就是这里。"},{"i":1,"d":"把「切换回来之后要从哪继续」压栈，通常是 switch_to 的下一条指令。"},{"i":2,"d":"写 TTBR 寄存器指向新进程的页表。从这一刻起，同一个虚拟地址指向了另一片物理内存。"},{"i":3,"d":"从新任务的 task_struct 里取出 sp。"},{"i":4,"d":"弹出返回地址、恢复寄存器，跳回去继续跑。新任务看起来就像「刚从上次的 switch_to 返回」。"}]}'></div>
+
+    <div class="viz" data-kind="stack" data-title="两个任务，两个内核栈" data-sub="切换的本质：把 sp 指向另一个栈" data-json='{"frames":[{"n":"任务 A 的内核栈","d":"A 被切走时，r4-r11 与 lr 存在这里","sp":"原 sp"},{"n":"A 的 task_struct","d":"记录 A 的 sp、mm、状态","sp":""},{"n":"任务 B 的内核栈","d":"B 之前也这样存过一次","sp":"新 sp"},{"n":"B 的 task_struct","d":"同样记录 sp 等","sp":""}],"spHint":"切换 = 把当前 sp 存进 A->stack，再从 B->stack 取出 sp","note":"关键洞察：切换并不「保存全部寄存器」。caller-saved 的寄存器在 C 调用约定里早已被编译器压到 A 的栈上了。所以 switch_to 只需处理 callee-saved。"}'></div>
+
+    <div class="card">
+      <h4>这一课要回答的问题</h4>
+      <p>① switch_to 保存哪些寄存器，为什么只这些？② 为什么它「调用一次、返回两次」？③ 换页表与 TLB 的代价？④ 一次切换多少纳秒？⑤ 线程切换为什么更便宜？</p>
+    </div>
+
+    <h2 id="s1">1. 那几行汇编</h2>
+
+    <pre><code>__switch_to:
+    add   r0, r0, #TI_CPU_SAVE
+    stmia r0, {r4-r11}        ; 保存 callee-saved 到 prev 的 task_struct
+    add   r1, r1, #TI_CPU_SAVE
+    ldmia r1, {r4-r11}        ; 从 next 恢复
+    mov   sp, r1              ; 换栈指针（关键一步）
+    mov   pc, lr              ; 返回</code></pre>
+
+    <p>只有四类动作：存、取、换 sp、跳。没有「保存 16 个寄存器」的豪举——其余寄存器已由上层 C 代码放在 A 的栈上了。</p>
+
+    <h2 id="s2">2. 「调用一次，返回两次」</h2>
+
+    <p>A 执行 <code>bl __switch_to</code> 时，<code>lr</code> 指向 A 的返回点。这个 lr 被存进 A 的栈上（C 代码 push 过的），而 switch_to 里换 sp 之后，<code>mov pc, lr</code> 用的是 B 栈上对应的那个返回地址——<b>于是「返回」进了 B 的世界</b>。</p>
+
+    <p>所以同一个函数调用，在 A 的视角是「我切出去，稍后回来」；在 B 的视角是「我上次切出去，现在回来了」。这就是「一次调用两次返回」的真实含义。<b>它不是魔法，只是栈换了。</b></p>
+
+    <h2 id="s3">3. 真正的开销在哪</h2>
+
+    <div class="viz" data-kind="bars" data-title="一次进程切换的开销构成（示意）" data-sub="寄存器保存只占一小部分" data-json='{"items":[{"n":"保存/恢复寄存器","v":30,"c":"cy"},{"n":"换页表 + ASID","v":10,"c":"vi"},{"n":"TLB 冷启动（后续）","v":200,"c":"or"},{"n":"Cache 冷启动（后续）","v":500,"c":"rd"}],"unit":"相对代价","max":500,"note":"注意后两项不是切换「当时」花的，而是切换之后一段时间内持续付出的。所以「切换开销」很难用一个数字表达——它取决于新任务的工作集是否还在缓存里。"}'></div>
+
+    <p>实测数字（Ubuntu 上）：一次进程切换约 <b>2~5 微秒</b>，线程切换约 <b>1~2 微秒</b>。换算成 528MHz 的周期数，大约是 1000~2600 拍。</p>
+
+    <pre><code># 自己测：两个进程通过管道互相 ping-pong，测往返时间
+# 或用 perf
+perf stat -e context-switches,cpu-migrations ./prog
+
+# 内核工具
+perf sched record ./prog
+perf sched latency          # 每个任务的调度延迟分布</code></pre>
+
+    <h2 id="s4">4. 线程切换为什么更便宜</h2>
+
+    <p>线程共享同一个 <code>mm_struct</code>，所以切换时：</p>
+
+    <ul>
+      <li><b>不用换页表</b>（同一个页表寄存器值）。</li>
+      <li><b>不用刷 TLB</b>（地址空间没变，翻译仍然有效）。</li>
+      <li>Cache 的工作集可能仍然有效（同一份数据）。</li>
+    </ul>
+
+    <p>这就是「线程轻」的真正含义：<b>不是创建快，而是切换后不需要重建内存上下文</b>。这也是为什么用线程池做高并发比 fork 每请求一个进程划算得多。</p>
+
+    <h2 id="s5">5. 实验：把切换量出来</h2>
+
+    <pre><code>// 两个线程 ping-pong（用两个原子变量 + 自旋）
+// 循环 100 万次，测总时间 → 除以次数得到切换延迟
+// 若线程绑到同一个核，测的是「纯切换」；
+// 若绑到不同核，测的是「跨核通信延迟」
+
+#include &lt;pthread.h&gt;
+volatile int turn = 0;
+void *a(void *x) { for (int i=0;i&lt;1000000;i++){ while(turn!=0); turn=1; } return 0; }
+void *b(void *x) { for (int i=0;i&lt;1000000;i++){ while(turn!=1); turn=0; } return 0; }</code></pre>
+
+    <p>注意：纯自旋不切线程，测不到切换。要真测切换，得用 <code>sched_yield()</code> 或 futex 唤醒。这个实验的意义在于让你体会「切换 vs 自旋」的取舍——<b>短临界区自旋，长等待睡眠</b>。</p>
+
+    <h2 id="s6">6. 三条常见误解</h2>
+
+    <div class="viz" data-kind="compare" data-title="关于上下文切换的误解" data-sub="左边是想当然，右边是实际" data-json='{"bad":{"t":"想当然","items":["切换要保存所有寄存器，所以很贵","线程切换不换页表，所以完全免费","切换次数越多，系统越慢，应该尽量减少"]},"good":{"t":"实际","items":["只保存 callee-saved，其余已在栈上；真正的贵在缓存冷启动","不换页表是真的，但仍有流水线与分支预测器状态重置","适度切换是必要的；关键是「切换后有没有重建工作集」"]},"note":"第三条给出一个实用判据：如果切过去的任务马上又要睡，那这次切换纯属浪费。内核的「唤醒后立即运行（wakeup preemption）」就在优化这一点。"}'></div>
+
+    <h2 id="s7">7. 自测与动手</h2>
+
+    <div class="q"><span class="n">1</span><p>switch_to 为什么不保存 r0-r3？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>它们是 caller-saved，调用者若需要早已自己存到栈上；ABI 允许被调用者随意破坏。</p>
+    </div></details>
+
+    <div class="q"><span class="n">2</span><p>「换 sp」为什么是切换的核心动作？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>每个任务的现场都存在自己栈上；把 sp 指过去，就等于「接上了」那个任务的全部上下文。</p>
+    </div></details>
+
+    <div class="q"><span class="n">3</span><p>一次进程切换的真实大头是什么？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>切换后的 TLB 与 Cache 冷启动（新任务的工作集不在缓存里），可达几百拍以上。</p>
+    </div></details>
+
+    <div class="q"><span class="n">4</span><p>线程切换省了哪几步？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>不换页表、不刷 TLB、地址空间不变，缓存可能仍有效。</p>
+    </div></details>
+
+    <div class="q"><span class="n">5</span><p>短临界区该自旋还是睡眠？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>短（几微秒内）自旋；长等待睡眠。自旋浪费 CPU，睡眠付出切换开销。</p>
+    </div></details>
+
+    <div class="steps">
+      <ol>
+        <li>用 perf 测一个多线程程序的 context-switches 数。</li>
+        <li>把线程数从 2 加到 32，观察切换次数与总耗时的关系。</li>
+        <li>读一段 switch_to 的真实源码，找出那五行。</li>
+        <li>用 cyclictest 观察高负载下的调度延迟。</li>
+      </ol>
+    </div>
+
+    <div class="note">
+      <b>下一课预告</b>
+      多个任务同时改一块数据怎么办？第 33 课讲同步：原子指令、自旋锁、互斥量、以及那个最容易踩的坑——死锁。
+    </div>
+
+  
+    <div class="iviz" data-kind="steps" data-iviz="1" data-json='{"title":"switch_to 五行汇编，换掉整个现场","hint":"逐步看","note":"上下文切换的本质只有一件事：把当前寄存器存到旧任务的栈上，再从新任务的栈上取回来。所有开销都在「存取」和「Cache/TLB 失效」上。","steps":[{"t":"① 保存当前栈指针","d":"把 sp 写进旧任务的 task_struct，下一个恢复点就是这里。"},{"t":"② 压入返回地址","d":"把「切换回来之后要从哪继续」压栈，通常是 switch_to 的下一条指令。"},{"t":"③ 切换页表","d":"写 TTBR 寄存器指向新进程的页表。从这一刻起，同一个虚拟地址指向了另一片物理内存。"},{"t":"④ 恢复新任务栈指针","d":"从新任务的 task_struct 里取出 sp。"},{"t":"⑤ 弹出并返回","d":"弹出返回地址、恢复寄存器，跳回去继续跑。新任务看起来就像「刚从上次的 switch_to 返回」。"}]}'></div>
+  
+
+<nav class="pager">
+  <a href="course-31.html"><span>← 上一篇</span><b>调度</b></a>
+  <a class="nx" href="course-33.html"><span>下一篇 →</span><b>同步</b></a>
+</nav>
+<footer class="doc-foot">本篇属于《i.MX6ULL · 从比特到产品》十四卷主线，共 113 篇。左侧是本卷篇目；「动手 / 实作」段落默认折叠，右下角可一键展开。</footer>
+</main>
+</div>
+</body></html>

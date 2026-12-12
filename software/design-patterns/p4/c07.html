@@ -1,0 +1,328 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>4.7 观察者模式 OBSERVER · C 与 C++ 双实现</title>
+<meta name="description" content="观察者：天气站发布气温，手机 App 和客厅大屏各自订阅。">
+<meta name="theme-color" content="#08090c">
+<link rel="stylesheet" href="../assets/pd.css">
+<script src="../assets/dp-demo.js"></script>
+</head>
+<body>
+<div class="bg" aria-hidden="true"></div>
+
+<header class="topbar">
+  <div class="topbar-in">
+    <label for="navChk" class="nav-toggle">☰ 目录</label>
+    <a class="brand" href="../index.html"><i></i>设计模式<small>C / C++ 双实现</small></a>
+    <span class="tb-sp"></span>
+    <a class="tb" href="../p1/c01.html">导读</a>
+    <a class="tb" href="../../../index.html">知识库</a>
+    <a class="tb" href="../index.html">目录</a>
+  </div>
+</header>
+
+<input type="checkbox" id="navChk" class="nav-chk" hidden>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+
+<div class="shell">
+  <aside id="sidebar">
+    <div class="vol-h" id="sideHead">设计模式全书 · 25 章<label for="navChk" class="nav-x" aria-label="收起目录">✕</label></div>
+    <ol id="sideList"></ol>
+    <div class="vol-nav" id="volNav"></div>
+  </aside>
+
+  <div class="wrap">
+  <div class="ch-meta"><span class="lv">篇四 · 行为型</span><span class="sep">/</span>第 7 章<span class="sep">/</span>约 32 分钟</div>
+  <h1>观察者模式<span class="en">OBSERVER</span></h1>
+  <p class="lede">气温变化时，手机 App 要刷新，客厅大屏也要刷新。如果采样函数里直接调这两个界面，采样就被界面绑架了。观察者把“发布”和“订阅”分开：<b>发布者只遍历名单，订阅者各自处理</b>。</p>
+  <div class="chips"><span class="chip ok">发布订阅解耦</span><span class="chip">名单可增删</span><span class="chip">C 用回调数组 · C++ 用虚接口</span></div>
+
+  <section class="sec" id="s1">
+    <h2><span class="n">01</span>问题：坏代码长什么样</h2>
+    
+    
+      <div class="prose">
+        <p>坏写法是采样函数里写死通知：</p>
+        <pre><code>void on_temp(int t) {
+    phone_update(t);
+    screen_update(t);   /* 加一个界面就要改这里 */
+}</code></pre>
+        <p>每加一个展示端就改采样；某个端暂时不想收，也只能改代码。</p>
+        <p>观察者让发布者持有一份订阅名单：<code>subscribe(o)</code> 加入，<code>set_temp()</code> 遍历调用 <code>update</code>。采样不再认识具体界面。</p>
+      </div>
+  </section>
+
+  <section class="sec" id="s2">
+    <h2><span class="n">02</span>结构：发布者只发事件</h2>
+    <p class="subh">左边是天气站，中间是订阅名单，右边是两个订阅者。</p>
+    
+  
+    <div class="fig">
+      <div class="fig-h"><b>发布者只发事件，订阅者各自处理</b><span>structure</span></div>
+      <div class="diagram">
+<svg viewBox="0 0 880 360" role="img" aria-label="发布者只发事件，订阅者各自处理">
+  <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5876a4"/></marker></defs>
+  <g class="node" data-role="st" data-note="只负责产生事件和遍历名单。"><rect x="24" y="140" width="150" height="76" rx="10"/><text class="nm" x="38" y="164">WeatherStation</text><text class="ty" x="38" y="183">发布者</text><text class="mt" x="38" y="201">setTemp(t)</text></g>
+  <g class="node" data-role="subs" data-note="名单决定谁收到，发布者不判断类型。"><rect x="250" y="140" width="190" height="84" rx="10"/><text class="nm" x="264" y="164">Subscribers</text><text class="ty" x="264" y="183">订阅名单</text><text class="mt" x="264" y="201">phone / screen</text></g>
+  <g class="node" data-role="phone" data-note="手机 App 只关心自己的展示。"><rect x="520" y="56" width="190" height="74" rx="10"/><text class="nm" x="534" y="80">PhoneApp</text><text class="ty" x="534" y="99">订阅者 A</text><text class="mt" x="534" y="117">update(t)</text></g>
+  <g class="node" data-role="screen" data-note="大屏同理，互不影响。"><rect x="520" y="212" width="190" height="74" rx="10"/><text class="nm" x="534" y="236">BigScreen</text><text class="ty" x="534" y="255">订阅者 B</text><text class="mt" x="534" y="273">update(t)</text></g>
+  <line x1="174" y1="178" x2="250" y2="178" stroke="#5876a4" stroke-width="1.4" marker-end="url(#ar)"/>
+  <text x="212.0" y="170.0" fill="#8fa3c4" font-size="10.5" text-anchor="middle">notify</text>
+  <line x1="440" y1="160" x2="520" y2="100" stroke="#5876a4" stroke-width="1.4" marker-end="url(#ar)"/>
+  <line x1="440" y1="200" x2="520" y2="242" stroke="#5876a4" stroke-width="1.4" marker-end="url(#ar)"/>
+</svg>
+      </div>
+      <div class="rolebar"><span class="rb-h">职责</span><span class="rb-t">发布者不知道订阅者是谁；订阅者不知道还有谁订阅。</span></div>
+    </div>
+    <div class="fig puml-fig"><div class="fig-h"><b>标准 UML 类图</b><span>GoF 角色命名 · plantuml.com 渲染</span></div><div class="puml-shot"><img src="../assets/puml/cls-4-7.svg" alt="观察者模式 的标准 UML 类图" decoding="async"></div></div><details class="puml-box"><summary>PlantUML 源码 · cls-4-7.puml</summary><pre><code>@startuml
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+interface Subject {
+  +attach(o)
+  +detach(o)
+  +notify()
+}
+class ConcreteSubject {
+  -state
+  +attach(o)
+  +detach(o)
+  +notify()
+}
+interface Observer {
+  +update(state)
+}
+class ConcreteObserverA {
+  +update(state)
+}
+class ConcreteObserverB {
+  +update(state)
+}
+Subject &lt;|.. ConcreteSubject
+Observer &lt;|.. ConcreteObserverA
+Observer &lt;|.. ConcreteObserverB
+ConcreteSubject o--&gt; Observer : 名单
+note right of ConcreteSubject : 发布者只发事件，\n订阅者各自处理
+@enduml</code></pre></details>
+  </section>
+
+  <section class="sec" id="s3">
+    <h2><span class="n">03</span>两份实现：C 与 C++</h2>
+    
+    <p class='subh'>C 版订阅者是 <code>{name, callback}</code> 结构；C++ 版是抽象 <code>Observer</code>，发布者存指针。</p>
+      <div class="codecard">
+        <div class="ch"><span class="lang">C</span><span class="fn">observer.c</span><button class="copy">复制</button></div>
+        <pre><code>/* 观察者 · 天气站订阅
+ * gcc -std=c11 -Wall -Wextra observer.c -o observer
+ */
+#include &lt;stdio.h&gt;
+
+typedef struct { const char *name; void (*update)(const char *, int); } observer_t;
+
+typedef struct {
+    observer_t *subs[4];
+    int n;
+} station_t;
+
+static void subscribe(station_t *s, observer_t *o) { s-&gt;subs[s-&gt;n++] = o; }
+
+static void set_temp(station_t *s, int t)
+{
+    printf("气温 -&gt; %d℃\n", t);
+    for (int i = 0; i &lt; s-&gt;n; i++)
+        s-&gt;subs[i]-&gt;update(s-&gt;subs[i]-&gt;name, t);
+}
+
+static void phone(const char *name, int t)   { printf("  %s：显示 %d℃\n", name, t); }
+static void display(const char *name, int t) { printf("  %s：大屏刷新 %d℃\n", name, t); }
+
+int main(void)
+{
+    station_t s = { { 0 }, 0 };
+    observer_t a = { "手机 App", phone };
+    observer_t b = { "客厅大屏", display };
+    subscribe(&amp;s, &amp;a); subscribe(&amp;s, &amp;b);
+
+    set_temp(&amp;s, 21);
+    set_temp(&amp;s, 24);
+    printf("发布者不认识订阅者，只遍历名单\n");
+    return 0;
+}</code></pre>
+      </div>
+    <div class="run">
+      <div class="ch"><b>RUN</b><span>./observer.exe</span></div>
+      <pre>气温 -&gt; 21℃
+  手机 App：显示 21℃
+  客厅大屏：大屏刷新 21℃
+气温 -&gt; 24℃
+  手机 App：显示 24℃
+  客厅大屏：大屏刷新 24℃
+发布者不认识订阅者，只遍历名单</pre>
+    </div>
+      <div class="codecard">
+        <div class="ch"><span class="lang">C++</span><span class="fn">observer.cpp</span><button class="copy">复制</button></div>
+        <pre><code>// 观察者 · 天气站订阅
+// g++ -std=c++17 -Wall -Wextra observer.cpp -o observer_cpp
+#include &lt;cstdio&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
+
+class Observer {
+public:
+    virtual ~Observer() = default;
+    virtual void update(int temp) = 0;
+};
+
+class WeatherStation {
+public:
+    void subscribe(Observer* o) { subs_.push_back(o); }
+    void setTemp(int t) {
+        std::printf("气温 -&gt; %d℃\n", t);
+        for (auto o : subs_) o-&gt;update(t);
+    }
+private:
+    std::vector&lt;Observer*&gt; subs_;
+};
+
+class PhoneApp final : public Observer {
+public:
+    void update(int t) override { std::printf("  手机 App：显示 %d℃\n", t); }
+};
+
+class BigScreen final : public Observer {
+public:
+    void update(int t) override { std::printf("  客厅大屏：大屏刷新 %d℃\n", t); }
+};
+
+int main()
+{
+    WeatherStation s;
+    PhoneApp a;
+    BigScreen b;
+    s.subscribe(&amp;a);
+    s.subscribe(&amp;b);
+
+    s.setTemp(21);
+    s.setTemp(24);
+    std::puts("发布者不认识订阅者，只遍历名单");
+    return 0;
+}</code></pre>
+      </div>
+    <div class="run">
+      <div class="ch"><b>RUN</b><span>./observer_cpp.exe</span></div>
+      <pre>气温 -&gt; 21℃
+  手机 App：显示 21℃
+  客厅大屏：大屏刷新 21℃
+气温 -&gt; 24℃
+  手机 App：显示 24℃
+  客厅大屏：大屏刷新 24℃
+发布者不认识订阅者，只遍历名单</pre>
+    </div>
+    <div class="srcbar">
+      <div class="srcbar-h"><b>本章源码与编译</b><span>gcc -std=c11 -Wall -Wextra observer.c -o observer · g++ -std=c++17 -Wall -Wextra observer.cpp -o observer_cpp</span></div>
+      <div class="srcbar-links">
+        <a class="src-dl" href="../src/observer.c" download>⬇ observer.c</a>
+        <a class="src-dl" href="../src/observer.cpp" download>⬇ observer.cpp</a>
+        <a class="src-dl" href="../src/Makefile" download>⬇ Makefile</a>
+      </div>
+      <p class="srcbar-tip">全站 24 组源码：<code>make -C src</code> 一键编译到 <code>src/bin/</code>，<code>make -C src run</code> 编译并逐个运行，<code>make -C src clean</code> 清理。</p>
+    </div>
+  </section>
+
+  <section class="sec" id="s4">
+    <h2><span class="n">04</span>运行与演示</h2>
+    
+    
+<div class="demo" id="demo">
+  <div class="demo-h"><b>气温变两次，两个订阅者都刷新</b><span>21℃ 和 24℃ 两次发布。</span></div>
+  <div class="stage">
+    <div class="dflow" id="dflow"></div>
+    <div class="dbar" id="dbar">未开始</div>
+    <div class="dctl">
+      <button class="btn" id="dPrev">复位</button>
+      <button class="btn" id="dNext">单步</button>
+      <button class="btn" id="dPlay">自动</button>
+      <button class="btn" id="dReset">清日志</button>
+    </div>
+    <div class="dnote" id="dnote">点上面的方框，看它在这次流程里负责什么。</div>
+    <div class="log" id="dlog"></div>
+  </div>
+</div>
+<script>dpDemo({nodes:[{id:'st',label:'天气站',sub:'setTemp',note:''}, {id:'ph',label:'手机 App',sub:'update',note:''}, {id:'sc',label:'客厅大屏',sub:'update',note:''}, {id:'l',label:'名单',sub:'2 人',note:''}],steps:[{hi:['st', 'l'],t:'气温 → 21℃，遍历名单'}, {hi:['ph'],t:'手机 App 显示 21℃'}, {hi:['sc'],t:'客厅大屏刷新 21℃'}, {hi:['st'],t:'气温 → 24℃，同一份名单'}, {hi:['ph', 'sc'],t:'两个订阅者各自刷新 24℃'}]});</script>
+
+  </section>
+
+  <section class="sec" id="s5">
+    <h2><span class="n">05</span>C 与 C++ 对照</h2>
+    
+    
+    <div class="tbl">
+      <table>
+        <thead><tr><th>角色</th><th>C 版</th><th>C++ 版</th><th>差别意味着什么</th></tr></thead>
+        <tbody><tr><td>订阅者形态</td><td><code>{name, update}</code></td><td><code>Observer</code> 虚接口</td><td>C 用回调，C++ 用多态</td></tr><tr><td>名单</td><td>固定数组</td><td><code>vector&lt;Observer*&gt;</code></td><td>真实实现要支持退订</td></tr><tr><td>通知</td><td>遍历数组调用</td><td>遍历容器调用</td><td>发布者不判断类型</td></tr><tr><td>退订</td><td>示例未做</td><td>示例未做</td><td>生产实现必须支持“通知中退订”</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="sec" id="s6">
+    <h2><span class="n">06</span>代价与坑</h2>
+    
+    <div class="prose"><p class="subh">参考教程：<a href="https://refactoringguru.cn/design-patterns/observer" target="_blank" rel="noopener">refactoringguru.cn</a></p><ul><li><b>通知中退订</b>遍历时删除元素会让迭代器失效；先拷贝名单或延迟删除。</li><li><b>订阅者比发布者先死</b>C++ 裸指针会悬空；需要弱引用或显式退订。</li><li><b>更新顺序有依赖</b>订阅者互相依赖时，观察者顺序会变成隐式契约；尽量不要让订阅者互相调用。</li></ul></div>
+  </section>
+
+  <section class="sec" id="s7">
+    <h2><span class="n">07</span>生产实例与 PlantUML</h2>
+    
+    
+    <p class="subh">生产实例：领域事件 + Outbox 表</p>
+    <div class="prose">
+      <p>订单服务要在同一个数据库事务里改订单状态并通知下游。直接发 MQ 会有“事务回滚了消息已发”的问题。观察者在这里落成 <b>outbox</b>：业务表和 outbox 同事务写入，后台投递器读取 outbox 发消息，下游按 eventId 幂等消费。</p>
+<ul><li><b>至少一次</b>：投递器失败重试，消费者去重。</li>
+<li><b>不阻塞主链</b>：投递异步，订单接口不被 MQ 抖动拖慢。</li>
+<li><b>可回放</b>：outbox 保留 3 天，故障后可重放。</li></ul>
+      <h3 class="mini-h">生产约束</h3>
+      <ul class="cons"><li>业务写入和 outbox 必须同一事务</li><li>投递器要支持多实例，避免重复并发发送</li><li>消费者按 eventId 去重，不能只靠消息顺序</li></ul>
+    </div>
+    <div class="fig puml-fig">
+      <div class="fig-h"><b>PlantUML · sequence</b><span>plantuml.com 渲染</span></div>
+      <div class="puml-shot"><img src="../assets/puml/dp-4-7.svg" alt="生产实例：领域事件 + Outbox 表 的 PlantUML 图" decoding="async"></div>
+    </div>
+    <details class="puml-box"><summary>PlantUML 源码 · dp-4-7.puml</summary><pre><code>@startuml
+autonumber
+participant "OrderTx" as T
+participant "OrderDB" as D
+participant "OutboxPoller" as P
+participant "Kafka" as K
+participant "PointsConsumer" as C
+
+T -&gt; D: BEGIN
+T -&gt; D: UPDATE order SET status=PAID
+T -&gt; D: INSERT outbox(eventId=E9, type=OrderPaid)
+T -&gt; D: COMMIT
+P -&gt; D: SELECT unpublished outbox
+P -&gt; K: publish(E9, key=orderId)
+alt 发送成功
+  K --&gt; C: consume(E9)
+  C -&gt; C: if seen(E9) skip else addPoints
+  P -&gt; D: mark published
+else 发送失败
+  P -&gt; P: retry(backoff)
+  note right: 不丢事件；最多重复，消费端幂等
+end
+@enduml</code></pre></details>
+    
+    <div class="refs"><h3 class="mini-h">真实出处 · 点开看真代码与原文档</h3><ul class="refs-list"><li><a class="rf-n" href="https://www.chromium.org/chromium-os/developer-library/reference/cpp/cpp-patterns/" target="_blank" rel="noopener">Chromium《C++ Design Patterns》· Observers</a><span class="rf-w">chromium.org · C++ Design Patterns › Observers</span><span class="rf-t">Observer 继承 base::CheckedObserver，发布者用 base::ObserverList 持有；原文强调 ObserverList 会保证“观察者没先退订就被销毁”也不会 use-after-free。</span></li><li><a class="rf-n" href="https://docs.kernel.org/6.19/core-api/memory-hotplug.html" target="_blank" rel="noopener">内核 notifier chain（可被中断的通知链）</a><span class="rf-w">docs.kernel.org · Memory hotplug event notifier</span><span class="rf-t">回调返回 NOTIFY_DONE / NOTIFY_OK / NOTIFY_BAD / NOTIFY_STOP，其中 NOTIFY_BAD 与 NOTIFY_STOP 会停止后续通知；原文还提醒消费者不要假设一定会收到某类事件。</span></li></ul></div>
+
+  </section>
+  <div class="ch-nav" id="chNav"></div>
+  </div>
+</div>
+
+<script src="../assets/pd.js"></script>
+<script src="../assets/dp-data.js"></script>
+<script src="../assets/dp-nav.js"></script>
+<script>dpNav('p4');</script>
+</body>
+</html>

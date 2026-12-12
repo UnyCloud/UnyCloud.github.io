@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="什么叫芯片启动、最小软件运行、完整 AUTOSAR 调度？"><title>s00 最小系统边界与依赖图 | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="../chip/deep.css"><link rel="stylesheet" href="../shared/v3-stage.css"><script src="../shared/v3-stage.js" defer></script><script src="min-v3.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script></head>
+<body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录"><header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ 最小系统目录</a><a class="home" href="../index.html">⌂ 总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell"><aside id="sidebar" aria-label="最小系统专题 · 7 章"><div class="vol-h">最小系统专题 · 7 章</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li><li><a href="s00.html" class="active" aria-current="page"><span class="no">00</span><span>最小系统边界与依赖</span></a></li><li><a href="s01.html"><span class="no">01</span><span>上电、复位和启动链</span></a></li><li><a href="s02.html"><span class="no">02</span><span>时钟树全链路</span></a></li><li><a href="s03.html"><span class="no">03</span><span>内存映射与 MemMap</span></a></li><li><a href="s04.html"><span class="no">04</span><span>中断与异常</span></a></li><li><a href="s05.html"><span class="no">05</span><span>最小 AUTOSAR 初始化</span></a></li><li><a href="s06.html"><span class="no">06</span><span>启动与休眠唤醒全过程</span></a></li></ol><div class="vol-nav"><a href="../index.html">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">最小子系统 · 00</div><h1>“能运行”到底指什么？</h1><p class="lede">从电源、复位和第一个内核开始，逐层追到 C 运行环境、AUTOSAR 调度与目标功能：每一层都要知道前提、责任和证据。本篇先把“最小”这个词拆开，再用课堂板 HB-1 画出一条真实可查的最小链路。</p>
+<div class="notice"><strong>阅读边界：</strong>芯片资料以 CYT2BL Datasheet 002-28876 Rev. *J（下称 D1）、Registers TRM 002-29852 Rev. *E（D2）和 Body Entry Architecture TRM 002-19314 Rev. *J（D3）为入口；AUTOSAR 以 Classic Platform R22-11 为参考。课堂板 HB-1 是据一份真实原理图改写的<span class="ev board">假想板卡</span>，去掉了公司、位号、外围器件型号和产品类型。所有数值例子均为<span class="ev hyp">假想示例</span>；本文未执行软件生成、编译、下载或实板测试。</div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#v3-s00-microscope">🔬 00 V3 显微镜：三层“能运行”通关剧场 + 排雷审计器</a></li>
+<li><a href="#why">本篇解决什么问题</a></li>
+<li><a href="#concept">一句话概念与资料</a></li>
+<li><a href="#levels">三个层次的“能运行”</a></li>
+<li><a href="#map">总图：先后关系与交叉依赖</a></li>
+<li><a href="#seven">七类依赖逐项拆开</a></li>
+<li><a href="#hb1">课堂板 HB-1 的最小链路</a></li>
+<li><a href="#c-env">C 环境与内存</a></li>
+<li><a href="#clock">时钟：从 IMO 起步</a></li>
+<li><a href="#irq">中断与核间关系</a></li>
+<li><a href="#autosar">标准软件怎样接上硬件</a></li>
+<li><a href="#calc">纸面算例：三种目标各要什么</a></li>
+<li><a href="#worksheet">配置前工作表</a></li>
+<li><a href="#debug">排障：找最早没有证据的一层</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#sources">来源与边界</a></li></ol></nav>
+
+<h2 id="v3-s00-microscope">零、系统显微镜：三层“能运行”通关剧场与隐藏地雷审计</h2>
+<div class="v3-hero-badges">
+  <span class="v3-pill">🔬 三层“能运行”递进显微镜 SVG</span>
+  <span class="v3-pill">⚡ SBC 喂狗复位 / IMO 跑 CAN 惨案剧本</span>
+  <span class="v3-pill">📐 UML 图解（可放大）</span>
+  <span class="v3-pill warn">🛡 HB-1 验收评审逐行审计器</span>
+</div>
+
+<div id="s00-layer-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ① · HB-1 “板子活了”三层通关与隐藏地雷显微镜</h3>
+    <span class="ev board">假想板卡 HB-1</span>
+  </div>
+  <div class="v3-controls">
+    <label for="s00-sc" style="color:#9cb8d4;font-size:.88rem">验收剧本：</label>
+    <select id="s00-sc">
+      <option value="pass">✅ 完整通关：① 芯片取指 → ② AUTOSAR 跨 WDT 持续调度 → ③ CAN 收发稳定</option>
+      <option value="sbc_wdt">💥 地雷 1：任务代码没错却隔几百毫秒从头跑 → 忘喂 SBC 看门狗被硬拉 XRES！</option>
+      <option value="imo_can">💥 地雷 2：调试器+串口都正常但 CAN 一帧发不出 → 仍在 ±2% IMO 未切 ECO！</option>
+    </select>
+    <button type="button" id="s00-auto" class="v3-btn primary">▶ 自动慢放三层通关</button>
+    <button type="button" id="s00-next" class="v3-btn">下一层 →</button>
+    <button type="button" id="s00-reset" class="v3-btn">重置</button>
+  </div>
+  <div class="v3-svg-stage" aria-label="最小系统三层通关动画">
+    <svg viewBox="0 -8 680 184" width="680" height="184" role="img" aria-label="HB-1 三层能运行与 SBC 看门狗复位路径图">
+      <defs><marker id="s00m-cy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#3DDBD9"/></marker>
+      <marker id="s00m-rd" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#FF8585"/></marker></defs>
+      <path id="w-l1-l2"   d="M 192 84 L 246 84" fill="none" stroke="#3DDBD9" stroke-width="3" class="v3-wire idle" marker-end="url(#s00m-cy)"/>
+      <path id="w-l2-l3"   d="M 434 84 L 488 84" fill="none" stroke="#34D399" stroke-width="3" class="v3-wire idle" marker-end="url(#s00m-cy)"/>
+      <path id="w-wdt-rst" d="M 340 132 L 340 156 L 104 156 L 104 132" fill="none" stroke="#FF8585" stroke-width="2.6" class="v3-wire idle" marker-end="url(#s00m-rd)"/>
+
+      <rect x="16"  y="36" width="176" height="94" rx="10" fill="#102C32" stroke="#3DDBD9" stroke-width="1.6"/>
+      <text x="104" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#3DDBD9">① 芯片执行代码</text>
+      <text x="104" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">3.3V · XRES · IMO 8M</text>
+      <text x="104" y="110" text-anchor="middle" font-size="10.5" fill="#8FE3C5">停在 Reset_Handler</text>
+
+      <g id="b-l2"><rect x="248" y="36" width="186" height="94" rx="10" fill="#251E15" stroke="#F2C18B" stroke-width="1.6"/>
+        <text x="341" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#F2C18B">② AUTOSAR 可调度</text>
+        <text x="341" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">C 环境 · EcuM · OS</text>
+        <text x="341" y="110" text-anchor="middle" font-size="10.5" fill="#FF9F9F">⚠ 必须喂 SBC 狗!</text></g>
+
+      <rect x="490" y="36" width="174" height="94" rx="10" fill="#132F26" stroke="#34D399" stroke-width="1.6"/>
+      <text x="577" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#6EE7B7">③ 目标功能工作</text>
+      <text x="577" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">ECO 16MHz + PLL</text>
+      <text x="577" y="110" text-anchor="middle" font-size="10.5" fill="#8FE3C5">CAN FD 稳定收发 ✓</text>
+
+      <g id="s00-orb" class="v3-orb" style="opacity:0">
+        <rect x="-54" y="-13" width="108" height="26" rx="13" fill="#156B70" stroke="#8FE3C5" stroke-width="2"/>
+        <text id="s00-orb-txt" x="0" y="4" text-anchor="middle" font-size="10.5" font-weight="700" font-family="Consolas,monospace" fill="#FFFFFF">待命</text>
+      </g>
+    </svg>
+    <small id="s00-svg-cap" class="v3-svg-caption">待命</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="s00-m-layer"><small>当前验收层</small><strong>—</strong></div>
+    <div class="v3-metric" id="s00-m-wdt"><small>SBC 看门狗</small><strong>—</strong></div>
+    <div class="v3-metric" id="s00-m-clk"><small>时钟状态</small><strong>—</strong></div>
+    <div class="v3-metric" id="s00-m-res"><small>可观察证据</small><strong>—</strong></div>
+  </div>
+  <div id="s00-verdict" class="v3-verdict"></div>
+</div>
+
+<div id="s00-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ② · Bring-up 验收口径逐行审计器</h3>
+    <div class="v3-chip-row" style="margin:0">
+      <button type="button" class="v3-chip danger active" data-audit-mode="broken">❌ 常见盲测口径（3 大跨层坑）</button>
+      <button type="button" class="v3-chip" data-audit-mode="fixed">✅ 分层取证版</button>
+    </div>
+  </div>
+  <div data-audit-list class="v3-audit-list"></div>
+  <div data-audit-detail class="v3-verdict"></div>
+</div>
+
+<div class="v3-diagram-grid">
+  <article class="v3-diagram-card">
+    <header><strong>PlantUML 全景图 · HB-1 三层“能运行”与三大地雷</strong><small>点击 180% 高清放大</small></header>
+    <button type="button" class="v3-diagram-preview" data-v3-zoom-src="diagrams/s00-layers-pyramid.svg" data-v3-zoom-title="HB-1 最小系统三层能运行与隐藏地雷全景图">
+      <img src="diagrams/s00-layers-pyramid.svg" width="920" height="340" alt="HB-1 最小系统三层能运行与隐藏地雷全景图">
+      <span class="v3-zoom-hint">🔍 点击 180% 放大预览</span>
+    </button>
+    <div class="v3-diagram-foot">一图划清三层验收边界，杜绝拿第①层代替第③层。<a href="diagrams/s00-layers-pyramid.puml">下载 .puml 源码</a></div>
+  </article>
+</div>
+
+<h2 id="why">一、本篇解决什么问题</h2>
+<p>第一次拿到一块新板子，最常听到的一句话是“板子活了”。可这句话可能指完全不同的事情：有人指电源指示灯亮了，有人指调试器连上了，有人指程序停在了 <code>main</code> 的断点上，还有人指 CAN 总线上已经能看到报文。四种说法背后需要的条件相差很远。如果不先说清“活到哪一层”，后面所有排查都会变成猜测：明明 C 变量还没初始化，却去查 OS 配置；明明只是没打开收发器电源，却去改波特率。</p>
+<p>以课堂板 HB-1 为例<span class="ev board">假想板卡</span>：板上的 MCU 是 CYT2BL3CAS（64-LQFP），3.3 V 电源和复位都由一颗 SBC（系统基础芯片）提供，晶体是 16 MHz，没有 32.768 kHz 晶体，调试口是 8 针连接器。假设你接上电源和调试器，调试器显示“连接成功”，但程序始终跑不到第一个 OS 任务，而且大约每隔一段固定时间就从头开始。此时应该先查哪里？本篇给出一张依赖图和一套“每层要证明什么”的方法，让你能够回答这类问题。读完后，你应该能够：</p>
+<ul><li>说出“芯片可启动”“最小 AUTOSAR 系统可调度”“目标功能可工作”三层各自的完成标准和不能推出的结论；</li>
+<li>对供电、复位、启动、内存、时钟、调试、调度七类依赖，分别说出触发条件、是否必需和替代方案；</li>
+<li>在 HB-1 上找出容易被忽略的“隐藏依赖”，例如 SBC 看门狗、调试口监听窗口和 CAN 对时钟精度的要求；</li>
+<li>遇到故障时，从最底层开始找出第一处“没有证据”的环节。</li></ul>
+
+<h2 id="concept">二、一句话概念与资料</h2>
+<p><strong>一句话：</strong>“最小系统”不是一张固定清单，而是“为达到某个可验证目标所必需的条件集合”；目标变了，集合也跟着变。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>资料</th><th>本篇用到的位置</th><th>用来回答什么</th></tr></thead><tbody>
+<tr><td>D1 Datasheet 002-28876 Rev. *J</td><td>§8 启动序列（PDF p26）；表 30 转换时间 SID68/70/80A/81A（p146–148）；SID310A IMO 频率（p194）；SID603 浪涌电流（p147）</td><td>芯片从复位到执行用户代码要经过哪几段、各段最长多久；默认时钟精度</td></tr>
+<tr><td>D3 Architecture TRM 002-19314 Rev. *J</td><td>§11 BootROM（p164–174）；§34 Flash boot（p708–726）；§19 复位（p253–258）</td><td>ROM 与 Flash 引导各做什么、失败时进入什么状态、复位种类与范围</td></tr>
+<tr><td>D2 Registers TRM 002-29852 Rev. *E</td><td>RES_CAUSE（p1698）、IPC_STRUCT2（p1040）</td><td>有哪些只读证据可以在排查时读取</td></tr>
+<tr><td>AUTOSAR CP R22-11 ECU State Manager</td><td>§7.3 StartPreOS 前提（PDF p43–47）</td><td>进入 <code>EcuM_Init</code> 之前硬件与 C 环境必须已经满足什么</td></tr></tbody></table></div>
+<p>先修与延伸：芯片侧细节见 <a href="../chip/c01.html">c01 芯片总览</a>、<a href="../chip/c04.html">c04 复位与启动</a>、<a href="../chip/c05.html">c05 时钟树</a>；AUTOSAR 侧见 <a href="../autosar/a01.html">a01 配置与初始化</a>；本卷后续各篇逐层展开，<a href="s06.html">s06</a> 用动画把启动和休眠唤醒串成一条完整的时间线。</p>
+
+<h2 id="levels">三、三个层次的“能运行”</h2>
+<p>“最小系统”不是一张固定清单。让处理器执行一个空循环、让 OS 调度一个任务、让一个外设通过引脚工作，这三个目标需要的条件并不一样。假如目标只是观察处理器进入程序，不应先假定一定要启用第二个核、外部晶振、PLL 或 CAN；假如目标是周期任务驱动外设，仅看到程序计数器变化就远远不够。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>验收层次</th><th>目标及至少需要的证据</th><th>不能推断</th><th>HB-1 上的典型证据</th></tr></thead><tbody>
+<tr><td>① 芯片执行代码</td><td>适用的供电、复位及启动条件满足；镜像和目标核匹配；处理器到达所选可观察位置。</td><td>不能推断 C 变量、OS 调度、外设或全部内核已经就绪。</td><td>调试器在 CM0+ 复位入口停下；引导状态字为“成功”；复位原因只有预期的一位。</td></tr>
+<tr><td>② 特定 AUTOSAR 系统可调度</td><td>在选定核上，所需 C 环境、初始化、OS 配置及任务调度均有证据，任务确实得到执行。</td><td>不能推断每个周期服务、通信控制器或板外设备都工作。</td><td>周期任务里的软件计数器按预期速率增加，而且连续运行远超 SBC 看门狗的首个超时窗口不复位。</td></tr>
+<tr><td>③ 目标功能工作</td><td>额外核实所用外设、引脚、外部电路、上层配置和所需时序；观察需求定义的结果。</td><td>一次成功不证明所有复位、温度、负载、低功耗和故障工况均通过。</td><td>在 CANB 上用总线分析仪看到预期 ID、周期稳定的报文，且收发器待机脚处于正常模式。</td></tr></tbody></table></div>
+<p>先写一条可以验证的目标，例如：<strong>假想目标</strong>“在某个已就绪的核上，周期任务定期更新一个软件计数”。它不依赖某个板外引脚。若改成“周期改变一个物理输出”，还要加上 Port、Dio 或其他选定驱动、引脚复用、封装、供电和外部电路。若改成“通信收发成功”，则还需控制器、时序、物理层、对端和上层配置。每增加一个目标，就要增加相应证据，不能拿上一层结果代替。</p>
+<p>注意 HB-1 第②层的证据里有一句“连续运行远超 SBC 看门狗的首个超时窗口”。这不是多余的：在 HB-1 上，SBC 带有自己的看门狗，上电后如果 MCU 迟迟不去服务它，SBC 会拉低复位线，整个 MCU 从头再来。于是“任务跑起来了”与“任务能一直跑下去”是两件事——后者把 SBC 看门狗服务拉进了最小系统。这一点在第六节专门讨论。</p>
+
+<h2 id="map">四、总图：把先后关系和交叉依赖分开</h2>
+<figure class="manual-figure"><div class="figure-scroll" tabindex="0" role="region" aria-label="可横向滚动的最小系统依赖图"><img class="wide-diagram" src="diagrams/minimum-system-map.svg" alt="从板级供电复位到芯片启动、执行环境、系统软件和目标功能，时钟、内存、中断及核间同步贯穿检查"></div><figcaption>图 1：概念依赖，不是固定的驱动初始化顺序。<a href="diagrams/minimum-system-map.drawio">下载可编辑 draw.io 源图</a>。</figcaption></figure>
+<p>图中的箭头表示“后一个验收目标需要前面的相应条件”，不意味着每个时钟、内存和中断操作只出现一次。例如早期代码可能使用一种安全的时钟条件，之后再按规定切换；中断可以在适当阶段设置，但依赖 OS 的中断不能因为硬件能够发出请求就提前开放。实际顺序由芯片约束、启动代码和软件供应商共同决定。</p>
+<p>把图 1 落到 HB-1 上，就得到下面这张更具体的链路图。纵向是“先后”，横向的虚线是“贯穿”：时钟、内存、调试不是某一步，而是每一步都要检查的横切条件。</p>
+<figure class="diagram inline-svg" role="img" aria-label="HB-1 最小链路依赖图：SBC 供电和复位释放后，芯片内部 IMO 起振，CM0+ 依次执行 ROM 引导、Flash 引导和用户启动代码，再释放 CM4，CM4 建立 C 环境后进入 EcuM 和 OS，最后到第一个任务；右侧列出 SBC 看门狗、调试监听窗口、晶体与 PLL 三个横切依赖">
+<svg viewBox="0 0 900 470" xmlns="http://www.w3.org/2000/svg" style="width:100%;height:auto">
+<defs><marker id="s00a" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#9fb3c8"/></marker></defs>
+<g font-size="15" fill="#e2eaf2">
+<rect x="30" y="20" width="250" height="46" rx="8" fill="none" stroke="#b9c8ff"/><text x="44" y="49">① SBC：3.3 V 建立，XRES_L 释放</text>
+<rect x="30" y="86" width="250" height="46" rx="8" fill="none" stroke="#70d5d0"/><text x="44" y="115">② 片内稳压、IMO 8 MHz 起振</text>
+<rect x="30" y="152" width="250" height="46" rx="8" fill="none" stroke="#70d5d0"/><text x="44" y="181">③ CM0+：ROM 引导（片内 ROM）</text>
+<rect x="30" y="218" width="250" height="46" rx="8" fill="none" stroke="#70d5d0"/><text x="44" y="247">④ CM0+：Flash 引导（SFlash）</text>
+<rect x="30" y="284" width="250" height="46" rx="8" fill="none" stroke="#f2c18b"/><text x="44" y="313">⑤ CM0+ 用户启动，释放 CM4</text>
+<rect x="30" y="350" width="250" height="46" rx="8" fill="none" stroke="#f2c18b"/><text x="44" y="379">⑥ CM4：C 环境、EcuM、StartOS</text>
+<rect x="30" y="416" width="250" height="40" rx="8" fill="none" stroke="#8fe3c5"/><text x="44" y="441">⑦ 第一个任务（第②层完成）</text>
+<path d="M155,66 V84 M155,132 V150 M155,198 V216 M155,264 V282 M155,330 V348 M155,396 V414" stroke="#9fb3c8" marker-end="url(#s00a)"/>
+<rect x="420" y="20" width="450" height="96" rx="8" fill="none" stroke="#ff9f9f" stroke-dasharray="6 4"/><text x="434" y="46">横切 A：SBC 看门狗</text><text x="434" y="70" fill="#aabbd0" font-size="13">从①开始计时；若⑥之后还没有人服务它，</text><text x="434" y="90" fill="#aabbd0" font-size="13">SBC 再次拉低 XRES_L，链路回到①</text><text x="434" y="108" fill="#aabbd0" font-size="13">（超时值看 SBC 手册，待核实）</text>
+<rect x="420" y="136" width="450" height="96" rx="8" fill="none" stroke="#b9c8ff" stroke-dasharray="6 4"/><text x="434" y="162">横切 B：调试口与监听窗口</text><text x="434" y="186" fill="#aabbd0" font-size="13">④ 在跳到用户代码前配置 SWJ 引脚并等待</text><text x="434" y="206" fill="#aabbd0" font-size="13">（默认 20 ms），让调试器有机会接管 CM0+</text>
+<rect x="420" y="252" width="450" height="96" rx="8" fill="none" stroke="#f2c18b" stroke-dasharray="6 4"/><text x="434" y="278">横切 C：16 MHz 晶体与 PLL</text><text x="434" y="302" fill="#aabbd0" font-size="13">①–⑤ 全程只用 IMO；晶体和 PLL 由 Mcu 驱动</text><text x="434" y="322" fill="#aabbd0" font-size="13">在 ⑥ 之内才打开，CAN 等精度敏感外设依赖它</text>
+<rect x="420" y="368" width="450" height="88" rx="8" fill="none" stroke="#8fe3c5" stroke-dasharray="6 4"/><text x="434" y="394">横切 D：内存与 ECC</text><text x="434" y="418" fill="#aabbd0" font-size="13">⑤⑥ 的拷贝/清零决定 C 变量是否可信；</text><text x="434" y="438" fill="#aabbd0" font-size="13">SRAM 首 2 KB 保留，末 6 KB 不保证跨复位</text>
+<path d="M282,43 H418" stroke="#ff9f9f" stroke-dasharray="4 4"/><path d="M282,241 H418 V200" stroke="#b9c8ff" stroke-dasharray="4 4"/><path d="M282,373 H350 V300 H418" stroke="#f2c18b" stroke-dasharray="4 4"/>
+</g></svg>
+<figcaption>图 2：课堂板 HB-1 的最小链路（简化图；据 D1 §8 p26、D3 §11/§34 与 HB-1 原理图事实整理，看门狗超时为待核实项）。</figcaption></figure>
+<p>建议先看<a href="s01.html">启动章节的分步演示</a>，再看<a href="s02.html">时钟演示</a>、<a href="s03.html">内存初始化演示</a>、<a href="s04.html">中断演示</a>和<a href="s05.html">AUTOSAR 启动演示</a>。它们都是可逐步操作的教学模型，不是实板测量；阅读时可反复改变条件，观察为什么依赖不满足会导致后续步骤停住。</p>
+
+<h2 id="seven">五、七类依赖逐项拆开</h2>
+<p>下面把计划中要求的七类依赖——供电、复位、启动、内存、时钟、调试、调度——逐项拆成同一组问题：<strong>什么时候触发</strong>（它在链路的哪一刻起作用）、<strong>对哪一层是必需的</strong>、<strong>有没有替代方案</strong>、<strong>用什么证据证明它成立</strong>。表格里的“必需”一律相对于前面定义的三层目标来说，不是绝对结论。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>依赖</th><th>触发条件 / 起作用的时刻</th><th>对哪层必需</th><th>替代方案或可省略的情形</th><th>证据</th></tr></thead><tbody>
+<tr><td>供电</td><td>上电瞬间开始；VDDD 达到门限后片内稳压器才给内核供电，VCCD 外接电容充电期间 VDDD 上有最高 375 mA 的浪涌（D1 SID603）<span class="ev ds">原厂手册</span>。</td><td>①②③全部必需</td><td>无替代；只能在“谁来供”上选择：LDO、SBC 或实验电源。</td><td>各电源脚的电压与上电波形；复位原因里没有 BOD 位。</td></tr>
+<tr><td>复位</td><td>XRES_L 释放或 POR 结束后开始；HV 类复位释放到 CM0+ 执行 ROM 引导最长 265 µs（SID68）<span class="ev ds">原厂手册</span>。</td><td>①②③必需</td><td>复位源可以是外部芯片、阻容或芯片内部 POR，但“复位被正确释放”不可省略。</td><td>XRES_L 波形；RES_CAUSE 读数（D2 p1698）。</td></tr>
+<tr><td>启动（引导）</td><td>任何复位后都先由 CM0+ 执行 ROM 引导，再执行 Flash 引导（D3 §11.1 p164）<span class="ev ds">原厂手册</span>。</td><td>①②③必需</td><td>不可替代；但可以通过 TOC2 选择应用位置、是否鉴权、监听窗口长度等。</td><td>Flash 引导写入的状态字（IPC_STRUCT2_DATA0，见 <a href="s01.html#stops">s01</a>）。</td></tr>
+<tr><td>内存</td><td>用户启动代码第一条指令起：栈由向量表第 0 字给出，拷贝 .data 与清零 .bss 后 C 变量才可信。</td><td>①只需要栈有效；②③需要完整 C 环境</td><td>纯汇编测试程序可以不拷贝、不清零；ECC 相关的初始化不能省略（见 <a href="s03.html">s03</a>）。</td><td>链接 map 与段地址；读回已初始化变量的值。</td></tr>
+<tr><td>时钟</td><td>复位后系统时钟默认来自 IMO；用户代码可以在任意阶段切换到晶体或 PLL。</td><td>①②可只用 IMO；③视外设精度而定</td><td>IMO 精度 7.68–8.32 MHz（约 ±4%，SID310A）<span class="ev ds">原厂手册</span>，对 CAN 不够；对周期计数、调试串口粗测通常够用。</td><td>测量一个分频输出或定时器周期；时钟监测 CSV 不报错。</td></tr>
+<tr><td>调试</td><td>Flash 引导在跳到用户代码前配置 SWJ 引脚，并开一个监听窗口（默认 20 ms，D3 §34.3.3.18 p724）<span class="ev ds">原厂手册</span>。</td><td>严格说三层都不需要调试器；但没有调试手段时很难取得证据</td><td>可以用串口打印、引脚翻转、复位原因留痕等替代。</td><td>调试器能读 CPUSS_DP_STATUS 与内核寄存器；连接时机记录。</td></tr>
+<tr><td>调度</td><td>StartOS 之后；需要时间基准（硬件定时器 + 中断，或软件计数器）。</td><td>只对②③必需</td><td>第①层可以用一个死循环代替；没有 OS 的“裸机超级循环”也是一种合法方案。</td><td>任务入口被执行；周期计数速率与配置一致。</td></tr></tbody></table></div>
+<p>三条容易被跳过的规则：</p>
+<ol><li><strong>“替代方案”不等于“可以忽略”。</strong>不用 CM4 时，CM0+ 仍然要按芯片规定的路径启动；不用 PLL 时，Flash 等待周期和外设分频仍然要按 IMO 的频率核对。</li>
+<li><strong>同一类依赖可能多次出现。</strong>时钟在启动时是 IMO，在 EcuM 初始化中切到 PLL，在 DeepSleep 唤醒后又回到 IMO 再切回去（见 <a href="s06.html#restore">s06 第十节</a>）。每一次切换都要单独有证据。</li>
+<li><strong>上一层的证据不能证明下一层。</strong>调试器能连，只证明某条调试访问路径在那一刻可用；断点命中，只证明控制流到过那一行。</li>
+<li><strong>每条依赖都要有“失效时的样子”。</strong>供电失效常表现为反复 BOD 复位；复位失效表现为 XRES_L 一直为低或周期性变低；引导失效表现为程序计数器停在 ROM 或 SFlash 地址范围；内存失效表现为入口附近的硬故障；时钟失效表现为等待循环超时或通信错误；调试失效表现为连不上；调度失效表现为任务入口从未命中。先在纸上写好每种失效的样子，现场才能快速对号。</li></ol>
+
+<h2 id="hb1">六、课堂板 HB-1 的最小链路</h2>
+<div class="board-card">
+<h3>6.1 供电：一颗 SBC 管全板 3.3 V</h3>
+<p>HB-1 的 MCU 只用一路 3.3 V：VDDD（16/48/55 脚）、VDDIO_2（32 脚）、VDDA（28 脚）和 VREFH（29 脚）都接到 SBC 的 VCC1 输出，VSEL 选 3.3 V；VCCD（58 脚）是片内稳压器输出，外接 10 µF + 100 nF 电容<span class="ev board">假想板卡</span>。这意味着：</p>
+<ul><li>MCU 自己不决定什么时候上电，SBC 决定。SBC 在 VCC1 稳定之前一般会保持复位输出为低（具体判据和延迟看 SBC 手册）<span class="ev todo">待核实</span>。</li>
+<li>VCCD 电容充电时 VDDD 上的浪涌最高 375 mA（SID603）。如果 SBC 的 VCC1 限流低于这个值，上电过程中 VDDD 可能掉到欠压门限以下，复位原因里就会出现 BOD 位。SBC 的输出能力需要按其手册核对<span class="ev todo">待核实</span>。</li>
+<li>VDDA 与 VDDD 同一路，模拟参考也随之确定为 3.3 V；这对最小系统没有影响，对 ADC 精度有影响（见 <a href="../chip/c12.html">c12</a>）。</li></ul>
+<h3>6.2 复位：三方都能拉 XRES_L</h3>
+<p>XRES_L（54 脚）由 SBC 的复位输出驱动，板上有 47 kΩ 上拉到 3.3 V、1 nF 对地，调试连接器经 1 kΩ 也接到这根线<span class="ev board">假想板卡</span>。所以有三个源头能让 MCU 复位：SBC（上电、欠压、SBC 看门狗超时等）、调试器（按下“复位”）、以及芯片自身的 POR/BOD。外部复位在 MCU 一侧都记为 RESET_XRES，无法区分是 SBC 还是调试器拉的；而且 XRES 属于高压类复位，会清掉此前积累的 MCWDT、软件复位等低压类原因位（D2 p1698，详见 <a href="../chip/c15.html#rescause">c15</a>）<span class="ev ds">原厂手册</span>。释放沿的 RC 时间计算见 <a href="../chip/c04.html#hb1">c04 第 5 节</a>。</p>
+<h3>6.3 起步时钟：IMO，而不是 16 MHz 晶体</h3>
+<p>P21.2/P21.3 接 16 MHz 晶体，两只 10 pF 负载电容接 VSSQ；P21.0/P21.1 的 WCO 脚悬空<span class="ev board">假想板卡</span>。但从复位到 Flash 引导结束，CPU 都由内部 8 MHz 的 IMO 驱动（IMO 起振到 90% 频率最长 7.5 µs，SID311）<span class="ev ds">原厂手册</span>。晶体只有在用户软件（通常是 Mcu 驱动）显式打开 ECO 之后才起作用。由此得到 HB-1 的一个实用判断：<strong>晶体坏了，程序照样能跑到 main，甚至跑到第一个任务</strong>；坏晶体最早暴露在“等待 ECO 稳定”的循环里，或者以 CAN 位错误、串口乱码的形式出现在第③层。</p>
+<h3>6.4 调试口：8 针，四根 JTAG/SWD 线加复位</h3>
+<p>调试连接器上是 P23.4 TDO、P23.5 TCLK/SWCLK、P23.6 TMS/SWDIO、P23.7 TDI，另有 P2.0 TRSTN 与经 1 kΩ 的 XRES_L<span class="ev board">假想板卡</span>。复位后这些脚默认是普通 GPIO，由 Flash 引导按 TOC2 的设置配置成调试功能（D1 §8 脚注 14）<span class="ev ds">原厂手册</span>。HB-1 的应用不会把这些脚另作他用，所以监听窗口对它不是必需的；若别的板把调试脚复用成普通 I/O，监听窗口就是“把芯片救回来”的唯一入口。另外，P23.7 恰好是 64-LQFP 上唯一的 Hibernate 唤醒脚，HB-1 用它做 TDI，因此 Hibernate 只能靠定时类唤醒（见 <a href="../chip/c14.html#board">c14</a>、<a href="s06.html#hib">s06</a>）。</p>
+<h3>6.5 隐藏依赖：SBC 看门狗</h3>
+<p>SBC 内部有看门狗，复位释放后开始计时。它不在 MCU 的数据手册里，也不在 AUTOSAR 的 Wdg 默认配置里，却直接决定第②层能否“持续”成立。常见的现象是：程序能跑到任务，几百毫秒后整板复位，复位原因只显示 RESET_XRES。排查时容易怀疑 OS 或 MCU 看门狗，其实是没有人通过 SPI4（片选 CS0）去服务 SBC。设计上有两种做法：</p>
+<ul><li>在 <code>EcuM_Init</code> 的早期初始化块里就初始化 Spi 并服务一次 SBC，再在周期任务里持续服务（见 <a href="../autosar/a01.html#initblock">a01 第六节</a>）；</li>
+<li>如果 SBC 支持，在调试阶段把它置于不要求服务的模式。这依赖 SBC 的具体功能和授权，不在本教程范围内<span class="ev todo">待核实</span>。</li></ul>
+<p>无论哪种做法，都要把“SBC 看门狗被正确服务”写进第②层的验收条件里。</p>
+<h3>6.6 第一次上电：按什么顺序取证</h3>
+<p>把上面五点排成一张顺序清单，每一步只取一种便宜、无副作用的证据，取到了再走下一步：</p>
+<ol><li><strong>不接调试器，先测电。</strong>用示波器同时看 VDDD 和 XRES_L：VDDD 应平稳上升到 3.3 V，XRES_L 应在 VDDD 稳定后由低变高；若 XRES_L 一直是低，问题在 SBC 一侧，与 MCU 软件无关。</li>
+<li><strong>看 XRES_L 是否周期性地再次变低。</strong>若每隔固定时间出现一个低脉冲，记录间隔。间隔稳定、与软件改动无关，优先怀疑 SBC 看门狗；间隔随软件改动变化，再怀疑软件触发的复位。</li>
+<li><strong>接调试器，只读不写。</strong>停住 CM0+，读程序计数器落在哪个地址范围（ROM、SFlash 还是用户 Flash），再读引导状态字和复位原因。这一步回答“引导是否成功交接给用户代码”。</li>
+<li><strong>在 CM0+ 复位入口和 CM4 复位入口各设一个断点。</strong>前者证明第①层，后者证明 CM4 被释放并拿到了有效向量表。</li>
+<li><strong>在第一个任务里设断点或观察计数器。</strong>同时让系统连续运行一段明显长于 SBC 看门狗超时的时间，确认没有再出现 XRES_L 低脉冲。到这里第②层才算有证据。</li></ol>
+<p>这五步不需要改任何保护设置、不需要擦写 Flash，也不需要知道 OS 的内部实现。每一步失败时，都把排查范围限制在这一步与上一步之间。</p>
+</div>
+
+<h2 id="c-env">七、C 环境与内存：CPU 能取指不等于 C 代码能安全运行</h2>
+<p>程序首先需要可执行指令和有效栈。编译器、链接器和启动方案一起决定常量、初始化变量、清零变量、保留数据、向量表以及各核栈的放置与准备。初始值放在镜像中，并不自动说明运行时 RAM 中已经有正确初值；需要的复制、清零和内存保护初始化必须由实际启动方案完成。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>层次</th><th>它决定或描述什么</th><th>新手常犯的错误</th></tr></thead><tbody>
+<tr><td>芯片 Memory Map</td><td>物理地址空间、存储区域、外设窗口与访问条件；保留区域和访问限制由手册定义。</td><td>把家族最大容量或保留地址当成当前芯片可自由分配的 RAM。</td></tr>
+<tr><td>链接布局</td><td>程序段与地址、装载位置和运行位置之间的对应。</td><td>只看源码定义，不看链接结果和段是否落在可用地址。</td></tr>
+<tr><td>AUTOSAR MemMap</td><td>通过段标记及实现约定表达代码、常量和变量所属段，与编译器及链接配置协作。</td><td>认为 MemMap 本身是一块物理存储，或者单独决定了实际地址和初始化。</td></tr>
+<tr><td>启动初始化</td><td>按方案准备栈、复制已初始化数据、清零规定区域，并满足必要 ECC 和保护条件。</td><td>把所有 SRAM 无差别清零，破坏保留区或另一核正在使用的数据。</td></tr></tbody></table></div>
+<p>CYT2BL 有两条容易混淆的 SRAM 规则：数据手册图 2 标注 SRAM 起始 2 KB 为内部保留，用户不可使用；D3 p255 提示最后 6 KB 在启动时可能被原厂固件使用，用户可用，但跨复位不保证保持<span class="ev ds">原厂手册</span>。另外 Flash 引导自己的栈放在“用户 SRAM 顶端”，并会先初始化它用到的那段 SRAM 的 ECC（D3 §34.3.3.2–34.3.3.3 p721）。这三条合起来说明：启动初期 SRAM 的不同区域处于不同状态，用户启动代码不能假设“整片 SRAM 都是干净的”或“整片都保留着上次的值”。</p>
+<p>举例：假想变量的源码初值为 7。编译和链接可能安排一个只读镜像初值和一个可写运行位置；如果该方案要求启动阶段复制，那么复制完成前不能仅凭源码认定 RAM 已经是 7。如何从段标记核对到 map 文件，请看<a href="s03.html">内存映射与 MemMap</a>；链接器与启动代码的对账方法见 <a href="../chip/c04.html#vector">c04</a>。</p>
+
+<h2 id="clock">八、时钟：每个使用者都要追到自己的输入</h2>
+<p>把时钟想成可选择、可分频的时间基准，而不是给全芯片贴一张“主频”标签。时钟源、路径选择、倍频或分频、门控，以及运行模式下是否可用，都会影响最终使用者。CPU 可以运行，并不证明某个定时器、通信控制器或 ADC 已经得到它需要的时钟。</p>
+<p>对最小系统而言，最重要的事实是<strong>复位后的默认时钟已经足够让第①层成立</strong>：IMO 在复位释放后几微秒内起振，ROM 和 Flash 引导都在它上面跑。是否切换到晶体或 PLL，取决于目标。下表把 HB-1 上三种目标对时钟的要求放在一起：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>目标</th><th>时钟要求</th><th>IMO 是否够用</th><th>理由</th></tr></thead><tbody>
+<tr><td>CM0+ 停在入口</td><td>任意可用时钟</td><td>够</td><td>引导全程使用 IMO。</td></tr>
+<tr><td>OS 周期任务计数</td><td>时间基准误差在需求容差内</td><td>视容差</td><td>IMO ±4% 意味着 10 ms 周期可能是 9.6–10.4 ms；如果需求只要求“任务在跑”，足够。</td></tr>
+<tr><td>CANB 500 kbit/s 通信</td><td>时钟误差通常要求在 0.5% 量级</td><td>不够</td><td>D3 p717 明确说 IMO 达不到 CAN 的精度要求<span class="ev ds">原厂手册</span>；需要 16 MHz 晶体作参考。</td></tr></tbody></table></div>
+<p>实际配置还要查源的允许范围、各级最大频率、切换与稳定条件、分频器映射、容差和外设限制。计算结果、工具配置、生成结果与实际测量是四种不同证据；不能只因为参数填写成功就宣布实际时钟正确。详见<a href="s02.html">时钟树与推导</a>和 <a href="../chip/c05.html">c05</a>。</p>
+
+<h2 id="irq">九、中断与核间关系：目标需要时才纳入最小链</h2>
+<p>一个纯轮询程序可以不使用外设中断；但采用中断驱动的时间基准或通信方案时，需要同时检查外设事件、源使能、目标核路由、NVIC 使能与优先级、向量入口、ISR 的接入和外设确认。CYT2BL 家族系统源映射到两个核的设置彼此独立；外设源编号不是 CPU IRQ 号，两个来源也可能共享一个 IRQ。</p>
+<p>清除 NVIC 待处理状态与确认外设原因不是同一件事。若请求条件仍有效，处理器可能再次进入；若配置错了目标核，即便另一个核的向量表正确，也不能说明当前链路正确。OS 管理的入口和屏蔽状态要遵循供应商集成，不能为了省事随意接管。完整图解见<a href="s04.html">中断与异常</a>和 <a href="../chip/c07.html">c07</a>。</p>
+<p>双核还带来资源归属问题：谁初始化共享外设？谁释放另一个核？谁写共享内存？两核什么时候可以读取？若目标只使用一个应用核，也要遵守该器件的实际启动路径和未使用核的处理要求；“不使用”不是对启动约束的豁免。在 CYT2BL 上，CM0+ 总是先跑；如果 AUTOSAR 应用只放在 CM4，CM0+ 上至少要有一个负责释放 CM4 并且之后安静待命（通常是睡眠）的小程序。这个小程序本身就是最小系统的一部分，常见做法是由芯片或安全固件的提供方给出，应用方只核对它释放 CM4 的条件（见 <a href="../chip/c02.html#cm4-ctrl">c02</a>）。</p>
+
+<h2 id="autosar">十、标准软件怎样与硬件接起来</h2>
+<p>先分清职责。Mcu 驱动提供标准化的 MCU 相关服务；Port 负责端口配置；Dio 提供数字输入输出服务；OS 管理其配置的任务、中断等对象；EcuM 组织 ECU 状态和启动相关过程。真实系统还可能有 BswM、SchM、其他驱动与上层模块。标准定义的职责不意味着任何一个模块能独自初始化整颗芯片，实际生成代码和供应商扩展要另外核查。</p>
+<p>以 R22-11 EcuM 为例，它假定 <code>EcuM_Init</code> 前已有最小 MCU 环境、栈及 C 变量初始化。PreOS 阶段应保持简短，中断原则上不使用，必须使用时的类别限制见规范；OS 启动后由符合所选模式的启动任务继续后续集成。任务自动启动、Alarm 自动启动、初始化完成并不是同一个事件。特别是周期任务可能在模块就绪之前被触发，要设计并验证就绪约束。见<a href="s05.html">最小 AUTOSAR 初始化</a>和 <a href="../autosar/a01.html#preos">a01 第五节</a>。</p>
+<p>对刚接触配置工具的读者，可把工作拆成四份记录：需求和对象；每个参数的手册或规范来源；配置工具校验和生成物；最终链接与受控运行证据。名称相同不代表两个配置引用相同对象；一个生成物存在也不证明它被本次构建选用。板级资料或供应商版本缺失时，将其标记为待确认，不应虚构具体按钮和寄存器值。</p>
+
+<h2 id="calc">十一、纸面算例：三种目标各要什么</h2>
+<h3>11.1 从目标倒推：一个假想周期软件计数器</h3>
+<p>下面不连接硬件，假设目标是在单核运行的 OS 任务中定期对软件计数器加一。仅作教学练习，假想名称和目标不对应实际工程<span class="ev hyp">假想示例</span>。</p>
+<ol><li><strong>先写完成标准：</strong>计数器在观察窗口内增加，并记录期望次数与容许误差；还要说明如何安全观察、观察会否改变调度行为。</li><li><strong>倒推任务：</strong>谁执行加一？任务属于哪个核和应用模式？代码段、变量、任务栈和启动阶段是否都已准备？任务执行一次不自动代表周期执行。</li><li><strong>倒推触发：</strong>若采用 Alarm，检查它引用的 Counter、到期动作、任务引用以及如何启动；假如使用其他触发机制则查其对应规则。</li><li><strong>倒推时间基准：</strong>Counter 由硬件还是软件推进？若依赖定时器与中断，继续检查时钟、外设、目标核路由、入口和确认。</li><li><strong>倒推启动：</strong>检查启动镜像、核、栈、C 初始化、EcuM 前提、OS 模式和启动任务。</li><li><strong>逐层核查：</strong>依次观察时间基准、到期、任务入口和计数变化。未观察到结果时，从第一处缺少证据的层次开始排查。</li></ol>
+<h3>11.2 IMO 误差会让计数偏多少</h3>
+<p>设任务周期名义上是 8 ms<span class="ev hyp">假想示例</span>，时间基准由 IMO 派生。观察 60 s，名义计数 60 000 / 8 = 7 500 次。IMO 在 7.68–8.32 MHz 之间（SID310A）：</p>
+<div class="calc">IMO 最慢 7.68 MHz：周期 = 8 ms × 8 / 7.68 = 8.333 ms → 60 s 计数 ≈ 7 200 次（−4.0%）
+IMO 最快 8.32 MHz：周期 = 8 ms × 8 / 8.32 = 7.692 ms → 60 s 计数 ≈ 7 800 次（+4.0%）
+验收区间（只用 IMO）：7 200 ≤ N ≤ 7 800
+切到 16 MHz 晶体后（假设晶体误差 ±100 ppm）：7 499 ≤ N ≤ 7 501</div>
+<p>这个算例说明两件事：第一，第②层的验收区间必须按实际时钟源写，不能拿晶体精度的区间去验收 IMO 阶段的系统；第二，如果实测落在 7 200–7 800 之间但不在 7 499–7 501 之间，说明系统可能还没有切到晶体——这是一条非常便宜、而且不需要示波器的证据。</p>
+<h3>11.3 三种目标的最小集合</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>HB-1 上的目标</th><th>必须纳入</th><th>可以暂缓</th></tr></thead><tbody>
+<tr><td>① CM0+ 在复位入口停下</td><td>SBC 供电与复位释放；有效 CM0+ 镜像；调试连接</td><td>CM4、晶体、PLL、OS、全部外设</td></tr>
+<tr><td>② CM4 上周期任务计数</td><td>①全部 + CM0+ 释放 CM4；CM4 的 C 环境；EcuM 与 OS；OS 时间基准；SBC 看门狗服务（经 SPI4/CS0）</td><td>晶体与 PLL（接受 ±4% 时）、CAN、ADC</td></tr>
+<tr><td>③ CANB 发出周期报文</td><td>②全部 + 晶体与 PLL；P14.0/P14.1 复用到 CAN1_0；CANB 收发器待机脚 P5.1 置为正常模式；收发器供电；Can/CanIf/PduR/Com 配置；总线终端与对端</td><td>CANA、ICAN、ADC、外部 NOR</td></tr></tbody></table></div>
+<p>CANB 收发器待机脚的有效极性与收发器供电来自哪一路，原理图层面还需核对<span class="ev todo">待核实</span>。第③层详见 <a href="../chip/c08.html#hb1">c08</a> 与 <a href="../autosar/a11.html">a11</a>。</p>
+
+<h2 id="worksheet">十二、配置前工作表：每一项都要能回答“依据是什么”</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>需要确定</th><th>要问的问题</th><th>证据入口</th></tr></thead><tbody>
+<tr><td>器件与板卡</td><td>完整订货号、封装、硅版本、供电、复位与外部时钟是什么？</td><td>数据手册、勘误、板级原理图和物料资料；不能用系列最大值代替。</td></tr>
+<tr><td>启动与镜像</td><td>哪个核先运行？入口、镜像和符号是否匹配？另一核是否需要释放？TOC2 是否有效？</td><td>D1 §8、D3 §11/§34、链接结果和版本记录。</td></tr>
+<tr><td>内存与栈</td><td>代码、向量、变量和栈放在哪里，谁初始化，ECC 与保留策略是什么？</td><td>器件地址图、工具链和启动方案、实际链接 map。</td></tr>
+<tr><td>时钟</td><td>目标核与外设各自输入是什么？切换、频率上限和故障处理如何保证？</td><td>数据手册时钟图、架构手册、配置及供应商驱动说明。</td></tr>
+<tr><td>中断与核</td><td>是否需要中断？源、路由、向量、确认者与核间资源归属是什么？</td><td>器件源表、外设寄存器语义、OS 与驱动集成资料。</td></tr>
+<tr><td>外部监督</td><td>板上是否有 SBC 或外部看门狗？首次服务期限是多少？谁负责服务？</td><td>SBC 手册、原理图、系统设计说明。</td></tr>
+<tr><td>OS 与模块</td><td>模式、任务、触发、驱动和初始化完成条件如何关联？</td><td>实际 AUTOSAR 版本、供应商工具、生成物、调用链和限制。</td></tr>
+<tr><td>观察和安全</td><td>何种证据能证明每层？观测是否有副作用？失败如何恢复？</td><td>测试计划和授权；涉及写入、复位、保护或永久配置时先单独评估。</td></tr></tbody></table></div>
+
+<h2 id="debug">十三、排障：找最早没有证据的一层</h2>
+<figure class="manual-figure"><div class="figure-scroll" tabindex="0" role="region" aria-label="可横向滚动的最小系统排查图"><img class="flow-diagram" src="diagrams/minimum-diagnosis.svg" alt="先检查板级与启动，再检查目标核及运行环境、任务调度，最后检查目标功能"></div><figcaption>图 3：从底层向目标逐层排查。<a href="diagrams/minimum-diagnosis.puml">下载可编辑 PlantUML 源图</a>。</figcaption></figure>
+<p>“能连上调试器”只说明在当时条件下某条调试访问路径可用，不能证明程序成功启动；“进入任务”只说明到达了一个任务检查点，不证明外设时钟或外部电路正常；“一次功能成功”也不能证明温度、复位或竞争条件下的可靠性。把现象转化为“期望、实际、观察时刻、读取副作用、版本和条件”，比盲目改配置更有价值。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>现象</th><th>证据</th><th>下一步</th><th>不要先假定</th></tr></thead><tbody>
+<tr><td>没有预期的程序入口</td><td>XRES_L 电平、各电源电压、调试器能否读 CPUSS 寄存器</td><td>查板级供电与复位，再查引导状态字和镜像（<a href="s01.html#stops">s01</a>）</td><td>一定是 OS 任务配置错误。</td></tr>
+<tr><td>到达入口后很快异常</td><td>故障状态寄存器、栈指针值、异常返回地址</td><td>查栈、地址、C 初始化、内存访问和时钟前提</td><td>源码编译成功，运行地址和 RAM 初始化就一定正确。</td></tr>
+<tr><td>HB-1 能跑到任务，几百毫秒后整板复位，RES_CAUSE 只有 XRES</td><td>XRES_L 被拉低的时刻；SBC 状态寄存器（经 SPI 读）</td><td>查 SBC 看门狗是否被服务、首次服务是否太晚</td><td>是 MCU 内部 WDT 或 OS 的问题。</td></tr>
+<tr><td>HB-1 上电后反复复位，RES_CAUSE 有 BOD</td><td>VDDD 上电波形、VCCD 电容值</td><td>核对 SBC 输出能力与 375 mA 浪涌（SID603）</td><td>是软件看门狗。</td></tr>
+<tr><td>OS 入口被调用但任务未运行</td><td>OS 错误钩子、当前应用模式</td><td>查模式匹配、任务自启动、初始化错误与调度条件</td><td>StartOS 被调用就证明后续任务执行。</td></tr>
+<tr><td>任务运行，CAN 报文时有时无、错误帧多</td><td>计数速率是否落在 IMO 区间（11.2 节）；CSV 状态</td><td>查是否切到晶体、PLL 是否锁定</td><td>是收发器或线束问题。</td></tr>
+<tr><td>软件显示输出更新，板外无变化</td><td>端口输出寄存器、引脚实测电平</td><td>查端口复用、封装引脚、驱动、供电和外部线路</td><td>内存变量改变就证明物理引脚电平改变。</td></tr></tbody></table></div>
+
+<h2 id="quiz">十四、自测</h2>
+<div class="quiz">
+<details><summary>1. 为什么不一定需要 PLL 才算“能运行”？</summary><p>目标与适用启动时钟决定必需条件。CYT2BL 复位后用 IMO，引导和第①层都不依赖 PLL；第②层在接受 ±4% 误差时也可以不用 PLL。只有对精度敏感的第③层目标（如 CAN）才把晶体和 PLL 纳入最小集合。</p></details>
+<details><summary>2. HB-1 的晶体坏了，程序会停在哪里？</summary><p>不会停在启动早期。引导和 C 启动都用 IMO，程序能跑到 Mcu 驱动打开 ECO 的地方。若驱动等待 ECO 稳定，就会卡在等待或超时分支；若驱动不等待，问题会推迟到 CAN、串口等精度敏感外设上暴露。</p></details>
+<details><summary>3. 为什么说 SBC 看门狗是 HB-1 第②层的一部分？</summary><p>SBC 在复位释放后开始计时，若无人服务就会再次拉低 XRES_L。任务即使跑起来，也会周期性地整板复位，第②层“任务持续调度”的证据就不成立。因此服务 SBC 看门狗必须写进第②层的必需集合。</p></details>
+<details><summary>4. 复位原因只有 RESET_XRES，能断定是 SBC 拉的复位吗？</summary><p>不能。SBC 和调试器都经 XRES_L 复位 MCU，在 MCU 一侧都记为 RESET_XRES；而且 XRES 会清掉此前的低压类原因位。要区分，需要结合 SBC 自己的状态寄存器或调试器的操作记录。</p></details>
+<details><summary>5. 应用不使用 CM4 以外的核，是否可以不管 CM0+？</summary><p>不可以。任何复位后都由 CM0+ 先执行 ROM 和 Flash 引导，再进入 CM0+ 用户程序；CM4 只能由 CM0+ 上的代码释放。即使所有业务都在 CM4，CM0+ 上也必须有一个能正确释放 CM4 的程序。</p></details>
+<details><summary>6. 60 s 内任务计数为 7 650 次（名义 7 500），说明什么？</summary><p>偏差 +2%，落在 IMO 的 ±4% 区间内，却远超晶体的 ±100 ppm 区间。最可能的解释是时间基准仍由 IMO 派生，系统还没有切到晶体或 PLL；下一步查 Mcu 时钟初始化是否执行、PLL 是否锁定。</p></details>
+</div>
+<p>读完总览后，应能用自己的话画出目标的依赖链，并指向后续专题中每个需要核实的参数、负责者与验收证据。未取得的资料与未执行的验证仍需显式保留，不把教学示意当成运行证明。</p>
+
+<h2 id="sources">十五、来源与边界</h2>
+<p class="source">原厂资料：CYT2BL Datasheet 002-28876 Rev. *J（D1）§8 启动序列 PDF p26，表 30 SID63/68/68A/68B/80A/81A p145–147，SID603 p147，表 31 SID70 p148，SID310A/311 p194；Body Entry Architecture TRM 002-19314 Rev. *J（D3）§11 BootROM p164–174，§19 复位 p253–258，§34 Flash boot p708–726（监听窗口 p724，CAN 精度说明 p717）；Registers TRM 002-29852 Rev. *E（D2）RES_CAUSE p1698，IPC_STRUCT2 p1040。AUTOSAR CP R22-11 <a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_ECUStateManager.pdf">ECU State Manager</a> §7.3，PDF p43–47。</p>
+<p class="source">假想与待核实：课堂板 HB-1 的连接据一份真实原理图改写，标为“假想板卡”；任务周期、观察时长、晶体误差为假想示例。SBC 的复位释放判据、看门狗首次超时、VCC1 输出能力，以及 CANB 收发器待机脚极性与供电来源均待核实；本文未做实板测量。</p>
+<div class="pager"><a href="index.html">← 最小系统目录</a><a class="nx" href="s01.html">下一篇：上电、复位和启动链 →</a></div></main></div></body></html>

@@ -1,0 +1,587 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="CM0+、CM4F、FPU、MPU、IPC 各做什么？"><title>c02 双核与核间通信 | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="deep.css"><link rel="stylesheet" href="../shared/v3-stage.css"><link rel="stylesheet" href="../shared/v2-labs.css"><script src="../shared/v3-stage.js" defer></script><script src="c02-v3.js" defer></script><script src="c02.js" defer></script><script src="../shared/v2-labs.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script></head>
+<body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录"><header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ 芯片专题</a><a class="home" href="../index.html">⌂ 总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell"><aside id="sidebar" aria-label="芯片与模块原理"><div class="vol-h">芯片与模块原理 · 18 章</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li>
+<li><a href="c01.html"><span class="no">c01</span><span>芯片总览与框图</span></a></li>
+<li><a href="c02.html" class="active" aria-current="page"><span class="no">c02</span><span>双核与核间通信</span></a></li>
+<li><a href="c03.html"><span class="no">c03</span><span>内存和地址空间</span></a></li>
+<li><a href="c04.html"><span class="no">c04</span><span>复位与启动</span></a></li>
+<li><a href="c05.html"><span class="no">c05</span><span>时钟树</span></a></li>
+<li><a href="c06.html"><span class="no">c06</span><span>GPIO 和 HSIOM</span></a></li>
+<li><a href="c07.html"><span class="no">c07</span><span>中断与异常</span></a></li>
+<li><a href="c08.html"><span class="no">c08</span><span>CAN FD</span></a></li>
+<li><a href="c09.html"><span class="no">c09</span><span>SCB：UART / SPI / I²C</span></a></li>
+<li><a href="c10.html"><span class="no">c10</span><span>LIN 与 CXPI</span></a></li>
+<li><a href="c11.html"><span class="no">c11</span><span>TCPWM</span></a></li>
+<li><a href="c12.html"><span class="no">c12</span><span>SAR ADC</span></a></li>
+<li><a href="c13.html"><span class="no">c13</span><span>DMA 与触发</span></a></li>
+<li><a href="c14.html"><span class="no">c14</span><span>电源和低功耗</span></a></li>
+<li><a href="c15.html"><span class="no">c15</span><span>看门狗与故障</span></a></li>
+<li><a href="c16.html"><span class="no">c16</span><span>Flash 编程和 OTA 基础</span></a></li>
+<li><a href="c17.html"><span class="no">c17</span><span>安全与保护</span></a></li>
+<li><a href="c18.html"><span class="no">c18</span><span>RTC、Smart I/O、eFuse、其他资源</span></a></li>
+</ol><div class="vol-nav"><a href="../index.html">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">芯片与模块原理 · c02</div>
+<h1>c02 · 双核与核间通信：CM0+ 和 CM4F 怎样分工、交接和对话</h1>
+<p class="lede">先弄清谁先醒、谁唤醒谁、各自用什么时钟和中断；再拆开 IPC 的锁、数据和通知三件事，最后在课堂板上看一次“CM4 请 CM0+ 代办”的完整往返。</p>
+<div class="notice"><strong>证据范围：</strong>器件事实来自 Infineon 公开手册（文末列出文档号、版本和页码）。课堂板 HB-1 是据一份真实原理图改写的假想板卡；核间分工示例是常见做法的抽象，不对应任何具体产品。寄存器例子只做只读讲解，伪代码标注“不可直接执行”。没有做实板验证。标记：<span class="ev ds">原厂手册</span> <span class="ev board">假想板卡</span> <span class="ev hyp">假想示例</span> <span class="ev todo">待核实</span>。</div>
+
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#v2-ipc-tour">⚡ 1 分钟大白话 + UML 时序 + IPC 互动动画（V2）</a></li>
+<li><a href="#why">本篇解决什么问题</a></li>
+<li><a href="#concept">一句话概念与资料</a></li>
+<li><a href="#two-cores">两个核的硬件差异</a></li>
+<li><a href="#boot">谁先醒：从复位到 CM4 运行</a></li>
+<li><a href="#cm4-ctrl">CM0+ 怎样控制 CM4：三个寄存器</a></li>
+<li><a href="#shared">共享与独占：内存、外设、中断、看门狗</a></li>
+<li><a href="#ipc">IPC 原理：锁、数据、通知</a></li>
+<li><a href="#ipc-regs">IPC 寄存器逐位读</a></li>
+<li><a href="#lab">动手：IPC 往返模拟</a></li>
+<li><a href="#hb1">课堂板 HB-1：两核怎么分工</a></li>
+<li><a href="#autosar">AUTOSAR 关联</a></li>
+<li><a href="#calc">纸面算例</a></li>
+<li><a href="#debug">排障：症状、证据、下一步</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#sources">来源与边界</a></li>
+</ol></nav>
+
+<h2 id="v2-ipc-tour">零、芯片显微镜：双核 IPC 原子锁动态剧场 + 高清 PlantUML + 源码审计</h2>
+<div class="v3-hero-badges">
+  <span class="v3-pill">🔬 双核 IPC 原子锁显微镜 SVG</span>
+  <span class="v3-pill">⚡ 5 套真实竞态/死锁剧本</span>
+  <span class="v3-pill">📐 2 张UML 图解（可放大）</span>
+  <span class="v3-pill warn">🛡 IPC 驱动逐行审计器</span>
+</div>
+
+<div id="c02-ipc-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ① · 双核 IPC 硬件锁与门铃总线显微镜</h3>
+    <span class="ev ds">Architecture TRM §5 IPC</span>
+  </div>
+  <div class="v3-controls">
+    <label for="c02-sc" style="color:#9cb8d4;font-size:.88rem">双核剧本：</label>
+    <select id="c02-sc">
+      <option value="normal">✅ 正常闭环：CM4 抢锁 → DATA0 传址 → CM0+ 办完 RELEASE 回铃</option>
+      <option value="race">⚡ 竞态压测：CM4 与 CM0+ 同一纳秒同抢 ACQUIRE（硬件裁决！）</option>
+      <option value="leak">💥 死锁 1：CM0+ 参数校验报错早退漏写 RELEASE（永久锁死！）</option>
+      <option value="dbg_peek">💥 死锁 2：调试器内存窗“偷看一眼” ACQUIRE（读即上锁！）</option>
+      <option value="errata229">💥 勘误 3：参数缓冲误落 SRAM 末尾 6 KB（踩 Errata [229]！）</option>
+    </select>
+    <button type="button" id="c02-auto" class="v3-btn primary">▶ 自动慢放 IPC 往返</button>
+    <button type="button" id="c02-next" class="v3-btn">下一拍 →</button>
+    <button type="button" id="c02-reset" class="v3-btn">重置通道</button>
+  </div>
+  <div class="v3-svg-stage" aria-label="双核 IPC 原子锁与门铃总线显微镜 SVG">
+    <svg viewBox="0 -10 680 190" width="680" height="190" role="img" aria-label="CM4 通过 IPC_STRUCT 与 IPC_INTR 呼叫 CM0+ 的总线动画">
+      <defs>
+        <marker id="c02m-cy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#3DDBD9"/></marker>
+        <marker id="c02m-ok" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#34D399"/></marker>
+      </defs>
+      <path id="w-m4-ipc"  d="M 164 76 L 200 76" fill="none" stroke="#3DDBD9" stroke-width="3" class="v3-wire idle" marker-end="url(#c02m-cy)"/>
+      <path id="w-ipc-int" d="M 332 76 L 370 76" fill="none" stroke="#F2C18B" stroke-width="3" class="v3-wire idle" marker-end="url(#c02m-cy)"/>
+      <path id="w-int-m0"  d="M 488 76 L 522 76" fill="none" stroke="#F2C18B" stroke-width="3" class="v3-wire idle" marker-end="url(#c02m-cy)"/>
+      <path id="w-m0-ipc"  d="M 588 122 L 588 148 L 266 148 L 266 122" fill="none" stroke="#34D399" stroke-width="2.6" class="v3-wire idle" marker-end="url(#c02m-ok)"/>
+      <path id="w-int-m4"  d="M 430 122 L 430 162 L 94 162 L 94 122" fill="none" stroke="#34D399" stroke-width="2.6" class="v3-wire idle" marker-end="url(#c02m-ok)"/>
+
+      <g id="b-m4"><rect x="20" y="34" width="144" height="86" rx="9" fill="#1E1736" stroke="#A78BFA" stroke-width="1.6"/>
+        <text x="92" y="60" text-anchor="middle" font-size="13" font-weight="700" fill="#EDF6FF">CM4F (应用核)</text>
+        <text x="92" y="82" text-anchor="middle" font-size="10.5" fill="#C4B5FD">160 MHz · 主控请求</text>
+        <text x="92" y="102" text-anchor="middle" font-size="10" fill="#9CB4CC">读 ACQUIRE 抢锁</text></g>
+      <g id="b-ipc"><rect x="202" y="34" width="130" height="86" rx="9" fill="#251E15" stroke="#F2C18B" stroke-width="1.8"/>
+        <text x="267" y="58" text-anchor="middle" font-size="12.5" font-weight="700" fill="#F2C18B">IPC_STRUCT[4]</text>
+        <text x="267" y="80" text-anchor="middle" font-size="10.5" fill="#EDF6FF">硬件原子门锁</text>
+        <text x="267" y="100" text-anchor="middle" font-size="10" fill="#8FE3C5">DATA0 / RELEASE</text></g>
+      <g id="b-int"><rect x="372" y="34" width="116" height="86" rx="9" fill="#13253A" stroke="#60A5FA" stroke-width="1.6"/>
+        <text x="430" y="60" text-anchor="middle" font-size="12.5" font-weight="700" fill="#93C5FD">IPC_INTR[3]</text>
+        <text x="430" y="82" text-anchor="middle" font-size="10.5" fill="#EDF6FF">双核双向门铃</text>
+        <text x="430" y="102" text-anchor="middle" font-size="10" fill="#F2C18B">RW1C 写1清</text></g>
+      <g id="b-m0"><rect x="524" y="34" width="136" height="86" rx="9" fill="#102C32" stroke="#34D399" stroke-width="1.6"/>
+        <text x="592" y="60" text-anchor="middle" font-size="13" font-weight="700" fill="#8FE3C5">CM0+ (安全核)</text>
+        <text x="592" y="82" text-anchor="middle" font-size="10.5" fill="#EDF6FF">100 MHz · SROM</text>
+        <text x="592" y="102" text-anchor="middle" font-size="10" fill="#8FE3C5">擦写 Flash / HSM</text></g>
+
+      <g id="c02-orb" class="v3-orb" style="opacity:0">
+        <rect x="-48" y="-13" width="96" height="26" rx="13" fill="#156B70" stroke="#8FE3C5" stroke-width="2"/>
+        <text id="c02-orb-txt" x="0" y="4" text-anchor="middle" font-size="10.5" font-weight="700" font-family="Consolas,monospace" fill="#FFFFFF">待命</text>
+      </g>
+    </svg>
+    <small id="c02-svg-cap" class="v3-svg-caption">待命</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="c02-m-lock"><small>IPC 锁状态</small><strong>FREE</strong></div>
+    <div class="v3-metric" id="c02-m-data"><small>DATA0 纸条值</small><strong>0x0000_0000</strong></div>
+    <div class="v3-metric" id="c02-m-intr"><small>IPC_INTR 门铃</small><strong>无挂起</strong></div>
+    <div class="v3-metric" id="c02-m-state"><small>双核事务结论</small><strong>通道空闲</strong></div>
+  </div>
+  <div id="c02-verdict" class="v3-verdict"></div>
+</div>
+
+<div id="c02-ipc-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ② · 双核 IPC 驱动与关中断误区逐行审计器</h3>
+    <div class="v3-chip-row" style="margin:0">
+      <button type="button" class="v3-chip danger active" data-audit-mode="broken">❌ 典型错误代码（4 大死锁/踩踏坑）</button>
+      <button type="button" class="v3-chip" data-audit-mode="fixed">✅ 量产合规写法</button>
+    </div>
+  </div>
+  <div data-audit-list class="v3-audit-list"></div>
+  <div data-audit-detail class="v3-verdict"></div>
+</div>
+
+<div class="v3-diagram-grid">
+  <article class="v3-diagram-card">
+    <header><strong>PlantUML 时序图 · 双核 IPC 原子锁与双向门铃</strong><small>点击 180% 高清放大</small></header>
+    <button type="button" class="v3-diagram-preview" data-v3-zoom-src="diagrams/c02-ipc-handshake-seq.svg" data-v3-zoom-title="双核 IPC 原子锁与双向门铃时序图">
+      <img src="diagrams/c02-ipc-handshake-seq.svg" width="960" height="460" alt="双核 IPC 原子锁与双向门铃 UML 时序图">
+      <span class="v3-zoom-hint">🔍 点击 180% 放大预览</span>
+    </button>
+    <div class="v3-diagram-foot">完整标注 ACQUIRE/LOCK_STATUS/RW1C/RELEASE 红线。<a href="diagrams/c02-ipc-handshake-seq.puml">下载 .puml 源码</a></div>
+  </article>
+  <article class="v3-diagram-card">
+    <header><strong>PlantUML 架构图 · 双核独占 vs 共享资源边界</strong><small>一眼看穿关中断为何锁不住隔壁核</small></header>
+    <button type="button" class="v3-diagram-preview" data-v3-zoom-src="diagrams/c02-core-ownership-comp.svg" data-v3-zoom-title="双核独占 vs 共享资源边界对比图">
+      <img src="diagrams/c02-core-ownership-comp.svg" width="920" height="330" alt="双核独占与共享资源边界对比图">
+      <span class="v3-zoom-hint">🔍 点击 180% 放大预览</span>
+    </button>
+    <div class="v3-diagram-foot">说明为何 CM0+ 没有 LDREX/STREX 而必须靠硬件 IPC。<a href="diagrams/c02-core-ownership-comp.puml">下载 .puml 源码</a></div>
+  </article>
+</div>
+
+<div class="v2-analogy">
+  <div class="v2-analogy-hd"><span class="v2-badge">零基础秒懂</span>把 CYT2BL 想象成一家“双老板公司”</div>
+  <p>这颗芯片里住着两位性格截然不同的处理器：<strong>CM0+（本例 80 MHz，最高 100 MHz，管家/保安）</strong>每天最早起床开门（负责启动、安全校验、SROM 擦写 Flash），<strong>CM4F（160 MHz 业务主力）</strong>睡醒后专门干重活（跑 AUTOSAR OS、CAN/UDS、复杂算法）。</p>
+  <p>两个人共用同一套内存和外设，却各自有独立的“电话机（NVIC 中断）”。单核里关中断能防抢占，但双核下你关自己的耳朵，隔壁核照样会改同一份数据！所以芯片专门焊了一排带<strong>硬件反锁门把手</strong>的传话筒——<strong>IPC（核间通信）</strong>。</p>
+  <div class="v2-map-grid">
+    <div class="v2-map-card"><strong>1. 硬件锁 ACQUIRE</strong><span>读一次寄存器即原子上锁，绝不出现“两核同时进门”</span></div>
+    <div class="v2-map-card"><strong>2. 桌面纸条 DATA0</strong><span>放 32 位命令码，或放 SRAM 参数包地址指针</span></div>
+    <div class="v2-map-card"><strong>3. 双向电铃 NOTIFY/RELEASE</strong><span>按铃触发对方中断，办完解锁再回铃</span></div>
+    <div class="v2-map-card"><strong>4. 总线看门狗 TIMEOUT</strong><span>访问未开时钟外设组会经 <code>PERI_GRx_TIMEOUT_CTL</code> 报 BusFault</span></div>
+  </div>
+</div>
+
+<figure class="v2-uml" role="img" aria-label="UML 时序图：CM4 通过 IPC_STRUCT 硬件锁与 IPC_INTR 中断呼叫 CM0+ 执行 SROM 服务并释放锁">
+<svg viewBox="0 0 860 295" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="c02a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#3ddbd9"/></marker>
+    <marker id="c02b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#fbbf24"/></marker>
+    <marker id="c02c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#34d399"/></marker>
+  </defs>
+  <rect width="860" height="295" rx="10" fill="#0b1320"/>
+  <g font-family="system-ui,sans-serif" font-size="13" fill="#e2e8f0" text-anchor="middle">
+    <rect x="40" y="16" width="140" height="34" rx="7" fill="#162844" stroke="#3ddbd9"/>
+    <text x="110" y="38" font-weight="700">CM4F (应用核)</text>
+    <rect x="275" y="16" width="150" height="34" rx="7" fill="#162844" stroke="#fbbf24"/>
+    <text x="350" y="38" font-weight="700">IPC_STRUCT[n]</text>
+    <rect x="495" y="16" width="130" height="34" rx="7" fill="#162844" stroke="#60a5fa"/>
+    <text x="560" y="38" font-weight="700">IPC_INTR[k]</text>
+    <rect x="690" y="16" width="135" height="34" rx="7" fill="#162844" stroke="#34d399"/>
+    <text x="757" y="38" font-weight="700">CM0+ (系统核)</text>
+  </g>
+  <g stroke="#334155" stroke-dasharray="4 4">
+    <line x1="110" y1="50" x2="110" y2="280"/><line x1="350" y1="50" x2="350" y2="280"/>
+    <line x1="560" y1="50" x2="560" y2="280"/><line x1="757" y1="50" x2="757" y2="280"/>
+  </g>
+  <g font-family="system-ui,sans-serif" font-size="12" fill="#cbd5e1">
+    <line x1="110" y1="78" x2="344" y2="78" stroke="#3ddbd9" stroke-width="2" marker-end="url(#c02a)"/>
+    <text x="122" y="72">1. 读 ACQUIRE（原子抢锁 → SUCCESS=1）</text>
+    <line x1="110" y1="112" x2="344" y2="112" stroke="#3ddbd9" stroke-width="2" marker-end="url(#c02a)"/>
+    <text x="122" y="106">2. 写 DATA0（命令或 SRAM 参数指针）</text>
+    <line x1="110" y1="146" x2="554" y2="146" stroke="#fbbf24" stroke-width="2" marker-end="url(#c02b)"/>
+    <text x="122" y="140" fill="#fde68a">3. 写 NOTIFY 掩码 → 触发 IPC_INTR 门铃</text>
+    <line x1="560" y1="176" x2="751" y2="176" stroke="#fbbf24" stroke-width="2" marker-end="url(#c02b)"/>
+    <text x="572" y="170" fill="#fde68a">4. 唤醒 CM0+ IRQ</text>
+    <rect x="747" y="180" width="20" height="44" rx="4" fill="#34d399" opacity=".35"/>
+    <text x="612" y="206" fill="#6ee7b7">5. 读 DATA0 执行 SROM/服务</text>
+    <line x1="757" y1="234" x2="356" y2="234" stroke="#34d399" stroke-width="2" marker-end="url(#c02c)"/>
+    <text x="412" y="228" fill="#6ee7b7">6. 写结果 + 写 RELEASE（解锁并触发回铃）</text>
+    <line x1="350" y1="264" x2="116" y2="264" stroke="#34d399" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#c02c)"/>
+    <text x="145" y="258" fill="#6ee7b7">7. CM4 收到 RELEASE 中断，取走返回值</text>
+  </g>
+</svg>
+<figcaption>UML 顺序图：CYT2BL 双核标准 IPC 同步/异步往返协议（依据 Architecture TRM IPC 章节 <span class="ev ds">原厂手册</span>）。</figcaption>
+</figure>
+
+<div id="lab-c02-ipc" class="lab v2-lab"></div>
+
+<div class="v2-pitfall">
+  <strong class="pf-hd">⚠ 专家级避坑清单（双核项目 90% 的诡异死机都踩在这 4 条）</strong>
+  <ul>
+    <li><strong>关中断锁不住隔壁核：</strong><code>__disable_irq()</code> 或 OS <code>SuspendAllInterrupts()</code> 只屏蔽本核中断，CM0+ 与 CM4 共享状态必须用硬件 <code>IPC_STRUCT</code> 锁或无锁单写单读环形队列。</li>
+    <li><strong>漏写 RELEASE = 永久死锁：</strong>CM0+ 收到 NOTIFY 后，哪怕参数校验失败提前返回，也<strong>必须在统一出口写 <code>RELEASE</code></strong>，否则该通道锁死直到看门狗复位。</li>
+    <li><strong>SROM/IPC 参数缓冲禁入 SRAM 末尾 6 KB：</strong>按 Infineon <strong>Errata [138]/[229]</strong><span class="ev ds">原厂勘误</span>，ROM/Flash Boot 会清零或覆写 SRAM 末尾 2–6 KB，且系统调用缓冲落到末尾边界会导致 Flash 写入失败。</li>
+    <li><strong>访问未开时钟的外设组会直接 BusFault：</strong>CYT2BL 的 <code>PERI_GRx_TIMEOUT_CTL</code> 会在外设组时钟关闭时按超时计数返回总线错<span class="ev ds">原厂手册</span>，跨核使用共享外设前必须先确认主控核已开好外设时钟与 PPU 权限。</li>
+  </ul>
+</div>
+
+<h2 id="why">一、本篇解决什么问题</h2>
+<p>很多人第一次接触 CYT2BL 时会默认“主程序跑在 CM4 上，CM0+ 闲着”，然后在调试时遇到几个困惑：为什么复位后断点停在一个从没写过的地址？为什么 CM4 的 <code>main()</code> 还没执行，CM0+ 已经跑了好一阵？为什么应用调用一次 Flash 写入，背后要等另一个核发回中断？为什么两个核共用一个变量时，单核里好好的“关中断保护”突然不灵了？</p>
+<p>这些问题都源于同一件事：<strong>这颗芯片有两个独立的处理器，它们共享地址空间，但各自有独立的复位、时钟分频、中断控制器和看门狗。</strong>它们之间唯一由硬件保证原子性的通信手段是 IPC。本章把这些拆开讲清楚。</p>
+<div class="board-card"><h3>引子：课堂板上的一次 Flash 写入 <span class="ev board">假想板卡</span> <span class="ev hyp">假想示例</span></h3>
+<p>课堂板 HB-1 需要把一个计数值存进片内 Work Flash。应用代码跑在 CM4 上，调用存储栈的写接口。用调试器看，CM4 写完请求后进入等待，过了一会儿 CM4 收到一个 IPC 中断，存储栈才报告“完成”。中间那段时间，是 CM0+ 上的安全固件在执行真正的擦写。本章最后会把这条往返路径逐步画出来。</p></div>
+
+<h2 id="concept">二、一句话概念与资料</h2>
+<p><strong>一句话：</strong>CM0+ 是复位后第一个也是唯一一个自动运行的核，负责安全启动，并由它决定何时、从哪个向量表放出 CM4；两核共享 Flash、SRAM 和外设，但没有独占访问指令，需要用 8 个 IPC 通道的硬件锁和通知中断来互斥与传话。<span class="ev ds">原厂手册</span></p>
+<p><strong>先修：</strong>c01（框图、Master ID）；知道什么是中断向量表、栈指针。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">资料</th><th scope="col">位置</th><th scope="col">本章用途</th></tr></thead><tbody>
+<tr><td>D1 Datasheet 002-28876 Rev. *J</td><td>Features（第 1 页）、§3.1.1（第 12 页）、§8 启动顺序（第 26 页）、Table 1（第 9 页，MCWDT 绑定）、§26 中断表（第 70–71 页）、Table 26（第 133 页）、Table 27（第 134 页）</td><td>核的能力、启动步骤、IPC 数量与保留通道</td></tr>
+<tr><td>D2 Registers TRM 002-29852 Rev. *E</td><td>CPUSS 寄存器（第 689、704、716、729、731、759 页）；IPC（第 1040–1050 页）</td><td>CM4 控制、向量表、系统中断映射、IPC 位域</td></tr>
+<tr><td>D3 Architecture TRM 002-19314 Rev. *J</td><td>§4 CPUSS（第 38–43 页）、§5 IPC（第 44–48 页）</td><td>工作原理、锁与消息传递流程</td></tr>
+<tr><td>AUTOSAR CP R22-11 OS SWS、EcuM SWS</td><td>多核相关章节</td><td>多核 OS 与启动的标准概念</td></tr>
+</tbody></table></div>
+
+<h2 id="two-cores">三、两个核的硬件差异</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">项目</th><th scope="col">Cortex-M4F</th><th scope="col">Cortex-M0+</th><th scope="col">来源</th></tr></thead><tbody>
+<tr><td>最高频率</td><td>160 MHz</td><td>100 MHz</td><td>D1 第 1 页</td></tr>
+<tr><td>时钟来源</td><td>CLK_FAST = CLK_HF0 ÷ (1+FAST_INT_DIV)</td><td>CLK_SLOW = CLK_PERI ÷ (1+SLOW_INT_DIV)</td><td>D2 第 705、720 页</td></tr>
+<tr><td>指令集</td><td>Armv7E-M（含 DSP）</td><td>Armv6-M（不含 CBZ/CBNZ/IT）</td><td>D3 §4.6 第 42 页</td></tr>
+<tr><td>浮点</td><td>单精度 FPU</td><td>无</td><td>D1 第 1 页</td></tr>
+<tr><td>除法</td><td>硬件 32 位除法，2–12 周期</td><td>无硬件除法</td><td>D3 §4.2 第 38 页</td></tr>
+<tr><td>MPU 区域数</td><td>8</td><td>8</td><td>D1 Table 27 第 134 页</td></tr>
+<tr><td>外部中断号</td><td>IRQ0 起（异常号 16 起）</td><td>IRQ0–IRQ31（异常号 16–47）</td><td>D3 Table 4-3/4-4 第 41–42 页</td></tr>
+<tr><td>BASEPRI / FAULTMASK</td><td>有</td><td>无（只有 PRIMASK）</td><td>D3 Table 4-2 第 40 页</td></tr>
+<tr><td>指令缓存</td><td>8 KB</td><td>8 KB</td><td>D3 §4.1 第 38 页</td></tr>
+<tr><td>跟踪</td><td>ETM/ITM + 8 KB ETB</td><td>4 KB MTB</td><td>D1 Table 1 第 9 页</td></tr>
+<tr><td>Master ID</td><td>14</td><td>0</td><td>D1 Table 26 第 133 页</td></tr>
+<tr><td>专属 MCWDT</td><td>MCWDT#1</td><td>MCWDT#0</td><td>D1 Table 1 第 9 页</td></tr>
+<tr><td>独占访问指令</td><td colspan="2">两核都不支持 LDREX/STREX，多核互斥用 IPC</td><td>D3 §4.1 第 38 页</td></tr>
+</tbody></table></div>
+<p><span class="ev ds">原厂手册</span> 这张表有几个实际影响：</p>
+<ul>
+<li><strong>中断屏蔽能力不同。</strong>M0+ 没有 BASEPRI，只能用 PRIMASK 一刀切地关掉所有可配置优先级的中断；M4F 可以用 BASEPRI 只屏蔽低于某优先级的中断。在 OS 里实现“临界区”时，两个核的做法因此不同。</li>
+<li><strong>M0+ 只有 32 个 CPU 中断入口，</strong>而芯片的系统中断源远多于 32 个，所以要经过一层“系统中断 → CPU 中断”的映射（见第六节）。</li>
+<li><strong>“关中断”只能保护本核。</strong>在 M4F 上执行 <code>cpsid i</code>，M0+ 照样在跑、照样能写共享内存。这是多核和单核最本质的区别。</li>
+</ul>
+
+<h2 id="boot">四、谁先醒：从复位到 CM4 运行</h2>
+<p>D1 §8（第 26 页）给出了启动的五个步骤。下图把它画成两条泳道。<span class="ev ds">原厂手册</span></p>
+<figure class="diagram inline-svg" role="img" aria-label="双核启动泳道图：系统复位后 CM0+ 执行 ROM 启动、Flash 启动、用户复位处理，然后设置 CM4 向量表基址并释放 CM4；CM4 在此之前一直处于复位，被释放后从向量表取栈指针和复位入口并运行">
+<svg viewBox="0 0 960 420" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="b1" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#70d5d0"/></marker><marker id="b2" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#f2c18b"/></marker></defs>
+<g font-size="13" fill="#e2eaf2">
+<text x="20" y="60" fill="#70d5d0" font-weight="bold">CM0+</text><text x="20" y="300" fill="#b5c5ea" font-weight="bold">CM4F</text>
+<line x1="80" y1="55" x2="940" y2="55" stroke="#3a4b63"/><line x1="80" y1="295" x2="940" y2="295" stroke="#3a4b63"/>
+<rect x="90" y="25" width="120" height="60" rx="6" fill="#0f1d2f" stroke="#70d5d0"/><text x="100" y="48">① 系统复位</text><text x="100" y="70" fill="#aabbd0" font-size="12">从 0x0000_0000 取</text>
+<rect x="225" y="25" width="150" height="60" rx="6" fill="#0f1d2f" stroke="#70d5d0"/><text x="235" y="48">② ROM 启动</text><text x="235" y="70" fill="#aabbd0" font-size="12">校准·保护·认证</text>
+<rect x="390" y="25" width="160" height="60" rx="6" fill="#0f1d2f" stroke="#70d5d0"/><text x="400" y="48">③ Flash 启动</text><text x="400" y="70" fill="#aabbd0" font-size="12">0x1700_2000 · 配调试脚</text>
+<rect x="565" y="25" width="170" height="60" rx="6" fill="#0f1d2f" stroke="#70d5d0"/><text x="575" y="48">④a CM0+ 复位入口</text><text x="575" y="70" fill="#aabbd0" font-size="12">VTOR=0x1000_0000</text>
+<rect x="750" y="25" width="190" height="100" rx="6" fill="#0f1d2f" stroke="#f2c18b"/><text x="760" y="48">④b 写 CM4 向量表基址</text><text x="760" y="72">④c 释放 CM4</text><text x="760" y="96">④d 继续 CM0+ 应用</text><text x="760" y="116" fill="#aabbd0" font-size="12">（用户代码负责）</text>
+<rect x="90" y="265" width="640" height="60" rx="6" fill="#1a1420" stroke="#ff9f9f" stroke-dasharray="6 4"/><text x="104" y="292">CM4 保持复位（CPUSS_CM4_PWR_CTL.PWR_MODE 复位值 = 1：RESET）</text><text x="104" y="314" fill="#aabbd0" font-size="12">这段时间 CM4 不取指，调试器连上 CM4 也看不到它在运行</text>
+<rect x="750" y="265" width="190" height="80" rx="6" fill="#0f1d2f" stroke="#b5c5ea"/><text x="760" y="290">⑤ CM4 取 SP 和复位入口</text><text x="760" y="312" fill="#aabbd0" font-size="12">从 Code Flash 或 SRAM</text><text x="760" y="332" fill="#aabbd0" font-size="12">执行 CM4 应用</text>
+</g>
+<g fill="none"><line x1="210" y1="55" x2="225" y2="55" stroke="#70d5d0" marker-end="url(#b1)"/><line x1="375" y1="55" x2="390" y2="55" stroke="#70d5d0" marker-end="url(#b1)"/><line x1="550" y1="55" x2="565" y2="55" stroke="#70d5d0" marker-end="url(#b1)"/><line x1="735" y1="55" x2="750" y2="55" stroke="#70d5d0" marker-end="url(#b1)"/><line x1="845" y1="125" x2="845" y2="265" stroke="#f2c18b" marker-end="url(#b2)" stroke-dasharray="5 4"/></g>
+<text x="20" y="395" fill="#aabbd0" font-size="12">简化图。来源：D1 §8（第 26 页）；D2 CPUSS_CM4_PWR_CTL（第 731 页）。步骤编号对应 D1 原文。</text>
+</svg>
+<figcaption>图 1：双核启动泳道图。只有第 ①–③ 步是原厂固化的；第 ④ 步起是用户（或项目选用的启动软件）写的代码。</figcaption></figure>
+<p>要点逐条看：</p>
+<ol>
+<li><strong>ROM 启动不可跳过。</strong>它应用芯片校准值，按 eFuse 和 Supervisory Flash 的设置施加调试口访问限制和系统保护；在 SECURE 生命周期阶段还会认证 Flash 启动代码（D1 第 26 页）。</li>
+<li><strong>Flash 启动也是原厂代码，</strong>放在 Supervisory Flash 的 0x1700_2000。它把调试引脚从默认 GPIO 改成 SWD/JTAG 功能，然后把 CM0+ 向量表基址设为 Code Flash 起始 0x1000_0000，跳到 CM0+ 的复位处理程序。所以<strong>Code Flash 最开头必须是 CM0+ 的向量表，不是 CM4 的。</strong></li>
+<li><strong>从第 ④ 步开始是用户代码。</strong>D1 列出的 4a–4d 是推荐动作：把 CM0+ 向量表搬到 SRAM、设置 CM4 向量表基址、释放 CM4、继续自己的应用。如果 CM0+ 上的代码不做 4b 和 4c，CM4 永远不会运行。</li>
+<li><strong>CM4 的向量表可以在 Code Flash 或 SRAM，</strong>地址由 CM4 的链接定义决定，CM0+ 只是把这个地址写进寄存器。</li>
+</ol>
+<p>时间量级可以参考 D1 第 147 页：Flash 启动（不做应用认证）典型约 80 µs（SID81A，CM0+ 100 MHz 条件下）；如果启用应用认证（RSA-2048 验签 64 KB 应用），约 5000 µs（SID81B）。<span class="ev ds">原厂手册</span> 这说明安全启动的验签开销可以达到毫秒级，在估算上电到 CAN 报文发出的时间时要算进去。</p>
+
+<h2 id="cm4-ctrl">五、CM0+ 怎样控制 CM4：三个寄存器</h2>
+<p>下面三个寄存器构成了“CM0+ 释放 CM4”的硬件接口。只做讲解，<strong>不要在已经运行的系统上随意改写它们。</strong></p>
+<h3>5.1 CPUSS_CM4_VECTOR_TABLE_BASE（0x4020_0200）</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">位</th><th scope="col">名称</th><th scope="col">访问</th><th scope="col">复位值</th><th scope="col">含义</th></tr></thead><tbody>
+<tr><td>31:10</td><td>ADDR22</td><td>RW</td><td>0</td><td>CM4 向量表地址的高 22 位。CM0+ 写入，CM4 启动代码用它初始化 CM4 自己的 VTOR。<strong>向量表必须 1024 字节对齐。</strong></td></tr>
+<tr><td>9:0</td><td>—</td><td>—</td><td>—</td><td>保留，对应地址低 10 位恒为 0</td></tr>
+</tbody></table></div>
+<p class="source">D2 §5.1.13，第 716 页。寄存器为保持型（Retained）。<span class="ev ds">原厂手册</span></p>
+<h3>5.2 CPUSS_CM0_VECTOR_TABLE_BASE（0x4020_1120）</h3>
+<p>位 31:8 为 ADDR24，CM0+ 热启动时用它初始化 CM0+ 的 VTOR，<strong>要求 256 字节对齐</strong>（D2 §5.1.26，第 729 页）。两个核对齐要求不同，是因为 M4F 支持的中断向量多，向量表更长。</p>
+<h3>5.3 CPUSS_CM4_PWR_CTL（0x4020_1200）</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">位</th><th scope="col">名称</th><th scope="col">访问</th><th scope="col">说明</th></tr></thead><tbody>
+<tr><td>1:0</td><td>PWR_MODE</td><td>RW</td><td>0 = OFF（断电、断钟、隔离、复位、不保持）；1 = RESET（断钟、复位，复位值）；2 = RETAINED（仅当 CM4 已在 DeepSleep 时生效，断电但保持）；3 = ENABLED（上电、开钟、运行）</td></tr>
+<tr><td>31:16</td><td>VECTKEYSTAT</td><td>R（写时为键值）</td><td>写入时高 16 位必须是 <code>0x05FA</code>，写入才生效；读出恒为 <code>0xFA05</code></td></tr>
+</tbody></table></div>
+<p class="source">D2 §5.1.28，第 731 页。复位值 <code>0xFA05_0001</code>。<span class="ev ds">原厂手册</span></p>
+<div class="warnbox"><strong>手册原话的警告：</strong>这个寄存器不能在 CM4 正在执行时修改，否则可能打断 CM4 未完成的总线传输，造成死锁等不可预期的行为。设计用法是 CM0+ 在 CM4 处于 DeepSleep 时操作它。另外，RESET 只复位 CM4；CM4 自己的 AIRCR.SYSRESETREQ 会复位整颗芯片（热启动）。</div>
+<div class="worked-example"><h3>纸面算例：读懂复位值 <span class="ev ds">原厂手册</span></h3>
+<div class="calc">复位值        0xFA05_0001
+VECTKEYSTAT   位 31:16 = 0xFA05   → 读出的键值回显，不是“已解锁”
+PWR_MODE      位 1:0   = 01       → RESET：CM4 处于复位
+
+要让 CM4 进入 ENABLED，写入值的结构应为：
+  高 16 位 = 0x05FA（键值）  低 2 位 = 11（ENABLED）
+  即 0x05FA_0003</div>
+<p><strong>不可直接执行：</strong>上面只是位域拼装练习。真实启动代码在写这个寄存器之前，还要保证 CM4 的向量表已经在目标地址就绪、向量表基址寄存器已写、相关时钟和 SRAM 电源已打开。顺序和等待条件应以所用启动软件和 D3 的 CPU 电源控制说明为准。<span class="ev todo">待核实</span></p></div>
+<h3>5.4 CPUSS_CM4_STATUS（0x4020_0004）——观察 CM4 状态</h3>
+<p>只读。位 0 SLEEPING、位 1 SLEEPDEEP 组合表示 Active / Sleep / DeepSleep；位 4 PWR_DONE 表示上一次 PWR_MODE 修改是否已生效。复位值 0x13（SLEEPING=1、SLEEPDEEP=1、PWR_DONE=1），也就是说 CM4 在复位状态下读起来像是“处于 DeepSleep 且状态切换已完成”（D2 §5.1.2，第 704 页）。<span class="ev ds">原厂手册</span> 调试时如果 CM0+ 迟迟不放 CM4，读这个寄存器会看到 0x13。</p>
+
+<h2 id="shared">六、共享与独占：内存、外设、中断、看门狗</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">资源</th><th scope="col">共享还是独占</th><th scope="col">注意什么</th></tr></thead><tbody>
+<tr><td>Code / Work Flash</td><td>共享读取；擦写同一时刻只能有一个发起者</td><td>擦写期间同一 Bank 的读取受限，详见 c16 的 RWW</td></tr>
+<tr><td>SRAM</td><td>共享</td><td>两核的栈、堆、私有数据必须在链接时分开；共享缓冲区需要约定所有权</td></tr>
+<tr><td>外设寄存器</td><td>共享地址，访问受 PPU 和保护上下文控制</td><td>同一个外设不应被两个核同时配置，软件上要指定“属主”</td></tr>
+<tr><td>NVIC、SysTick</td><td>各核独立（PPB 私有区）</td><td>两核各自的 0xE000_E000 是不同的硬件</td></tr>
+<tr><td>系统中断</td><td>同一个中断源可以映射到任一个核</td><td>通常只在一个核上使能</td></tr>
+<tr><td>MCWDT</td><td>MCWDT#0 属 CM0+，MCWDT#1 属 CM4</td><td>WDT 是全芯片的</td></tr>
+<tr><td>IPC 通道</td><td>8 个，0/1/2 保留给 CM0+、CM4、DAP，3–7 供用户</td><td>保留通道的用法由原厂启动和固件决定</td></tr>
+</tbody></table></div>
+<h3>6.1 系统中断怎样到达某个核</h3>
+<p>芯片外设产生的中断叫“系统中断”，例如 D1 第 70 页的中断表里，编号 0–7 是 <code>cpuss_interrupts_ipc_0..7</code>（8 个 IPC 中断结构），8–11 是故障结构中断。每个系统中断要先映射到某个核的“CPU 中断”才能被处理。以 CM0+ 为例，D2 §5.1.54（第 759 页）的 CPUSS_CM0_SYSTEM_INT_CTL 寄存器组为每个系统中断提供：</p>
+<ul>
+<li><strong>CPU_INT_IDX（位 2:0）：</strong>把它映射到第几个 CPU 中断（0–7）。</li>
+<li><strong>CPU_INT_VALID（位 31）：</strong>使能这条映射。</li>
+</ul>
+<p>手册原文说明：多个系统中断可以映射到同一个 CPU 中断；两个核各有一套这样的寄存器，所以理论上同一个系统中断可以同时映射给两个核，但通常只在一个核上使能。<span class="ev ds">原厂手册</span> 这里的“8 个 CPU 中断”和 M0+ 的 32 个 IRQ 入口之间是什么关系、哪些 IRQ 被固定用作内部用途，属于 c07 的内容，那里会结合 D3 §12 详细讲。</p>
+
+<h3>6.2 两核的内存怎么划分</h3>
+<p>两核看到同一张地址图，所以“分内存”完全是链接和启动代码的约定，硬件不会自动隔开（除非用 SMPU 设置保护，见 c17）。一份能工作的划分至少要回答下面几项。下表是独立构造的示意布局，地址只为说明规则。<span class="ev hyp">假想示例</span></p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">内容</th><th scope="col">示意位置</th><th scope="col">规则来源</th></tr></thead><tbody>
+<tr><td>CM0+ 向量表与代码</td><td>Code Flash 起始 0x1000_0000</td><td>Flash 启动把 CM0+ VTOR 设为这里（D1 第 26 页）</td></tr>
+<tr><td>CM4 向量表与代码</td><td>Code Flash 中 CM0+ 镜像之后，向量表 1024 B 对齐</td><td>D2 第 716 页</td></tr>
+<tr><td>CM0+ 搬到 SRAM 的向量表</td><td>SRAM 中 256 B 对齐处，避开前 2 KB</td><td>D1 第 26 页步骤 4a；D2 第 729 页；D1 第 21 页</td></tr>
+<tr><td>两核各自的栈、堆、.data、.bss</td><td>SRAM 中互不重叠的两段</td><td>链接约定；启动代码只初始化本核的段</td></tr>
+<tr><td>共享缓冲区</td><td>单独一段，两核链接脚本中地址一致</td><td>链接约定；访问规则靠 IPC 锁</td></tr>
+<tr><td>保留给安全固件的区域</td><td>由固件供应商规定</td><td>固件文档 <span class="ev todo">待核实</span></td></tr>
+</tbody></table></div>
+<p>最容易出错的是“启动代码只初始化本核的段”这一条。CM4 的启动代码如果按一份过宽的范围清零 .bss，可能把 CM0+ 正在用的数据清掉；而 CM0+ 早已在运行，这种破坏不会在 CM4 启动瞬间暴露，往往要等 CM0+ 下一次用到那块数据才出问题，非常难查。核对方法是对比两个核各自的 map 文件，确认清零和复制范围没有交叠。</p>
+<h3>6.3 低功耗：两个核都睡，芯片才睡</h3>
+<p>D3 §17.2（第 214–215 页）说明：两个核可以各自进入自己的 Sleep 或 DeepSleep，互不影响；但<strong>整颗芯片只有在两个核都处于 DeepSleep 时才进入 DeepSleep</strong>，方法是两个核都设置各自 SCR 寄存器的 SLEEPDEEP 位后执行 WFI。<span class="ev ds">原厂手册</span> 推论：</p>
+<ul>
+<li>CM4 应用决定“全车休眠”时，只让 CM4 睡下是不够的。如果 CM0+ 上的固件还醒着，芯片仍停留在 Active，电流降不下来。</li>
+<li>D1 中断表（第 70 页）把 8 个 IPC 中断都标为 DeepSleep 可用，所以一个核可以用 IPC 通知把另一个核从 DeepSleep 唤醒。</li>
+<li>CPUSS_CM4_PWR_CTL 的 RETAINED 模式只在 CM4 已经处于 DeepSleep 时才生效，要读 CPUSS_CM4_STATUS.PWR_DONE 确认（D2 第 731、704 页）。</li>
+</ul>
+<h2 id="ipc">七、IPC 原理：锁、数据、通知</h2>
+<p>IPC（核间通信）由两类寄存器结构组成（D3 §5，第 44 页）：<strong>IPC 通道</strong>（channel，CYT2BL 有 8 个）和 <strong>IPC 中断结构</strong>（interrupt structure，也是 8 个）。每个通道提供三样东西：</p>
+<ol>
+<li><strong>一把锁：</strong>读一次 ACQUIRE 寄存器，就是“尝试上锁并返回结果”。这两件事在一次读里原子完成——这正是没有 LDREX/STREX 时多核互斥需要的东西。</li>
+<li><strong>两个 32 位数据寄存器：</strong>DATA0、DATA1，可以直接放 64 位以内的消息，或者放一个指向共享内存中更大消息的指针。</li>
+<li><strong>两种事件：</strong>写 NOTIFY 产生“通知”事件，写 RELEASE 释放锁并可产生“释放”事件。事件送到哪些中断结构，由写入值的各个位决定。</li>
+</ol>
+<p>每个中断结构对应一条中断线，可以映射给某个核。它记录“哪个通道发来了通知或释放事件”，软件按通道号逐位处理并写 1 清除。</p>
+<figure class="diagram inline-svg" role="img" aria-label="IPC 消息往返时序：发送方读 ACQUIRE 成功获得锁，写 DATA0 和 DATA1，写 NOTIFY 触发接收方的中断结构；接收方读 INTR_MASKED 找到通道，读 DATA，写 1 清除 NOTIFY 位，写 RELEASE 释放锁并触发发送方的中断结构；发送方读到 RELEASE 事件">
+<svg viewBox="0 0 960 460" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="b3" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#70d5d0"/></marker></defs>
+<g font-size="13" fill="#e2eaf2">
+<rect x="40" y="20" width="200" height="36" rx="6" fill="#0f1d2f" stroke="#b5c5ea"/><text x="54" y="44">发送方（例：CM4）</text>
+<rect x="380" y="20" width="200" height="36" rx="6" fill="#0f1d2f" stroke="#f2c18b"/><text x="394" y="44">IPC 通道 n</text>
+<rect x="720" y="20" width="200" height="36" rx="6" fill="#0f1d2f" stroke="#70d5d0"/><text x="734" y="44">接收方（例：CM0+）</text>
+</g>
+<g stroke="#3a4b63"><line x1="140" y1="56" x2="140" y2="440"/><line x1="480" y1="56" x2="480" y2="440"/><line x1="820" y1="56" x2="820" y2="440"/></g>
+<g stroke="#70d5d0" fill="none">
+<line x1="140" y1="90" x2="476" y2="90" marker-end="url(#b3)"/><line x1="480" y1="115" x2="144" y2="115" marker-end="url(#b3)" stroke-dasharray="4 3"/>
+<line x1="140" y1="150" x2="476" y2="150" marker-end="url(#b3)"/>
+<line x1="140" y1="190" x2="476" y2="190" marker-end="url(#b3)"/><line x1="480" y1="210" x2="816" y2="210" marker-end="url(#b3)"/>
+<line x1="820" y1="250" x2="484" y2="250" marker-end="url(#b3)"/>
+<line x1="820" y1="290" x2="484" y2="290" marker-end="url(#b3)"/>
+<line x1="820" y1="330" x2="484" y2="330" marker-end="url(#b3)"/><line x1="480" y1="350" x2="144" y2="350" marker-end="url(#b3)"/>
+<line x1="140" y1="395" x2="476" y2="395" marker-end="url(#b3)"/>
+</g>
+<g font-size="12.5" fill="#e2eaf2">
+<text x="160" y="84">① 读 ACQUIRE</text><text x="160" y="132" fill="#aabbd0">SUCCESS=1 → 拿到锁（=0 则重试或放弃）</text>
+<text x="160" y="144">② 写 DATA0 / DATA1</text>
+<text x="160" y="184">③ 写 NOTIFY（对应接收方中断结构的位）</text><text x="500" y="204" fill="#aabbd0">接收方中断结构 INTR.NOTIFY[n]=1 → 中断</text>
+<text x="500" y="244">④ 读 INTR_MASKED 找出通道 n，读 DATA</text>
+<text x="500" y="284">⑤ 写 1 清 INTR.NOTIFY[n]（RW1C）</text>
+<text x="500" y="324">⑥ 写 RELEASE（可带发送方中断结构的位）</text><text x="160" y="344" fill="#aabbd0">发送方中断结构 INTR.RELEASE[n]=1</text>
+<text x="160" y="389">⑦ 发送方写 1 清 INTR.RELEASE[n]，确认对方已收</text>
+</g>
+<text x="20" y="455" fill="#aabbd0" font-size="12">简化图。来源：D3 §5.3 Figure 5-4（第 47 页）；D2 IPC 寄存器（第 1043–1050 页）。哪个核是发送方取决于软件设计。</text>
+</svg>
+<figcaption>图 2：一次 IPC 消息往返。锁、数据、通知三件事分开理解：锁只保证“同一时刻一个人拿着通道”，不阻止别人读写 DATA；通知只是一根中断线，内容要软件自己去读。</figcaption></figure>
+<h3>7.1 硬件保证什么，不保证什么</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">硬件保证</th><th scope="col">硬件不保证（要软件自己守规矩）</th></tr></thead><tbody>
+<tr><td>一次 ACQUIRE 读是原子的：两核同时读，只有一个拿到 SUCCESS=1</td><td>谁拿锁谁释放。D3 第 46 页明确：“IPC 通道不强制谁获取或释放”，任何主设备都能写 RELEASE</td></tr>
+<tr><td>锁被拿住后，LOCK_STATUS 记录持锁者的 Master ID、保护上下文、特权和安全属性</td><td>持锁期间 DATA 不被别人改。D3 第 47 页：“锁住通道在硬件上并不限制对数据寄存器的访问”</td></tr>
+<tr><td>只有在锁被持有时，写 RELEASE 才会产生释放事件（D2 第 1045 页）</td><td>消息内容的含义、版本、长度、校验</td></tr>
+<tr><td>NOTIFY/RELEASE 事件按位送达指定的中断结构</td><td>接收方一定会及时处理；中断丢失后的重发</td></tr>
+</tbody></table></div>
+<h3>7.2 大消息：指针加共享内存</h3>
+<p>DATA0/DATA1 只有 64 位。更大的消息放在共享 SRAM 里，DATA 寄存器只传指针。D3 第 47–48 页给了两种同步方案：一是通道一直锁到接收方用完整个消息包，简单但会长时间占住有限的通道；二是接收方拿到指针后立刻释放通道，消息包本身用一个“写完/读完”标志同步。第二种效率高，但要注意：<strong>共享缓冲区不能放在任何一个核的数据缓存可能缓存的位置</strong>——这颗芯片的缓存只有指令缓存，所以这个问题比带数据缓存的芯片简单；但如果编译器把标志变量优化进寄存器，同样会出错，标志要声明为 <code>volatile</code> 并在读写前后加内存屏障（DMB）。</p>
+
+<h2 id="ipc-regs">八、IPC 寄存器逐位读</h2>
+<p>CYT2BL 的 IPC 基地址为 <code>0x4022_0000</code>（D2 §17，第 1040 页）。通道 n 的寄存器在 <code>0x4022_0000 + 0x20 × n</code>，中断结构 m 的寄存器在 <code>0x4022_1000 + 0x20 × m</code>，n、m 取 0–7。<span class="ev ds">原厂手册</span></p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">偏移</th><th scope="col">寄存器</th><th scope="col">关键位</th><th scope="col">访问语义</th></tr></thead><tbody>
+<tr><td>+0x00</td><td>IPC_STRUCT_ACQUIRE</td><td>位 31 SUCCESS；位 11:8 MS；位 7:4 PC；位 1 NS；位 0 P</td><td><strong>读即上锁</strong>：一次读尝试获取锁并返回结果和持锁者信息。调试器（MS=15）读它只返回 LOCK_STATUS，不会上锁</td></tr>
+<tr><td>+0x04</td><td>IPC_STRUCT_RELEASE</td><td>位 7:0 INTR_RELEASE</td><td>写即释放；为 1 的位向对应中断结构发释放事件；写 0 只释放不发事件；读恒为 0</td></tr>
+<tr><td>+0x08</td><td>IPC_STRUCT_NOTIFY</td><td>位 7:0 INTR_NOTIFY</td><td>写 1 的位向对应中断结构发通知事件；读恒为 0</td></tr>
+<tr><td>+0x0C</td><td>IPC_STRUCT_DATA0</td><td>位 31:0</td><td>普通读写</td></tr>
+<tr><td>+0x10</td><td>IPC_STRUCT_DATA1</td><td>位 31:0</td><td>普通读写</td></tr>
+<tr><td>+0x1C</td><td>IPC_STRUCT_LOCK_STATUS</td><td>位 31 ACQUIRED；位 11:8 MS 等</td><td>只读，瞬时状态；ACQUIRED=0 时其他字段无效</td></tr>
+<tr><td>中断 +0x00</td><td>IPC_INTR_STRUCT_INTR</td><td>位 7:0 RELEASE[n]；位 23:16 NOTIFY[n]</td><td><strong>RW1C</strong>：硬件置 1，软件写 1 清除；第 n 位对应通道 n</td></tr>
+<tr><td>中断 +0x04</td><td>IPC_INTR_STRUCT_INTR_SET</td><td>同上</td><td>写 1 置位（测试用）</td></tr>
+<tr><td>中断 +0x08</td><td>IPC_INTR_STRUCT_INTR_MASK</td><td>同上</td><td>为 1 的位才能触发中断</td></tr>
+<tr><td>中断 +0x0C</td><td>IPC_INTR_STRUCT_INTR_MASKED</td><td>同上</td><td>只读，= INTR 与 MASK 按位与</td></tr>
+</tbody></table></div>
+<p class="source">D2 §17.17（第 1043–1050 页）。注意 D3 第 45 页的通用图里 NOTIFY/RELEASE 画成 16 位，CYT2BL 实际是 8 位，以 D2 为准。<span class="ev ds">原厂手册</span></p>
+<div class="warnbox"><strong>三个读写陷阱：</strong>（1）ACQUIRE 是“读有副作用”的寄存器。调试器的内存窗口、变量监视如果用 CPU 身份去读它，会意外上锁；手册特意让 MS=15 的调试访问不上锁，但通过 CPU 执行的调试脚本不在此列。（2）INTR 是 RW1C。用“读-改-写”去清某一位，会把读到的其他已置位的位也一起清掉，丢事件。正确做法是只写要清的那一位为 1。（3）INTR 寄存器不保持（Not Retained），DeepSleep 唤醒后要重新判断状态。</div>
+<div class="worked-example"><h3>纸面算例：拆一次 INTR_MASKED 读数 <span class="ev hyp">假想示例</span></h3>
+<p>假设 CM0+ 在 IPC 中断里读到中断结构 4 的 INTR_MASKED = <code>0x0088_0020</code>：</p>
+<div class="calc">位 23:16 NOTIFY  = 0x88 = 1000 1000 → 通道 3 和通道 7 发来通知
+位  7:0  RELEASE = 0x20 = 0010 0000 → 通道 5 被释放
+通道 3 的寄存器： 0x4022_0000 + 0x20×3 = 0x4022_0060
+通道 7 的 DATA0： 0x4022_0000 + 0x20×7 + 0x0C = 0x4022_00EC
+中断结构 4 的 INTR： 0x4022_1000 + 0x20×4 = 0x4022_1080
+只清通道 3 的通知：向 0x4022_1080 写 0x0008_0000</div>
+<p>注意第 4 行：如果写的是读到的整个值 0x0088_0020，就会把通道 7 的通知和通道 5 的释放也一起清掉——虽然这一次中断里你可能本来就打算处理它们，但如果处理顺序中途被打断，就会丢事件。</p></div>
+
+<h2 id="lab">九、动手：IPC 往返模拟</h2>
+<p>下面的模拟器用纸面模型重现一个 IPC 通道和两个中断结构。左边是 CM4（发送方，用中断结构 1），右边是 CM0+（接收方，用中断结构 0）。按顺序点按钮，观察寄存器变化；再试“故障场景”，看看哪些错误硬件不会替你拦住。<span class="ev hyp">假想示例</span></p>
+<div class="lab" id="ipc-lab" hidden>
+<div class="lab-row"><label for="ipc-scenario">场景</label><select id="ipc-scenario"><option value="normal">正常往返</option><option value="race">两核同时抢锁</option><option value="nolock">CM0+ 不拿锁就写 DATA</option><option value="rmw">用读-改-写清 INTR</option></select><button type="button" id="ipc-step">下一步</button><button type="button" id="ipc-reset">从头再来</button></div>
+<div class="lab-out" id="ipc-state" aria-live="polite">点击“下一步”开始。</div>
+<div class="lab-out" id="ipc-log" aria-live="polite"></div>
+</div>
+<noscript><p>脚本已关闭。纸面版本：正常往返共 7 步，对应图 2 的 ①–⑦；“同时抢锁”场景中两核各读一次 ACQUIRE，只有先到者 SUCCESS=1，另一个读到 0 且 MS 字段显示持锁者；“不拿锁写 DATA”场景中写入照样成功，数据被覆盖，硬件不报错；“读-改-写清 INTR”场景中同时到达的另一个通道的通知被一并清除而丢失。</p></noscript>
+
+<h2 id="hb1">十、课堂板 HB-1：两核怎么分工</h2>
+<div class="board-card"><h3>板级事实 <span class="ev board">假想板卡</span></h3>
+<p>HB-1 的 MCU 型号是 CYT2BL3CAS，型号中的“C”表示 eSHE 和 HSM 硬件开启。原理图只能告诉我们引脚和外设怎么连，看不出哪个核驱动哪个外设——那是软件决定的。调试口（脚 5、61–64）连到 8 针连接器，可以同时调试两个核，但前提是生命周期和保护设置没有关闭调试口。</p></div>
+<h3>10.1 一种常见分工 <span class="ev hyp">假想示例</span></h3>
+<p>在带 HSM 选项的 TRAVEO T2G 项目里，一种常见的做法是：</p>
+<ul>
+<li><strong>CM0+ 运行供应商提供的安全固件</strong>（HSM 固件）：负责安全启动链中的验证、密钥管理、加解密服务，以及对 Flash 擦写等敏感操作的代办。它的代码和数据所占的 Flash、SRAM 区域，通过保护单元对 CM4 隐藏。</li>
+<li><strong>CM4 运行全部应用和 AUTOSAR 基础软件</strong>，包括 OS、通信栈、诊断、存储栈。从 AUTOSAR OS 的角度看，这是一个<strong>单核系统</strong>，OS 只在 CM4 上跑。</li>
+<li><strong>两边通过 IPC 对话：</strong>CM4 上的驱动（例如 Flash 驱动、Crypto 驱动）把请求写进一个约定的 IPC 通道和共享缓冲区，通知 CM0+；CM0+ 处理完成后释放通道并产生释放事件，CM4 在 IPC 中断里得知完成。</li>
+</ul>
+<p>这种分工下，“双核”对应用开发者几乎是透明的，但带来三个必须知道的后果：<strong>（1）</strong>Code Flash 开头属于 CM0+，应用的链接起点不在 0x1000_0000；<strong>（2）</strong>CM4 上的 Flash 擦写是异步的，必须等 IPC 回执，不能写完立刻读；<strong>（3）</strong>如果 CM0+ 上的固件没启动好（例如被调试器停住），CM4 上所有依赖它的服务都会超时。</p>
+<p>另一种分工是让 AUTOSAR OS 真正跑在两个核上（多核 OS），把一部分基础软件放到 CM0+。这需要 CM0+ 不被安全固件独占。选择哪种，取决于项目是否购买并部署了 HSM 固件，以及 CM0+ 剩余算力。本教程不对任何具体产品下结论。</p>
+<h3>10.2 课堂板 Flash 写入往返 <span class="ev hyp">假想示例</span></h3>
+<figure class="diagram inline-svg" role="img" aria-label="课堂板 Flash 写入往返：CM4 应用调用存储栈，Flash 驱动获取 IPC 通道，写请求，通知 CM0+；CM0+ 安全固件执行擦写，释放通道并产生释放事件；CM4 IPC 中断处理程序通知 Flash 驱动作业完成，存储栈回调应用">
+<svg viewBox="0 0 960 300" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="b4" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#b9c8ff"/></marker></defs>
+<g font-size="13" fill="#e2eaf2">
+<rect x="20" y="30" width="150" height="70" rx="6" fill="#0f1d2f" stroke="#b5c5ea"/><text x="32" y="56">CM4 应用</text><text x="32" y="80" fill="#aabbd0" font-size="12">请求写一个数据块</text>
+<rect x="200" y="30" width="160" height="70" rx="6" fill="#0f1d2f" stroke="#b5c5ea"/><text x="212" y="56">存储栈 → Flash 驱动</text><text x="212" y="80" fill="#aabbd0" font-size="12">周期函数推进作业</text>
+<rect x="390" y="30" width="180" height="70" rx="6" fill="#0f1d2f" stroke="#f2c18b"/><text x="402" y="56">IPC 通道（约定）</text><text x="402" y="80" fill="#aabbd0" font-size="12">ACQUIRE→DATA→NOTIFY</text>
+<rect x="600" y="30" width="170" height="70" rx="6" fill="#0f1d2f" stroke="#70d5d0"/><text x="612" y="56">CM0+ 安全固件</text><text x="612" y="80" fill="#aabbd0" font-size="12">检查权限，执行擦写</text>
+<rect x="790" y="30" width="150" height="70" rx="6" fill="#0f1d2f" stroke="#70d5d0"/><text x="802" y="56">Flash 控制器</text><text x="802" y="80" fill="#aabbd0" font-size="12">擦/写 Work Flash</text>
+<rect x="390" y="180" width="180" height="70" rx="6" fill="#0f1d2f" stroke="#f2c18b"/><text x="402" y="206">RELEASE + 释放事件</text><text x="402" y="230" fill="#aabbd0" font-size="12">→ CM4 的中断结构</text>
+<rect x="200" y="180" width="160" height="70" rx="6" fill="#0f1d2f" stroke="#b5c5ea"/><text x="212" y="206">CM4 IPC 中断</text><text x="212" y="230" fill="#aabbd0" font-size="12">标记作业完成</text>
+<rect x="20" y="180" width="150" height="70" rx="6" fill="#0f1d2f" stroke="#b5c5ea"/><text x="32" y="206">完成回调 / 状态</text><text x="32" y="230" fill="#aabbd0" font-size="12">应用得知结果</text>
+</g>
+<g stroke="#b9c8ff" fill="none"><line x1="170" y1="65" x2="200" y2="65" marker-end="url(#b4)"/><line x1="360" y1="65" x2="390" y2="65" marker-end="url(#b4)"/><line x1="570" y1="65" x2="600" y2="65" marker-end="url(#b4)"/><line x1="770" y1="65" x2="790" y2="65" marker-end="url(#b4)"/><path d="M685,100 L685,215 L570,215" marker-end="url(#b4)"/><line x1="390" y1="215" x2="360" y2="215" marker-end="url(#b4)"/><line x1="200" y1="215" x2="170" y2="215" marker-end="url(#b4)"/></g>
+<text x="20" y="285" fill="#aabbd0" font-size="12">假想示例：通道号、中断结构号、消息格式都由安全固件和驱动约定，本图不给具体值。</text>
+</svg>
+<figcaption>图 3：一次 Flash 写入在两个核之间的往返。CM4 侧要配置的是：用哪个 IPC 通道、哪个中断结构、该中断结构映射到 CM4 的哪个 CPU 中断、OS 里对应的中断服务程序。</figcaption></figure>
+<p>配置这条链路时，CM4 侧通常要对齐四项：<strong>IPC 通道号、IPC 中断结构号、释放事件和通知事件各发给哪个中断结构、该中断结构在 CM4 上的中断映射和 OS 中断服务程序。</strong>四项里任意一项和 CM0+ 固件的约定不一致，现象都是“请求发出去了，永远等不到完成”。</p>
+
+<h3>10.3 调试双核时要知道的事</h3>
+<ul>
+<li><strong>CM4 被释放前看不见。</strong>调试器连 CM4 时，如果 CM0+ 还没执行到释放步骤，CM4 处于复位状态，无法暂停或单步。常见做法是先连 CM0+，让它运行到释放 CM4 之后，再挂上 CM4。</li>
+<li><strong>停住一个核会影响另一个核。</strong>在 CM0+ 上打断点，CM4 继续跑；但 CM4 发给 CM0+ 的 IPC 请求不会被处理，CM4 侧的超时逻辑会触发。看到“只要一调试就报存储或密码超时”，先想到这一点。</li>
+<li><strong>看门狗在调试时仍可能计数。</strong>停住一个核时，它的 MCWDT 和全芯片 WDT 是否暂停，取决于调试相关的配置，要查 c15。</li>
+<li><strong>跟踪缓冲各管各的。</strong>M4F 的 ETB 只记录 M4F 指令流，M0+ 的 MTB 只记录 M0+。排查核间时序问题时，要两边一起看。</li>
+<li><strong>调试访问也是一个总线主设备（Master ID 15）。</strong>它读 IPC 的 ACQUIRE 不会上锁，读 LOCK_STATUS 可以看到当前持锁者，是排查死锁的好工具。</li>
+</ul>
+<h2 id="autosar">十一、AUTOSAR 关联</h2>
+<h3>11.1 OS 多核的标准概念</h3>
+<p>AUTOSAR R22-11 OS 规范支持多核：每个核上有一个 OS 实例，OS 对象（任务、中断、Alarm 等）通过 OS-Application 分配到某个核；核间互斥用 <strong>Spinlock</strong>（GetSpinlock / ReleaseSpinlock），核间数据交换可以用 IOC（OS 间通信）。核的启动由 StartCore 等服务完成。<span class="ev ds">已对照 R22-11 OS SWS 原文</span>：自旋锁服务为 GetSpinlock、ReleaseSpinlock、TryToGetSpinlock，在一类中断里调用 GetSpinlock 的行为未定义；逐条签名、调用上下文和配置参数见 <a href="../autosar/a09.html">a09 OS、中断与临界区</a>。</p>
+<p>与芯片的关系：OS 的 Spinlock 在这颗芯片上没有 LDREX/STREX 可用，供应商的 OS 移植层通常要借助 IPC 锁来实现；StartCore 落到硬件上，就是第五节的“写 CM4 向量表基址 + 改 CM4_PWR_CTL”。这些属于 OS 供应商的移植实现，不是 AUTOSAR 标准规定的。</p>
+<h3>11.2 单核 OS + 安全核的情况</h3>
+<p>如果像 10.1 那样 OS 只跑在 CM4 上，CM0+ 对 AUTOSAR 来说是“外部实体”。这时 IPC 不出现在 OS 配置的多核部分，而是出现在具体驱动里（Flash 驱动、Crypto 驱动的硬件适配），以及 OS 的中断配置里（为 IPC 中断声明一个中断服务程序）。标准里没有“IPC 驱动”这个 MCAL 模块，IPC 的使用方式属于供应商扩展。</p>
+<h3>11.3 EcuM 的角色</h3>
+<p>R22-11 EcuM 规范描述了多核启动时主核与从核的初始化分工：主核先完成基础初始化，再启动其他核。在“单核 OS + 安全核”的系统里，CM4 被释放这一步发生在 EcuM 运行之前（由 CM0+ 上的代码完成），EcuM 看到的已经是一个运行中的单核系统。<span class="ev ds">已对照 R22-11 EcuM SWS 原文</span>（§7.9.1 主核、§7.9.5.1 主核启动）：多核系统里每个核各有一个 EcuM 实例，主核经 EcuM_Init 启动并启动其余核，各核 EcuM 再各自启动本核 OS 和 BswM；调用顺序见 <a href="../autosar/a01.html">a01 配置与初始化</a>。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">层次</th><th scope="col">谁负责</th><th scope="col">标准还是供应商</th></tr></thead><tbody>
+<tr><td>CM0+ 释放 CM4（写向量表基址、改电源模式）</td><td>CM0+ 启动代码或 OS 的 StartCore 移植</td><td>芯片机制；具体实现为供应商</td></tr>
+<tr><td>多核互斥</td><td>OS Spinlock</td><td>标准接口；底层用 IPC 实现属于供应商</td></tr>
+<tr><td>CM4 请 CM0+ 代办（Flash、密码）</td><td>Fls / Crypto 驱动的硬件适配</td><td>供应商扩展</td></tr>
+<tr><td>IPC 中断进入 OS</td><td>OS 中断配置 + 芯片中断映射</td><td>OS 配置为标准；映射寄存器为芯片</td></tr>
+</tbody></table></div>
+
+<h3>11.4 IPC 中断在 OS 里算哪一类</h3>
+<p>AUTOSAR OS 沿用 OSEK 的中断分类：一类中断（Category 1）不经过 OS，不能调用 OS 服务，开销最小；二类中断（Category 2）由 OS 管理，可以调用激活任务、设置事件等服务。<span class="ev ds">已对照 R22-11 OS SWS 原文</span>：OS 不知道一类中断何时发生，因此需要保护时要避免一类中断；一类中断里能调用哪些服务以 SWS 的调用上下文表为准，见 <a href="../autosar/a09.html">a09</a>。IPC 回执中断通常需要通知等待中的驱动或任务，所以多数实现把它配成二类中断。配置时要同时满足三处一致：芯片侧把 IPC 中断结构对应的系统中断映射到 CM4 的某个 CPU 中断（第六节）；OS 中为这个 CPU 中断声明中断服务程序并设定类别和优先级；驱动侧在中断服务程序里调用自己的处理函数。三处中任何一处缺失，现象都是“请求发出去了，回执永远不来”。</p>
+<h2 id="calc">十二、纸面算例</h2>
+<div class="worked-example"><h3>算例 1：两核频率组合 <span class="ev hyp">假想示例</span></h3>
+<p>设 CLK_HF0 = 160 MHz。要让 M4F 跑 160 MHz、M0+ 跑 80 MHz，并满足 CLK_PERI ≤ 100 MHz：</p>
+<div class="calc">CLK_FAST = 160 / (1 + FAST_INT_DIV)  → FAST_INT_DIV = 0 → 160 MHz
+CLK_PERI = 160 / (1 + PERI_INT_DIV)  → 取 PERI_INT_DIV = 1 → 80 MHz ≤ 100 ✓
+CLK_SLOW = 80  / (1 + SLOW_INT_DIV)  → SLOW_INT_DIV = 0 → 80 MHz
+两核比 160 : 80 = 2 : 1（整数比）</div>
+<p>如果想让 M0+ 跑 100 MHz，就要 CLK_PERI = 100 MHz，这要求 CLK_HF0 是 100 的整数倍且 ≤ 160，只能是 100 MHz，于是 M4F 也最多 100 MHz。这说明“M4F 160 + M0+ 100”两个最高频率不能同时达到。D1 Table 48（第 193 页）列出了允许的 CM4/CM0+ 频率组合，以原表为准。<span class="ev todo">待核实</span>（Table 48 转文本后排版错乱，具体组合请看 PDF。）</p></div>
+<div class="worked-example"><h3>算例 2：CM4 向量表对齐 <span class="ev hyp">假想示例</span></h3>
+<p>假设 CM4 向量表被链接到 <code>0x1008_0100</code>。这个地址能不能直接写进 CPUSS_CM4_VECTOR_TABLE_BASE？</p>
+<div class="calc">要求 1024 B 对齐 → 地址低 10 位必须为 0
+0x1008_0100 的低 10 位 = 0x100 ≠ 0  → 不满足
+写入后硬件只保留位 31:10 → 实际生效地址 = 0x1008_0000
+CM4 会从 0x1008_0000 取栈指针和复位入口 → 取到的是错误内容</div>
+<p>现象：CM4 一被释放就进 HardFault，或者跑飞。修正方法是在 CM4 链接脚本里让向量表段 1024 字节对齐。同理，CM0+ 向量表要 256 字节对齐。</p></div>
+<div class="worked-example"><h3>算例 3：IPC 等待超时怎么估 <span class="ev hyp">假想示例</span></h3>
+<p>CM4 请 CM0+ 擦除一个 Work Flash 大扇区（2 KB）。等待多久算超时？不能凭感觉写 100 ms。步骤：从 D1 §27.10（第 176 页起）的 Flash 规格表查该扇区擦除时间的最大值；加上 CM0+ 固件的排队和处理开销（只能查固件手册或实测）；再加上 IPC 往返的中断延迟。三项之和再留余量，才是超时阈值。Flash 擦除时间的具体数值见 c16。</p></div>
+
+<div class="worked-example"><h3>算例 4：给 8 个 IPC 通道做一张分配表 <span class="ev hyp">假想示例</span></h3>
+<p>D1 Table 27（第 134 页）规定：IPC 通道 0 保留给 CM0+、1 保留给 CM4、2 保留给调试端口 DAP，其余供用户使用。假设一个系统需要三类核间服务：存储代办、密码服务、一个双向的应用消息通道。一种分配思路：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">通道</th><th scope="col">用途</th><th scope="col">通知事件发往</th><th scope="col">释放事件发往</th></tr></thead><tbody>
+<tr><td>0、1、2</td><td>原厂保留，不分配</td><td>—</td><td>—</td></tr>
+<tr><td>3</td><td>CM4 → CM0+ 应用消息</td><td>CM0+ 的中断结构</td><td>CM4 的中断结构</td></tr>
+<tr><td>4</td><td>CM0+ → CM4 应用消息</td><td>CM4 的中断结构</td><td>CM0+ 的中断结构</td></tr>
+<tr><td>5、6</td><td>密码服务、存储代办（由安全固件规定）</td><td colspan="2">按固件文档 <span class="ev todo">待核实</span></td></tr>
+<tr><td>7</td><td>预留</td><td>—</td><td>—</td></tr>
+</tbody></table></div>
+<p>设计这张表时的规则：<strong>（1）</strong>一个通道只承担一个方向、一种用途，否则接收方无法从“通道号”判断消息含义；<strong>（2）</strong>每个核至少有一个只映射给自己的中断结构，所有发给它的通知和回执都汇到这里；<strong>（3）</strong>安全固件占用的通道和中断结构以固件文档为准，应用不能挪用；<strong>（4）</strong>把这张表写进两个核都引用的同一份头文件或配置，避免两边各写一份后不一致。D3 第 46 页提醒，通道数量有限，长时间占用通道会阻塞其他通信，所以大消息要用“指针 + 立即释放”的方式。</p></div>
+<h3>容易犯的五个双核错误</h3>
+<ol>
+<li><strong>以为 CM4 会自己启动。</strong>没有 CM0+ 的释放动作，CM4 永远停在复位。</li>
+<li><strong>把 CM4 的向量表放在 Code Flash 开头。</strong>那里属于 CM0+，Flash 启动会把它当 CM0+ 的向量表用。</li>
+<li><strong>用关中断保护跨核共享数据。</strong>只保护本核。</li>
+<li><strong>拿到锁以为数据也受保护。</strong>锁只是约定，DATA 寄存器和共享内存谁都能写。</li>
+<li><strong>用读-改-写清 IPC 中断标志。</strong>会丢掉同时到达的其他事件。</li>
+</ol>
+<div class="worked-example"><h3>算例 5：从寄存器读数反推 CM4 向量表 <span class="ev hyp">假想示例</span></h3>
+<p>调试时 CM4 没有启动，用调试器读到 CPUSS_CM4_VECTOR_TABLE_BASE = <code>0x1008_0400</code>，CPUSS_CM4_PWR_CTL = <code>0xFA05_0001</code>，CPUSS_CM4_STATUS = <code>0x0000_0013</code>。逐个解读：</p>
+<div class="calc">VECTOR_TABLE_BASE  位 31:10 = 0x1008_0400 >> 10 = 0x40201
+                   → 向量表地址 0x1008_0400，低 10 位为 0，满足 1024 B 对齐 ✓
+PWR_CTL            PWR_MODE = 01 → RESET，CM4 仍在复位
+STATUS             0x13 = PWR_DONE=1, SLEEPDEEP=1, SLEEPING=1
+                   → 与“处于复位”的复位值一致</div>
+<p>结论：CM0+ 已经写好了向量表地址，但还没有把 CM4 切到 ENABLED。下一步不是查 CM4 的代码，而是在 CM0+ 上找“改 PWR_CTL”那一步为什么没执行：是被条件跳过、卡在之前的等待循环，还是写入时键值不对（写入值高 16 位不是 0x05FA 时，写操作无效）。再到 0x1008_0400 处读两个字，确认第一个字（初始栈指针）落在 SRAM 范围 0x0800_0800–0x0807_FFFF，第二个字（复位入口）落在 Code Flash 且最低位为 1（Thumb 状态，D3 第 40 页）。</p></div>
+<h2 id="debug">十三、排障：症状、证据、下一步</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">症状</th><th scope="col">先看什么证据</th><th scope="col">下一步</th></tr></thead><tbody>
+<tr><td>CM4 的 main 断点永远停不下来</td><td>CPUSS_CM4_STATUS 是否仍为 0x13；CM4_PWR_CTL 的 PWR_MODE</td><td>确认 CM0+ 代码是否执行到释放 CM4 的步骤；CM0+ 是否卡在更早的地方</td></tr>
+<tr><td>CM4 一释放就 HardFault</td><td>CM4_VECTOR_TABLE_BASE 的值与 CM4 镜像中向量表实际地址</td><td>查 1024 字节对齐；查向量表第一个字（栈顶）是否落在有效 SRAM</td></tr>
+<tr><td>CM4 释放后跑了一会儿，整芯片复位</td><td>复位原因寄存器；是否有看门狗</td><td>CM4 是否未喂 MCWDT#1；或执行了 SYSRESETREQ（会复位整芯片）</td></tr>
+<tr><td>CM4 发出 Flash 写请求后一直等不到完成</td><td>IPC 通道 LOCK_STATUS；CM4 侧中断结构的 INTR 与 MASK；系统中断映射</td><td>逐项对齐通道号、中断结构号、事件位、CPU 中断映射；确认 CM0+ 固件在运行</td></tr>
+<tr><td>芯片休眠电流降不下来</td><td>两个核的 SLEEPDEEP 状态（CPUSS_CM4_STATUS 等）</td><td>只有两核都进入 DeepSleep，芯片才进入 DeepSleep；查 CM0+ 固件是否配合休眠</td></tr>
+<tr><td>偶尔丢一次 IPC 通知</td><td>清 INTR 的代码</td><td>是否用了读-改-写；改为只写要清的位</td></tr>
+<tr><td>用调试器看 IPC 寄存器后，系统卡死</td><td>调试脚本是否以 CPU 身份读 ACQUIRE</td><td>只读 LOCK_STATUS 观察；不要监视 ACQUIRE</td></tr>
+<tr><td>共享变量偶尔被写坏</td><td>两核访问是否都在锁内；变量是否 volatile</td><td>用 IPC 锁或 OS Spinlock；不要依赖“关中断”</td></tr>
+<tr><td>调试器连不上 CM0+</td><td>生命周期和调试保护设置</td><td>安全固件可能限制了调试访问；按授权流程处理，不要尝试修改保护设置</td></tr>
+</tbody></table></div>
+
+<h3>本章术语速查</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">术语</th><th scope="col">意思</th><th scope="col">容易混淆的地方</th></tr></thead><tbody>
+<tr><td>IPC 通道</td><td>一组 6 个寄存器，提供锁、两个数据字和两种事件；CYT2BL 有 8 个</td><td>通道不是中断线，它只“产生”事件</td></tr>
+<tr><td>IPC 中断结构</td><td>一条中断线及其状态、屏蔽寄存器，接收各通道的事件；也是 8 个</td><td>中断结构号和通道号是两套编号</td></tr>
+<tr><td>通知事件</td><td>写 NOTIFY 产生，告诉接收方“有新消息”</td><td>不携带内容，内容在 DATA 或共享内存里</td></tr>
+<tr><td>释放事件</td><td>持锁时写 RELEASE 产生，常用作“已处理完”的回执</td><td>未持锁时写 RELEASE 不会产生事件</td></tr>
+<tr><td>持锁者</td><td>LOCK_STATUS 中记录的 Master ID、保护上下文、特权和安全属性</td><td>硬件记录但不强制“谁拿谁放”</td></tr>
+<tr><td>保护上下文（PC）</td><td>总线访问携带的一个编号，保护单元据此判断能否访问</td><td>和特权/用户模式是两个独立维度，详见 c17</td></tr>
+<tr><td>冷启动 / 热启动</td><td>冷启动从上电或 XRES 开始，完整走 ROM 启动；热启动由软件复位等触发</td><td>CM0+ 向量表基址寄存器专门用于热启动（D2 第 729 页）</td></tr>
+<tr><td>释放 CM4</td><td>CM0+ 把 CPUSS_CM4_PWR_CTL 切到 ENABLED</td><td>和 IPC 的“释放锁”无关，只是中文同词</td></tr>
+</tbody></table></div>
+<h2 id="quiz">十四、自测</h2>
+<div class="quiz">
+<details><summary>1. 复位后 Code Flash 最开头放的应该是哪个核的向量表？为什么？</summary><p>CM0+ 的。原厂 Flash 启动代码会把 CM0+ 的向量表基址设为 0x1000_0000，然后跳到 CM0+ 的复位处理程序（D1 第 26 页第 3b 步）。CM4 的向量表地址由 CM0+ 之后写入寄存器。</p></details>
+<details><summary>2. 在 M4F 上关中断，能不能保护一个两核共享的变量？</summary><p>不能。关中断只影响本核。M0+ 仍在运行，仍能写这个变量。要用 IPC 锁或基于它实现的 OS Spinlock。</p></details>
+<details><summary>3. 读 IPC_STRUCT_ACQUIRE 得到 SUCCESS=0、MS=14，说明什么？</summary><p>没拿到锁，锁当前被 Master ID 14（Cortex-M4F）持有。如果读的就是 M4F 自己，说明它之前已经拿过锁没释放，或者别的任务在同一核上拿着。</p></details>
+<details><summary>4. 为什么清 IPC 中断不能用读-改-写？</summary><p>INTR 是 RW1C，写 1 清除。读回的值里可能还有其他已置位的事件，原样写回会把它们一起清掉，造成丢事件。</p></details>
+<details><summary>5. 想让 CM4 进入 ENABLED，写 CPUSS_CM4_PWR_CTL 时高 16 位要填什么？</summary><p>键值 0x05FA。读出来是 0xFA05，不能把读到的高 16 位原样写回。并且这个寄存器不能在 CM4 运行时随意修改。</p></details>
+<details><summary>6. 在“单核 OS + 安全核”的系统里，AUTOSAR 配置中哪里会出现 IPC？</summary><p>不在 OS 多核配置里，而在具体驱动的硬件适配（如 Flash、Crypto 驱动）和 OS 的中断配置里。IPC 不是标准 MCAL 模块。</p></details>
+<details><summary>7. 想让整颗芯片进入 DeepSleep，只让 CM4 执行 WFI 够不够？</summary><p>不够。D3 §17.2 规定两个核都处于 DeepSleep（各自 SCR.SLEEPDEEP 置位后 WFI），芯片才进入 DeepSleep。CM0+ 上的固件也必须配合睡下。</p></details>
+<details><summary>8. 两核同时读同一个 IPC 通道的 ACQUIRE，会不会两个都拿到锁？拿不到的一方该怎么办？</summary><p>不会。一次 ACQUIRE 读同时完成“尝试上锁”和“返回结果”，硬件保证原子性，只有一方读到 SUCCESS=1（D3 第 44 页）。拿不到的一方可以有限次重试，或者先去做别的事、稍后再试；不要在中断里无限自旋等待，否则持锁方如果恰好需要本核的中断才能完成处理，就会形成死锁。重试次数和超时要按对方最长处理时间来定。</p></details>
+</div>
+<h2 id="sources">十五、来源与边界</h2>
+<p class="source"><strong>原厂资料：</strong>Infineon CYT2BL Datasheet 002-28876 Rev. *J（2026-03-10）：Features（第 1 页）、Table 1（第 9 页）、§3.1.1（第 12 页）、§8 CPU 启动顺序（第 26 页）、中断表（第 70–71 页）、Table 26（第 133 页）、Table 27（第 134 页）、SID81A/81B（第 147 页）、Table 48/49（第 193 页）。TVII-B-E-4M Registers TRM 002-29852 Rev. *E（2026-08-11）：CPUSS_CM4_STATUS（第 704 页）、CPUSS_CM4_CLOCK_CTL（第 705 页）、CPUSS_CM4_VECTOR_TABLE_BASE（第 716 页）、CPUSS_CM0_CLOCK_CTL（第 720 页）、CPUSS_CM0_VECTOR_TABLE_BASE（第 729 页）、CPUSS_CM4_PWR_CTL（第 731 页）、CPUSS_CM0_SYSTEM_INT_CTL（第 759 页）、IPC（第 1040–1050 页）。Body Entry Architecture TRM 002-19314 Rev. *J（2024-09-18）：§4（第 38–43 页）、§5（第 44–48 页）。AUTOSAR CP R22-11 OS SWS、EcuM SWS（多核部分）。</p>
+<p class="source"><strong>假想与待核实：</strong>课堂板 HB-1 为据真实原理图改写的假想板卡；第十节的核间分工和 Flash 往返是常见做法的抽象，不代表任何具体产品，通道号、消息格式均未给出。待核实：CM4 释放的完整顺序与等待条件、Table 48 的频率组合、AUTOSAR OS 多核 API 与 EcuM 多核流程的原文细节。本章没有实板验证。</p>
+<div class="pager"><a href="c01.html">← 芯片总览与框图</a><a class="nx" href="c03.html">下一篇：内存和地址空间 →</a></div>
+<section class="v4-reg-card" id="v4-reg-c02">
+  <h3><span class="v4-badge">工位速查卡</span> 双核分工与 IPC 通信高频寄存器 <span class="ev ds">原厂手册</span></h3>
+  <p class="v4-lead">上板排障时无需临时翻千页 Registers TRM：先按这张速查卡核对 4 个核心寄存器与第一取证动作。</p>
+  <div class="table-wrap"><table class="regtbl">
+    <thead><tr><th>寄存器</th><th>基址 / 偏移</th><th>关键位域</th><th>正常预期与含义</th><th>异常排障第一动作</th></tr></thead>
+    <tbody>
+<tr><td><code>CPUSS_CM4_STATUS</code></td><td><code>0x4020_000C</code></td><td>SLEEPING[0] / SLEEPDEEP[1] / PWR_DONE[4]</td><td>CM4 释放后 PWR_DONE=1；未释放前切勿连 CM4-AP</td><td>断点不命中先读此寄存器确认 CM4 已运行</td></tr>
+<tr><td><code>CPUSS_CM4_PWR_CTL</code></td><td><code>0x4020_1200</code></td><td>PWR_MODE[1:0] / VECTKEYSTAT[31:16]</td><td>写 0x05FA_0003 才能上电并释放 CM4</td><td>CM4 死活不起时检查是否漏填 0x05FA 密钥</td></tr>
+<tr><td><code>IPC_STRUCTx_ACQUIRE</code></td><td><code>0x4022_0000+0x20*x</code></td><td>SUCCESS[31] / P[0] / PC[7:4]</td><td>单次读操作硬件原子抢锁，SUCCESS=1 才算拿锁</td><td>严禁先读再写模拟锁；死锁时查 LOCK_STATUS</td></tr>
+<tr><td><code>IPC_INTR_STRUCTy_INTR_MASKED</code></td><td><code>0x4022_100C+0x20*y</code></td><td>RELEASE[15:0] / NOTIFY[31:16]</td><td>确认门铃中断既已触发又已使能</td><td>IPC 收不到回调先看 NOTIFY 与 INTR_MASK</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+</main></div></body></html>

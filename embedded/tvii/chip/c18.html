@@ -1,0 +1,463 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="各自作用与查阅入口"><title>c18 RTC、Smart I/O、eFuse、其他资源 | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="deep.css"><link rel="stylesheet" href="../shared/v3-stage.css"><script src="../shared/v3-stage.js" defer></script><script src="wave2c-v3.js" defer></script><script src="c18.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script></head>
+<body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录"><header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ 芯片专题</a><a class="home" href="../index.html">⌂ 总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell"><aside id="sidebar" aria-label="芯片与模块原理"><div class="vol-h">芯片与模块原理 · 18 章</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li>
+<li><a href="c01.html"><span class="no">c01</span><span>芯片总览与框图</span></a></li>
+<li><a href="c02.html"><span class="no">c02</span><span>双核与核间通信</span></a></li>
+<li><a href="c03.html"><span class="no">c03</span><span>内存和地址空间</span></a></li>
+<li><a href="c04.html"><span class="no">c04</span><span>复位与启动</span></a></li>
+<li><a href="c05.html"><span class="no">c05</span><span>时钟树</span></a></li>
+<li><a href="c06.html"><span class="no">c06</span><span>GPIO 和 HSIOM</span></a></li>
+<li><a href="c07.html"><span class="no">c07</span><span>中断与异常</span></a></li>
+<li><a href="c08.html"><span class="no">c08</span><span>CAN FD</span></a></li>
+<li><a href="c09.html"><span class="no">c09</span><span>SCB：UART / SPI / I²C</span></a></li>
+<li><a href="c10.html"><span class="no">c10</span><span>LIN 与 CXPI</span></a></li>
+<li><a href="c11.html"><span class="no">c11</span><span>TCPWM</span></a></li>
+<li><a href="c12.html"><span class="no">c12</span><span>SAR ADC</span></a></li>
+<li><a href="c13.html"><span class="no">c13</span><span>DMA 与触发</span></a></li>
+<li><a href="c14.html"><span class="no">c14</span><span>电源和低功耗</span></a></li>
+<li><a href="c15.html"><span class="no">c15</span><span>看门狗与故障</span></a></li>
+<li><a href="c16.html"><span class="no">c16</span><span>Flash 编程和 OTA 基础</span></a></li>
+<li><a href="c17.html"><span class="no">c17</span><span>安全与保护</span></a></li>
+<li><a href="c18.html" class="active" aria-current="page"><span class="no">c18</span><span>RTC、Smart I/O、eFuse、其他资源</span></a></li>
+</ol><div class="vol-nav"><a href="../index.html">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">芯片与模块原理 · c18</div><h1>c18 · RTC、Smart I/O、eFuse 与其他资源：小模块的大约束</h1><p class="lede">这一章收尾芯片卷，讲四类“平时不显眼、一旦用错就很难改”的资源：备份域里的 RTC 与备份寄存器、挂在引脚旁边的 Smart I/O 可编程逻辑、一次性可编程的 eFuse，以及事件发生器、时钟监控、故障结构等系统资源。主线问题来自课堂板 HB-1：<strong>板上没有 32.768 kHz 晶体，产品还想“离线记时间”，该怎么办？</strong></p>
+<div class="notice"><strong>证据范围：</strong>器件事实来自公开的 Datasheet、Architecture TRM 和 Registers TRM，文中标出章节和 PDF 页码。课堂板 HB-1 是据一份真实原理图改写的<span class="ev board">假想板卡</span>；误差需求、Smart I/O 用法和 eFuse 字段规划都是<span class="ev hyp">假想示例</span>。eFuse 烧写<strong>不可逆</strong>，本章只讲原理与风险，不提供任何烧写步骤或系统调用参数。</div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#v3-c18-microscope">🔬 00 V3 显微镜：备份域 RTC、Smart I/O 与不可逆 eFuse 剧场</a></li>
+<li><a href="#problem">本篇解决什么问题</a></li>
+<li><a href="#concept">一句话概念与资料</a></li>
+<li><a href="#backup">备份域：RTC 住在哪里</a></li>
+<li><a href="#rtc">RTC 的时钟、读写协议与闹钟</a></li>
+<li><a href="#hb1-rtc">HB-1 没有 WCO：四种取舍</a></li>
+<li><a href="#drift-lab">动手：时间误差计算器</a></li>
+<li><a href="#trust">复位之后：哪些东西还可信</a></li>
+<li><a href="#smartio">Smart I/O：引脚旁边的小逻辑</a></li>
+<li><a href="#lut-lab">动手：LUT 真值表编码</a></li>
+<li><a href="#efuse">eFuse：只能从 0 变 1</a></li>
+<li><a href="#modes">低功耗下，这些资源谁还活着</a></li>
+<li><a href="#others">其他系统资源速查</a></li>
+<li><a href="#regs">寄存器入口（只读讲解）</a></li>
+<li><a href="#autosar">AUTOSAR 对照</a></li>
+<li><a href="#debug">症状与证据</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#source">来源与边界</a></li>
+</ol></nav>
+
+<h2 id="v3-c18-microscope">零、收尾显微镜：备份域 RTC、Smart I/O 与不可逆 eFuse 剧场</h2>
+<div class="v3-hero-badges">
+  <span class="v3-pill">🔬 BACKUP RTC · Smart I/O LUT · 一次性 eFuse</span>
+  <span class="v3-pill">⚡ 3 套无 WCO 漂移 / 合规授时 / 误烧熔丝锁砖剧本</span>
+  <span class="v3-pill">📐 深色 PlantUML 约束全景 (180%放大)</span>
+  <span class="v3-pill warn">🛡 RTC/eFuse 逐行审计器</span>
+</div>
+
+<div id="c18-misc-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ① · 无 WCO 时的 RTC 误差、Smart I/O 零 CPU 逻辑与 eFuse 不可逆红线</h3>
+    <span class="ev ds">Datasheet §3.3.9 · TRM §22 RTC / §24 Smart I/O</span>
+  </div>
+  <div class="v3-controls">
+    <label for="c18-sc" style="color:#9cb8d4;font-size:.88rem">选型/避坑剧本：</label>
+    <select id="c18-sc">
+      <option value="ok">✅ 合规落地：WRITE 锁防 RTC 撕裂 + 总线校时补偿 + Smart I/O 滤波 + eFuse 受控隔离</option>
+      <option value="no_wco">💥 惨案 1：HB-1 没贴 32.768kHz 晶体强拿 ILO 跑离线 RTC → ±5% 误差一天飘 72 分钟！</option>
+      <option value="efuse_oops">💥 惨案 2：日常调试脚本误烧 eFuse 禁用 SWD → 物理熔丝不可逆 0→1，样品当场锁死！</option>
+    </select>
+    <button type="button" id="c18-auto" class="v3-btn primary">▶ 自动慢放小模块</button>
+    <button type="button" id="c18-next" class="v3-btn">下一项 →</button>
+    <button type="button" id="c18-reset" class="v3-btn">重置</button>
+  </div>
+  <div class="v3-svg-stage" aria-label="RTC、Smart I/O 与 eFuse 显微镜动画">
+    <svg viewBox="0 -8 680 180" width="680" height="180" role="img" aria-label="CYT2BL RTC、Smart I/O 与不可逆 eFuse 约束显微镜">
+      <defs><marker id="c18m-cy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#3DDBD9"/></marker></defs>
+      <path id="w-c18-1" d="M 186 84 L 246 84" fill="none" stroke="#60A5FA" stroke-width="3" class="v3-wire idle" marker-end="url(#c18m-cy)"/>
+      <path id="w-c18-2" d="M 436 84 L 494 84" fill="none" stroke="#3DDBD9" stroke-width="3" class="v3-wire idle" marker-end="url(#c18m-cy)"/>
+      <path id="w-c18-3" d="M 580 130 L 580 154 L 340 154 L 340 130" fill="none" stroke="#FF8585" stroke-width="2.4" class="v3-wire idle" marker-end="url(#c18m-cy)"/>
+      <rect x="14"  y="36" width="172" height="94" rx="10" fill="#13253A" stroke="#60A5FA" stroke-width="1.6"/>
+      <text x="100" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#93C5FD">备份域 RTC</text>
+      <text x="100" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">无 WCO 时跑 ILO ±5%</text>
+      <text x="100" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">写前必置 WRITE=1!</text>
+      <rect x="248" y="36" width="188" height="94" rx="10" fill="#102C32" stroke="#3DDBD9" stroke-width="1.6"/>
+      <text x="342" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#3DDBD9">Smart I/O LUT</text>
+      <text x="342" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">引脚旁 8×3输入逻辑</text>
+      <text x="342" y="110" text-anchor="middle" font-size="10" fill="#8FE3C5">DeepSleep 照常运行</text>
+      <g id="b-c18-efuse"><rect x="496" y="36" width="170" height="94" rx="10" fill="#321721" stroke="#FF8585" stroke-width="1.6"/>
+        <text x="581" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#FFB8B8">eFuse 熔丝</text>
+        <text x="581" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">仅 0→1 永不可逆!</text>
+        <text x="581" y="110" text-anchor="middle" font-size="10" fill="#FF9F9F">研发期禁混编烧写!</text></g>
+      <g id="c18-orb" class="v3-orb" style="opacity:0">
+        <rect x="-54" y="-13" width="108" height="26" rx="13" fill="#156B70" stroke="#8FE3C5" stroke-width="2"/>
+        <text id="c18-orb-txt" x="0" y="4" text-anchor="middle" font-size="10.5" font-weight="700" font-family="Consolas,monospace" fill="#FFFFFF">待命</text>
+      </g>
+    </svg>
+    <small id="c18-svg-cap" class="v3-svg-caption">待命</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="c18-m-rtc"><small>RTC 时基</small><strong>—</strong></div>
+    <div class="v3-metric" id="c18-m-sio"><small>Smart I/O</small><strong>—</strong></div>
+    <div class="v3-metric" id="c18-m-efuse"><small>eFuse 安全</small><strong>—</strong></div>
+    <div class="v3-metric" id="c18-m-ver"><small>评审结论</small><strong>—</strong></div>
+  </div>
+  <div id="c18-verdict" class="v3-verdict"></div>
+</div>
+
+<div id="c18-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ② · RTC 原子写入与 eFuse 红线逐行审计器</h3>
+    <div class="v3-chip-row" style="margin:0">
+      <button type="button" class="v3-chip danger active" data-audit-mode="broken">❌ 问题代码原稿</button>
+      <button type="button" class="v3-chip" data-audit-mode="fixed">✅ 安全修复版</button>
+    </div>
+  </div>
+  <div data-audit-list class="v3-audit-list"></div>
+  <div data-audit-detail class="v3-verdict"></div>
+</div>
+
+<div class="v3-diagram-grid">
+  <article class="v3-diagram-card">
+    <header><strong>PlantUML 约束图 · RTC 备份域、Smart I/O 与不可逆 eFuse</strong><small>点击 180% 高清放大</small></header>
+    <button type="button" class="v3-diagram-preview" data-v3-zoom-src="diagrams/c18-backup-efuse-arch.svg" data-v3-zoom-title="CYT2BL 备份域 RTC、Smart I/O 与不可逆 eFuse 三大定板级约束">
+      <img src="diagrams/c18-backup-efuse-arch.svg" width="940" height="280" alt="CYT2BL RTC、Smart I/O 与 eFuse 约束全景图">
+      <span class="v3-zoom-hint">🔍 点击 180% 放大预览</span>
+    </button>
+    <div class="v3-diagram-foot">定板前必问的三道硬件/产线大约束。<a href="diagrams/c18-backup-efuse-arch.puml">下载 .puml 源码</a></div>
+  </article>
+</div>
+
+<h2 id="problem">本篇解决什么问题</h2>
+<p>课堂板 HB-1 的原理图上，P21.0/WCO_IN（64-LQFP 第 50 脚）和 P21.1/WCO_OUT（第 51 脚）都画着“未接”，只有 P21.2/P21.3（第 52、53 脚）上接了一颗 16 MHz 主晶体。需求方提出：“设备休眠时也要知道过了多久，掉电重启后最好还能接着走。”设计评审上会冒出一串问题：</p>
+<ul>
+<li>没有手表晶体，RTC 还能不能用？用内部低速振荡器每天差多少？</li>
+<li>能不能靠 RTC 的数字校准把误差拉回来？</li>
+<li>复位之后 RTC 的值还在不在？什么情况下必须当它不可信？</li>
+<li>Hibernate 下想靠引脚唤醒，64 脚封装上有几个唤醒脚，和调试口冲不冲突？</li>
+</ul>
+<p>回答这些问题，要先搞清 RTC 所在的“备份域”、它可选的时钟、它的读写协议，然后用数字说话。后半章顺带讲 Smart I/O 和 eFuse——它们与 RTC 一样，都是“配错了往往要改板或者换芯片”的资源。</p>
+
+<h2 id="concept">一句话概念与资料</h2>
+<ul>
+<li><strong>RTC</strong>：备份域里一个按秒递增的日历计数器，带两个闹钟和数字校准；它准不准，完全取决于喂给它的 32.768 kHz 时钟。</li>
+<li><strong>备份寄存器</strong>：同在备份域的 4 个 32 位寄存器，Hibernate 和 XRES 复位都不会清掉它们。</li>
+<li><strong>Smart I/O</strong>：插在 HSIOM 与引脚之间的小型可编程逻辑（8 个三输入查找表 + 1 个 8 位数据单元），能在 CPU 不参与、甚至 DeepSleep 中对同一端口的信号做布尔运算和简单时序处理。</li>
+<li><strong>eFuse</strong>：1024 位一次性可编程存储，0 表示未烧、1 表示已烧，烧了就不能恢复；其中 192 位留给用户，其余用于出厂修调、生命周期、调试访问限制和密钥相关数据。</li>
+</ul>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">资料</th><th scope="col">本章用到的部分</th><th scope="col">PDF 页码</th></tr></thead><tbody>
+<tr><td>CYT2BL Datasheet 002-28876 Rev. *J <span class="ev ds">原厂手册</span></td><td>特性表（Smart I/O、唤醒）、§3.2.3 时钟源、§3.2.5 看门狗、§3.3.9 eFuse、§3.3.10 事件发生器、§3.4.4 Smart I/O、§6 外设地址表、引脚表（表 14）、表 18 中断、表 27 杂项配置、表 29 推荐工作条件、表 51 ILO、表 55 WCO</td><td>2–3、9、14–15、18、20、23–24、28、35、44–51、69–70、134、141、194、198</td></tr>
+<tr><td>Body Entry Architecture TRM 002-19314 Rev. *J <span class="ev ds">原厂手册</span></td><td>§18.7 时钟校准计数器、§21 Real-time clock、§22.12 Smart I/O、§33.6 eFuse Memory、§11.3 与 §13 生命周期</td><td>243、278–284、301–310、707、164–166、195–196</td></tr>
+<tr><td>TVII-B-E-4M Registers TRM 002-29852 Rev. *E <span class="ev ds">原厂手册</span></td><td>BACKUP 寄存器组、SMARTIO_PRT_CTL、SMARTIO_PRT_LUT_CTL</td><td>8–13、25、1629、1632、1638</td></tr>
+</tbody></table></div>
+
+<h2 id="backup">备份域：RTC 住在哪里</h2>
+<p>Architecture TRM §21（第 278–279 页）的第一句话就点明了 RTC 的特殊性：它是“always-on”功能，属于<strong>备份域（Backup domain）</strong>。备份域不是一种功耗模式；它总是由 VDDD 供电（内部电源名为 VDDBAK）。备份域里有三样东西：RTC（含两个闹钟和校准）、WCO 振荡器、备份寄存器。</p>
+<figure class="diagram inline-svg" role="img" aria-label="备份域简化图：VDDD 供电的备份域内有 RTC、闹钟、校准和 4 个备份寄存器；RTC 时钟可来自 WCO、ALTBAK（即 CLK_LF）或 ILO0；系统侧通过 AHB 用户寄存器访问，读写需经 READ/WRITE 握手。">
+<svg viewBox="0 0 860 330" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="a18" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#70d5d0"/></marker></defs>
+<g font-size="14" fill="#e2eaf2">
+<rect x="250" y="20" width="590" height="290" rx="12" fill="#101a2a" stroke="#b9c8ff" stroke-dasharray="7 4"/><text x="266" y="42" font-size="13" fill="#b9c8ff">备份域（VDDBAK，始终由 VDDD 供电）</text>
+<rect x="20" y="40" width="190" height="50" rx="8" fill="#13253a" stroke="#f2c18b"/><text x="115" y="62" text-anchor="middle">WCO 32.768 kHz</text><text x="115" y="80" text-anchor="middle" font-size="12" fill="#ff9f9f">HB-1：引脚未接</text>
+<rect x="20" y="110" width="190" height="50" rx="8" fill="#13253a" stroke="#70d5d0"/><text x="115" y="132" text-anchor="middle">ILO0 ≈32.768 kHz</text><text x="115" y="150" text-anchor="middle" font-size="12" fill="#aabbd0">出厂精度约 ±5%</text>
+<rect x="20" y="180" width="190" height="50" rx="8" fill="#13253a" stroke="#70d5d0"/><text x="115" y="202" text-anchor="middle">ALTBAK = CLK_LF</text><text x="115" y="220" text-anchor="middle" font-size="12" fill="#aabbd0">只在 Active / DeepSleep</text>
+<rect x="290" y="70" width="150" height="130" rx="8" fill="#13253a" stroke="#70d5d0"/><text x="365" y="98" text-anchor="middle">时钟选择</text><text x="365" y="122" text-anchor="middle" font-size="12" fill="#aabbd0">BACKUP_CTL.CLK_SEL</text><text x="365" y="146" text-anchor="middle" font-size="12" fill="#aabbd0">0 WCO · 1 ALTBAK</text><text x="365" y="166" text-anchor="middle" font-size="12" fill="#aabbd0">2 ILO · 3 LPECO*</text>
+<path d="M210,65H260V100H290M210,135H290M210,205H260V170H290" fill="none" stroke="#70d5d0" marker-end="url(#a18)"/>
+<rect x="480" y="60" width="170" height="70" rx="8" fill="#10201a" stroke="#8fe3c5"/><text x="565" y="88" text-anchor="middle">÷32768 → 1 Hz</text><text x="565" y="110" text-anchor="middle" font-size="12" fill="#aabbd0">数字校准 ±65.1 ppm</text>
+<rect x="680" y="60" width="140" height="70" rx="8" fill="#10201a" stroke="#8fe3c5"/><text x="750" y="88" text-anchor="middle">RTC 日历</text><text x="750" y="110" text-anchor="middle" font-size="12" fill="#aabbd0">年 00–99 … 秒</text>
+<rect x="480" y="160" width="170" height="60" rx="8" fill="#10201a" stroke="#8fe3c5"/><text x="565" y="186" text-anchor="middle">闹钟 1 / 闹钟 2</text><text x="565" y="206" text-anchor="middle" font-size="12" fill="#aabbd0">可唤醒 DeepSleep / Hibernate</text>
+<rect x="680" y="160" width="140" height="60" rx="8" fill="#10201a" stroke="#8fe3c5"/><text x="750" y="186" text-anchor="middle">BREG0–3</text><text x="750" y="206" text-anchor="middle" font-size="12" fill="#aabbd0">4 × 32 位</text>
+<path d="M440,120H480M650,95H680M750,130V160H650" fill="none" stroke="#70d5d0" marker-end="url(#a18)"/>
+<rect x="290" y="245" width="530" height="50" rx="8" fill="#13253a" stroke="#5a6f88"/><text x="555" y="267" text-anchor="middle">AHB 用户寄存器（高速时钟域）</text><text x="555" y="285" text-anchor="middle" font-size="12" fill="#aabbd0">读：置 RTC_RW.READ 冻结快照；写：置 WRITE、改字段、清 WRITE 后在一个 32.768 kHz 时钟沿统一生效</text>
+</g></svg>
+<figcaption>图 1：备份域与 RTC 时钟（简化图）。来源：Architecture TRM 图 21-1 与 §21.4（第 278–279 页），Registers TRM BACKUP_CTL（第 9 页）、BACKUP_CAL_CTL（第 12 页）。*LPECO：架构手册提醒需查器件 Datasheet 确认是否存在；CYT2BL Datasheet 的时钟源列表里没有 LPECO。</figcaption></figure>
+<h3>复位对备份域意味着什么</h3>
+<p>RTC 在上电时自行初始化；BOD、OVD、OCD、WDT、XRES_L 这些内部和外部复位都<strong>不会</strong>复位 RTC，只有备份域完全掉电时它才复位；软件也可以通过 BACKUP_RESET.RESET 主动复位整个备份逻辑（Architecture TRM §21.5，第 280 页）。手册在这里给了一个很实用的判断规则：</p>
+<ul>
+<li>复位原因是 BOD / OVD / OCD：供电出过问题，备份域内容可能已损坏，<strong>应当</strong>写 BACKUP_RESET.RESET = 1 重新初始化。</li>
+<li>复位原因是 XRES_L / WDT：是否信任备份域内容由应用决定——虽然少见，但失控的软件或被打断的 AHB 写可能已破坏内容。</li>
+</ul>
+<p>所以“掉电重启后接着走”这个需求，要先问清“掉的是哪一路电”。在 HB-1 上 VDDD 就是 3.3 V 主电源；主电源一掉，备份域也跟着掉，RTC 必然归零。芯片没有独立的电池供电脚，想跨主电源掉电保持时间，只能靠板级备用电源或外部时间来源。</p>
+
+<h2 id="rtc">RTC 的时钟、读写协议与闹钟</h2>
+<h3>四种时钟来源</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">CLK_SEL</th><th scope="col">来源</th><th scope="col">可用模式</th><th scope="col">精度与注意事项</th></tr></thead><tbody>
+<tr><td>0</td><td>WCO（外接 32.768 kHz 晶体，或经 WCO_BYPASS 接 32.768 kHz 方波）</td><td>Active、DeepSleep、Hibernate、XRES</td><td>取决于晶体；启动时间最大 1000 ms（S 级）/ 1400 ms（E 级），从 WCO_EN=1 到 WCO_OK=1（Datasheet SID362/SID362E，第 198 页）</td></tr>
+<tr><td>1</td><td>ALTBAK：借用系统的 CLK_LF</td><td>只有 Active、DeepSleep</td><td>CLK_LF 启停时的毛刺可能传进备份逻辑；手册明确<strong>不推荐</strong>用于 RTC</td></tr>
+<tr><td>2</td><td>ILO（ILO0）</td><td>Active、DeepSleep、Hibernate、XRES</td><td>要在 Hibernate 中继续走，须另置 CLK_ILO_CONFIG.ILO_BACKUP；频率 31.1296–34.4064 kHz（SID320，第 194 页），约 ±5%</td></tr>
+<tr><td>3</td><td>LPECO 预分频输出</td><td>—</td><td>CYT2BL Datasheet 未列出 LPECO，视为本器件不可用 <span class="ev todo">待核实</span></td></tr>
+</tbody></table></div>
+<p class="source">来源：Registers TRM BACKUP_CTL.CLK_SEL（第 9 页）；Architecture TRM §21.4（第 279 页）。</p>
+<h3>为什么读写要“握手”</h3>
+<p>RTC 的真实计数器跑在 32.768 kHz 时钟上，而 CPU 访问的“用户寄存器”在高速总线时钟域。为了不读到“秒刚进位、分还没进位”的半截数据，手册规定（§21.6.1–21.6.2，第 281 页）：</p>
+<ol>
+<li><strong>读：</strong>先确认 BACKUP_STATUS.RTC_BUSY = 0 且 RTC_RW.WRITE = 0，再置 RTC_RW.READ = 1，此时 RTC 值被复制到用户寄存器并冻结；读完清 READ。</li>
+<li><strong>写：</strong>同样先确认不忙、READ = 0，再置 WRITE = 1，写入要改的字段，最后清 WRITE；硬件在<strong>一个</strong> 32.768 kHz 时钟沿把所有被改动的字段一起送进 RTC。每个字段有独立的“已更新”标记，只改小时（例如夏令时）不会打扰正在走的分和秒。</li>
+<li>硬件<strong>不检查</strong>写入值是否合法（例如 2 月 30 日），非法值导致未定义行为。</li>
+<li>写到一半时发生掉电、复位或进入 DeepSleep/Hibernate，写操作不会完成；若此时 RTC_BUSY 正在进行，数据可能损坏。</li>
+</ol>
+<p>这套协议同样适用于闹钟寄存器和校准寄存器（BACKUP_CAL_CTL 只有在 WRITE 置位时才能写）。</p>
+<h3>一次时间设置在时间轴上是什么样 <span class="ev hyp">假想示例</span></h3>
+<p>把握手协议放到时间轴上，能看清哪些地方会出错。假设 RTC 用 WCO（32 768 Hz，一个周期约 30.5 µs），CPU 跑在几十 MHz：</p>
+<pre class="calc">t0        读 BACKUP_STATUS：RTC_BUSY = 0，RTC_RW.READ = 0 → 可以开始
+t0+几 µs  置 RTC_RW.WRITE = 1
+          依次写 RTC_TIME、RTC_DATE 中要改的字段（只改的字段打上“已更新”标记）
+t1        清 RTC_RW.WRITE（这一笔 AHB 写才是“提交”）
+t1~t1+30.5 µs  RTC_BUSY = 1：等下一个 32.768 kHz 时钟沿统一搬进 RTC
+t2        RTC_BUSY 回到 0：新时间生效</pre>
+<p>三个容易踩的点：第一，<strong>在 t1 到 t2 之间进入 DeepSleep 或被复位</strong>，手册说数据可能损坏——所以“设置时间后立刻睡眠”的代码必须先等 RTC_BUSY 清零；而 RTC_RW 本身在 DeepSleep 中会复位。第二，若 RTC 用 ILO，周期在 29–32 µs 之间浮动，等待时间不能写死。第三，刚开启 WCO 时最长要约 1 秒（S 级）才 WCO_OK，启动流程不应同步死等它，而应先跑起来、等就绪后再设置时间。</p>
+<h3>闹钟与世纪中断</h3>
+<p>两个独立闹钟，各能匹配月、日、星期、时、分、秒六个字段，每个字段单独使能；总使能打开而所有字段都不使能时，每秒触发一次（第 282–283 页）。闹钟可以把系统从 Sleep、DeepSleep 和 Hibernate 唤醒；从 Hibernate 唤醒还需置 PWR_HIBERNATE.MASK_HIBALARM。年份字段只有 00–99，从 99 回到 00 时产生“世纪中断”，由软件维护世纪值；闰年自动修正到 2400 年。</p>
+<h3>数字校准能修多少</h3>
+<p>BACKUP_CAL_CTL.CALIB_VAL 每一步在每小时增加或减少 128 个时钟拍，等效 128 ÷ (3600 × 32768) ≈ <strong>1.085 ppm</strong>；有效范围 1–60 步，即最多约 <strong>±65.1 ppm</strong>（Registers TRM 第 12 页）。校准从每小时的 59 分 59 秒开始，每 30 秒调整 64 拍，直到调够 2 × CALIB_VAL 次（Architecture TRM 第 282 页）。测量误差的标准方法是打开 CAL_OUT，在 RTC_CAL 引脚上量 512 Hz 波形的偏差——<strong>但 RTC_CAL 只在 P21.7 上，而 P21.7 只有 176-LQFP 封装才引出</strong>（Datasheet 表 14，第 50 页）。在 64-LQFP 上无法用这个引脚直接测量，只能间接比对（例如用时钟校准计数器或外部时间基准长时间对比）。</p>
+
+<h2 id="hb1-rtc">HB-1 没有 WCO：四种取舍</h2>
+<div class="board-card">
+<h3>相关连接 <span class="ev board">假想板卡</span></h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">64-LQFP 脚</th><th scope="col">端口 / 功能</th><th scope="col">HB-1 上的连接</th></tr></thead><tbody>
+<tr><td>50、51</td><td>P21.0 WCO_IN、P21.1 WCO_OUT</td><td>未接</td></tr>
+<tr><td>52、53</td><td>P21.2 ECO_IN、P21.3 ECO_OUT</td><td>16 MHz 晶体，两只 10 pF 负载电容接 VSSQ，单点接地</td></tr>
+<tr><td>16、48、55</td><td>VDDD</td><td>3.3 V，由 SBC 提供；无独立备用电源</td></tr>
+<tr><td>64</td><td>P23.7：TDI / HIBERNATE_WAKEUP[1]</td><td>接调试连接器（TDI）</td></tr>
+</tbody></table></div>
+</div>
+<figure class="manual-figure"><div class="figure-scroll" tabindex="0" role="region" aria-label="RTC 时钟来源选择流程"><img class="flow-diagram" src="diagrams/rtc-clock-choice.svg" alt="流程图：先列出误差、Hibernate 与复位保持需求；板上有 WCO 晶体则选 WCO 并在 WCO_OK 后写 RTC；没有晶体且误差要求宽松则选 ILO，并可用 ECO 为参照定期测量后在软件里修正；要求严格时若系统有更准的外部时间来源则 MCU 只做相对计时、定期对时；否则需要改板增加 32.768 kHz 晶体或外部方波。"></div><figcaption>图 2：RTC 时钟来源取舍（简化图，<span class="ev hyp">假想示例</span>的决策顺序）。<a href="diagrams/rtc-clock-choice.puml">下载 PlantUML 源图</a></figcaption></figure>
+<h3>方案 A：直接用 ILO 驱动 RTC</h3>
+<p>最省事，但误差大。ILO 频率在 31.1296–34.4064 kHz 之间，偏离标称 ±5%。一天 86 400 秒，最坏误差 ±4320 秒，即<strong>每天快或慢 72 分钟</strong>。而且 RTC 的数字校准最多只能修 ±65.1 ppm，相对 ±5%（50 000 ppm）杯水车薪——<strong>用硬件校准救不回 ILO</strong>。ILO 还随温度和电压漂移，这一点 Datasheet 表 51 没有给出分项，实际漂移需实测 <span class="ev todo">待核实</span>。</p>
+<h3>方案 B：ILO + 用 ECO 定期测量，在软件里修正</h3>
+<p>Architecture TRM §18.7（第 243 页）提供了两个“时钟校准计数器”：计数器 1 用高精度时钟（如 ECO）倒数，计数器 2 用被测时钟（如 ILO）正数，计数器 1 到 0 时读计数器 2，即可算出被测频率：</p>
+<pre class="calc">f_被测 = 计数器2终值 ÷ 计数器1初值 × f_参考
+
+例（假想示例）：参考 = 16 MHz ECO，计数器1初值 = 16 000 000（1 秒窗口）
+  读得计数器2 = 33 120  →  f_ILO ≈ 33 120 Hz，比 32 768 Hz 快 1.074 %
+  若 RTC 用 ILO 走了 T_rtc 秒，真实时间 ≈ T_rtc × 32 768 ÷ 33 120</pre>
+<p>测量本身的分辨率：1 秒窗口下计数器 2 的 ±1 拍约 30 ppm，再叠加 ECO 晶体自身误差。真正限制精度的是<strong>两次测量之间 ILO 漂了多少</strong>——温度变化快的场景里，校准间隔必须足够短，而每次校准都要求 ECO 在运行，这与“深睡省电”直接冲突。这个方案适合“偶尔醒来、醒来时 ECO 本来就要开”的系统。</p>
+<h3>方案 C：MCU 只做相对计时，从外部对时</h3>
+<p>如果车内网络或者某个外部节点能提供可信时间，MCU 只需在两次对时之间维持相对时间。AUTOSAR 里有专门的时间同步模块负责这类事情（见下文 AUTOSAR 对照）。这时 RTC 的误差只需满足“两次对时间隔内的漂移”，ILO 往往已经够用。</p>
+<h3>方案 D：改板</h3>
+<p>在 P21.0/P21.1 补一颗 32.768 kHz 晶体（Datasheet 图 38 给出了接法，最大驱动功率 0.5 µW，第 198 页），或者用 WCO_BYPASS 从外部送 32.768 kHz 方波（此时只接 WCO 输出脚，输入脚不接，Registers TRM 第 10 页）。普通手表晶体在常温下约 ±20 ppm，每天误差约 1.7 秒，再配合数字校准还能更小。代价是 BOM、布局和每次上电最长约 1 秒的起振等待。</p>
+<div class="tipbox"><strong>Hibernate 唤醒脚的连带问题：</strong>64-LQFP 上唯一引出的 Hibernate 唤醒脚是 P23.7（HIBERNATE_WAKEUP[1]，第 64 脚），HIBERNATE_WAKEUP[0] 所在的 P21.4 只有 176-LQFP 才有（Datasheet 表 14，第 50–51 页）。而在 HB-1 上 P23.7 是 JTAG 的 TDI。这意味着：要么 Hibernate 只靠 RTC 闹钟或看门狗唤醒，要么在量产阶段放弃这条调试线——这个取舍要在原理图阶段做出，而不是等到软件调低功耗时才发现。</div>
+
+<h3>四个常见误区</h3>
+<ol>
+<li><strong>“RTC 外设存在，就能当钟用。”</strong>RTC 只是计数器，准不准取决于时钟源；没有 WCO 的板子上，它更像一个粗略的“经过了多久”计数器。</li>
+<li><strong>“ILO 标称 32.768 kHz，和手表晶体一样。”</strong>标称值相同，精度差三个数量级：±5% 对 ±20 ppm。</li>
+<li><strong>“RTC 不会被复位，所以时间总是对的。”</strong>不被复位只说明值还在；欠压后值可能已损坏，主电源掉电后值必然丢失。</li>
+<li><strong>“数字校准可以解决一切。”</strong>校准范围只有约 ±65 ppm，而且只能修正固定偏差，修不了温漂；在 64-LQFP 上连标准的 512 Hz 校准输出脚都没有。</li>
+</ol>
+
+<h2 id="drift-lab">动手：时间误差计算器</h2>
+<p>选择时钟来源和误差，看 RTC 在给定天数后最坏差多少；勾选“定期对时”后，误差只在两次对时之间累积。数字是纸面推导 <span class="ev hyp">假想示例</span>，不含温度漂移的详细模型。</p>
+<div class="lab" id="drift-lab-box" hidden>
+<div class="lab-row"><label for="dl-src">时钟来源</label><select id="dl-src"><option value="50000">ILO，未修正（±5% = 50 000 ppm）</option><option value="2000">ILO，用 ECO 定期测量修正（假设残差 ±2000 ppm）</option><option value="20" selected>WCO 晶体（±20 ppm）</option><option value="5">WCO + 数字校准（假设残差 ±5 ppm）</option></select>
+<label for="dl-days">经过天数</label><input id="dl-days" type="number" min="1" max="3650" value="30" style="width:6em">
+<label for="dl-sync">每隔多少小时对时一次（0 = 不对时）</label><input id="dl-sync" type="number" min="0" max="10000" value="0" style="width:6em">
+<button type="button" id="dl-run">计算</button></div>
+<output id="dl-out" aria-live="polite">输入条件后按“计算”。</output>
+</div>
+<noscript><p>纸面版本：误差（秒）= ppm × 10⁻⁶ × 时长（秒）。ILO 未修正，一天最坏 0.05 × 86 400 = 4320 秒；WCO ±20 ppm，30 天最坏 20 × 10⁻⁶ × 2 592 000 ≈ 51.8 秒；若每 24 小时对时一次，误差上限变成 20 × 10⁻⁶ × 86 400 ≈ 1.7 秒。</p></noscript>
+
+<h2 id="trust">复位之后：哪些东西还可信</h2>
+<p>RTC 和备份寄存器“复位后还在”，并不等于“复位后还对”。Datasheet §3.2.4（第 15 页）列出了 CYT2BL 的全部复位原因：POR、BOD、OVD、过流、XRES_L、WDT、MCWDT、软件复位、故障、CSV、Hibernate 唤醒和调试；原因记录在一个跨复位保持的寄存器里。结合 Architecture TRM §21.5 的规则，可以整理出一张决策表 <span class="ev hyp">假想示例</span>的处理建议：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">复位原因</th><th scope="col">备份域状态</th><th scope="col">建议处理</th></tr></thead><tbody>
+<tr><td>POR（真正的上电）</td><td>备份域随 VDDD 重新上电，RTC 自行初始化</td><td>时间未知，必须重新设置或等待外部对时；BREG 内容为复位值</td></tr>
+<tr><td>BOD / OVD / 过流</td><td>可能被异常电压破坏</td><td>手册要求写 BACKUP_RESET.RESET 重新初始化；时间视为未知</td></tr>
+<tr><td>XRES_L（外部复位脚）</td><td>通常完好</td><td>由应用决定；建议用 BREG 中的校验字判断（见下）</td></tr>
+<tr><td>WDT / MCWDT / 软件复位 / 故障</td><td>通常完好，但失控代码可能写坏</td><td>同上；如果复位前软件正在写 RTC（RTC_BUSY），当次写入可能损坏</td></tr>
+<tr><td>Hibernate 唤醒</td><td>RTC 在 Hibernate 中继续走（时钟源须支持 Hibernate）</td><td>读 BREG 中保存的“进入原因”，决定恢复路径</td></tr>
+<tr><td>CSV（时钟监控）</td><td>备份域本身不受高频时钟影响</td><td>若 RTC 用 ALTBAK（CLK_LF），时钟异常可能已带入毛刺——这也是手册不推荐 ALTBAK 的原因</td></tr>
+</tbody></table></div>
+<h3>用备份寄存器给自己留一张“出门条” <span class="ev hyp">假想示例</span></h3>
+<p>4 个 32 位备份寄存器只有 16 字节，适合存“最少但关键”的信息。一种常见思路是：</p>
+<pre class="calc">BREG0：标记字（一个固定的魔数，表示内容由本软件写入）
+BREG1：进入低功耗或复位前的原因码 + 序号
+BREG2：最近一次可信对时后的 RTC 偏移修正值（方案 B / C 用）
+BREG3：前三个字的校验值（如 CRC-32）
+
+上电后：
+  标记字不对 或 校验不对 → 当作全新启动，清空并重新初始化
+  标记与校验都对         → 内容可信，按原因码走恢复路径</pre>
+<p>为什么要校验字：手册已经说明，XRES 和 WDT 复位时内容“可能”被破坏；有了校验字，软件不必凭猜测决定是否信任，而是用一个可重复的判据。写入时要注意顺序——先写数据字，最后写校验字；若在中途被复位，校验不会通过，内容自然作废。</p>
+<h3>闹钟字段怎么填：三个纸面算例 <span class="ev hyp">假想示例</span></h3>
+<ol>
+<li><strong>每天 02:30:00 唤醒一次：</strong>使能时、分、秒三个字段，分别填 2、30、0；月、日、星期不使能。若用 24 小时制，CTRL_12HR = 0。</li>
+<li><strong>每小时的第 15 分整唤醒一次：</strong>只使能分和秒，填 15、0。时字段不使能，所以每个小时都匹配。</li>
+<li><strong>每秒一次：</strong>打开总使能 ALM_EN，所有字段都不使能（第 283 页）。这是做“秒节拍”的最简单方式，但会每秒产生一次中断或唤醒，功耗代价要算清。</li>
+</ol>
+<p>再叠加时钟误差：若 RTC 用未修正的 ILO，且 ILO 恰好快 3%，“每天 02:30”的闹钟在真实时间里每天会提前约 43 分钟（0.03 × 86 400 秒 ≈ 2592 秒），一周后提前约 5 小时。闹钟本身没有错，错的是它数的“秒”不是真秒。</p>
+<p>真实项目里常见的取舍是：如果系统只需要“相对多少时间后醒来”，往往不用 RTC 日历，而是用看门狗计数器、MCWDT 或事件发生器做周期唤醒，绝对时间交给网络对时；只有确实需要离线日历时，才在原理图阶段就预留 32.768 kHz 晶体。</p>
+
+<h2 id="smartio">Smart I/O：引脚旁边的小逻辑</h2>
+<h3>它在信号路径上的位置</h3>
+<p>Smart I/O 插在 HSIOM（外设和 CPU 的引脚复用开关）与端口引脚之间（Architecture TRM §22.12，第 301–302 页）。它能做四类事：直接对引脚输入做逻辑、对外设输出做逻辑、改写外设输出再送到引脚、改写引脚输入再送给外设。每个 Smart I/O 块服务<strong>一个端口</strong>的 8 个引脚，内部有：</p>
+<ul>
+<li><strong>8 个 LUT3</strong>：三输入查找表 + 一个触发器。8 位查找向量 LUT[7:0] 与 2 位操作码 LUT_OPC 决定行为（Registers TRM 第 1638 页）：OPC=0 纯组合，<code>tr_out = LUT[{tr2,tr1,tr0}]</code>；OPC=1 组合输出但把 tr2 换成上一拍寄存值；OPC=2 寄存输出（打一拍）；OPC=3 异步置位/复位寄存器。</li>
+<li><strong>1 个 8 位数据单元</strong>：可做递增、递减、带回绕计数、移位、三取二多数表决（SHR_MAJ3，适合数字滤波）、比较等（第 306–309 页）。</li>
+<li><strong>时钟与同步器</strong>：时钟可选某个引脚或外设信号、外设分频时钟（只在 Active/Sleep）、或 CLK_LF（DeepSleep 也可用）；输入可经两级同步，代价是两拍延迟（第 303 页）。</li>
+</ul>
+<p>关键限制：<strong>LUT0–3 只能看到本端口第 0–3 号信号，LUT4–7 只能看到第 4–7 号；LUT i 的输出就是第 i 号引脚（或第 i 号外设输入）的 Smart I/O 数据</strong>，除非该位被 BYPASS（第 305、309 页）。Smart I/O 不能跨端口取信号。</p>
+<h3>CYT2BL 64-LQFP 上有哪些可用</h3>
+<p>CYT2BL 有 5 个 Smart I/O 块，分别在端口 12、13、14、15、17（Datasheet §3.4.4 第 20 页；表 14 的 SMARTIO 列，第 44–47 页；时钟分配表第 97 页）。但 64-LQFP 只引出其中一部分引脚——特性表给出 64-LQFP 为“3 个块、9 个 I/O”（第 9 页），对照引脚表正好是：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">Smart I/O 块</th><th scope="col">64-LQFP 上引出的引脚</th><th scope="col">HB-1 上的用途 <span class="ev board">假想板卡</span></th></tr></thead><tbody>
+<tr><td>PRT12（0x4032_0C00）</td><td>P12.0（第 30 脚）、P12.1（第 31 脚）</td><td>COPB_HS_OUT（握手输出）、COPA_RST_N（开漏复位）</td></tr>
+<tr><td>PRT13（0x4032_0D00）</td><td>P13.0–P13.3（第 34–37 脚）</td><td>COPB_LINK_*：SCB3 到协处理器 B，靠 0 Ω 装配选项在 SPI 与带流控的 UART 之间切换</td></tr>
+<tr><td>PRT14（0x4032_0E00）</td><td>P14.0–P14.2（第 38–40 脚）</td><td>CANB_TXD、CANB_RXD、COPA_ALIVE（心跳输入）</td></tr>
+<tr><td>PRT15、PRT17</td><td>64-LQFP 上无引脚</td><td>—</td></tr>
+</tbody></table></div>
+<p class="source">PRT14 基址按“每块 0x100、从 0x4032_0C00 起”推得（Datasheet 表 12，第 24 页：SMART I/O port configuration 0x4032_0C00，5 个实例，每个 0x100），使用前请在 Registers TRM 中逐一确认。</p>
+<h3>一个假想用法：在 DeepSleep 里把心跳翻转变成脉冲</h3>
+<p>设想需求：协处理器 A 通过 COPA_ALIVE（P14.2）输出方波心跳，MCU 希望只关心“有没有翻转”，并把每次翻转变成一个短脉冲交给外设输入，避免 CPU 轮询电平。这可以用两个 LUT 做一个边沿检测器 <span class="ev hyp">假想示例</span>：</p>
+<ol>
+<li><strong>LUT3 当延迟寄存器：</strong>OPC=2（寄存输出），三个输入都选 io_data_in[2]（对 LUT0–3，选择码 14 即 io_data_in[2]）。三输入相同，索引只会是 0（全 0）或 7（全 1），所以 LUT = 0x80（只有第 7 位为 1），输出就是“上一拍的心跳电平”。</li>
+<li><strong>LUT2 做异或：</strong>OPC=0（组合），tr0 = io_data_in[2]（码 14）、tr1 = LUT3 输出（TR1_SEL 码 3）、tr2 = io_data_in[2]（码 14）。由于 tr2 恒等于 tr0，有效索引只有 0（000）、2（010）、5（101）、7（111）；“当前 ≠ 上一拍”对应索引 2 和 5，所以 LUT = 0b0010_0100 = <strong>0x24</strong>。</li>
+<li>LUT2 的输出成为第 2 号 Smart I/O 数据，送往 P14.2 的外设输入侧；时钟选 CLK_LF，才能在 DeepSleep 中工作；P14.0/P14.1（CAN）的 BYPASS 位置 1，确保 CAN 信号不受影响。</li>
+</ol>
+<p>这个例子同时暴露了 Smart I/O 的典型陷阱：LUT3 的输出也会对应“第 3 号引脚”。P14.3 在 64-LQFP 上没有引出，因此这里无害；换到一个满引脚的端口，就要确认被借用的 LUT 不会改写某个真实引脚。另外，DeepSleep 下的 CLK_LF 由 ILO 提供，脉冲宽度约一个 ILO 周期（约 30 µs），再加同步器的两拍延迟；下游能否捕获如此短的脉冲需要逐项核对 <span class="ev todo">待核实</span>。本例未在硬件上验证。</p>
+
+<h3>第二个假想用法：用数据单元做“三取二”去抖 <span class="ev hyp">假想示例</span></h3>
+<p>心跳线如果受到干扰，单个毛刺就会被上面的边沿检测器当成一次翻转。数据单元的 SHR_MAJ3 操作正好用来做数字滤波：它把新样本移入一个 3 位移位寄存器，组合输出是“最近三个样本里多数是什么”（数据为 3、5、6、7 时输出 1，Architecture TRM 第 309 页）。在 P14 上可以这样拼：</p>
+<ol>
+<li><strong>LUT3 透传输入：</strong>OPC=0，三个输入都选 io_data_in[2]（码 14），LUT = 0x80，输出等于当前心跳电平。数据单元的触发输入只能来自常量、自身输出或 LUT 输出，不能直接选引脚，所以需要这一级“中转”。</li>
+<li><strong>数据单元：</strong>DU_SIZE = 2（宽度 = DU_SIZE + 1 = 3 位），DU_OPC = 10（SHR_MAJ3）；tr0 选常量 0（不重装载），tr1 选常量 1（每个时钟都移位），tr2 选 LUT3 的输出（新样本）。LUT 输出对应的选择码按 Registers TRM 中 DU_SEL 的枚举核对 <span class="ev todo">待核实</span>——手册写作“10–3：LUT 7–0 输出”，编码方向要逐项确认。</li>
+<li><strong>LUT2 输出结果：</strong>OPC=0，tr0 选数据单元输出（LUT_TR0_SEL 码 0），LUT = 0xAA（索引 1、3、5、7，即 tr0 = 1 的组合输出 1，所以输出只跟随 tr0）。LUT2 的输出成为 P14.2 送往外设侧的信号，也就是“去抖后的心跳”。</li>
+</ol>
+<p>用 CLK_LF（约 32 kHz）做时钟时，每约 30 µs 采样一次，短于一个采样周期的单个毛刺会被多数表决滤掉，代价是输出比输入晚 1–2 个采样周期，再加同步器两拍。把这两个例子串起来（先去抖、再检测边沿）就要用到更多 LUT 和 PIPELINE_EN，以避免 LUT 与数据单元之间形成组合环（Architecture TRM §22.12.4，第 310 页）。这些组合都只在纸面上推导过，未在硬件上验证。</p>
+<h3>Smart I/O 启用前后的顺序</h3>
+<p>手册对操作顺序有明确要求（第 310 页）：先配好所有组件和路由，再设置块级参数（BYPASS、PIPELINE_EN、时钟源），最后才置 ENABLED；修改配置时同样应先关闭块，否则寄存器更新过程中会在引脚上产生毛刺。对 HB-1 而言，这意味着 Smart I/O 的配置必须在 CAN（P14.0/P14.1）开始收发之前完成，或者 CAN 两脚的 BYPASS 位必须从一开始就置 1——否则启用瞬间的毛刺可能出现在总线发送线上。</p>
+
+<h2 id="lut-lab">动手：LUT 真值表编码</h2>
+<p>LUT[7:0] 的第 n 位就是输入组合 {tr2, tr1, tr0} = n 时的输出。勾选希望输出为 1 的组合，下面会算出 LUT 字段值。试着复现上面的 0x24，或者写出“三取二”（多数表决）应是多少。</p>
+<div class="lab" id="lut-lab-box" hidden>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">n</th><th scope="col">tr2</th><th scope="col">tr1</th><th scope="col">tr0</th><th scope="col">输出 = 1？</th></tr></thead><tbody id="lut-rows"></tbody></table></div>
+<div class="lab-row"><button type="button" data-preset="0x24">边沿检测（tr2=tr0）</button><button type="button" data-preset="0xE8">三取二</button><button type="button" data-preset="0x96">三输入异或</button><button type="button" data-preset="0x00">清空</button></div>
+<output id="lut-out" aria-live="polite">LUT = 0x00</output>
+</div>
+<noscript><p>纸面版本：LUT 值 = Σ 2ⁿ（对所有输出为 1 的组合 n）。三取二：组合 3、5、6、7 输出 1，LUT = 8 + 32 + 64 + 128 = 0xE8。</p></noscript>
+
+<h2 id="efuse">eFuse：只能从 0 变 1</h2>
+<h3>手册怎么说</h3>
+<ul>
+<li>共 1024 位，其中 192 位给用户；未烧读作 0，已烧读作 1，烧了不能复原（Datasheet §3.3.9 第 18 页；Architecture TRM §33.6.1 第 707 页）。</li>
+<li>其余位存出厂修调、生命周期阶段、调试访问（DAP）安全设置以及与加密密钥相关的数据（第 707 页）。生命周期由 eFuse 决定、不可逆，见 <a href="c17.html#lifecycle">c17</a>。</li>
+<li>eFuse 位与芯片其他部分<strong>没有硬件连线</strong>；读写都通过 ROM 系统调用完成，可按位或按字节读（第 707 页）。读写权限又受 SWPU 中 eFuse 读/写保护的约束（Architecture TRM §11.3.4.2，第 166 页）。</li>
+<li>用户 eFuse 在 NORMAL 阶段可由 CM0+ 与 CM4/DAP 编程，在 SECURE 保护状态下可由 CM0+ 与 CM4 编程（第 707 页）；同一节又写“eFuse 位一次编程一位、在制造环境中进行，不能在现场编程”。两者结合起来理解：权限上允许，<strong>工艺条件上</strong>要求在受控的生产环境中进行。</li>
+<li>编程电源条件：VDDIO_1_EFP 3.0–5.5 V，芯片处于“安静”状态，活动尽量少，最好只有 JTAG 或单路 LIN/CAN（Datasheet SID40A 及表注 4，第 141 页）。64-LQFP 引脚图里没有单独的 VDDIO_1 脚，该条件在 64 脚封装上由哪路电源满足 <span class="ev todo">待核实</span>。</li>
+<li>用户 eFuse 客户数据在外设地址表中位于 0x402C_0868，6 个 × 4 字节 = 192 位（Datasheet 表 12，第 24 页）。</li>
+</ul>
+<div class="warnbox"><strong>风险清单（只讲原理，不给操作）：</strong>① 烧错一位无法撤销；② 某些位影响生命周期和调试访问，误烧可能让芯片无法调试、无法启动；③ 在供电不稳或芯片繁忙时烧写违反手册条件，结果不可预期；④ 烧写失败的状态码（如“读回为 0”）只说明这次没成功，不说明可以无限重试；⑤ 产线流程、权限（SWPU）、追溯记录必须先于第一次烧写建立。实际操作只能使用原厂工具链和受控流程。</div>
+<h3>什么数据该放哪里</h3>
+<p>eFuse 常被误当成“小容量的 Flash”。其实 CYT2BL 上有好几种非易失存储，各有分工。下面的对比只依据手册给出的性质 <span class="ev ds">原厂手册</span>，用途建议是<span class="ev hyp">假想示例</span>：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">存储</th><th scope="col">关键性质</th><th scope="col">适合放</th><th scope="col">不适合放</th></tr></thead><tbody>
+<tr><td>用户 eFuse（192 位）</td><td>只能 0→1，不可擦除；需特定供电与生产环境；读写经系统调用并受 SWPU 约束</td><td>极少量、一辈子只写一次或只增不减的数据：出厂标识的补充字段、防回滚计数</td><td>任何需要修改的配置；大于几十字节的数据</td></tr>
+<tr><td>Work Flash（128 KB）</td><td>可擦写次数远多于 Code Flash，2 KB 与 128 B 两种扇区</td><td>运行中会更新的参数、标定、故障记录（经存储服务栈管理）</td><td>需要“永不可改”保证的数据</td></tr>
+<tr><td>Code Flash（4160 KB）</td><td>32 KB 与 8 KB 扇区，支持读写同时进行和双 bank</td><td>程序与常量；更新时的新镜像</td><td>频繁改写的小数据</td></tr>
+<tr><td>SFlash（监管区）</td><td>存修调、保护设置、启动配置等；由启动代码读取</td><td>原厂与安全启动相关的配置</td><td>应用数据——误写可能影响启动与保护</td></tr>
+<tr><td>备份寄存器（16 字节）</td><td>易失，但跨 Hibernate 与 XRES 保持</td><td>跨复位的少量状态</td><td>需要跨断电保存的数据</td></tr>
+</tbody></table></div>
+<p class="source">来源：Datasheet §3.1.3（第 12 页）、§3.3.9（第 18 页）、图 2（第 21 页）；Architecture TRM §33.6（第 707 页）。Work Flash 的寿命与保持时间参数见 Datasheet 电气规格章节，使用前核对。</p>
+<h3>纸面规划：用“温度计码”做单调计数器 <span class="ev hyp">假想示例</span></h3>
+<p>eFuse 只能 0→1 的特性天然适合做“只增不减”的计数器，例如防回滚的固件安全版本号。最直观的编码是温度计码：版本 n 就把最低 n 位烧成 1。</p>
+<pre class="calc">32 位温度计码：
+  版本 0 → 0x0000_0000
+  版本 1 → 0x0000_0001
+  版本 5 → 0x0000_001F
+  版本 32 → 0xFFFF_FFFF（用尽）
+读出值 v 的版本号 = 从最低位起连续 1 的个数；
+若出现“中间有 0、高位有 1”（如 0x0000_0017），说明烧写异常，应按失败处理。</pre>
+<p>代价：32 位只能表示 32 次升级。如果把 192 位全给它也只有 192 次，而且同一字段还要留给其他用途。所以真实设计会权衡“每次安全修复才加 1”还是“每次发布都加 1”；也会考虑用多组冗余位抵抗单个位烧写失败。这里只示范思路，不对应任何真实产品的字段布局。</p>
+
+<h2 id="modes">低功耗下，这些资源谁还活着</h2>
+<p>本章的几个模块之所以常在低功耗设计中出现，是因为它们在 CPU 停下后仍能工作。把手册里分散的说法汇总成一张表（“✓”表示手册明确可用，“—”表示不可用，空白表示本章资料未覆盖）：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">资源</th><th scope="col">Active / Sleep</th><th scope="col">DeepSleep</th><th scope="col">Hibernate</th><th scope="col">依据</th></tr></thead><tbody>
+<tr><td>RTC 与闹钟（WCO 或 ILO 驱动）</td><td>✓</td><td>✓</td><td>✓（ILO 需置 ILO_BACKUP；唤醒需 MASK_HIBALARM）</td><td>Registers TRM 第 9 页；Architecture TRM 第 283 页</td></tr>
+<tr><td>RTC 用 ALTBAK（CLK_LF）</td><td>✓</td><td>✓</td><td>—</td><td>Registers TRM 第 9 页</td></tr>
+<tr><td>备份寄存器</td><td>✓</td><td>✓</td><td>✓（XRES 也保持）</td><td>Architecture TRM 第 279 页</td></tr>
+<tr><td>Smart I/O</td><td>✓</td><td>✓（时钟须选 CLK_LF 或引脚信号）</td><td>—</td><td>Datasheet §3.4.4；Architecture TRM 第 303 页</td></tr>
+<tr><td>事件发生器</td><td>✓（中断与触发）</td><td>✓（仅中断，可周期唤醒）</td><td></td><td>Datasheet §3.3.10</td></tr>
+<tr><td>WDT（只由 ILO0 驱动）</td><td>✓</td><td>✓</td><td>✓（可作唤醒源）</td><td>Datasheet §3.2.5</td></tr>
+<tr><td>MCWDT</td><td>✓</td><td>✓</td><td>—</td><td>Datasheet §3.2.5</td></tr>
+<tr><td>加密引擎</td><td>✓</td><td>仅保留部分寄存器与可选内部 SRAM</td><td>—</td><td>Architecture TRM 第 568 页</td></tr>
+<tr><td>eFuse 读取</td><td>经系统调用，需 CPU 运行</td><td>—</td><td>—</td><td>Architecture TRM 第 707 页</td></tr>
+</tbody></table></div>
+<p>Hibernate 的特殊之处在于：器件和 I/O 状态被冻结，<strong>唤醒等同于一次复位</strong>（Datasheet §3.2.6，第 15 页）。所以从 Hibernate 回来时，软件看到的是“复位原因 = Hibernate 唤醒”，RAM 内容不再可信，能延续下来的只有备份域（RTC 与 BREG）以及被冻结的引脚电平。这正是前面“出门条”设计的用武之地。电源模式的完整讲解见 <a href="c14.html">c14</a>。</p>
+
+<h2 id="others">其他系统资源速查</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">资源</th><th scope="col">CYT2BL 上的情况</th><th scope="col">什么时候会用到</th><th scope="col">去哪查</th></tr></thead><tbody>
+<tr><td>备份寄存器 BREG0–3</td><td>4 × 32 位，0x4027_1000–0x4027_100C，Hibernate 与 XRES 下保持</td><td>记录“为什么进入 Hibernate”、唤醒后恢复上下文、复位前留痕</td><td>Registers TRM 第 8、25 页</td></tr>
+<tr><td>事件发生器 EVTGEN0</td><td>0x403F_0000，11 个比较器结构；Active 下产生中断和触发，DeepSleep 下产生中断，可做周期唤醒</td><td>不靠 CPU 定时触发 ADC 转换、周期唤醒</td><td>Datasheet §3.3.10（第 18 页）、表 12</td></tr>
+<tr><td>触发复用器</td><td>把外设事件连到 DMA、ADC、定时器等</td><td>外设之间“自动接力”</td><td>Datasheet §3.3.11；<a href="c13.html">c13</a></td></tr>
+<tr><td>时钟监控 CSV</td><td>高频 3 个、参考 1 个、低频 1 个、ILO 1 个（0x4026_1400 起）</td><td>发现时钟停振或越界，产生中断或复位</td><td>Datasheet 表 12、§3.2.3.4；<a href="c05.html">c05</a>、<a href="c15.html">c15</a></td></tr>
+<tr><td>电压监测 LVD / BOD / OVD</td><td>LVD 两个，26 级可选；BOD 阈值 2.7 V/3.0 V（VDDD、VDDA），VCCD 为 1.1 V</td><td>欠压预警、判断备份域内容是否可信</td><td>Datasheet 第 2、9 页；<a href="c14.html">c14</a></td></tr>
+<tr><td>故障结构</td><td>4 个（0x4021_0000 起，每个 0x100），中断 8–11</td><td>集中收集 ECC 错误、保护违规等，供某个核处理</td><td>Datasheet 表 12、18、27；<a href="c15.html">c15</a>、<a href="c17.html">c17</a></td></tr>
+<tr><td>IPC</td><td>8 个结构，0/1/2 预留给 CM0+、CM4、DAP</td><td>核间通信、调用 CM0+ 上的服务</td><td>Datasheet 表 27；<a href="c02.html">c02</a></td></tr>
+<tr><td>调试跟踪</td><td>CM4 ETB 8 KB，CM0+ MTB 4 KB；SWD/JTAG；JTAG ID 0x1EA020（3CA 系列 64-LQFP）</td><td>没有外部跟踪口时回看最近的执行流</td><td>Datasheet 第 9、203 页</td></tr>
+<tr><td>Hibernate 唤醒脚</td><td>64-LQFP 只引出 P23.7（WAKEUP[1]）</td><td>最低功耗下的外部唤醒</td><td>Datasheet 表 14（第 28、50–51 页）</td></tr>
+<tr><td>Smart I/O</td><td>5 块；64-LQFP 3 块、9 个 I/O</td><td>引脚级胶合逻辑、DeepSleep 中的简单信号处理</td><td>本章；Architecture TRM §22.12</td></tr>
+</tbody></table></div>
+
+<h2 id="regs">寄存器入口（只读讲解）</h2>
+<p>地址来自 Registers TRM 002-29852 Rev. *E，访问一律 32 位。BACKUP 寄存器位于 VDDBAK 域；表中“保持”指 Retention 属性。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">寄存器</th><th scope="col">地址</th><th scope="col">关键字段</th><th scope="col">复位值 / 说明</th></tr></thead><tbody>
+<tr><td>BACKUP_CTL</td><td>0x4027_0000</td><td>WCO_EN[3]、CLK_SEL[9:8]、PRESCALER[13:12]、WCO_BYPASS[16]</td><td>0；保持。开 WCO 后须等 STATUS.WCO_OK=1 再配置依赖它的模块；访问 WCO_EN 要遵循 RTC_RW 的流程</td></tr>
+<tr><td>BACKUP_RTC_RW</td><td>0x4027_0008</td><td>READ、WRITE</td><td>DeepSleep 中会复位</td></tr>
+<tr><td>BACKUP_CAL_CTL</td><td>0x4027_000C</td><td>CALIB_VAL[5:0]、CALIB_SIGN[6]、CAL_SEL[29:28]、CAL_OUT[31]</td><td>0；只有 RTC_RW.WRITE 置位时可写；只在 PRESCALER 为 32768 时生效</td></tr>
+<tr><td>BACKUP_STATUS</td><td>0x4027_0010</td><td>RTC_BUSY[0]、WCO_OK[2]</td><td>0；只读</td></tr>
+<tr><td>BACKUP_RTC_TIME / DATE</td><td>0x4027_0014 / 0x4027_0018</td><td>秒、分、时、星期 / 日、月、年</td><td>字段为二进制整数，常量位已省略</td></tr>
+<tr><td>BACKUP_ALM1/2_TIME、_DATE</td><td>0x4027_001C–0x4027_0028</td><td>各字段值与使能、ALM_EN</td><td>与 RTC 同样的读写握手</td></tr>
+<tr><td>BACKUP_INTR / _MASK</td><td>0x4027_002C / 0x4027_0034</td><td>ALARM1、ALARM2、CENTURY</td><td>INTR 写 1 清除</td></tr>
+<tr><td>BACKUP_RESET</td><td>0x4027_0048</td><td>RESET</td><td>复位整个备份逻辑——会清掉 RTC 和 BREG</td></tr>
+<tr><td>SMARTIO_PRT12_CTL</td><td>0x4032_0C00（PRT13 为 0x4032_0D00）</td><td>BYPASS[7:0]、CLOCK_SRC[12:8]、HLD_OVR[24]、PIPELINE_EN[25]、ENABLED[31]</td><td>部分字段复位值未定义；ENABLED=0 时整块旁路</td></tr>
+<tr><td>SMARTIO_PRTx_LUT_SELy / LUT_CTLy</td><td>块基址 + 0x20 + 4y / + 0x40 + 4y</td><td>TR0/TR1/TR2_SEL；LUT[7:0]、LUT_OPC[9:8]</td><td>先配好再置 ENABLED，避免毛刺（Architecture TRM 第 310 页）</td></tr>
+</tbody></table></div>
+<p class="source">来源：Registers TRM 第 8–13、25、1629、1632、1638 页；Architecture TRM 表 21-5（第 284 页）、§22.12.4（第 310 页）。</p>
+
+<h2 id="autosar">AUTOSAR 对照</h2>
+<ul>
+<li><strong>RTC 没有对应的 AUTOSAR MCAL 模块。</strong>Classic Platform 的 MCAL 里没有标准的“Rtc 驱动”；需要读写日历时，通常由供应商扩展、复杂驱动（CDD）或 I/O 硬件抽象完成 <span class="ev todo">待核实</span>（按所用版本和供应商资料确认）。</li>
+<li><strong>时间同步：</strong>车内网络时间由时间同步相关模块（同步时间基管理器及各总线的时间同步模块）处理，它们关心的是“同步时间基”，而不是 RTC 寄存器。方案 C 就是这条路。接口与配置按所用版本核实 <span class="ev todo">待核实</span>。</li>
+<li><strong>Mcu 驱动：</strong>Mcu 模块负责时钟初始化（Mcu_InitClock 等），WCO/ILO 是否作为某个时钟参考点出现在配置里，取决于供应商实现；R22-11 MCU 规范只定义通用接口，详见 <a href="../minimum/s02.html">s02</a>。</li>
+<li><strong>Smart I/O：</strong>标准 Port 驱动只规定引脚模式、方向、电平等；Smart I/O 这类器件特有功能如果被支持，一般以 Port 驱动的供应商扩展参数出现，或由 CDD 完成。配置工具里“BYPASS 全开”就等于没用它。</li>
+<li><strong>eFuse：</strong>没有标准模块，也不应由普通应用路径访问；读取用户 eFuse（例如设备标识）通常经供应商提供的接口或 CM0+ 上的服务完成。</li>
+<li><strong>备份寄存器与唤醒：</strong>EcuM 的唤醒源检查、睡眠与唤醒流程会用到“为什么醒来”的信息；把这些信息存在 BREG 里是常见做法，但存什么、何时清，属于集成设计。见 <a href="../autosar/a14.html">a14</a>。</li>
+</ul>
+
+<h2 id="debug">症状与证据</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">现象</th><th scope="col">优先查的证据</th><th scope="col">为什么</th></tr></thead><tbody>
+<tr><td>写 RTC 时间后读回没变</td><td>写之前 RTC_BUSY 与 READ 是否为 0；是否在清 WRITE 前就去读</td><td>握手不完整，写被忽略或尚未生效</td></tr>
+<tr><td>偶尔读到“59 分 → 00 秒”这类跳变值</td><td>读之前是否置 READ 冻结快照</td><td>直接读用户寄存器可能跨越进位</td></tr>
+<tr><td>RTC 一天差一个多小时</td><td>BACKUP_CTL.CLK_SEL 是否为 ILO</td><td>ILO 约 ±5%；硬件校准范围只有 ±65 ppm</td></tr>
+<tr><td>开 WCO 后卡在等待 WCO_OK</td><td>板上是否真有晶体（HB-1 没有）；等待是否超过 1–1.4 s</td><td>无晶体永远不会就绪；有晶体也需要较长起振时间</td></tr>
+<tr><td>欠压复位后 RTC 时间离谱</td><td>复位原因寄存器是否为 BOD/OVD</td><td>手册要求此时重新初始化备份域</td></tr>
+<tr><td>启用 Smart I/O 后某个外设引脚不工作</td><td>BYPASS 位；该引脚对应的 LUT 是否被借作他用</td><td>LUT i 的输出就是第 i 号引脚的数据</td></tr>
+<tr><td>Smart I/O 在 DeepSleep 中停止工作</td><td>CLOCK_SRC 是否选了只在 Active 下存在的外设时钟</td><td>DeepSleep 需选 CLK_LF</td></tr>
+<tr><td>Hibernate 无法用外部引脚唤醒</td><td>唤醒脚是否为 P23.7，是否被调试口占用</td><td>64-LQFP 只有这一个唤醒脚</td></tr>
+</tbody></table></div>
+
+<h2 id="quiz">自测</h2>
+<div class="quiz">
+<details><summary>1. HB-1 上用 ILO 驱动 RTC，能否用 BACKUP_CAL_CTL 把误差校到 ±5 ppm？</summary><p>不能。数字校准每步约 1.085 ppm，最多 60 步，即约 ±65.1 ppm；ILO 的偏差是 ±5% 量级（约 50 000 ppm）。只能用 ECO 定期测量后在软件里修正，或从外部对时，或改板加晶体。</p></details>
+<details><summary>2. 看门狗复位后，RTC 的值还能信吗？</summary><p>RTC 不被 WDT 复位，所以值还在；但手册说对 XRES_L/WDT 复位，是否信任备份域内容由应用决定，因为失控软件可能已经写坏了它。BOD/OVD/OCD 复位则应重新初始化备份域。</p></details>
+<details><summary>3. 想用 Smart I/O 把 P5.1 的信号和 P14.0 的 CAN 发送做逻辑组合，可行吗？</summary><p>不可行。Smart I/O 只能处理本端口的信号，且 P5 没有 Smart I/O 块。跨端口组合只能靠软件、触发复用或板级逻辑。</p></details>
+<details><summary>4. 三取二多数表决的 LUT 值是多少？</summary><p>输入组合中至少两个为 1 的是 n = 3、5、6、7，LUT = 2³ + 2⁵ + 2⁶ + 2⁷ = 0xE8。</p></details>
+<details><summary>5. 为什么说 eFuse 适合做防回滚计数器，又为什么不能随便用？</summary><p>只能 0→1，天然单调，软件无法把计数改小；但位数有限（用户只有 192 位），每烧一次就永久消耗，烧写还有电源和生产环境条件，失败无法撤销，必须预先规划字段和流程。</p></details>
+<details><summary>6. 在 HB-1 上，为什么“Hibernate + 外部引脚唤醒”需要在原理图阶段就决定？</summary><p>64-LQFP 上唯一引出的 Hibernate 唤醒脚是 P23.7，而 HB-1 把它用作 JTAG 的 TDI。要用引脚唤醒，就得在量产配置中放弃这条调试线，或改用 RTC 闹钟、看门狗唤醒；这些都影响调试连接器和生产测试方案，软件阶段才发现就只能改板。</p></details>
+</div>
+
+<h2 id="source">来源与边界</h2>
+<p class="source"><strong>原厂资料：</strong>Infineon CYT2BL Datasheet 002-28876 Rev. *J（2026-03-10）第 2–3、9、14–15、18、20、23–24、28、44–51、69–70、134、141、194、198 页；TRAVEO T2G Body Entry Architecture TRM 002-19314 Rev. *J（2024-09-18）§18.7（第 243 页）、§21（第 278–284 页）、§22.12（第 301–310 页）、§33.6（第 707 页）、§11.3（第 164–166 页）；TVII-B-E-4M Registers TRM 002-29852 Rev. *E（2026-08-11）第 8–13、25、1629、1632、1638 页。</p>
+<p class="source"><strong>假想内容：</strong>课堂板 HB-1 据一份真实原理图改写，只保留引脚与功能；误差需求、方案 B 的测量数值、Smart I/O 边沿检测用法、eFuse 温度计码规划都是教学构造，不代表任何产品。计算器中的残差数值是假设。</p>
+<p class="source"><strong>待核实：</strong>CYT2BL 上 LPECO 是否存在（Datasheet 未列出）；ILO 的温度与电压漂移分项；64-LQFP 上 eFuse 编程电源条件由哪路电源满足；PRT14 的确切基址；Smart I/O 边沿脉冲能否被下游可靠捕获；RTC 与时间同步相关的 AUTOSAR 模块接口。本章未做任何板级验证，也不提供 eFuse 烧写步骤。</p>
+<div class="pager"><a href="c17.html">← 安全与保护</a><a class="nx" href="index.html">返回芯片专题目录 →</a></div>
+<section class="v4-reg-card" id="v4-reg-c18">
+  <h3><span class="v4-badge">工位速查卡</span> 备份域（RTC / Backup Reg）与 eFuse 高频寄存器 <span class="ev ds">原厂手册</span></h3>
+  <p class="v4-lead">上板排障时无需临时翻千页 Registers TRM：先按这张速查卡核对 4 个核心寄存器与第一取证动作。</p>
+  <div class="table-wrap"><table class="regtbl">
+    <thead><tr><th>寄存器</th><th>基址 / 偏移</th><th>关键位域</th><th>正常预期与含义</th><th>异常排障第一动作</th></tr></thead>
+    <tbody>
+<tr><td><code>BACKUP_CTL</code></td><td><code>0x4027_0000</code></td><td>WCO_EN[3] / CLK_SEL[9:8] / PRESCALER</td><td>32.768 kHz WCO 外部低速晶振使能与 RTC 时钟源</td><td>RTC 不走先查 BACKUP_STATUS.WCO_OK 是否为 1</td></tr>
+<tr><td><code>BACKUP_RTC_RW</code></td><td><code>0x4027_0008</code></td><td>READ[0] / WRITE[1]</td><td>读/写 RTC 时间前须按手册置位锁存，防止进位撕裂</td><td>切勿直接连读秒/分寄存器而不置 READ 锁存位</td></tr>
+<tr><td><code>BACKUP_BREG[0..63]</code></td><td><code>0x4027_1000+4*n</code></td><td>32-bit 保持寄存器（受 VDDD/VBACKUP 保护）</td><td>温复位/WDT/DeepSleep/Hibernate 均保留（仅 POR 清零）</td><td>OTA 切 Bank 标志与复位黑匣子优先存放于此</td></tr>
+<tr><td><code>BACKUP_RESET</code></td><td><code>0x4027_0048</code></td><td>RESET[31]</td><td>置 1 会一键重置整个备份域（含 RTC 与 BREG）</td><td>正常业务代码严禁触碰此位，以免丢失掉电黑匣子</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+</main></div></body></html>

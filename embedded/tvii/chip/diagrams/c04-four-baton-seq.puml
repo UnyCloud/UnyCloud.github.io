@@ -1,0 +1,24 @@
+@startuml
+skinparam backgroundColor #0D1726
+skinparam shadowing false
+skinparam sequenceArrowThickness 2
+title c04 · CYT2BL 上电四棒接力与双核唤醒工程级 UML 时序图
+
+participant "电源/SBC\n(3.3V & XRES_L)" as P0
+participant "Boot ROM\n(0x0000_0000)" as P1
+participant "Flash Boot\n(SFlash/TOC2)" as P2
+participant "CM0+ 固件\n(0x1000_0000)" as P3
+participant "CM4F 主核\n(EcuM & OS)" as P4
+
+P0 -> P1 : 1. VDDD稳压 & XRES_L释放(≥2.31V, SID70 265µs)
+P1 -> P2 : 2. 载Trim+100MHz+清SRAM末2KB → 验签交棒FlashBoot
+P2 -> P2 : 3. 读0x1700_7C00 TOC2_FLAGS + 开SWJ + 20ms监听窗
+P2 -> P3 : 4. 写IPC2.DATA0=0xA100_0100 → 跳用户Reset_Handler
+P3 -> P3 : 5. 抢救RES_CAUSE(RW1C) + 纯汇编32位清SRAM建ECC
+P3 -> P4 : 6. 写CM4_VECTOR_TABLE_BASE(1024B) + DSB + 0x05FA_0003
+P4 -> P4 : 7. 拷.data/清.bss + 加MAIN_WS=1 + ECO+PLL=160MHz
+P4 --> P3 : 8. 共享区回写 cm4AckGen == bootGen + DMB 双核握手
+P2 --> P0 : [故障拦截] 验签错→IPC2=0xF100_0100 | 漏ECC→HardFault | 漏0x05FA→CM4睡死
+
+note over P0,P4 : 任何启动死机都能被精确切分到以上 4 棒之一，严禁不查寄存器盲猜“晶振坏了”！
+@enduml

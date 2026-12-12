@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3.7 代理模式 PROXY · C 与 C++ 双实现</title>
+<meta name="description" content="代理：图片查看器里，代理先挡一层，命中缓存就不碰磁盘。">
+<meta name="theme-color" content="#08090c">
+<link rel="stylesheet" href="../assets/pd.css">
+<script src="../assets/dp-demo.js"></script>
+</head>
+<body>
+<div class="bg" aria-hidden="true"></div>
+
+<header class="topbar">
+  <div class="topbar-in">
+    <label for="navChk" class="nav-toggle">☰ 目录</label>
+    <a class="brand" href="../index.html"><i></i>设计模式<small>C / C++ 双实现</small></a>
+    <span class="tb-sp"></span>
+    <a class="tb" href="../p1/c01.html">导读</a>
+    <a class="tb" href="../../../index.html">知识库</a>
+    <a class="tb" href="../index.html">目录</a>
+  </div>
+</header>
+
+<input type="checkbox" id="navChk" class="nav-chk" hidden>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+
+<div class="shell">
+  <aside id="sidebar">
+    <div class="vol-h" id="sideHead">设计模式全书 · 25 章<label for="navChk" class="nav-x" aria-label="收起目录">✕</label></div>
+    <ol id="sideList"></ol>
+    <div class="vol-nav" id="volNav"></div>
+  </aside>
+
+  <div class="wrap">
+  <div class="ch-meta"><span class="lv">篇三 · 结构型</span><span class="sep">/</span>第 7 章<span class="sep">/</span>约 28 分钟</div>
+  <h1>代理模式<span class="en">PROXY</span></h1>
+  <p class="lede">打开相册时，一屏几十张图，如果每张都立刻读磁盘，滚动会卡。代理站在真实图片前面：<b>第一次访问才加载，之后命中缓存直接返回</b>。调用方以为自己在用图片，其实先经过代理。</p>
+  <div class="chips"><span class="chip ok">懒加载</span><span class="chip">缓存命中</span><span class="chip">C 用包装结构 · C++ 用代理类</span></div>
+
+  <section class="sec" id="s1">
+    <h2><span class="n">01</span>问题：坏代码长什么样</h2>
+    
+    
+      <div class="prose">
+        <p>坏写法是调用方自己管缓存：</p>
+        <pre><code>if (!img-&gt;loaded) load_from_disk(img);
+use(img-&gt;pixels);</code></pre>
+        <p>每个用到图片的地方都要重复这段判断；忘了置 <code>loaded</code> 就重复读盘。</p>
+        <p>代理把“加载 + 缓存”收进 <code>get()</code>：内部持有真实对象，未加载时转下去，加载后直接返回像素数。调用方只调 <code>get()</code>。</p>
+      </div>
+  </section>
+
+  <section class="sec" id="s2">
+    <h2><span class="n">02</span>结构：代理挡在真实对象前</h2>
+    <p class="subh">左边是界面，中间是代理，右边是真实图片。</p>
+    
+  
+    <div class="fig">
+      <div class="fig-h"><b>代理挡在前面，真实对象按需加载</b><span>structure</span></div>
+      <div class="diagram">
+<svg viewBox="0 0 880 360" role="img" aria-label="代理挡在前面，真实对象按需加载">
+  <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5876a4"/></marker></defs>
+  <g class="node" data-role="ui" data-note="界面以为拿到的就是图片。"><rect x="24" y="140" width="150" height="76" rx="10"/><text class="nm" x="38" y="164">界面</text><text class="ty" x="38" y="183">调用方</text><text class="mt" x="38" y="201">get(name)</text></g>
+  <g class="node" data-role="proxy" data-note="代理判断是否已加载；命中就直接返回。"><rect x="250" y="140" width="190" height="84" rx="10"/><text class="nm" x="264" y="164">ImageProxy</text><text class="ty" x="264" y="183">代理</text><text class="mt" x="264" y="201">缓存 + 转发</text></g>
+  <g class="node" data-role="real" data-note="真正读磁盘、解码像素，只在第一次发生。"><rect x="520" y="212" width="190" height="74" rx="10"/><text class="nm" x="534" y="236">RealImage</text><text class="ty" x="534" y="255">真实对象</text><text class="mt" x="534" y="273">load()</text></g>
+  <line x1="174" y1="178" x2="250" y2="178" stroke="#5876a4" stroke-width="1.4" marker-end="url(#ar)"/>
+  <text x="212.0" y="170.0" fill="#8fa3c4" font-size="10.5" text-anchor="middle">get</text>
+  <line x1="440" y1="200" x2="520" y2="242" stroke="#5876a4" stroke-width="1.4" marker-end="url(#ar)"/>
+  <text x="480.0" y="213.0" fill="#8fa3c4" font-size="10.5" text-anchor="middle">未命中才加载</text>
+</svg>
+      </div>
+      <div class="rolebar"><span class="rb-h">职责</span><span class="rb-t">代理不改变图片内容，只改变“何时加载、加载几次”。</span></div>
+    </div>
+    <div class="fig puml-fig"><div class="fig-h"><b>标准 UML 类图</b><span>GoF 角色命名 · plantuml.com 渲染</span></div><div class="puml-shot"><img src="../assets/puml/cls-3-7.svg" alt="代理模式 的标准 UML 类图" decoding="async"></div></div><details class="puml-box"><summary>PlantUML 源码 · cls-3-7.puml</summary><pre><code>@startuml
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+interface Subject {
+  +request()
+}
+class RealSubject {
+  +request()
+}
+class Proxy {
+  -real : RealSubject
+  -cache
+  +request()
+}
+class Client
+Subject &lt;|.. RealSubject
+Subject &lt;|.. Proxy
+Proxy o--&gt; RealSubject : 延迟 / 缓存 / 鉴权
+Client ..&gt; Subject
+note right of Proxy : 调用方看不出区别，\n代理决定要不要真的下去
+@enduml</code></pre></details>
+  </section>
+
+  <section class="sec" id="s3">
+    <h2><span class="n">03</span>两份实现：C 与 C++</h2>
+    
+    <p class='subh'>C 版代理是一个持有真实图片结构体的包装；C++ 版代理持有 <code>unique_ptr&lt;Image&gt;</code>，对调用方实现同一接口。</p>
+      <div class="codecard">
+        <div class="ch"><span class="lang">C</span><span class="fn">proxy.c</span><button class="copy">复制</button></div>
+        <pre><code>/* 代理 · 图片懒加载
+ * gcc -std=c11 -Wall -Wextra proxy.c -o proxy
+ */
+#include &lt;stdio.h&gt;
+#include &lt;string.h&gt;
+
+typedef struct {
+    char name[32];
+    int  loaded;
+    int  pixels;
+} image_t;
+
+static int real_load(image_t *img)
+{
+    if (!img-&gt;loaded) {
+        img-&gt;pixels = 1920 * 1080;
+        img-&gt;loaded = 1;
+        printf("  真正读取磁盘：%s\n", img-&gt;name);
+    }
+    return img-&gt;pixels;
+}
+
+typedef struct {
+    image_t real;
+    int     cached_pixels;
+    int     has_cache;
+} proxy_t;
+
+static int proxy_get(proxy_t *p)
+{
+    printf("proxy_get(%s)：", p-&gt;real.name);
+    if (p-&gt;has_cache) {
+        printf("命中缓存，不碰磁盘\n");
+        return p-&gt;cached_pixels;
+    }
+    printf("未命中，转给真实对象\n");
+    p-&gt;cached_pixels = real_load(&amp;p-&gt;real);
+    p-&gt;has_cache = 1;
+    return p-&gt;cached_pixels;
+}
+
+int main(void)
+{
+    proxy_t p = { { "photo.jpg", 0, 0 }, 0, 0 };
+    proxy_get(&amp;p);
+    proxy_get(&amp;p);
+    proxy_get(&amp;p);
+    printf("三次读取，只加载了一次\n");
+    return 0;
+}</code></pre>
+      </div>
+    <div class="run">
+      <div class="ch"><b>RUN</b><span>./proxy.exe</span></div>
+      <pre>proxy_get(photo.jpg)：未命中，转给真实对象
+  真正读取磁盘：photo.jpg
+proxy_get(photo.jpg)：命中缓存，不碰磁盘
+proxy_get(photo.jpg)：命中缓存，不碰磁盘
+三次读取，只加载了一次</pre>
+    </div>
+      <div class="codecard">
+        <div class="ch"><span class="lang">C++</span><span class="fn">proxy.cpp</span><button class="copy">复制</button></div>
+        <pre><code>// 代理 · 图片懒加载
+// g++ -std=c++17 -Wall -Wextra proxy.cpp -o proxy_cpp
+#include &lt;cstdio&gt;
+#include &lt;string&gt;
+
+class Image {
+public:
+    virtual ~Image() = default;
+    virtual const std::string&amp; name() const { return name_; }
+    virtual int pixels() {
+        if (!loaded_) {
+            loaded_ = true;
+            std::printf("  真正读取磁盘：%s\n", name_.c_str());
+        }
+        return 1920 * 1080;
+    }
+protected:
+    explicit Image(std::string name) : name_(std::move(name)) {}
+    std::string name_;
+    bool loaded_ = false;
+};
+
+class RealImage final : public Image {
+public:
+    explicit RealImage(std::string name) : Image(std::move(name)) {}
+};
+
+class ImageProxy {
+public:
+    explicit ImageProxy(std::string name) : real_(std::move(name)) {}
+    int pixels() {
+        std::printf("proxy_get(%s)：", real_.name().c_str());
+        if (hasCache_) { std::puts("命中缓存，不碰磁盘"); return cached_; }
+        std::puts("未命中，转给真实对象");
+        cached_ = real_.pixels();
+        hasCache_ = true;
+        return cached_;
+    }
+private:
+    RealImage real_;
+    int cached_ = 0;
+    bool hasCache_ = false;
+};
+
+int main()
+{
+    ImageProxy p("photo.jpg");
+    p.pixels(); p.pixels(); p.pixels();
+    std::puts("三次读取，只加载了一次");
+    return 0;
+}</code></pre>
+      </div>
+    <div class="run">
+      <div class="ch"><b>RUN</b><span>./proxy_cpp.exe</span></div>
+      <pre>proxy_get(photo.jpg)：未命中，转给真实对象
+  真正读取磁盘：photo.jpg
+proxy_get(photo.jpg)：命中缓存，不碰磁盘
+proxy_get(photo.jpg)：命中缓存，不碰磁盘
+三次读取，只加载了一次</pre>
+    </div>
+    <div class="srcbar">
+      <div class="srcbar-h"><b>本章源码与编译</b><span>gcc -std=c11 -Wall -Wextra proxy.c -o proxy · g++ -std=c++17 -Wall -Wextra proxy.cpp -o proxy_cpp</span></div>
+      <div class="srcbar-links">
+        <a class="src-dl" href="../src/proxy.c" download>⬇ proxy.c</a>
+        <a class="src-dl" href="../src/proxy.cpp" download>⬇ proxy.cpp</a>
+        <a class="src-dl" href="../src/Makefile" download>⬇ Makefile</a>
+      </div>
+      <p class="srcbar-tip">全站 24 组源码：<code>make -C src</code> 一键编译到 <code>src/bin/</code>，<code>make -C src run</code> 编译并逐个运行，<code>make -C src clean</code> 清理。</p>
+    </div>
+  </section>
+
+  <section class="sec" id="s4">
+    <h2><span class="n">04</span>运行与演示</h2>
+    
+    
+<div class="demo" id="demo">
+  <div class="demo-h"><b>读三次，只加载一次</b><span>同一张 photo.jpg 连续访问三次。</span></div>
+  <div class="stage">
+    <div class="dflow" id="dflow"></div>
+    <div class="dbar" id="dbar">未开始</div>
+    <div class="dctl">
+      <button class="btn" id="dPrev">复位</button>
+      <button class="btn" id="dNext">单步</button>
+      <button class="btn" id="dPlay">自动</button>
+      <button class="btn" id="dReset">清日志</button>
+    </div>
+    <div class="dnote" id="dnote">点上面的方框，看它在这次流程里负责什么。</div>
+    <div class="log" id="dlog"></div>
+  </div>
+</div>
+<script>dpDemo({nodes:[{id:'ui',label:'界面',sub:'get',note:''}, {id:'p',label:'代理',sub:'缓存',note:''}, {id:'r',label:'真实图片',sub:'磁盘',note:''}, {id:'c',label:'缓存',sub:'pixels',note:''}],steps:[{hi:['ui', 'p', 'r'],t:'第一次 get(photo.jpg)：未命中，转给真实对象'}, {hi:['r'],t:'真正读取磁盘：photo.jpg'}, {hi:['p', 'c'],t:'代理记下 pixels，标记已加载'}, {hi:['ui', 'p', 'c'],t:'第二次 get：命中缓存，不碰磁盘'}, {hi:['ui', 'p', 'c'],t:'第三次 get：仍然命中；三次读取只加载一次'}]});</script>
+
+  </section>
+
+  <section class="sec" id="s5">
+    <h2><span class="n">05</span>C 与 C++ 对照</h2>
+    
+    
+    <div class="tbl">
+      <table>
+        <thead><tr><th>角色</th><th>C 版</th><th>C++ 版</th><th>差别意味着什么</th></tr></thead>
+        <tbody><tr><td>代理形态</td><td>包装结构 + 缓存字段</td><td>代理类 + 真实对象指针</td><td>C 显式组合，C++ 可多态</td></tr><tr><td>对外接口</td><td><code>proxy_get()</code></td><td><code>get()</code> 虚函数</td><td>调用方无感</td></tr><tr><td>缓存位置</td><td>真实图片结构体里的 loaded/pixels</td><td>代理或真实对象内部</td><td>只要只有一处写就行</td></tr><tr><td>线程安全</td><td>示例单线程</td><td>示例单线程</td><td>多线程要加锁，避免重复加载</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="sec" id="s6">
+    <h2><span class="n">06</span>代价与坑</h2>
+    
+    <div class="prose"><p class="subh">参考教程：<a href="https://refactoringguru.cn/design-patterns/proxy" target="_blank" rel="noopener">refactoringguru.cn</a></p><ul><li><b>代理和真实对象接口不一致</b>一旦调用方要判断“是不是代理”，透明性就没了。</li><li><b>缓存没有失效策略</b>文件更新后仍返回旧像素；需要版本号或 mtime。</li><li><b>代理里塞权限/日志/重试全都上</b>一个代理只做一件事；需要多种横切能力就叠多个代理。</li></ul></div>
+  </section>
+
+  <section class="sec" id="s7">
+    <h2><span class="n">07</span>生产实例与 PlantUML</h2>
+    
+    
+    <p class="subh">生产实例：商品目录远程服务代理（缓存 + 熔断）</p>
+    <div class="prose">
+      <p>商品目录是独立微服务，首页每秒几千次查询。直接调用会让下游抖动直接传到前端。代理站在真实客户端前面：<b>先查本地缓存，未命中再走远程；连续失败触发熔断，返回上一次的 stale 数据</b>。调用方仍然只调 <code>getSku()</code>。</p>
+<ul><li><b>缓存</b>：按 SKU 缓存 60s，热点 key 加随机抖动防雪崩。</li>
+<li><b>熔断</b>：10s 内错误率 > 50% 打开断路器，30s 后半开探测。</li>
+<li><b>降级</b>：断路器打开时返回 stale 并标记 <code>degraded=true</code>。</li></ul>
+      <h3 class="mini-h">生产约束</h3>
+      <ul class="cons"><li>代理和真实客户端接口必须一致，调用方不能感知降级</li><li>缓存要有失效与穿透保护，空值也要短缓存</li><li>熔断状态要可观测，不能悄悄一直返回旧数据</li></ul>
+    </div>
+    <div class="fig puml-fig">
+      <div class="fig-h"><b>PlantUML · sequence</b><span>plantuml.com 渲染</span></div>
+      <div class="puml-shot"><img src="../assets/puml/dp-3-7.svg" alt="生产实例：商品目录远程服务代理（缓存 + 熔断） 的 PlantUML 图" decoding="async"></div>
+    </div>
+    <details class="puml-box"><summary>PlantUML 源码 · dp-3-7.puml</summary><pre><code>@startuml
+autonumber
+participant "Web" as W
+participant "CatalogProxy" as P
+participant "LocalCache" as L
+participant "CatalogService" as S
+
+W -&gt; P: getSku("A100")
+P -&gt; L: get("A100")
+alt 命中
+  L --&gt; P: sku(version=7)
+  P --&gt; W: sku
+else 未命中且断路器关闭
+  P -&gt; S: GET /sku/A100 (timeout=300ms)
+  alt 成功
+    S --&gt; P: sku
+    P -&gt; L: put(ttl=60s + jitter)
+    P --&gt; W: sku
+  else 连续失败
+    S --&gt; P: 5xx
+    P -&gt; P: openCircuit(30s)
+    P --&gt; W: stale + degraded=true
+  end
+else 断路器打开
+  P --&gt; W: stale + degraded=true
+end
+@enduml</code></pre></details>
+    
+    <div class="refs"><h3 class="mini-h">真实出处 · 点开看真代码与原文档</h3><ul class="refs-list"><li><a class="rf-n" href="https://www.baeldung.com/spring-framework-design-patterns" target="_blank" rel="noopener">Spring 的 Proxy（AOP）</a><span class="rf-w">Baeldung · Design Patterns in the Spring Framework</span><span class="rf-t">AOP 用代理在不改目标对象的前提下织入横切逻辑，调用方拿到的仍是同一个接口。</span></li><li><a class="rf-n" href="https://www.chromium.org/chromium-os/developer-library/reference/cpp/cpp-patterns/" target="_blank" rel="noopener">Chromium 的抽象基类 + -Impl + -Fake</a><span class="rf-w">chromium.org · C++ Design Patterns › Abstract base class, Impl, Fake</span><span class="rf-t">同类隔离手法：调用方只依赖纯虚接口，真实实现是唯一的 -Impl，测试注入 -Fake；原文说明这样做的主要目的是可测性，并解释为什么团队更偏好 fake 而不是 GMock。</span></li></ul></div>
+
+  </section>
+  <div class="ch-nav" id="chNav"></div>
+  </div>
+</div>
+
+<script src="../assets/pd.js"></script>
+<script src="../assets/dp-data.js"></script>
+<script src="../assets/dp-nav.js"></script>
+<script>dpNav('p3');</script>
+</body>
+</html>

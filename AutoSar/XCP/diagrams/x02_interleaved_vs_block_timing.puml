@@ -1,0 +1,40 @@
+@startuml
+!include _style.puml
+title 图 2-3 · Standard / Block / Interleaved 吞吐时序（64 KB 标定区）
+
+participant "Master" as M
+participant "Slave" as S
+
+== ① Standard：每 6B 一个往返（CAN 8B，MAX_CTO=8） ==
+M -> S : DOWNLOAD(n=6) 222 µs
+S --> M : FF 110 µs
+note over M, S
+  单轮 = 332 µs + 调度延迟 L
+  10923 轮；L=1 ms → 14.5 s（4.4 KB/s）
+end note
+
+== ② Master Block：MAX_BS=43 帧只回 1 次 RES ==
+M -> S : F0 FF d0..d5 (n=255)
+M -> S : EF D9 .. (≥MIN_ST)
+M -> S : …… 共 43 帧
+M -> S : EF 03 d252..d254 (末帧)
+S --> M : FF（每 255B 回 1 次）
+note over M, S
+  258 块；L=1 ms → 2.74 s（23.4 KB/s）
+  MIN_ST=500 µs → 每帧多等待，降到 11 KB/s
+end note
+
+== ③ Interleaved：QUEUE_SIZE=4 的请求流水线 ==
+M -> S : CMD #1
+M -> S : CMD #2
+M -> S : CMD #3
+M -> S : CMD #4（队列满，停发）
+S --> M : RES #1
+M -> S : CMD #5
+S --> M : RES #2 / #3 / #4
+note over M, S
+  Q=4 时延迟被 4 个请求分摊
+  Eth L=0.5 ms：Std 457 → Q=4 约 1539 KB/s
+  Block 与 Interleaved 互斥（§5.2）
+end note
+@enduml

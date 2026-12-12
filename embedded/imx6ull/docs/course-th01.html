@@ -1,0 +1,461 @@
+<!doctype html><html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>操作系统与 Linux 的分层 · 卷 04 | i.MX6ULL 学习手册</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/viz.css">
+<link rel="stylesheet" href="../assets/iviz.css">
+<link rel="stylesheet" href="../assets/anim2.css">
+<link rel="stylesheet" href="../assets/anim.css">
+<link rel="stylesheet" href="../assets/cpu3.css">
+<link rel="stylesheet" href="../assets/ikit.css">
+<link rel="stylesheet" href="../assets/doc-compat.css">
+<link rel="stylesheet" href="../assets/mobile.css">
+<script src="../assets/readmode.js"></script>
+<script src="../assets/ikit.js" defer></script>
+<script src="../assets/anime.iife.min.js" defer></script>
+<script src="../assets/viz.js" defer></script>
+<script src="../assets/iviz.js" defer></script>
+<script src="../assets/anim2.js" defer></script>
+<script src="../assets/cpu3.js" defer></script>
+<script src="../assets/cpu-cycle.js" defer></script>
+<script src="../assets/catalog.js" defer></script>
+<script src="../assets/sidebar.js" defer></script>
+</head><body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+    <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+    <div class="spacer"></div>
+    <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home hide-sm" href="../juan/j04.html">☰ 本卷目录</a>
+  <a class="home" href="../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+<aside id="sidebar" data-root="../" data-page="docs/course-th01.html"></aside>
+<main class="doc">
+  <div class="doc-kicker">卷 04<span>·</span>操作系统<span>·</span>04.08</div>
+  <h1>操作系统与 Linux 的分层</h1>
+  <p class="lede">这一章要把「操作系统」拆到指令级：一条用户态指令怎么被硬件拦住、它怎么求内核办事、内核办事用的是谁的内存、回来时凭什么能接着跑。读完这章，strace 的输出在你眼里不再是符号，而是一次次真实的现场切换。</p>
+  <div class="doc-chips">
+    <span class="hot">★ 一读</span>
+    <span>纯读约 3 小时</span>
+    <span>左侧是本卷目录</span>
+    <span>理论为主 · 实作可跳</span>
+  </div>
+
+
+
+    
+    
+    <div class="viz" data-kind="tree" data-title="Linux 的四个层次" data-sub="从你写的一行代码到晶体管" data-json='{"nodes":[{"n":"你的程序","d":"printf / read / write","c":"cy","ch":[{"n":"glibc","d":"把调用翻译成系统调用号","c":"vi","ch":[{"n":"syscall 指令","d":"CPU 切到内核态","c":"or","ch":[{"n":"VFS / 调度 / 内存 / 网络","d":"各个子系统各管一摊","c":"gr","ch":[{"n":"设备驱动","d":"真正去读写寄存器","ch":[{"n":"硬件","d":"电流开始跑"}]}]}]}]}]}],"note":"越往下越不说人话，但每一层都在替上一层遮住细节。写驱动就是在最下面那层干活——所以你既要懂寄存器，也要懂上层要什么。"}'></div>
+
+
+    <div class="card">
+      <h4>本章要解决的问题</h4>
+      <p>① 没有操作系统，一个 C 程序缺什么；② 用户态与内核态在硬件上如何实现；③ 一条 <code>write()</code> 从用户代码走到磁盘驱动要穿过哪些层；④ 为什么内核在所有进程里「地址相同」；⑤ Linux 为什么坚持宏内核，代价是什么。</p>
+    </div>
+
+    <div class="card">
+      <h4>读完你应该能回答</h4>
+      <ul>
+        <li>ARM 上一次系统调用，硬件自动保存了哪两个寄存器，软件还必须保存什么？</li>
+        <li>系统调用的参数与返回值分别放在哪几个寄存器，错误码为什么用负数？</li>
+        <li><code>copy_from_user()</code> 除了「查权限」，还在防什么？</li>
+        <li>进程切换时页表基址寄存器换了几个，为什么可以只换一个？</li>
+        <li>驱动里一个野指针，为什么能让整机重启而不是只崩一个进程？</li>
+      </ul>
+    </div>
+
+    <div class="anim2" data-json='{"title":"printf 一路走到串口：四层各干什么","hint":"循环播放，可暂停单步","nodes":[{"k":"用户程序","s":"printf 调用"},{"k":"glibc + svc","s":"变成 write"},{"k":"内核 VFS","s":"按 fd 找 file"},{"k":"驱动","s":"写 UART FIFO"},{"k":"串口硬件","s":"逐位输出"}],"frames":[{"i":0,"d":"printf 只是把字符攒进用户态缓冲区，此刻它还不知道这些字节最终要去串口还是文件。"},{"i":1,"d":"缓冲区满或遇到换行，glibc 把 fd、地址、长度放进寄存器，执行 svc 跨过特权边界——这是唯一合法的门。"},{"i":2,"d":"内核按 fd 找到 struct file，VFS 判断目标是字符设备，于是调用对应的 file_operations。"},{"i":3,"d":"驱动把字节写进 UART 发送 FIFO，置使能位，然后就可以返回了；后面的事与 CPU 无关。"},{"i":4,"d":"FIFO 逐位移出，115200 bps 下一位约 8.7 微秒，串口助手上才真的出现字符。"}],"kind":"flow"}'></div>
+
+    <h2 id="s1">1. 先把抽象拆掉：一条指令的一生</h2>
+
+    <p>CPU 的工作循环只有三步：<b>取指 → 译码 → 执行</b>。它认识的东西只有三样：</p>
+
+    <ul>
+      <li><b>寄存器</b>：几十个，读写零延迟，装着当前正在算的数。</li>
+      <li><b>内存</b>：一大片可按地址访问的存储，一次访问要几十到上百周期。</li>
+      <li><b>指令</b>：加减、比较、跳转、读写内存，就这些。</li>
+    </ul>
+
+    <p>它<b>不认识</b>文件、进程、网络、键盘输入。这些概念全部是软件造出来的。<b>操作系统就是那个「造概念」的软件</b>：把「一块内存 + 一个 CPU」包装成「文件、进程、网络连接」。</p>
+
+    <p>所以「学 Linux」本质是两件事：<b>它造了哪些概念</b>（进程、虚拟地址、inode、socket），以及<b>这些概念靠什么硬件机制撑住</b>（MMU、中断、特权级）。只有前者，你只会用命令；只有后者，你写不出能上板子的代码。</p>
+
+    <h2 id="s2">2. 没有操作系统，一个 C 程序缺什么</h2>
+
+    <p>假设在一块裸板（i.MX6ULL，没 U-Boot、没内核）上要跑这段代码：</p>
+
+    <div class="reg">int main(void) {
+    int buf[1024];              /* 栈上 4KB */
+    printf("hello\n");          /* 要串口驱动 */
+    FILE *f = fopen("a.txt");   /* 要文件系统 */
+    return 0;
+}</div>
+
+    <p>它至少缺六样东西，每一样都对应操作系统的一个子系统：</p>
+
+    <table>
+      <thead><tr><th>缺什么</th><th>裸机上会发生什么</th><th>谁提供</th></tr></thead>
+      <tbody>
+        <tr><td>栈指针</td><td>复位后 SP 是随机值，第一条压栈就写飞</td><td>启动代码（内核 head.S 也做这件事）</td></tr>
+        <tr><td>BSS 清零</td><td>未初始化全局变量是垃圾值，逻辑随机出错</td><td>启动代码 / C 运行库</td></tr>
+        <tr><td>内存分配</td><td><code>malloc</code> 没有堆可给</td><td>内存管理子系统</td></tr>
+        <tr><td>输出通道</td><td><code>printf</code> 不知道往哪写</td><td>驱动 + 系统调用</td></tr>
+        <tr><td>文件概念</td><td><code>fopen</code> 无从谈起，得自己管闪存块</td><td>VFS + 文件系统</td></tr>
+        <tr><td>多任务</td><td>只能一件事干到底，没法「等串口的同时算别的」</td><td>进程管理 + 中断</td></tr>
+      </tbody>
+    </table>
+
+    <div class="key">
+      <b>记住这个视角</b>
+      后面每章都在回答同一个问题：<b>这个能力是靠什么机制做出来的</b>。当你能把「printf 为什么能在没屏幕的板子上出字」一路追到「串口寄存器 + 中断 + 系统调用」，原理就通了。
+    </div>
+
+    <h2 id="s3">3. 四个必须解决的矛盾</h2>
+    <div class="viz" data-kind="compare" data-title="四个矛盾 → 内核的四套解法" data-sub="整本理论卷，本质都在回答这四条" data-json='{"bad":{"t":"裸机上必然撞到的墙","items":["CPU 只有一个，任务却有一堆","物理内存有限，程序越写越大","外设千奇百怪，寄存器各不相同","程序会写错，还会互相踩"]},"good":{"t":"内核给出的四件套","items":["调度器：把 CPU 切成时间片轮流用","虚拟内存：每个进程都以为自己独占","设备模型 + 驱动：统一成 file 接口","特权级：用户态出错只死自己"]},"note":"四条不是并列的四章，而是必须同时成立的约束。缺任何一条，这台机器就只能一次跑一个程序。"}'></div>
+
+
+    <p>操作系统不是「为了方便」才出现的，是被四个硬矛盾逼出来的。每条给出具体灾难与对应机制：</p>
+
+    <table>
+      <thead><tr><th>矛盾</th><th>具体灾难</th><th>OS 的解法</th><th>所属子系统</th></tr></thead>
+      <tbody>
+        <tr><td>程序之间要隔离</td><td>A 越界写坏了 B 的数据，B 算错，还查不出是谁干的</td><td>每进程独立虚拟地址空间 + 页表权限位</td><td>内存管理</td></tr>
+        <tr><td>地址不能固定</td><td>程序每次加载到不同物理地址，编译期无法确定函数地址</td><td>虚拟地址 + MMU 重定位</td><td>内存管理</td></tr>
+        <tr><td>物理内存装不下</td><td>同时开 5 个程序就 OOM</td><td>按需分配、换出、回收</td><td>内存管理</td></tr>
+        <tr><td>硬件要被复用</td><td>两个程序同时用串口，字节互相穿插，谁都发不完整</td><td>统一设备抽象 + 互斥 + 缓冲队列</td><td>设备 / 驱动</td></tr>
+      </tbody>
+    </table>
+
+    <p>这四条把「内存管理」和「设备抽象」推到核心位置。你以后遇到的诡异问题大多能归到某一格：地址错乱看第一格，随机崩溃看第一或第三格，外设行为怪看第四格。</p>
+
+    <h2 id="s4">4. 用户态与内核态的硬件实现（ARM 实例）</h2>
+
+    <p>「内核态」不是一个抽象说法，它是 CPU 里<b>一个状态位</b>。ARM 的当前程序状态寄存器 CPSR 有一个 5 位的模式字段 <code>M[4:0]</code>，它决定两件事：<b>你能执行哪些指令</b>、<b>你访问内存时按哪套权限判</b>。</p>
+
+    <div class="reg">CPSR 低 5 位（模式字段）常见取值
+  <b>0b10000</b>  User       用户态，PL0，绝大多数指令可执行，特权指令被拦
+  <b>0b10011</b>  SVC        内核态主体，复位后默认进入
+  <b>0b10010</b>  IRQ        普通中断
+  <b>0b10001</b>  FIQ        快速中断
+  <b>0b10111</b>  Abort      访存异常（缺页、越权）
+  <b>0b11011</b>  Undefined  未定义指令
+  <b>0b11111</b>  System     与 User 共享寄存器视图，但特权级是 PL1</div>
+
+    <p>哪些操作在 User 模式下会被硬件直接拒绝？记四类就够用：</p>
+
+    <ul>
+      <li><b>改 CPSR 的模式位</b>（MRS/MSR 访问特权字段）——不然你可以自己升到内核态。</li>
+      <li><b>开关中断</b>（<code>cpsid</code> 一类）——不然你能让系统永远收不到时钟。</li>
+      <li><b>访问协处理器</b>（<code>MCR/MRC</code>）——MMU、Cache、时钟配置全走协处理器指令。</li>
+      <li><b>访问被页表标为「仅内核」的内存</b>——这条由 MMU 在每次访问时判，不是指令级拦截。</li>
+    </ul>
+
+    <p>如果用户态程序硬要执行 <code>MCR p15</code>（比如想自己配 MMU），CPU 会抛 <b>Undefined Instruction 异常</b>，跳进内核的异常向量，内核一看是用户态来的非法指令，直接给这个进程发 <code>SIGILL</code> 杀掉。这就是「非法指令」错误的技术来源。</p>
+
+    <p>所以用户态想干特权事，唯一合法通道是：<b>主动触发一个异常，让硬件把自己切进内核态</b>。ARM 上这条指令叫 <code>SVC</code>（Supervisor Call，旧称 SWI）。</p>
+
+    <h2 id="s5">5. 一次系统调用的完整现场</h2>
+
+    <p>拿最常见的一句 <code>write(fd, buf, n)</code> 从头走到尾。这条链路你走通一次，所有系统调用都一样。</p>
+
+    <h3>5.1 用户侧：glibc 只做三件事</h3>
+
+    <p>C 库函数 <code>write()</code> 并不是内核函数，它是一小段汇编包装（ARM EABI 约定）：</p>
+
+    <table>
+      <thead><tr><th>寄存器</th><th>装什么</th></tr></thead>
+      <tbody>
+        <tr><td><code>r0</code></td><td>第 1 个参数：fd</td></tr>
+        <tr><td><code>r1</code></td><td>第 2 个参数：buf（用户空间地址）</td></tr>
+        <tr><td><code>r2</code></td><td>第 3 个参数：n（字节数）</td></tr>
+        <tr><td><code>r3–r6</code></td><td>第 4–7 个参数（大多数调用用不到）</td></tr>
+        <tr><td><code>r7</code></td><td><b>系统调用号</b>，write 是 4</td></tr>
+        <tr><td><code>r0</code>（返回时）</td><td><b>返回值</b>：成功是字节数，失败是负的 errno</td></tr>
+      </tbody>
+    </table>
+
+    <div class="reg">/* glibc 里 write 的实质（示意） */
+mov  r7, #4        /* __NR_write */
+svc  #0            /* 触发异常，切内核态 */
+bx   lr            /* 回来后继续执行，r0 已有返回值 */</div>
+
+    <p>也就是说：<b>系统调用号放在 r7，参数放在 r0–r6，用一条 svc 触发。</b>这三条约定你必须记死，因为内核入口就是照这个读的。</p>
+
+    <h3>5.2 硬件：自动保存两个寄存器，切栈，跳向量</h3>
+
+    <p><code>svc</code> 执行的那一瞬间，CPU 硬件替你做了四件事（不需要软件参与）：</p>
+
+    <ol>
+      <li>把当前 CPSR 复制到 <code>SPSR_svc</code>（保存「回来时该是什么模式」）。</li>
+      <li>把 <b>下一条指令地址</b>（PC + 4）放进 <code>LR_svc</code>（保存回来从哪继续）。</li>
+      <li>把 CPSR 的模式位改成 SVC，同时切到 SVC 模式自己的 <code>SP</code>（每个模式有独立的栈指针备份）。</li>
+      <li>把 PC 跳到异常向量表的 <b>SVC 那一格</b>（基址由 VBAR 决定，SVC 通常是基址 + 0x08）。</li>
+    </ol>
+
+    <div class="key">
+      <b>硬件只救两个寄存器，剩下的必须软件救</b>
+      r0–r12 里的值、以及「用户态当时用的那个 SP」都在原处没动。所以内核入口第一件事就是<b>把 r0–r12、SP、LR、SPSR 全部压进内核栈</b>，形成一个叫 <span class="path">struct pt_regs</span> 的结构。以后所有「保存现场 / 恢复现场」说的就是它。
+    </div>
+
+    <h3>5.3 内核：查表、分派、干活</h3>
+
+    <div class="flow">
+      <span>svc 指令</span><span>→</span><span>向量表 SVC</span><span>→</span><span>保存 pt_regs</span><span>→</span><span>读 r7 取号</span><span>→</span><span>sys_call_table[4]</span><span>→</span><span>sys_write()</span><span>→</span><span>VFS → 驱动</span>
+    </div>
+
+    <p>关键代码在 <span class="path">arch/arm/kernel/entry-common.S</span>：它做的事朴素到令人意外——<b>用 r7 作为下标，去一张函数指针数组里取地址，然后跳过去</b>。这张表叫 <code>sys_call_table</code>，几百个系统调用就是几百个表项。</p>
+
+    <p><code>sys_write(fd, buf, count)</code> 拿到的是<b>用户空间的地址</b>。内核不能直接解引用它（那是别人进程的地址空间，且可能根本没映射），所以要走 <code>copy_from_user()</code> 把数据拷进内核缓冲，再交给 VFS 往下走。这一步是「用户数据」和「内核数据」的法定边界。</p>
+
+    <h3>5.4 返回：一个寄存器同时表达值与错误</h3>
+
+    <p>内核干完活，把结果写进 pt_regs 里的 r0 槽位，恢复 r0–r12 和 CPSR，跳回 LR 指向的用户态指令。约定是这样的：</p>
+
+    <table>
+      <thead><tr><th>返回值</th><th>含义</th><th>用户态看到</th></tr></thead>
+      <tbody>
+        <tr><td>≥ 0</td><td>成功，具体数值（字节数、fd、0）</td><td>直接就是返回值</td></tr>
+        <tr><td>负值（-1 ~ -4095）</td><td>失败，绝对值是错误码（-EINVAL、-ENOENT）</td><td>libc 转成 <code>return -1</code> + 设置 <code>errno</code></td></tr>
+      </tbody>
+    </table>
+
+    <p>为什么用负数？因为<b>合法的成功返回值永远是非负的</b>（字节数不会为负、fd 不会为负）。这样一个寄存器就同时承载了「值」和「是否出错」两件事，省掉一次额外的输出参数。而用户态看到的 <code>errno</code> 是 libc 帮你从负值里翻译出来的——内核里根本没有 errno 这个全局变量。</p>
+
+    <div class="calc">
+      <h5>算一遍：write 失败的完整数据流</h5>
+      <div class="line">用户调用：write(-1, buf, 10)</div>
+      <div class="line">glibc：r7 = 4，r0 = -1，r1 = buf，r2 = 10，执行 svc 0</div>
+      <div class="line">内核 sys_write：fd 非法 → 返回 -EBADF（-9）</div>
+      <div class="line">返回：r0 = -9</div>
+      <div class="line">glibc：r0 落在 -1 ~ -4095 → errno = 9（EBADF），返回值改成 -1</div>
+      <div class="line">用户看到：write 返回 -1，errno == EBADF</div>
+    </div>
+
+    <h2 id="s6">6. 用 strace 亲眼看这些切换</h2>
+    <div class="viz" data-kind="seq" data-title="一次 write 的态切换波形" data-sub="用户态↔内核态，一次系统调用来回切两次" data-json='{"slots":26,"sigs":[{"n":"特权级","w":"0....1..........................","c":"cy","note":"0=用户 1=内核"},{"n":"svc 指令","w":"0.1..0..........................","c":"or"},{"n":"磁盘 IO","w":"0......1....1...................","c":"vi"}],"note":"write 返回≠落盘：多数时候只是把数据拷进页缓存就返回，真正的 IO 在后面异步发生。"}'></div>
+
+
+    <p>理论讲完，用一条命令验证。写一个最小程序，只做「打开文件、读 5 字节、往屏幕打印」：</p>
+
+    <div class="reg">$ cat demo.c
+#include &lt;stdio.h&gt;
+#include &lt;fcntl.h&gt;
+#include &lt;unistd.h&gt;
+int main(void){ char b[8]={0}; int fd=open("a.txt",O_RDONLY); read(fd,b,5); write(1,"hello\n",6); return 0; }
+
+$ gcc -o demo demo.c &amp;&amp; strace ./demo</div>
+
+    <p>你会看到类似这样的输出（已精简）：</p>
+
+    <div class="reg">execve("./demo", ["./demo"], 0x7ffd...) = 0
+openat(AT_FDCWD, "a.txt", O_RDONLY)  = 3
+read(3, "hello", 5)                  = 5
+write(1, "hello\n", 6)               = 6
+exit_group(0)                        = ?</div>
+
+    <p>逐行拆：</p>
+
+    <ul>
+      <li><b>格式</b>：<code>系统调用名(参数…) = 返回值</code>。每一行背后都是「切内核 → 干活 → 切回来」一整套现场。</li>
+      <li><b><code>openat(...) = 3</code></b>：为什么是 3？因为 0/1/2 已经分别被标准输入、输出、错误占用，新 fd 从 3 开始分配。</li>
+      <li><b><code>read(3, "hello", 5) = 5</code></b>：内核把文件内容从页缓存拷到用户缓冲，返回实际读到的字节数（可能少于请求值，这很正常）。</li>
+      <li><b><code>write(1, ...) = 6</code></b>：fd 1 是 stdout，最终落到终端设备驱动。</li>
+      <li><b><code>exit_group(0) = ?</code></b>：没有返回值，因为进程已经没了。</li>
+    </ul>
+
+    <p>再补两个实用观察：<code>strace -c ./demo</code> 会给出每个系统调用的次数与耗时占比，你能立刻看出「程序时间都花在哪」；<code>strace -e trace=openat,read ./demo</code> 只盯你关心的调用，输出立刻清爽。</p>
+
+    <h2 id="s7">7. 内核空间与用户空间：为什么切进程只换一个寄存器</h2>
+
+    <p>32 位 ARM 上虚拟地址空间共 4GB，Linux 把它切成两半（俗称 3G/1G）：</p>
+
+    <table>
+      <thead><tr><th>区域</th><th>范围</th><th>谁可见</th><th>谁管理</th></tr></thead>
+      <tbody>
+        <tr><td>用户空间</td><td>低 3GB</td><td>每个进程各自一份，互不可见</td><td>进程自己的页表</td></tr>
+        <tr><td>内核空间</td><td>高 1GB</td><td><b>所有进程看到的是同一份</b></td><td>全局页表，不随进程变</td></tr>
+      </tbody>
+    </table>
+
+    <p>这个效果靠 ARM 的<b>两个页表基址寄存器</b>实现：<code>TTBR0</code> 管低地址，<code>TTBR1</code> 管高地址。于是：</p>
+
+    <ul>
+      <li><b>进程切换</b>：只改 <code>TTBR0</code>，内核那 1GB 的映射完全不动。</li>
+      <li><b>系统调用</b>：从用户态进内核态<b>不需要切页表</b>，因为内核映射一直都在、地址都一样。</li>
+      <li><b>数据传递</b>：内核要用用户数据，只能通过 <code>copy_from_user()</code> 这类接口「跨边界拷贝」。</li>
+    </ul>
+
+    <div class="key">
+      <b>这条设计解释了三件事</b>
+      ① 系统调用为什么快（不用刷 TLB、不换页表）；② 为什么内核代码在所有进程里地址相同（所以内核里可以用绝对地址）；③ 为什么内核拿到用户指针必须小心（那个地址在当前进程里也许有效，换个进程就无效，甚至可能是恶意伪造的）。
+    </div>
+
+    <p>再往下一层：用户态指针交给内核时，内核不能用 try/catch 那套。它的做法是——用 <code>copy_from_user()</code>，内部会：<b>检查地址范围是否落在用户空间</b>（不能让你拿内核地址来读内核数据）、<b>处理缺页</b>（用户页可能还没分配，需要先触发分配）、<b>拷贝失败时返回未拷贝的字节数</b>而不是崩掉。这就是为什么驱动里「直接解引用用户指针」是严重错误：它不仅可能读错数据，还能被用来提权。</p>
+
+    <h2 id="s8">8. 宏内核：Linux 的选择与代价</h2>
+
+    <p>操作系统有两种主流架构，差别可以用一句话概括：<b>让各个子系统住在同一个地址空间里，还是各自住在独立进程里。</b></p>
+
+    <table>
+      <thead><tr><th>维度</th><th>宏内核（Linux、FreeBSD）</th><th>微内核（QNX、seL4）</th></tr></thead>
+      <tbody>
+        <tr><td>文件系统、网络栈、驱动在哪</td><td>全在内核地址空间</td><td>各自是独立进程</td></tr>
+        <tr><td>模块间通信方式</td><td>直接函数调用（纳秒级）</td><td>进程间消息（两次上下文切换 + 拷贝）</td></tr>
+        <tr><td>一个驱动写坏了</td><td>整机 panic / 重启</td><td>该服务进程被杀，可重启</td></tr>
+        <tr><td>性能</td><td>高（无通信开销）</td><td>较低（通信开销显著）</td></tr>
+        <tr><td>典型场景</td><td>通用、成本敏感、生态庞大</td><td>安全关键、高可靠（车载仪表、医疗）</td></tr>
+      </tbody>
+    </table>
+
+    <p>一个常见误解是「可加载模块（.ko）就相当于微内核的服务」。不是。<b>加载模块只是把代码动态链接进内核地址空间</b>：它和你写的内核代码用同一个栈、同一套全局变量、同样的绝对地址，可以互相直接调函数。<code>insmod</code> 的本质是「在运行时往内核里插一段代码」，不是「启动一个新进程」。</p>
+
+    <div class="key">
+      <b>由此推出的三条硬约束</b>
+      ① 驱动里的野指针、数组越界、栈溢出，后果是整机 oops 甚至 panic，不是「程序退出」；② 内核栈很小（ARM 上通常只有几 KB），递归和栈上大数组是禁忌；③ 内核里不能「随便睡眠」，因为你睡的可能是整个系统唯一在干活的那条流。
+    </div>
+
+    <h2 id="s9">9. 内核源码树导览</h2>
+
+    <p>不要求你现在读源码，但必须知道「出问题该去哪个目录找」。这张表是全书最实用的一张：</p>
+
+    <table>
+      <thead><tr><th>目录</th><th>放什么</th><th>你会来这里的场景</th></tr></thead>
+      <tbody>
+        <tr><td><span class="path">arch/arm/</span></td><td>ARM 架构相关：head.S、异常向量、MMU 初始化、dts 目录</td><td>看启动流程、找机器码检查、找板级 dts</td></tr>
+        <tr><td><span class="path">mm/</span></td><td>内存管理：页表、伙伴系统、slab、缺页处理</td><td>研究 OOM、理解 vmalloc、查缺页路径</td></tr>
+        <tr><td><span class="path">fs/</span></td><td>VFS 与各文件系统：ext4、proc、sysfs、nfs</td><td>看 open 的完整路径、查 fsync 语义</td></tr>
+        <tr><td><span class="path">kernel/</span></td><td>调度、中断管理、定时器、工作队列、printk</td><td>看调度策略、理解上下半部</td></tr>
+        <tr><td><span class="path">drivers/</span></td><td>所有设备驱动，按总线分类（i2c、spi、mmc、net、gpio…）</td><td>找同款外设驱动抄结构、看 probe 怎么写</td></tr>
+        <tr><td><span class="path">include/linux/</span></td><td>内核内部 API 头文件</td><td>查函数原型、查结构体字段</td></tr>
+        <tr><td><span class="path">init/</span></td><td>start_kernel、initcall 机制</td><td>看初始化顺序</td></tr>
+        <tr><td><span class="path">net/</span></td><td>协议栈</td><td>理解收包路径、看 socket 状态</td></tr>
+        <tr><td><span class="path">lib/</span></td><td>内核自己的通用库（字符串、CRC、排序）</td><td>别和用户态 libc 搞混</td></tr>
+        <tr><td><span class="path">Documentation/</span></td><td>官方文档：设备树绑定说明就在这</td><td>查某个 dts 属性到底怎么写</td></tr>
+      </tbody>
+    </table>
+
+    <p>看源码有个高效套路：<b>从「我要找的东西」反向搜字符串</b>。比如设备树里看到一个陌生的 compatible 值，直接在内核目录里 <code>grep -rn "vendor,model" drivers/</code>，五分钟就能定位到驱动文件，比从头读目录快十倍。</p>
+
+    <h2 id="s10">10. 版本号：别被数字骗了</h2>
+
+    <p>Linux 的版本号格式是 <b>主版本.次版本.修订号</b>，外加后缀：</p>
+
+    <div class="reg">6.6.30              LTS 稳定版（长期维护，产品首选）
+6.6.0-rc3           候选发布版（rc = release candidate，别用于产品）
+4.1.15              常见于 i.MX 厂商 BSP（老，但外设驱动最全）
+6.10                主线新版本（功能新，老芯片支持可能缺）</div>
+
+    <p>关于「次版本号是奇数还是偶数表示开发版」的老规矩：<b>3.0 之后已经废除了</b>，现在只看有没有 <code>-rc</code> 后缀。这是一个很常见的过时知识点。</p>
+
+    <p><code>uname -a</code> 的输出逐段拆开看：</p>
+
+    <div class="reg">Linux  myboard  6.6.30  #1 SMP PREEMPT Wed ...  armv7l  GNU/Linux
+ ①系统名 ②主机名 ③内核版本 ④构建号与特性 ⑤构建时间 ⑥CPU架构 ⑦操作系统</div>
+
+    <p>第 ④ 段信息量最大：<code>SMP</code> 表示多核支持已编入，<code>PREEMPT</code> 表示内核可抢占（实时性更好），这两个词直接决定你系统的行为特征。看到 <code>PREEMPT_RT</code> 就说明这是实时内核。</p>
+
+    <h2 id="s11">11. 十个常见误解（照着自查）</h2>
+
+    <table>
+      <thead><tr><th>误解</th><th>真相</th></tr></thead>
+      <tbody>
+        <tr><td>「内核态运行得更快」</td><td>同一颗核、同一频率、同一条流水线。差别只有权限与地址可见性，不是性能档位。</td></tr>
+        <tr><td>「系统调用就是普通函数调用」</td><td>多了三件事：模式切换、栈切换、现场保存恢复。一次空系统调用在 ARM 上也要几百纳秒。</td></tr>
+        <tr><td>「errno 是内核里的全局变量」</td><td>errno 是 libc 提供的<b>线程私有</b>变量，内核只返回负的错误码，翻译在用户态完成。</td></tr>
+        <tr><td>「内核和用户共用一个栈」</td><td>每个模式有自己的 SP。SVC 一进来用的就是内核栈，用户栈指针只是被存进 pt_regs 里等着恢复。</td></tr>
+        <tr><td>「加载模块等于启动一个内核进程」</td><td>模块只是被链接进内核地址空间的代码段，没有独立进程、没有独立地址空间。</td></tr>
+        <tr><td>「虚拟地址是假的、不存在的」</td><td>虚拟地址是<b>逻辑地址</b>，硬件每次访问都会翻译成物理地址。它比物理地址更"真实"，因为它是程序唯一认识的世界。</td></tr>
+        <tr><td>「内核数据在所有进程间共享」</td><td>共享的是<b>内核代码与映射</b>。内核里的全局变量是全局唯一的一份，但进程私有的东西（页表、文件表）各是各的。</td></tr>
+        <tr><td>「32 位系统最多 4GB 物理内存」</td><td>开了 LPAE 可以超出，但<b>单个进程的虚拟地址空间</b>仍是 4GB，这是虚拟地址位宽决定的。</td></tr>
+        <tr><td>「系统调用越少程序越快」</td><td>真正的优化点是 <code>vDSO</code>（把 gettimeofday 之类放进用户态共享页）和批量接口，而不是硬减调用次数。</td></tr>
+        <tr><td>「Linux 就是 Unix」</td><td>Linux 是「类 Unix」，未通过 Unix 商标认证。这个区别在文档里偶尔会咬你一口。</td></tr>
+      </tbody>
+    </table>
+
+    <h2 id="s12">12. 自检：能答出来才算懂</h2>
+
+    <div class="q"><span class="n">1</span><p>执行 <code>svc #0</code> 那一条指令时，硬件自动保存了哪两个寄存器？软件还必须补保存什么？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>硬件保存 <b>CPSR → SPSR_svc</b> 和 <b>PC+4 → LR_svc</b>，并把模式切到 SVC、切到 SVC 的栈。软件必须把 r0–r12、用户 SP、LR 压进内核栈组成 <code>pt_regs</code>，因为硬件没管这些通用寄存器——它们还带着用户态的值。</p>
+    </div></details>
+
+    <div class="q"><span class="n">2</span><p>系统调用号放在哪个寄存器？参数放哪？返回值放哪？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>号在 <b>r7</b>，参数在 <b>r0–r6</b>（最多 7 个），返回值回到 <b>r0</b>。这是 ARM EABI 的约定，写汇编或做 inline syscall 时必须遵守。</p>
+    </div></details>
+
+    <div class="q"><span class="n">3</span><p>为什么内核返回错误要用负值，而不是返回 -1 再单独给个错误码？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>因为合法的成功返回值恒为非负（字节数、fd、0）。用负值编码错误，一个寄存器就同时表达了「结果」和「成败」，不需要额外输出参数，也不破坏 ABI。libc 再把负值翻译成 <code>-1 + errno</code>。</p>
+    </div></details>
+
+    <div class="q"><span class="n">4</span><p><code>copy_from_user()</code> 到底在防什么？只说「查权限」为什么不完整？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>防三件事：<b>①</b> 地址是否落在用户空间（否则可以拿内核地址骗内核读自己的数据，形成提权漏洞）；<b>②</b> 目标页是否已映射（用户页可能还没分配，需要触发缺页处理）；<b>③</b> 拷贝过程中发生异常时必须安全返回而非崩溃。所以它的返回值是「还剩多少字节没拷成功」，不是布尔值。</p>
+    </div></details>
+
+    <div class="q"><span class="n">5</span><p>进程切换时，页表基址寄存器换了几个？为什么可以只换一个？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>只换 <b>TTBR0</b>（管低 3GB 用户空间）。<b>TTBR1</b>（管高 1GB 内核空间）保持不变，所以内核映射在所有进程里地址相同，系统调用不需要切页表、不需要刷 TLB。</p>
+    </div></details>
+
+    <div class="q"><span class="n">6</span><p>驱动里写了个野指针，为什么可能整机重启，而不是只崩一个进程？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>因为驱动代码运行在<b>内核地址空间</b>，用的是内核栈，访问的是共享的内核数据。它踩坏的东西可能是别的进程的页表、调度器链表、文件系统缓存——一旦这些被破坏，内核自己就站不住了，触发 oops 或 panic。</p>
+    </div></details>
+
+    <div class="q"><span class="n">7</span><p><code>strace</code> 输出里 <code>openat(...) = 3</code>，为什么不是 0？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>0/1/2 已被 stdin/stdout/stderr 占用（进程启动时由 shell 或父进程继承）。fd 是按最小可用编号分配的，所以新文件拿到 3。</p>
+    </div></details>
+
+    <div class="q"><span class="n">8</span><p>为什么说「系统调用不需要切页表」，但「进程切换需要」？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>系统调用是从用户态进内核态，两者共用当前进程的页表（内核那半在所有进程都一样），所以不换。进程切换要换的是「用户那半」，即 TTBR0，让 CPU 看到另一个进程的 3GB 世界。</p>
+    </div></details>
+
+    <div class="q"><span class="n">9</span><p>宏内核架构下，一个文件系统模块崩溃为什么能拖死整机？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>因为它和内核共享地址空间与栈，没有进程边界保护。任何越界写都可能破坏内核数据结构；内核检测到不一致状态只能 panic。微内核把文件系统放到独立进程，就是为了把这类故障关在笼子里。</p>
+    </div></details>
+
+    <div class="q"><span class="n">10</span><p>看到内核版本 <code>6.6.30</code>，你能判断它适合做产品吗？还要看什么？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>6.6 是 LTS 分支，<code>6.6.30</code> 是稳定小版本，原则上适合产品。还要确认：① 你的 SoC 在该版本有没有成熟支持（尤其 GPU、VPU、PMIC 这类闭源或半开源模块）；② 厂商 BSP 是否基于该版本；③ 是否需要 PREEMPT_RT 等特殊配置。</p>
+    </div></details>
+
+    <h2 id="s13">13. 这一章要动手的命令</h2>
+
+    <div class="steps">
+      <ol>
+        <li><code>strace -c ./demo</code> —— 看系统调用的次数与耗时占比，建立「时间花在哪」的直觉。</li>
+        <li><code>strace -e trace=openat,read,write ./demo</code> —— 只盯关键调用，输出干净。</li>
+        <li><code>ltrace ./demo</code> —— 看库函数调用（和 strace 对照，理解「库函数 → 系统调用」的层级差）。</li>
+        <li><code>cat /proc/self/maps</code> —— 看一个进程的地址空间布局，找 3G/1G 分界线。</li>
+        <li><code>lsmod</code> / <code>modinfo &lt;模块名&gt;</code> —— 看清「模块」到底是什么形态的东西。</li>
+        <li><code>objdump -d ./demo | head -40</code> —— 在反汇编里找到那条 <code>svc</code>，验证本章第 5 节。</li>
+        <li><code>uname -a</code> —— 按第 10 节逐段解读自己机器的那一行。</li>
+      </ol>
+    </div>
+
+    <div class="note">
+      <b>下一章预告</b>
+      T02 会接着讲「进程」这个概念的硬件底座：上下文到底是什么、调度器凭什么决定谁先跑、为什么「优先级反转」能把实时系统玩死。
+    </div>
+
+  
+    <div class="iviz" data-kind="pick" data-iviz="1" data-json='{"title":"四层分工：一行 printf 到底穿过哪几层","hint":"点一层看它的职责","items":[{"b":"用户程序","d":"只认函数名和参数，不知道硬盘、不知道内存条。它以为自己在调一个普通函数。"},{"b":"glibc 与系统调用","d":"把 printf 变成 write(1, buf, n)，再用 svc 指令跨过特权边界。这一步是用户态和内核态唯一合法的门。"},{"b":"内核子系统","d":"VFS 收下 write、找到对应文件、调用具体文件系统或驱动，再把字节排进队列。"},{"b":"硬件","d":"DMA 或 FIFO 把字节真的搬到 UART 发送寄存器，电气信号才出现。前面的每一层都只是准备。"},{"b":"为什么分层","d":"每层只依赖下一层的接口。换一块屏、换一个文件系统，上层一行都不用改——这就是 Linux 能跑在从路由器到超算上的原因。"}],"note":"真正的边界只有一条：从用户态进内核态必须走 svc，回到用户态必须走异常返回。其余都是软件约定。"}'></div>
+  
+
+<nav class="pager">
+  <a href="course-33.html"><span>← 上一篇</span><b>同步</b></a>
+  <a class="nx" href="course-th02.html"><span>下一篇 →</span><b>进程、线程与调度（详解）</b></a>
+</nav>
+<footer class="doc-foot">本篇属于《i.MX6ULL · 从比特到产品》十四卷主线，共 113 篇。左侧是本卷篇目；「动手 / 实作」段落默认折叠，右下角可一键展开。</footer>
+</main>
+</div>
+</body></html>

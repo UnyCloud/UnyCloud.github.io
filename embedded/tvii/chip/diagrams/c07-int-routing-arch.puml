@@ -1,0 +1,22 @@
+@startuml
+skinparam backgroundColor #0D1726
+skinparam shadowing false
+title c07 · CYT2BL 双核中断路由器（CM0+ 8-Mux vs CM4F 直连 NVIC）与 OS 隔离架构
+
+package "① 片内外设中断源" as Z0 { }
+package "② CPUSS 路由与 NVIC 优先级矩阵" as Z1 { }
+package "③ AUTOSAR Cat1 vs Cat2 执行域" as Z2 { }
+package "④ 中断高频炸机 3 大红线（忘清外设源 / 优先级反转 / Cat1 调 OS API）" as Z3 { }
+component "CAN FD / SCB / DMA\nSystem IRQ #0..#239\n电平/脉冲触发，须清外设源" as N0
+component "IPC_INTR / Fault\n核间门铃与 ECC 故障中断\n通常优先路由给 CM0+ 处理" as N1
+component "TCPWM / GPIO EXTI\n高频电机/捕获与唤醒引脚\n需同步核对 DeepSleep 唤醒能力" as N2
+component "CM4F 直连 NVIC (直通无复用)\nSystem IRQ 直接映射到 CM4 NVIC[0..239]\n3-bit 优先级 (0最高..7最低)，支持 Tail-Chaining" as N3
+component "CM0+ 8-路软件复用器 (CM0_SYSTEM_INT_CTL)\n仅 8 个外部 CPU IRQ (IRQ0..IRQ7)!\nIRQ0/1 常被 SROM API 占用；多个系统源可复用同一 IRQ" as N4
+component "Cat1 中断 (高优先级，绕开 OS)\n不经过 OS 上下文保存，延迟最低(<1µs)\n绝对严禁调用任何 OS API (ActivateTask/SetEvent)!" as N5
+component "Cat2 中断 (受 OS 管控，经 BASEPRI 屏蔽)\n合法调用 ActivateTask / SetEvent / Counter\nOS 临界区通过 BASEPRI 仅屏蔽 Cat2，不挡 Cat1" as N6
+component "红线① 忘清外设中断标志(RW1C)\n退出 ISR 瞬间无限重入把 CPU 锁死在100%!\n" as N7
+component "红线② 抢了 CM0+ IRQ0/IRQ1\nSROM Flash 烧写门铃失灵，OTA 直接死锁!\n" as N8
+component "红线③ Cat1 里调 OS API\n撕裂 OS 就绪队列导致随机飞栈 HardFault!\n" as N9
+
+note bottom : 记住双核区别：CM4F 独享全量 NVIC 直连 + BASEPRI 精细屏蔽；CM0+ 仅 8 个复用 IRQ 且须避让 SROM！
+@enduml

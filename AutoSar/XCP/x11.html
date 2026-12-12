@@ -1,0 +1,1169 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta name="robots" content="noindex, nofollow">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>x11 · CANape 标定实战与 pyXCP 自动化 | XCP 从零到大神</title>
+  <link rel="stylesheet" href="assets/xcp.css">
+  <script src="assets/xcp-stage.js"></script>
+  <script src="assets/xcp-labs.js"></script>
+  <script src="assets/xcp-nav.js" defer></script>
+</head>
+<body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+  <div class="brand"><span class="dot"></span>XCP 从零到大神</div>
+  <div class="spacer"></div>
+  <button type="button" class="top-btn" data-open-search>🔍 搜索 (/)</button>
+  <label for="navChk" class="nav-btn">☰ 目录</label>
+  <a class="top-btn" href="index.html">⌂ 总目录</a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+  <aside id="sidebar" aria-label="XCP 教程目录">
+    <div class="vol-h">XCP 从零到大神 · 15 章</div>
+    <ol>
+      <li><a href="index.html"><span class="no">目录</span><span>全书总目录与学习路线</span></a></li>
+      <li><a href="x00.html"><span class="no">x00</span><span>XCP 是什么：3 分钟直觉入门</span></a></li>
+      <li><a href="x01.html"><span class="no">x01</span><span>汽车标定与测量全景</span></a></li>
+      <li><a href="x02.html"><span class="no">x02</span><span>XCP 协议基石与报文帧解剖</span></a></li>
+      <li><a href="x03.html"><span class="no">x03</span><span>主从握手、连接与保护解锁</span></a></li>
+      <li><a href="x04.html"><span class="no">x04</span><span>在线测量：Polling vs DAQ vs STIM</span></a></li>
+      <li><a href="x05.html"><span class="no">x05</span><span>在线标定与页切换 CAL / PAG</span></a></li>
+      <li><a href="x06.html"><span class="no">x06</span><span>硬件 Overlay 原理与实战</span></a></li>
+      <li><a href="x07.html"><span class="no">x07</span><span>ECU 刷写 PGM 与内存布局</span></a></li>
+      <li><a href="x08.html"><span class="no">x08</span><span>A2L 描述文件深度解析</span></a></li>
+      <li><a href="x09.html"><span class="no">x09</span><span>传输层详解：CAN/CAN-FD 与以太网</span></a></li>
+      <li><a href="x10.html"><span class="no">x10</span><span>AUTOSAR BSW 中的 XCP 栈</span></a></li>
+      <li><a href="x11.html" class="active" aria-current="page"><span class="no">x11</span><span>上位机实战：CANape 与自建客户端</span></a></li>
+      <li><a href="x12.html"><span class="no">x12</span><span>高频踩坑、故障诊断与量产边界</span></a></li>
+      <li><a href="x13.html"><span class="no">x13</span><span>参考资料与官网索引</span></a></li>
+      <li><a href="x14.html"><span class="no">x14</span><span>XCP 命令大字典（全 62 条）</span></a></li>
+    </ol>
+  </aside>
+  <main class="doc">
+    <div class="doc-kicker">x11 · 工具链与自动化脚本</div>
+    <h1>CANape 标定实战与 <em>pyXCP 自动化</em></h1>
+    <div class="doc-meta">
+      <span class="meta-pill">先修：x03, x04, x05, x08, x09</span>
+      <span class="meta-pill">依据：Vector CANape / pyXCP [R6] / python-can [R11]</span>
+      <span class="meta-pill">3 张图 · 3 段完整 Python · 3 组 Trace · 15 条排障 · 2 个交互实验</span>
+    </div>
+    <p class="lede">
+      懂协议更要会干活。本章把一台虚构控制器 <strong>VZC-1</strong>（Master <code>0x7A0</code> / Slave <code>0x7A1</code>，标定量 <code>VzcTorqueLim</code> 位于 <code>0x80081020</code>）从“拿到 A2L 与 HEX”一路带到“标定值合入基线”：先用 <strong>Vector CANape</strong> 走完 工程创建 → 上线自检 → 在线测量 → 在线标定 → 导出合入 的全闭环（附 <strong>ETAS INCA</strong> 术语对照），再用 <strong>pyXCP + python-can + pytest</strong> 把同样的动作写成可进 CI / HiL 的自动化脚本。所有界面均为自绘 ASCII 与表格示意，不含任何商业软件截图；所有 ID、地址、算法均为教学虚构。
+    </p>
+
+    <h2 id="canape-flow">1. 全景：一次标定会话的完整闭环</h2>
+    <p>标定工程师的一天并不是“改个数”这么简单，而是一条有入口检查、有出口交付的流水线。下图 11-1 给出 CANape 会话的生命周期，图 11-2 则按“产物”视角把闭环拆成可审计的阶段。请先在脑中建立这条主线，后面每一节都是在放大其中一环。</p>
+    <figure class="puml-fig">
+      <div class="fig-head">
+        <span>图 11-1 · CANape 一次完整标定会话生命周期</span>
+        <span>diagrams/10_canape_session_flow.svg</span>
+      </div>
+      <div class="fig-scroll">
+        <img src="diagrams/10_canape_session_flow.svg" alt="CANape 标定会话生命周期图">
+      </div>
+      <figcaption>养成习惯：每次录数前先确认 EPK 指纹匹配，再切 Working Page；调试结束导出参数集备份，防止未存盘丢失。</figcaption>
+    </figure>
+
+    <figure class="puml-fig">
+      <div class="fig-head">
+        <span>图 11-2 · CANape 标定闭环：创建工程 → 在线标定 → 合入基线</span>
+        <span>diagrams/x11_canape_cal_workflow.svg</span>
+      </div>
+      <div class="fig-scroll">
+        <img src="diagrams/x11_canape_cal_workflow.svg" alt="CANape 标定闭环流程图">
+      </div>
+      <figcaption>两个“出口”要牢记：EPK / 校验和不一致必须立刻停手；调参满意后必须把差异参数集合入 HEX 并重算校验和，否则 RAM 里的成果掉电即失。</figcaption>
+    </figure>
+
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>阶段</th><th>你要做的事</th><th>关键产物</th><th>底层 XCP 动作（查 x14）</th><th>未通过的后果</th></tr></thead>
+        <tbody>
+          <tr><td>① 工程准备</td><td>建 Device、导 A2L/HEX、配通道与 Seed&amp;Key</td><td>工程文件、通道配置</td><td>（本地操作，尚无报文）</td><td>后续全部错位</td></tr>
+          <tr><td>② 上线自检</td><td>Online，核对 EPK 与校验和</td><td>自检 Trace、EPK 日志</td><td><a href="x14.html#cmd-CONNECT"><code>CONNECT</code></a> / <a href="x14.html#cmd-GET_ID"><code>GET_ID</code></a> / <a href="x14.html#cmd-BUILD_CHECKSUM"><code>BUILD_CHECKSUM</code></a></td><td>写错地址、写坏栈</td></tr>
+          <tr><td>③ 在线测量</td><td>建窗口、绑 Event、配触发、录 MDF4</td><td><code>.mf4</code> 录数</td><td><a href="x14.html#cmd-ALLOC_DAQ"><code>ALLOC_DAQ</code></a> / <a href="x14.html#cmd-WRITE_DAQ"><code>WRITE_DAQ</code></a> / <a href="x14.html#cmd-START_STOP_SYNCH"><code>START_STOP_SYNCH</code></a></td><td>丢帧、过载、数据不可信</td></tr>
+          <tr><td>④ 在线标定</td><td>解锁、拷页、切页、改参、回读</td><td>差异参数集</td><td><a href="x14.html#cmd-UNLOCK"><code>UNLOCK</code></a> / <a href="x14.html#cmd-COPY_CAL_PAGE"><code>COPY_CAL_PAGE</code></a> / <a href="x14.html#cmd-SET_CAL_PAGE"><code>SET_CAL_PAGE</code></a> / <a href="x14.html#cmd-DOWNLOAD"><code>DOWNLOAD</code></a></td><td>写入被拒或写错页</td></tr>
+          <tr><td>⑤ 导出合入</td><td>导出 dcm/par/cdfx，合入 HEX，重算校验和</td><td>新 HEX、评审记录</td><td><a href="x14.html#cmd-UPLOAD"><code>UPLOAD</code></a> 批量读回</td><td>成果丢失或量产校验失败</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="canape-project">2. 工程创建与上线自检</h2>
+    <h3>2.1 新建 Device：传输层选型</h3>
+    <p>CANape 里一个 Device 对应一台被标定的 ECU。创建时要在 <em>XCP on CAN / CAN-FD</em> 与 <em>XCP on Ethernet（UDP/TCP）</em> 之间做选择（传输层原理见 <a href="x09.html">x09</a>）。VZC-1 同时提供 CAN-FD（仲裁段 500 kbit/s、数据段 2 Mbit/s）与 UDP 两种入口，选型依据如下：</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>维度</th><th>XCP on CAN-FD</th><th>XCP on UDP</th></tr></thead>
+        <tbody>
+          <tr><td>典型带宽</td><td>2 Mbit/s 数据段，总线共享</td><td>100 Mbit/s 以上，点对点</td></tr>
+          <tr><td>MAX_CTO / MAX_DTO</td><td>≤ 64 字节（需 ECU 与卡都启用 FD）</td><td>≈ 1400 字节（避免 IP 分片）</td></tr>
+          <tr><td>标识</td><td>CAN ID：<code>0x7A0</code> 请求 / <code>0x7A1</code> 应答</td><td>IP + 端口（文档保留地址如 <code>192.0.2.10:5555</code>）</td></tr>
+          <tr><td>时间戳精度</td><td>依赖 ECU 时间戳，ID 抢占影响抖动</td><td>较稳，适合 10 kHz 以上高速 DAQ</td></tr>
+          <tr><td>主要风险</td><td>总线负载、BRS 未开导致 DTO 超长被丢</td><td>防火墙、网段、丢包不重传</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>2.2 导入 A2L 与 HEX，配置通道</h3>
+    <p>在 Device 向导里选择 <code>vzc1_demo.a2l</code>，CANape 会读取其中的 <code>IF_DATA XCP</code>（传输参数、Event 列表、分页段信息，详见 <a href="x08.html">x08</a>）。随后可再挂载 <code>vzc1_demo.hex</code> 作为<strong>离线数据基线</strong>——它是“参考页”的静态镜像，用于离线标定与差异比较。下面是自绘的 Device 配置向导导览：</p>
+<pre class="codeblock"><code>+--------------------- Device Configuration : VZC1 ----------------------+
+| [Database]   vzc1_demo.a2l          (IF_DATA XCP: CAN-FD, 0x7A0/0x7A1)  |
+| [Data file]  vzc1_demo.hex          (Reference Page image)              |
+|-------------------------------------------------------------------------|
+| Protocol  : XCP on CAN             Version : 1.x                        |
+| Driver    : [Vendor XL] Channel: CAN 1                                  |
+|   Arbitration baudrate : 500000    Data baudrate : 2000000              |
+|   CAN FD  : [x] enabled            BRS : [x] on     Sample pt : 80 %    |
+|   CAN-ID  : Master (CRO) 0x7A0   Slave (DTO/CRM) 0x7A1  [x] 11-bit      |
+|-------------------------------------------------------------------------|
+| Security  : Seed&amp;Key DLL  [ ./keys/VzcSeedKey64.dll ]  (64-bit)         |
+|             Resources: [x] CAL/PAG  [x] DAQ  [ ] STIM  [ ] PGM          |
+|-------------------------------------------------------------------------|
+| Checks    : [x] Compare EPK on connect   [x] BUILD_CHECKSUM on segments |
+|             [x] Warn on DAQ overload                                    |
++-------------------------------------------------------------------------+</code></pre>
+    <p>通道配置的要点：</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>参数</th><th>VZC-1 取值</th><th>填错时的现象</th></tr></thead>
+        <tbody>
+          <tr><td>仲裁段波特率</td><td>500 kbit/s</td><td>CONNECT 超时（ERR_TIMEOUT 不是 ECU 回的，是主站自判）</td></tr>
+          <tr><td>数据段波特率 + BRS</td><td>2 Mbit/s，BRS 打开</td><td>长帧收不到或总线错误帧暴增</td></tr>
+          <tr><td>采样点</td><td>80 %（与 ECU 一致）</td><td>高负载下偶发 CRC/位错误</td></tr>
+          <tr><td>CAN ID 与 ID 类型</td><td>0x7A0 / 0x7A1，11 位标准帧</td><td>勾成扩展帧后 ECU 不应答</td></tr>
+          <tr><td>MAX_CTO / MAX_DTO</td><td>以 CONNECT 回包为准</td><td>A2L 与 ECU 不一致时 DAQ 建表失败</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>2.3 装载 Seed&amp;Key DLL：位数匹配是头号坑</h3>
+    <p>CAL/PAG、DAQ 等资源受保护时，上位机要用 Seed&amp;Key DLL 把 ECU 给的种子换算成密钥（流程见 <a href="x03.html">x03</a>）。教学工程 VZC-1 的算法是：<strong>逐字节按位取反，再循环左移 1 位（NOT + ROL1）</strong>。例如：</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>Seed（4 字节）</th><th>逐字节取反</th><th>再循环左移 1 位 = Key</th></tr></thead>
+        <tbody>
+          <tr><td><code>5A C3 0F 81</code></td><td><code>A5 3C F0 7E</code></td><td><code>4B 78 E1 FC</code></td></tr>
+          <tr><td><code>11 22 33 44</code></td><td><code>EE DD CC BB</code></td><td><code>DD BB 99 77</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>手算一个字节：<code>0x5A = 0101 1010</code>，取反得 <code>1010 0101 = 0xA5</code>，循环左移 1 位把最高位 1 绕回最低位，得 <code>0100 1011 = 0x4B</code>。DLL 的接口约定与加载位数的踩坑清单：</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>坑</th><th>现象</th><th>根因</th><th>对策</th></tr></thead>
+        <tbody>
+          <tr><td>32/64 位不匹配</td><td>Online 后提示 DLL 加载失败；Trace 里只有 GET_SEED，没有 UNLOCK</td><td>64 位 CANape 进程无法加载 32 位 DLL（反之亦然）</td><td>DLL 位数必须与 CANape 进程位数一致，随工具链同时交付两个版本</td></tr>
+          <tr><td>缺运行库</td><td>DLL 存在但依旧加载失败</td><td>缺少 VC++ 运行库依赖</td><td>用静态链接 /MT 编译，或随包带运行库</td></tr>
+          <tr><td>路径含中文或被拦截</td><td>找不到 DLL / 被安全软件隔离</td><td>路径编码或杀软策略</td><td>放工程内相对目录 <code>./keys/</code>，加入白名单</td></tr>
+          <tr><td>资源掩码不全</td><td>CAL 能写，DAQ 启动被 <code>FE 25</code></td><td>DLL 只处理了部分资源</td><td>对每个受保护资源分别走 GET_SEED / UNLOCK</td></tr>
+          <tr><td>Key 长度/字节序</td><td>UNLOCK 总是被拒</td><td>输出长度与 ECU 期望不同</td><td>先在脚本里用 4 字节样例对拍，再装进 CANape</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="callout pitfall">
+      <div class="callout-title">⚠ 解锁失败的标准错误码</div>
+      <div>协议规定：资源仍被锁时执行受保护命令、或 <a href="x14.html#cmd-UNLOCK"><code>UNLOCK</code></a> 的 Key 错误，ECU 均回 <code>FE 25</code>（<code>ERR_ACCESS_LOCKED</code>）；<code>FE 24</code> 是 <code>ERR_ACCESS_DENIED</code>（例如读受保护的内存区）。本章实验 L11 已按此修正旧版的混用。</div>
+    </div>
+
+    <h3>2.4 上线自检：EPK 与内存段校验和</h3>
+    <p><strong>EPK</strong>（EPROM Identifier）是写在固件里的一段版本字符串，A2L 的 <code>EPK</code> 关键字声明了它的预期值与地址。CANape 在 Online 时做两件事：① 从 ECU 读 EPK 与 A2L 对比（读取走 <a href="x14.html#cmd-SET_MTA"><code>SET_MTA</code></a> + <a href="x14.html#cmd-UPLOAD"><code>UPLOAD</code></a>，或 <a href="x14.html#cmd-SHORT_UPLOAD"><code>SHORT_UPLOAD</code></a>）；② 对标定段发 <a href="x14.html#cmd-BUILD_CHECKSUM"><code>BUILD_CHECKSUM</code></a>，把 ECU 算出的 CRC 与本地 HEX 镜像的 CRC 比较。两个都对上，才说明“A2L 地址 = 车上固件地址 = 手上 HEX 内容”。</p>
+    <p>A2L 与固件错位的后果严重：<code>0x80081020</code> 在新版固件里可能已是别的变量，一次 <a href="x14.html#cmd-DOWNLOAD"><code>DOWNLOAD</code></a> 就能写坏运行时状态。所以<strong>EPK 或校验和不匹配 = 停手</strong>，不是点“忽略”。</p>
+
+    <h2 id="canape-measure">3. 在线测量：窗口、Event、触发与 MDF4</h2>
+    <h3>3.1 窗口与布局</h3>
+    <p>测量相关的三类窗口各司其职：<strong>Graphic</strong> 画波形、<strong>Numeric</strong> 看瞬时数值、<strong>Write</strong> 输出日志与脚本消息。把 Symbol Explorer 里的 <code>MEASUREMENT</code> 拖入窗口即完成绑定。下面是工作台布局的 ASCII 导览：</p>
+<pre class="codeblock"><code>+------------------------------------------------------------------------+
+| [Online] VZC-1 connected  [Start F9]  Page: WP(RAM)  [Save ParamSet]    |
++-----------------+------------------------------------------------------+
+| Symbol Explorer | Graphic                                              |
+|  MEASUREMENT    |  VzcMotorSpd  ~~~/\~~~/\~~   (Event 5ms)             |
+|   VzcMotorSpd   |  VzcBusCurr   ____/~~~~~~~   (Event 5ms)             |
+|   VzcBusCurr    |  VzcCoolTemp  ----------     (Event 100ms)           |
+|   VzcCoolTemp   +------------------------------+-----------------------+
+|  CHARACTERISTIC | Numeric / Calibration        | Trace (filter XCP)    |
+|   VzcTorqueLim  |  VzcTorqueLim = 65.0 Nm      | 7A0 F0 04 00 00 82 42 |
+|   VzcEffMap     |  VzcMotorSpd  = 3120 rpm     | 7A1 FF                |
++-----------------+------------------------------+-----------------------+
+| Status: CAN-FD | Busload 14.2% | DAQ Overload 0 | EPK match OK          |
++------------------------------------------------------------------------+</code></pre>
+
+    <h3>3.2 为信号绑定 Event：5 ms / 20 ms / 100 ms</h3>
+    <p>每个信号必须挂在 ECU 声明的某个 <strong>Event Channel</strong> 上，它决定采样周期与一致性（详见 <a href="x04.html">x04</a>；可用 <a href="x14.html#cmd-GET_DAQ_EVENT_INFO"><code>GET_DAQ_EVENT_INFO</code></a> 查看通道属性）。VZC-1 约定三档：</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>Event</th><th>周期</th><th>适合的信号</th><th>典型负载</th><th>选择原则</th></tr></thead>
+        <tbody>
+          <tr><td>Event 0</td><td>5 ms</td><td>电机转速、母线电流、实际转矩</td><td>最高</td><td>仅放控制闭环必须看的少量信号</td></tr>
+          <tr><td>Event 1</td><td>20 ms</td><td>状态机、请求转矩、故障标志</td><td>中</td><td>多数观测量的默认档</td></tr>
+          <tr><td>Event 2</td><td>100 ms</td><td>温度、电压、里程等慢变量</td><td>低</td><td>慢变量不要占快通道</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>CANape 会把同一 Event 的信号打包进若干 ODT，经 <a href="x14.html#cmd-SET_DAQ_LIST_MODE"><code>SET_DAQ_LIST_MODE</code></a> 绑定事件、<a href="x14.html#cmd-START_STOP_DAQ_LIST"><code>START_STOP_DAQ_LIST</code></a> 预选后用 <a href="x14.html#cmd-START_STOP_SYNCH"><code>START_STOP_SYNCH</code></a> 同步启动。信号越多、周期越快，单位时间的 DTO 帧越多，总线负载越高。</p>
+
+    <h3>3.3 触发器与 MDF4 录制</h3>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>触发方式</th><th>含义</th><th>用途</th></tr></thead>
+        <tbody>
+          <tr><td>无触发（手动）</td><td>按 Start 开始、Stop 结束</td><td>常规整段录制</td></tr>
+          <tr><td>Pre-trigger</td><td>满足条件时，连同<strong>条件发生前</strong> N 秒数据一起保存</td><td>抓偶发故障现场（如 <code>VzcMotorSpd &gt; 6000</code> 前 5 s）</td></tr>
+          <tr><td>Post-trigger</td><td>条件发生后继续录 M 秒再停</td><td>看故障后的恢复过程</td></tr>
+          <tr><td>Start/Stop 条件</td><td>用信号表达式自动开始/结束</td><td>无人值守的耐久、扫参</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>录数格式推荐 <strong>MDF4（<code>.mf4</code>）</strong>：支持海量通道、压缩、多时基与元数据。录制配置的实战建议：文件按时长或大小自动分段；文件名带工程名、日期、固件 EPK；把 A2L 与参数集版本写进元数据，复盘时才能知道“这条曲线是在哪套标定下录的”。</p>
+
+    <h3>3.4 Trace 窗口与 DAQ Overload</h3>
+    <p>当 ECU 来不及在周期内发出全部 DTO，或总线被挤占，ECU 会发出 <strong>EV_DAQ_OVERLOAD</strong>（事件包 <code>FD 06</code>）告警，CANape 状态栏计数 +1。处置顺序如下：</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>症状</th><th>观察点</th><th>处置</th></tr></thead>
+        <tbody>
+          <tr><td>状态栏 DAQ Overload 持续增长</td><td>Trace 中出现 <code>7A1 FD 06</code></td><td>删减 5 ms 档信号，或把慢信号移到 20/100 ms</td></tr>
+          <tr><td>Busload 超过 60%</td><td>Trace 窗帧速率统计</td><td>降低速率、改用 UDP、启用 Packed DAQ（见 <a href="x04.html">x04</a>）</td></tr>
+          <tr><td>波形有规律断点</td><td>相邻 DTO 时间戳间隔 &gt; 3×周期</td><td>检查 ECU 任务负载与低优先级报文挤占</td></tr>
+          <tr><td>DAQ 启动即失败</td><td>ALLOC/WRITE_DAQ 返回错误码</td><td>核对 A2L 里的 DAQ 容量与 <a href="x14.html#cmd-GET_DAQ_PROCESSOR_INFO"><code>GET_DAQ_PROCESSOR_INFO</code></a></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="canape-cal">4. 在线标定：切页、编辑、导出与合入</h2>
+    <h3>4.1 Reference Page 与 Working Page 一键切换</h3>
+    <p>标定段通常有两页：<strong>Page 0 = Reference Page（Flash，只读基线）</strong>，<strong>Page 1 = Working Page（RAM，可写工作页）</strong>。CANape 工具栏的 RP/WP 开关背后是一组命令：先 <a href="x14.html#cmd-COPY_CAL_PAGE"><code>COPY_CAL_PAGE</code></a> 把 Page 0 整段拷到 Page 1，再 <a href="x14.html#cmd-SET_CAL_PAGE"><code>SET_CAL_PAGE</code></a> 让 ECU 与 XCP 同时指向 Page 1，随后 <a href="x14.html#cmd-GET_CAL_PAGE"><code>GET_CAL_PAGE</code></a> 回读确认（分页原理见 <a href="x05.html">x05</a>，硬件 Overlay 见 <a href="x06.html">x06</a>）。</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>项目</th><th>Reference Page（RP, Page 0）</th><th>Working Page（WP, Page 1）</th></tr></thead>
+        <tbody>
+          <tr><td>存储</td><td>Flash</td><td>RAM（Overlay 或影子区）</td></tr>
+          <tr><td>可写性</td><td>只读，写入返回 <code>FE 23</code></td><td>可写，需先解锁 CAL/PAG</td></tr>
+          <tr><td>掉电</td><td>保持</td><td>丢失（除非 <a href="x14.html#cmd-SET_REQUEST"><code>SET_REQUEST</code></a> 触发存储）</td></tr>
+          <tr><td>用途</td><td>对照基线、快速恢复默认</td><td>在线调参、试验验证</td></tr>
+          <tr><td>CANape 界面颜色</td><td>只读样式</td><td>可编辑样式</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>4.2 参数编辑器：标量、曲线、Map、曲面</h3>
+    <p>A2L 里的 <code>CHARACTERISTIC</code> 按类型呈现不同编辑器：</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>类型</th><th>A2L 类型</th><th>编辑器</th><th>VZC-1 示例</th><th>注意点</th></tr></thead>
+        <tbody>
+          <tr><td>标量</td><td><code>VALUE</code></td><td>Numeric / 输入框</td><td><code>VzcTorqueLim</code></td><td>注意物理值与原始值换算（COMPU_METHOD）</td></tr>
+          <tr><td>一维曲线</td><td><code>CURVE</code></td><td>折线图 + 表</td><td><code>VzcCoolDerate</code></td><td>断点轴应单调递增</td></tr>
+          <tr><td>二维 Map</td><td><code>MAP</code></td><td>表格 + 等高线</td><td><code>VzcEffMap</code> 16×16</td><td>相邻格差别过大会致扭矩突变</td></tr>
+          <tr><td>三维曲面</td><td><code>MAP</code> 视图</td><td>3D 曲面</td><td><code>VzcEffMap</code></td><td>用于直观检查平滑性，通常只读观察</td></tr>
+          <tr><td>轴点分布</td><td><code>AXIS_PTS</code></td><td>轴编辑</td><td>共用转速轴</td><td>改轴会影响所有引用它的 Map</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>下面用 ASCII 示意一张 4×5 的二维 Map 编辑视图（数值虚构）：行是转速、列是转矩请求，数值是效率修正系数，等高线用数字档位近似表示：</p>
+<pre class="codeblock"><code>VzcEffMap (WP, editable)      Torque request [Nm] -&gt;
+ rpm \    |   10     30     50     70     90
+ --------+--------------------------------------
+  1000   |  0.82   0.86   0.88   0.87   0.84
+  2000   |  0.85   0.90   0.93   0.92   0.88
+  3000   |  0.86   0.92  [0.95]  0.94   0.90   &lt;- cursor, press Enter
+  4000   |  0.83   0.89   0.92   0.91   0.87
+ contour:   .      -      =      #(&gt;=0.94 peak)
+ Tip: select a block, Ctrl+Shift+Up/Down = +/- step; Interp = linear</code></pre>
+
+    <h3>4.3 离线标定与在线同步</h3>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>模式</th><th>数据来源</th><th>是否连 ECU</th><th>典型场景</th></tr></thead>
+        <tbody>
+          <tr><td>离线标定</td><td>本地 HEX / 参数集</td><td>否</td><td>桌面整理标定表、对比两版差异</td></tr>
+          <tr><td>在线标定</td><td>ECU Working Page</td><td>是</td><td>台架/实车调参，边调边看波形</td></tr>
+          <tr><td>同步（Sync）</td><td>以一方为准覆盖另一方</td><td>是</td><td>上线后把离线整理结果下发；或把 ECU 现状上传回本地</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>同步方向一定要读清对话框：<strong>“下载到 ECU”会覆盖车上的 Working Page，“上传到本地”会覆盖你的离线数据</strong>。多人共用台架时，建议同步前先导出一次参数集作快照。</p>
+
+    <h3>4.4 导出差异参数集</h3>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>格式</th><th>类型</th><th>优点</th><th>适用</th></tr></thead>
+        <tbody>
+          <tr><td><code>.dcm</code></td><td>文本</td><td>可读、可 diff、可进 Git</td><td>标定评审、基线管理</td></tr>
+          <tr><td><code>.par</code></td><td>工具专有参数集</td><td>与 CANape 无缝</td><td>个人快速保存/恢复</td></tr>
+          <tr><td><code>.cdfx</code></td><td>XML（ASAM CDF）</td><td>跨工具、含单位与元数据</td><td>与其他标定工具互通</td></tr>
+          <tr><td><code>.hex</code> / <code>.s19</code></td><td>二进制镜像</td><td>可直接刷写</td><td>最终交付、量产基线</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>“<strong>差异</strong>参数集”只保存与 Reference 不同的参数，体积小、评审焦点明确。CANape 的 Parameter Set Manager 支持把两个参数集按条目对比，示意如下：</p>
+<pre class="codeblock"><code>Parameter Set Manager : base.dcm  vs  tuned.dcm        [ Show: diff only ]
++------------------+-----------+-----------+--------+------------------+
+| Name             | base      | tuned     | Unit   | Comment          |
++------------------+-----------+-----------+--------+------------------+
+| VzcTorqueLim     | 50.0      | 65.0      | Nm     | +30%  (WP edited)|
+| VzcEffMap[3][3]  | 0.93      | 0.95      | -      | peak raised      |
+| VzcCoolDerate[2] | 0.80      | 0.80      | -      | (unchanged: hidden)|
++------------------+-----------+-----------+--------+------------------+
+ Actions: [Export diff .dcm] [Apply to Reference] [Merge into HEX...]</code></pre>
+
+    <h3>4.5 合并回 HEX：把成果变成基线</h3>
+    <p>RAM 里的值掉电即失，量产交付必须落到 Flash 镜像。合入有三条等价路径：① 用 CANape 的参数集管理器直接 “Merge into HEX” 写入 <code>vzc1_demo.hex</code> 对应地址；② 用 HexView 一类工具把参数集补丁到 HEX 并更新校验区；③ 回写进源码的标定默认值，重新编译发布（最规范，便于追溯）。合入后<strong>必须</strong>重算镜像校验和（含 A2L 里声明的校验区），再回到台架用 <a href="x14.html#cmd-BUILD_CHECKSUM"><code>BUILD_CHECKSUM</code></a> 复核。脚本化补丁的最小示例（用 <code>intelhex</code> 库）：</p>
+<pre class="codeblock"><code>import struct
+from intelhex import IntelHex
+
+ih = IntelHex("vzc1_demo.hex")
+ih.puts(0x80081020, struct.pack("&lt;f", 65.0))    # 把 VzcTorqueLim 写成 65.0f
+ih.write_hex_file("vzc1_demo_cal.hex")
+# 之后：按工程约定重算校验区（CRC/签名），再进入回归验证</code></pre>
+
+    <h3>4.6 CASL 脚本：批量扫参</h3>
+    <p>CANape 内置脚本语言 CASL 可以把“改参 → 等待 → 取值 → 记录”自动化。下面是扫 <code>VzcTorqueLim</code> 的示意（<strong>语法为示意，具体函数名以所用 CANape 版本的 CASL 手册为准</strong>）：</p>
+<pre class="codeblock"><code>/* sweep_torque_lim.cas —— CASL 风格示意 */
+export void main()
+{
+  float v;
+  Write("sweep start");
+  for (v = 40.0; v &lt;= 80.0; v += 10.0)
+  {
+    Set(VzcTorqueLim, v);          /* 写 Working Page，对应 DOWNLOAD */
+    Delay(2000);                   /* 等待系统稳定 2 s            */
+    Write("Lim=%.1f  Spd=%.0f  Curr=%.1f", v, Get(VzcMotorSpd), Get(VzcBusCurr));
+  }
+  Write("sweep done");
+}</code></pre>
+    <p>CASL 适合“在 CANape 内”做简单自动化；要进 CI、要与测试框架/版本库联动，则应使用下一章节的 Python 方案。</p>
+
+    <h2 id="python-pyxcp">5. 自动化利器：pyXCP + python-can + pytest</h2>
+    <p>台架回归、夜间扫参、无商业 License 的持续集成，都适合用开源的 <strong>pyXCP</strong> [R6] 配合 <strong>python-can</strong> [R11]。图 11-3 展示整体架构：pytest 编排用例，pyXCP 负责协议，python-can 或 UDP 负责传输，被测对象既可以是真 VZC-1，也可以是纯 Python 虚拟从站桩，产出 MDF4/CSV/JUnit 报告供门禁判定。</p>
+    <figure class="puml-fig">
+      <div class="fig-head">
+        <span>图 11-3 · Python CI / HiL 自动化标定与回归测试架构</span>
+        <span>diagrams/x11_pyxcp_automation_arch.svg</span>
+      </div>
+      <div class="fig-scroll">
+        <img src="diagrams/x11_pyxcp_automation_arch.svg" alt="pyXCP 自动化测试架构图">
+      </div>
+      <figcaption>同一套用例可在“虚拟总线 + 桩”（CI 离线）与“真实 ECU / HiL”（台架）两种环境下复用，差异只在传输配置。</figcaption>
+    </figure>
+
+    <h3>5.1 核心 API 与 XCP 命令对照</h3>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>pyXCP 方法</th><th>对应命令</th><th>要点</th></tr></thead>
+        <tbody>
+          <tr><td><code>connect()</code></td><td><a href="x14.html#cmd-CONNECT"><code>CONNECT</code></a></td><td>返回 <code>resource</code>、<code>maxCto</code>、<code>maxDto</code> 等</td></tr>
+          <tr><td><code>cond_unlock(resources="calpag, daq")</code></td><td><a href="x14.html#cmd-GET_SEED"><code>GET_SEED</code></a> + <a href="x14.html#cmd-UNLOCK"><code>UNLOCK</code></a></td><td>参数是<strong>小写字符串</strong>，逗号分隔；不是大写列表</td></tr>
+          <tr><td><code>setCalPage(mode, segment, page)</code></td><td><a href="x14.html#cmd-SET_CAL_PAGE"><code>SET_CAL_PAGE</code></a></td><td><code>0x83</code> = ALL | XCP | ECU</td></tr>
+          <tr><td><code>copyCalPage(srcSeg, srcPg, dstSeg, dstPg)</code></td><td><a href="x14.html#cmd-COPY_CAL_PAGE"><code>COPY_CAL_PAGE</code></a></td><td>参考页 → 工作页</td></tr>
+          <tr><td><code>shortUpload(n, addr, ext)</code></td><td><a href="x14.html#cmd-SHORT_UPLOAD"><code>SHORT_UPLOAD</code></a></td><td>一帧读 ≤ MAX_CTO−1 字节</td></tr>
+          <tr><td><code>setMta(addr, ext)</code> / <code>upload(n)</code></td><td><a href="x14.html#cmd-SET_MTA"><code>SET_MTA</code></a> / <a href="x14.html#cmd-UPLOAD"><code>UPLOAD</code></a></td><td>读长数据（如 EPK 字符串）</td></tr>
+          <tr><td><code>download(bytes)</code></td><td><a href="x14.html#cmd-DOWNLOAD"><code>DOWNLOAD</code></a></td><td>写在当前 MTA；先 <code>setMta</code></td></tr>
+          <tr><td><code>buildChecksum(size)</code></td><td><a href="x14.html#cmd-BUILD_CHECKSUM"><code>BUILD_CHECKSUM</code></a></td><td>以 MTA 为起点，返回类型与校验值</td></tr>
+          <tr><td><code>disconnect()</code></td><td><a href="x14.html#cmd-DISCONNECT"><code>DISCONNECT</code></a></td><td><code>with</code> 退出时会自动收尾</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="callout warn">
+      <div class="callout-title">API 版本差异提示（落地前务必自检）</div>
+      <div>pyXCP 迭代较快：① 配置方式已从早期的字典演进为 <code>ArgumentParser</code> + 配置文件（traitlets 风格），字段名以所装版本的 <code>--help</code> / 示例为准；② Seed&amp;Key 回调的签名与返回值（仅 Key 字节，或 <code>(状态, Key)</code> 元组）在不同版本间有差异——本章按 <code>(transport, resource, seed)</code> 编写并用 <code>*args</code> 兼容多种签名，同时保留“手动 <code>getSeed</code>/<code>unlock</code>”兜底；③ 响应对象的属性名（如 <code>maxCto</code>）请用 <code>pip show pyxcp</code> 对应版本核对。</div>
+    </div>
+
+    <h3>5.2 代码一：自动化标定与回读校验</h3>
+    <p>流程：连接 → 解锁 → 查 EPK 与段校验和 → 拷页切页 → 改 <code>VzcTorqueLim</code> → 回读做浮点校验 → 切回参考页 → 断连。注意 <code>finally</code> 里必须无条件切回参考页，避免脚本异常退出时车上停留在被改过的工作页。</p>
+<pre class="codeblock"><code>#!/usr/bin/env python3
+# cal_roundtrip.py —— VZC-1 自动化标定与回读校验（pyXCP）
+import math, struct, sys
+from pyxcp.cmdline import ArgumentParser
+
+ADDR_TORQUE_LIM = 0x80081020           # VzcTorqueLim, float32
+ADDR_EPK        = 0x80000100           # 虚构 EPK 地址
+ADDR_SEG_BASE   = 0x80080000           # 虚构标定段起点
+EPK_EXPECT      = b"VZC1_CAL_20261205_01"
+CRC_EXPECT      = 0x7B5EA13C           # 来自基线 HEX 的 CRC32（虚构）
+SEG, PAGE_REF, PAGE_WORK = 0, 0, 1
+NEW_VALUE = 65.0
+
+def vzc_key(seed: bytes) -&gt; bytes:
+    """VZC-1 教学算法：逐字节取反，再循环左移 1 位（NOT + ROL1）"""
+    out = bytearray()
+    for b in seed:
+        n = (~b) &amp; 0xFF
+        out.append(((n &lt;&lt; 1) | (n &gt;&gt; 7)) &amp; 0xFF)
+    return bytes(out)
+
+def vzc_seed_key(*args):
+    """回调：(transport, resource, seed) 或 (resource, seed)，取最后一个参数为 seed"""
+    return vzc_key(bytes(args[-1]))
+
+def unlock(x, resources="calpag, daq"):
+    x.seed_n_key_function = vzc_seed_key           # 回调接入点，版本差异见正文
+    try:
+        x.cond_unlock(resources=resources)         # 小写字符串，逗号分隔
+    except Exception as exc:                       # 兜底：手动 GET_SEED / UNLOCK
+        print("cond_unlock 失败，改走手动流程:", exc)
+        r = x.getSeed(0, 0x01)
+        key = vzc_key(bytes(r.seed)[: r.length])
+        x.unlock(len(key), key)
+
+def main() -&gt; int:
+    ap = ArgumentParser(description="VZC-1 calibration round-trip")
+    with ap.run() as x:                            # 传输参数来自配置文件/命令行
+        conn = x.connect()
+        print(f"resource=0x{conn.resource:02X} maxCto={conn.maxCto} maxDto={conn.maxDto}")
+        unlock(x)
+
+        x.setMta(ADDR_EPK, 0)                      # 1) EPK 比对
+        epk = bytes(x.upload(len(EPK_EXPECT)))
+        if epk != EPK_EXPECT:
+            print("EPK 不匹配，终止：", epk); return 2
+
+        x.setMta(ADDR_SEG_BASE, 0)                 # 2) 段校验和比对
+        cs = x.buildChecksum(0x1000)
+        print(f"checksum type=0x{cs.checksumType:02X} value=0x{cs.checksum:08X}")
+        if cs.checksum != CRC_EXPECT:
+            print("段校验和不一致，终止"); return 3
+
+        ok = False
+        try:
+            x.copyCalPage(SEG, PAGE_REF, SEG, PAGE_WORK)   # 3) 参考页 → 工作页
+            x.setCalPage(0x83, SEG, PAGE_WORK)             #    ECU+XCP 同切 Page 1
+            old = struct.unpack("&lt;f", bytes(x.shortUpload(4, ADDR_TORQUE_LIM, 0)))[0]
+            x.setMta(ADDR_TORQUE_LIM, 0)                   # 4) 写入
+            x.download(struct.pack("&lt;f", NEW_VALUE))
+            back = struct.unpack("&lt;f", bytes(x.shortUpload(4, ADDR_TORQUE_LIM, 0)))[0]
+            ok = math.isclose(back, NEW_VALUE, rel_tol=0.0, abs_tol=1e-6)
+            print(f"VzcTorqueLim: {old:.1f} -&gt; {back:.1f}  {'PASS' if ok else 'FAIL'}")
+        finally:
+            x.setCalPage(0x83, SEG, PAGE_REF)              # 5) 无条件切回参考页
+        # 退出 with 块时 pyXCP 会 DISCONNECT 并关闭传输层
+        return 0 if ok else 1
+
+if __name__ == "__main__":
+    sys.exit(main())</code></pre>
+    <p>浮点校验的要点：写入与回读都用 <code>struct</code> 的 <code>&lt;f</code>（小端 float32）打包解包；比较使用 <code>math.isclose</code> 或直接比较 4 字节原值，<strong>不要用 <code>==</code> 比较经过换算的物理值</strong>。</p>
+
+    <h3>5.3 代码二：DAQ 录制、导出 CSV 与自动判据</h3>
+    <p>思路：由 pyXCP 完成解锁与 DAQ 启动（VZC-1 预定义了 DAQ 列表 0，ODT0 结构为 <code>PID(1) | VzcMotorSpd u16 rpm | VzcBusCurr s16 ×0.1A | VzcTorqueAct s16 ×0.1Nm</code>，共 7 字节），python-can 的 <code>Listener</code> 旁路监听 <code>0x7A1</code> 的 DTO，边解码边做超限与过载判据并写 CSV。同一物理通道被两个进程打开时，需驱动支持多应用共享（SocketCAN 与虚拟总线天然支持）。</p>
+<pre class="codeblock"><code>#!/usr/bin/env python3
+# daq_record_check.py —— DAQ 旁路录制 / 判据 / CSV 导出
+import csv, struct, sys, time
+import can
+from pyxcp.cmdline import ArgumentParser
+
+DTO_ID, PERIOD_S = 0x7A1, 0.005
+LIMITS = {"spd": (0, 6500), "curr": (-5.0, 120.0), "tq": (-5.0, 90.0)}
+
+class DaqSink(can.Listener):
+    def __init__(self, path):
+        self.f = open(path, "w", newline="")
+        self.w = csv.writer(self.f)
+        self.w.writerow(["t_s", "VzcMotorSpd", "VzcBusCurr", "VzcTorqueAct", "flag"])
+        self.last_t, self.n = None, 0
+        self.overload, self.gaps, self.violations = 0, 0, 0
+
+    def on_message_received(self, msg: can.Message):
+        if msg.arbitration_id != DTO_ID or len(msg.data) &lt; 2:
+            return
+        d = bytes(msg.data)
+        if d[0] == 0xFD and d[1] == 0x06:          # EV_DAQ_OVERLOAD 事件包
+            self.overload += 1
+            return
+        if d[0] != 0x00 or len(d) &lt; 7:             # 仅解码 DAQ0/ODT0
+            return
+        spd, cur, tq = struct.unpack_from("&lt;Hhh", d, 1)
+        cur, tq = cur / 10.0, tq / 10.0
+        flag = ""
+        if self.last_t is not None and msg.timestamp - self.last_t &gt; 3 * PERIOD_S:
+            self.gaps += 1; flag += "GAP;"          # 丢帧/断点
+        for key, val in (("spd", spd), ("curr", cur), ("tq", tq)):
+            lo, hi = LIMITS[key]
+            if not lo &lt;= val &lt;= hi:
+                self.violations += 1; flag += f"OVER_{key};"
+        self.last_t = msg.timestamp
+        self.w.writerow([f"{msg.timestamp:.6f}", spd, f"{cur:.1f}", f"{tq:.1f}", flag])
+        self.n += 1
+
+    def verdict(self) -&gt; bool:
+        self.f.close()
+        print(f"samples={self.n} overload={self.overload} gaps={self.gaps} violations={self.violations}")
+        return self.n &gt; 0 and self.overload == 0 and self.gaps == 0 and self.violations == 0
+
+def main() -&gt; int:
+    sink = DaqSink("vzc1_daq.csv")
+    bus = can.Bus(interface="socketcan", channel="can0", fd=True)   # 台架按实际驱动改
+    notifier = can.Notifier(bus, [sink])
+    ap = ArgumentParser(description="VZC-1 DAQ record")
+    with ap.run() as x:
+        x.connect()
+        x.cond_unlock(resources="daq")
+        x.startStopDaqList(2, 0)                   # select DAQ0
+        x.startStopSynch(1)                        # 同步启动已选中的列表
+        time.sleep(10.0)                           # 录制 10 s
+        x.startStopSynch(0)                        # 停止全部
+    notifier.stop(); bus.shutdown()
+    return 0 if sink.verdict() else 1
+
+if __name__ == "__main__":
+    sys.exit(main())</code></pre>
+    <p>判据设计上，把“<strong>过载计数 = 0、断点 = 0、超限 = 0、样本数 &gt; 0</strong>”四条同时成立才算 PASS；样本数 &gt; 0 防止“什么都没收到也判通过”的假阳性。若直接使用 pyXCP 自带的 DAQ 配置与回调（<code>DaqList</code> 等）则不必旁路监听，但其接口随版本变化较大，请参照所装版本的示例；其下层同样是 <a href="x14.html#cmd-ALLOC_DAQ"><code>ALLOC_DAQ</code></a>、<a href="x14.html#cmd-WRITE_DAQ"><code>WRITE_DAQ</code></a>、<a href="x14.html#cmd-START_STOP_DAQ_LIST"><code>START_STOP_DAQ_LIST</code></a> 这些命令。</p>
+
+    <h3>5.4 代码三：离线环回 / CI 回归测试桩</h3>
+    <p>没有硬件的 CI 里，用一个纯 Python 的 <strong>VZC-1 虚拟从站桩</strong>挂在 python-can 虚拟总线上，pytest 通过总线对它发原始 CTO，既验证状态机，也统计<strong>错误码覆盖率</strong>——保证每一种设计内的错误响应都至少被某条用例触发过。</p>
+<pre class="codeblock"><code># test_vzc1_slave.py —— pytest + python-can virtual 总线，零硬件
+import struct, threading
+import can, pytest
+
+ADDR = 0x80081020
+REQUIRED_ERRS = {0x20, 0x21, 0x22, 0x23, 0x25, 0x26, 0x29}
+
+def vzc_key(seed: bytes) -&gt; bytes:
+    out = bytearray()
+    for b in seed:
+        n = (~b) &amp; 0xFF
+        out.append(((n &lt;&lt; 1) | (n &gt;&gt; 7)) &amp; 0xFF)
+    return bytes(out)
+
+class VzcSlave:
+    SEED = bytes.fromhex("5A C3 0F 81")
+    def __init__(self):
+        self.hit = set(); self.reset_state()
+    def reset_state(self):
+        self.conn = False; self.locked = True; self.seed_ok = False
+        self.page = 0; self.mta = 0
+        self.p0 = struct.pack("&lt;f", 50.0); self.p1 = b"\xff" * 4
+    def _err(self, code):
+        self.hit.add(code); return bytes([0xFE, code])
+    def handle(self, r: bytes) -&gt; bytes:
+        pid = r[0]
+        if pid == 0xFF:
+            self.conn = True; return bytes.fromhex("FF 1D 80 08 08 00 01 01")
+        if not self.conn:
+            return b""
+        if pid == 0xF8:
+            self.seed_ok = True; return b"\xff\x04" + self.SEED
+        if pid == 0xF7:
+            if not self.seed_ok: return self._err(0x29)
+            self.seed_ok = False
+            if bytes(r[2:6]) == vzc_key(self.SEED):
+                self.locked = False; return b"\xff\x00"
+            return self._err(0x25)
+        if pid in (0xE4, 0xEB, 0xF0) and self.locked:
+            return self._err(0x25)
+        if pid == 0xE4:
+            self.p1 = self.p0; return b"\xff"
+        if pid == 0xEB:
+            if r[2] != 0: return self._err(0x28)
+            if r[3] &gt; 1: return self._err(0x26)
+            self.page = r[3]; return b"\xff"
+        if pid == 0xF6:
+            self.mta = int.from_bytes(r[4:8], "little"); return b"\xff"
+        if pid == 0xF0:
+            if self.page == 0: return self._err(0x23)
+            n = r[1]
+            if n == 0 or len(r) &lt; 2 + n: return self._err(0x21)
+            if self.mta != ADDR: return self._err(0x22)
+            self.p1 = bytes(r[2:2 + n]); return b"\xff"
+        if pid == 0xF4:
+            a = int.from_bytes(r[4:8], "little")
+            if a != ADDR: return self._err(0x22)
+            return b"\xff" + (self.p0 if self.page == 0 else self.p1)
+        return self._err(0x20)
+
+class SlaveOnBus(threading.Thread):
+    def __init__(self, slave, channel):
+        super().__init__(daemon=True)
+        self.slave, self._halt = slave, threading.Event()
+        self.bus = can.Bus(interface="virtual", channel=channel)
+    def run(self):
+        while not self._halt.is_set():
+            m = self.bus.recv(0.05)
+            if m and m.arbitration_id == 0x7A0:
+                rsp = self.slave.handle(bytes(m.data))
+                if rsp:
+                    self.bus.send(can.Message(arbitration_id=0x7A1, data=rsp, is_extended_id=False))
+    def stop(self):
+        self._halt.set(); self.join(1); self.bus.shutdown()
+
+@pytest.fixture(scope="module")
+def env():
+    slave = VzcSlave(); srv = SlaveOnBus(slave, "vzc_ci"); srv.start()
+    cli = can.Bus(interface="virtual", channel="vzc_ci")
+    yield slave, cli
+    cli.shutdown(); srv.stop()
+
+@pytest.fixture(autouse=True)
+def fresh(env):
+    env[0].reset_state()
+
+def xcp(cli, hexstr):
+    cli.send(can.Message(arbitration_id=0x7A0, data=bytes.fromhex(hexstr), is_extended_id=False))
+    m = cli.recv(0.5)
+    while m is not None and m.arbitration_id != 0x7A1:
+        m = cli.recv(0.5)
+    return bytes(m.data) if m else b""
+
+def unlock(cli):
+    xcp(cli, "FF 00"); s = xcp(cli, "F8 00 01")
+    return xcp(cli, "F7 04 " + vzc_key(s[2:6]).hex(" "))
+
+@pytest.mark.parametrize("seed,key", [("5A C3 0F 81", "4B 78 E1 FC"), ("11 22 33 44", "DD BB 99 77")])
+def test_seed_key_vectors(seed, key):
+    assert vzc_key(bytes.fromhex(seed)) == bytes.fromhex(key)
+
+def test_connect(env):
+    assert xcp(env[1], "FF 00") == bytes.fromhex("FF 1D 80 08 08 00 01 01")
+
+def test_not_connected_is_silent(env):
+    assert xcp(env[1], "FD") == b""
+
+def test_locked_write_rejected(env):
+    xcp(env[1], "FF 00"); assert xcp(env[1], "F0 04 00 00 82 42") == b"\xfe\x25"
+
+def test_wrong_key_and_sequence(env):
+    cli = env[1]; xcp(cli, "FF 00")
+    assert xcp(cli, "F7 04 00 00 00 00") == b"\xfe\x29"      # 未先 GET_SEED
+    xcp(cli, "F8 00 01")
+    assert xcp(cli, "F7 04 00 00 00 00") == b"\xfe\x25"      # Key 错
+
+def test_write_and_readback(env):
+    cli = env[1]; assert unlock(cli) == b"\xff\x00"
+    assert xcp(cli, "E4 00 00 00 01") == b"\xff"
+    assert xcp(cli, "EB 83 00 01") == b"\xff"
+    assert xcp(cli, "F6 00 00 00 20 10 08 80") == b"\xff"
+    assert xcp(cli, "F0 04 00 00 82 42") == b"\xff"
+    r = xcp(cli, "F4 04 00 00 20 10 08 80")
+    assert struct.unpack("&lt;f", r[1:5])[0] == pytest.approx(65.0)
+
+def test_reference_page_is_write_protected(env):
+    cli = env[1]; unlock(cli)
+    assert xcp(cli, "F6 00 00 00 20 10 08 80") == b"\xff"
+    assert xcp(cli, "F0 04 00 00 82 42") == b"\xfe\x23"
+
+def test_syntax_range_page_unknown(env):
+    cli = env[1]; unlock(cli); xcp(cli, "EB 83 00 01")
+    assert xcp(cli, "F0 00") == b"\xfe\x21"                   # 长度为 0
+    xcp(cli, "F6 00 00 00 00 00 00 00")
+    assert xcp(cli, "F0 04 00 00 82 42") == b"\xfe\x22"        # 地址越界
+    assert xcp(cli, "EB 83 00 05") == b"\xfe\x26"              # 页号非法
+    assert xcp(cli, "B0") == b"\xfe\x20"                       # 未知命令
+
+def test_zz_error_code_coverage(env):
+    missing = REQUIRED_ERRS - env[0].hit
+    assert not missing, f"未覆盖错误码: {sorted(hex(c) for c in missing)}"</code></pre>
+    <p>运行方式：<code>pip install pytest python-can pyxcp intelhex</code>，然后 <code>pytest -q --junitxml=report.xml</code>。<code>test_zz_...</code> 以 <code>zz</code> 命名保证最后执行，它是“错误码覆盖率门禁”：任何新增的设计内错误码若没有对应用例，CI 即刻变红。把桩换成真实 ECU 时，只需把总线配置改为真通道，状态机类用例即可复用做 HiL 验收。</p>
+
+    <h2 id="traces">6. 三组真实感 Trace 解读</h2>
+    <p>以下 Trace 均为 VZC-1 虚构数据（CAN 帧：ID、方向、字节；沿用教学统一的 MAX_CTO = 8，CAN-FD 实际可到 64，见 <a href="x09.html">x09</a>）。读 Trace 的功夫就是对着命令字典（<a href="x14.html">x14</a>）一帧帧“翻译”。</p>
+
+    <h3>6.1 Trace A：CANape 上线自检全序列（健康路径）</h3>
+<pre class="codeblock"><code>#  t(ms)   ID   Dir  Data                          解读
+01 0.000   7A0  Tx   FF 00                         CONNECT，mode=0 normal
+02 0.38    7A1  Rx   FF 1D 80 08 08 00 01 01       资源0x1D=CAL|DAQ|STIM|PGM；COMM_MODE_BASIC=0x80；
+                                                  MAX_CTO=8；MAX_DTO=0x0008(小端)；协议1.x；传输1.x
+03 1.10    7A0  Tx   FD                            GET_STATUS
+04 1.48    7A1  Rx   FF 00 01 00 00 00             无DAQ运行；保护掩码0x01=CAL仍锁
+05 2.20    7A0  Tx   FA 01                         GET_ID type=1（A2L 文件名）
+06 2.58    7A1  Rx   FF 01 00 00 0D 00 00 00       长度=13，随后用 UPLOAD 取
+07 3.30    7A0  Tx   F5 0D                         UPLOAD 13 字节
+08 3.70    7A1  Rx   FF 76 7A 63 31 5F 64 65       "vzc1_de"
+09 3.90    7A1  Rx   FF 6D 6F 2E 61 32 6C          "mo.a2l"  → vzc1_demo.a2l，与工程一致
+10 4.60    7A0  Tx   F6 00 00 00 00 01 00 80       SET_MTA 0x80000100（EPK 地址，小端）
+11 5.00    7A1  Rx   FF
+12 5.70    7A0  Tx   F5 14                         UPLOAD 20 字节
+13 6.10    7A1  Rx   FF 56 5A 43 31 5F 43 41       "VZC1_CA"
+14 6.30    7A1  Rx   FF 4C 5F 32 30 32 36 31       "L_20261"
+15 6.50    7A1  Rx   FF 32 30 35 5F 30 31          "205_01" → VZC1_CAL_20261205_01  ✔ EPK 匹配
+16 7.20    7A0  Tx   F6 00 00 00 00 00 08 80       SET_MTA 0x80080000（标定段起点）
+17 7.60    7A1  Rx   FF
+18 8.30    7A0  Tx   F3 00 00 00 00 10 00 00       BUILD_CHECKSUM，块大小 0x1000
+19 9.80    7A1  Rx   FF 09 00 00 3C A1 5E 7B       类型 0x09=CRC32；值 0x7B5EA13C ✔ 与 HEX 一致
+20 10.5    7A0  Tx   F8 00 01                      GET_SEED 资源 CAL
+21 10.9    7A1  Rx   FF 04 5A C3 0F 81             Seed
+22 11.6    7A0  Tx   F7 04 4B 78 E1 FC             UNLOCK，Key=NOT+ROL1(Seed)
+23 12.0    7A1  Rx   FF 00                         解锁成功，保护掩码清零
+24 12.7    7A0  Tx   EA 01 00                      GET_CAL_PAGE（ECU 视角，段0）
+25 13.1    7A1  Rx   FF 00 00 00                   当前 Page 0（参考页）→ 工具栏显示 RP</code></pre>
+    <p>解读要点：① 第 2 行资源字节 <code>1D</code> 拆开是 <code>0001 1101</code>，即 CAL(0x01) + DAQ(0x04) + STIM(0x08) + PGM(0x10)；② 第 4 行保护掩码 <code>01</code> 说明 CAL 仍锁，所以后面才需要 GET_SEED；③ 第 15、19 行是“两把尺子”：EPK 与 CRC32 都吻合，CANape 状态栏才会亮绿；④ 整个自检约 13 ms，真正耗时的通常是用户点击而非总线。</p>
+
+    <h3>6.2 Trace B：EPK 不匹配弹窗时的底层真相</h3>
+<pre class="codeblock"><code>#  t(ms)   ID   Dir  Data                          解读
+01 0.000   7A0  Tx   FF 00                         CONNECT
+02 0.40    7A1  Rx   FF 1D 80 08 08 00 01 01       连接成功（协议层一切正常）
+03 1.20    7A0  Tx   F6 00 00 00 00 01 00 80       SET_MTA 0x80000100（A2L 声明的 EPK 地址）
+04 1.60    7A1  Rx   FF
+05 2.30    7A0  Tx   F5 14                         UPLOAD 20 字节
+06 2.70    7A1  Rx   FF 56 5A 43 31 5F 43 41       "VZC1_CA"
+07 2.90    7A1  Rx   FF 4C 5F 32 30 32 36 31       "L_20261"
+08 3.10    7A1  Rx   FF 31 32 38 5F 30 33          "128_03" → VZC1_CAL_20261128_03
+   ----    ----  ---  (CANape 本地比较：期望 ..20261205_01 ≠ 实际 ..20261128_03)
+   ----    ----  ---  弹窗 "EPK mismatch"  —— 总线上没有任何 FE xx 错误帧！
+09 8.00    7A0  Tx   F3 00 00 00 00 10 00 00       用户选“继续”后，CANape 仍会去 BUILD_CHECKSUM
+10 9.50    7A1  Rx   FF 09 00 00 A7 19 C2 04       CRC32=0x04C219A7 ≠ 基线 0x7B5EA13C → 第二个红灯</code></pre>
+    <p><strong>关键认知</strong>：EPK 不匹配是<strong>主站本地比较</strong>得出的结论，不是 ECU 报的错，所以 Trace 里“一切 ACK 正常”却弹窗。排查路径：① 对照第 6~8 行把 EPK 字节还原成字符串；② 确认是 A2L 旧了还是固件旧了（看 EPK 日期 20261205 与 20261128）；③ 第 10 行的校验和是第二证据，两者同时不符基本可断定整体版本错位。任何“忽略并继续”都会让后续 <code>DOWNLOAD</code> 落在错误地址上。</p>
+
+    <h3>6.3 Trace C：Seed&amp;Key DLL 位数不兼容 / Key 错误 <code>FE 25</code></h3>
+<pre class="codeblock"><code>#  t(ms)   ID   Dir  Data                          解读
+01 0.000   7A0  Tx   F8 00 01                      GET_SEED CAL
+02 0.40    7A1  Rx   FF 04 5A C3 0F 81             Seed 正常下发
+   ----    ----  ---  CANape 调用 SeedKeyXcp.dll → 失败（位数不匹配，DLL 未能加载）
+   ----    ----  ---  主站弹出 "Seed&amp;Key DLL error"，总线上没有 UNLOCK 帧
+03 5.20    7A0  Tx   F0 04 00 00 82 42             用户强行改参（此时 CAL 仍锁）
+04 5.60    7A1  Rx   FE 25                         ERR_ACCESS_LOCKED：资源仍被锁
+   ----    ----  ---  换成位数匹配的 DLL 之后：
+05 9.00    7A0  Tx   F8 00 01                      重新 GET_SEED（Seed 一般会刷新）
+06 9.40    7A1  Rx   FF 04 11 22 33 44             Seed = 11 22 33 44
+07 10.1    7A0  Tx   F7 04 EE DD CC BB             错误示例：只做了取反，忘了循环左移
+08 10.5    7A1  Rx   FE 25                         Key 错 → ERR_ACCESS_LOCKED
+09 11.2    7A0  Tx   F7 04 DD BB 99 77             正确 Key（NOT+ROL1）
+10 11.6    7A1  Rx   FE 29                         ERR_SEQUENCE：上一次 UNLOCK 已消耗 Seed，必须重取
+11 12.3    7A0  Tx   F8 00 01
+12 12.7    7A1  Rx   FF 04 11 22 33 44
+13 13.4    7A0  Tx   F7 04 DD BB 99 77
+14 13.8    7A1  Rx   FF 00                         解锁成功</code></pre>
+    <p>两条重要经验：<strong>① DLL 位数错的特征是“有 GET_SEED、没 UNLOCK”</strong>，错误完全在主站本地，ECU 看到的只是后续被拒的写命令；<strong>② Key 算错后不能直接重发正确 Key</strong>，大多数实现里失败的 UNLOCK 会作废当前 Seed，直接重试得到 <code>FE 29</code>，必须重新 GET_SEED；有些 ECU 还会在多次失败后加入延时或锁定，所以脚本里应对重试次数设上限。</p>
+
+    <h2 id="troubleshoot">7. CANape 与 pyXCP 现场排障全矩阵</h2>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>#</th><th>现象</th><th>层次</th><th>最可能原因</th><th>排查手段</th><th>处置</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td>Online 无反应 / CONNECT 超时</td><td>物理/配置</td><td>波特率、终端电阻、通道号、CAN ID 错</td><td>Trace 看有无 <code>7A0</code> 发出与回应</td><td>核对 500k/2M、通道、ID；检查接线与终端</td></tr>
+          <tr><td>2</td><td>有请求无应答，总线错误帧多</td><td>链路</td><td>BRS 与 ECU 不一致、采样点不符</td><td>总线错误计数、示波/分析仪</td><td>统一 FD 参数与采样点</td></tr>
+          <tr><td>3</td><td>EPK mismatch 弹窗</td><td>版本</td><td>A2L 与固件版本错位</td><td>Trace B 方法还原 EPK 字符串</td><td>换匹配 A2L/固件，禁止忽略后写入</td></tr>
+          <tr><td>4</td><td>校验和比对失败但 EPK 对</td><td>镜像</td><td>HEX 被改动或段范围定义不同</td><td>对比 HEX CRC 与 <code>BUILD_CHECKSUM</code> 返回</td><td>重新生成基线或修正 A2L 段范围</td></tr>
+          <tr><td>5</td><td>Seed&amp;Key DLL error</td><td>工具链</td><td>32/64 位不匹配、缺运行库</td><td>Trace 看是否缺 UNLOCK 帧</td><td>换同位数 DLL，静态链接</td></tr>
+          <tr><td>6</td><td><code>FE 25</code>（ERR_ACCESS_LOCKED）</td><td>保护</td><td>资源未解锁 / Key 错 / Seed 作废</td><td>先 <a href="x14.html#cmd-GET_STATUS"><code>GET_STATUS</code></a> 看保护掩码</td><td>重走 GET_SEED → UNLOCK，核对算法</td></tr>
+          <tr><td>7</td><td><code>FE 29</code>（ERR_SEQUENCE）</td><td>时序</td><td>UNLOCK 前未 GET_SEED，或重复提交</td><td>检查命令顺序</td><td>严格 GET_SEED→UNLOCK 配对</td></tr>
+          <tr><td>8</td><td>写入报 <code>FE 23</code>（WRITE_PROTECTED）</td><td>分页</td><td>仍在 Page 0 参考页</td><td><a href="x14.html#cmd-GET_CAL_PAGE"><code>GET_CAL_PAGE</code></a></td><td>先 COPY 再 SET 到 Page 1</td></tr>
+          <tr><td>9</td><td>改参后波形无变化</td><td>分页</td><td>只切了 XCP 页未切 ECU 页（mode 不是 0x83）</td><td>看 SET_CAL_PAGE 的 mode 字节</td><td>用 ALL|XCP|ECU 同切</td></tr>
+          <tr><td>10</td><td>写入报 <code>FE 22</code>（OUT_OF_RANGE）</td><td>地址</td><td>A2L 地址与固件错位，或超出段范围</td><td>核对 SET_MTA 地址与 A2L</td><td>更新 A2L；用 <a href="x14.html#cmd-GET_SEGMENT_INFO"><code>GET_SEGMENT_INFO</code></a> 核对段</td></tr>
+          <tr><td>11</td><td>DAQ 启动失败</td><td>DAQ</td><td>资源未解锁、ODT 超容量、Event 不存在</td><td>看 ALLOC/WRITE_DAQ 返回码</td><td>解锁 DAQ；减少信号；核对 Event 编号</td></tr>
+          <tr><td>12</td><td>DAQ Overload 告警</td><td>性能</td><td>快通道信号过多/总线负载高</td><td>Trace 里 <code>FD 06</code>；Busload</td><td>降频、分档、改 UDP、Packed DAQ</td></tr>
+          <tr><td>13</td><td>波形时间轴漂移或错位</td><td>时间</td><td>未做时间相关，主机时间与 ECU 时钟漂移</td><td>对比 <a href="x14.html#cmd-GET_DAQ_CLOCK"><code>GET_DAQ_CLOCK</code></a> 与主机时间</td><td>启用时间同步或以 ECU 时间戳为准</td></tr>
+          <tr><td>14</td><td>命令引擎卡死、响应错位</td><td>协议</td><td>超时后遗留未处理响应</td><td>观察响应与请求是否错一拍</td><td>发 <a href="x14.html#cmd-SYNCH"><code>SYNCH</code></a>（回 <code>FE 00</code>）后重试</td></tr>
+          <tr><td>15</td><td>pyXCP <code>cond_unlock</code> 传大写列表报错</td><td>脚本</td><td>参数应为小写字符串</td><td>看异常栈</td><td>改 <code>cond_unlock(resources="calpag, daq")</code></td></tr>
+          <tr><td>16</td><td>pyXCP 回调签名错误 / 返回值被拒</td><td>脚本</td><td>版本间签名/返回约定不同</td><td>读所装版本的 <code>cond_unlock</code> 源码</td><td>用 <code>*args</code> 适配，或走手动 getSeed/unlock</td></tr>
+          <tr><td>17</td><td>回读浮点“差一点”</td><td>脚本</td><td>字节序或用 <code>==</code> 比较</td><td>打印原始 4 字节</td><td>统一 <code>&lt;f</code>，用 <code>isclose</code></td></tr>
+          <tr><td>18</td><td>CI 偶发失败</td><td>环境</td><td>虚拟总线多测试共用通道、残留帧</td><td>每用例前清空接收队列</td><td>用 fixture 重置状态并清队列</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="callout ref">
+      <div class="callout-title">更多量产边界与故障树</div>
+      <div>表格覆盖的是上位机侧最常见的现场问题；更系统的故障树、量产关闭 XCP 与安全边界请接着读 <a href="x12.html">x12</a>。自带脚本包仍可下载：<a href="demo/pyxcp_vzc1_demo.py" target="_blank"><strong><code>demo/pyxcp_vzc1_demo.py</code></strong></a> 与 <a href="demo/vzc1_demo.a2l" target="_blank"><strong><code>demo/vzc1_demo.a2l</code></strong></a>。</div>
+    </div>
+
+    <h2 id="mini-slave-console">交互实验室 L11：浏览器内置迷你 XCP Slave 控制台（手发十六进制真指令！）</h2>
+    <p>手头暂时没有硬件卡和台架？下面用纯 JS 实现了一台 <strong>VZC-1 模拟 XCP 从站</strong>（初始：未连接、CAL 资源已锁、Page 0 Flash 中 <code>0x80081020 = 50.0f</code>）。本版修正了两处历史问题：① CONNECT 回包改为 <code>FF 1D 80 08 08 00 01 01</code>（<code>COMM_MODE_BASIC=0x80</code>，支持 CAL/DAQ/STIM/PGM）；② Seed&amp;Key 统一为教学算法 NOT+ROL1：Seed <code>5A C3 0F 81</code> → Key <code>4B 78 E1 FC</code>（亦可试 <code>11 22 33 44</code> → <code>DD BB 99 77</code>，需自行手发 UNLOCK）。另外错误码也按规范：锁定/Key 错 → <code>FE 25</code>，写参考页 → <code>FE 23</code>。</p>
+    <section class="v3-stage" aria-label="L11 迷你 XCP 从站交互台">
+      <div class="v3-stage-head">
+        <h3 class="v3-stage-title">L11 · 手发 CTO 指令对话 VZC-1 模拟从站（CONNECT / STATUS / SEED / UNLOCK / COPY / PAGE / UPLOAD / DOWNLOAD）</h3>
+        <span class="v3-stage-badge">迷你 XCP Slave</span>
+      </div>
+      <div class="v3-controls" style="flex-wrap:wrap;">
+        <button type="button" class="v3-btn primary" data-xcp-cmd="FF 00">1. CONNECT (FF 00)</button>
+        <button type="button" class="v3-btn" data-xcp-cmd="FD">2. GET_STATUS (FD)</button>
+        <button type="button" class="v3-btn" data-xcp-cmd="F8 00 01">3. GET_SEED CAL (F8 00 01)</button>
+        <button type="button" class="v3-btn" data-xcp-cmd="F7 04 4B 78 E1 FC">4. UNLOCK CAL (Key 4B 78 E1 FC)</button>
+        <button type="button" class="v3-btn" data-xcp-cmd="E4 00 00 00 01">5. COPY P0→P1 (E4)</button>
+        <button type="button" class="v3-btn" data-xcp-cmd="EB 83 00 01">6. SET_PAGE→WP (EB 83 00 01)</button>
+        <button type="button" class="v3-btn" data-xcp-cmd="F6 00 00 00 20 10 08 80">7. SET_MTA 0x80081020</button>
+        <button type="button" class="v3-btn" data-xcp-cmd="F0 04 00 00 82 42">8. DOWNLOAD 65.0f</button>
+        <button type="button" class="v3-btn" data-xcp-cmd="F4 04 00 00 20 10 08 80">9. SHORT_UPLOAD 读回</button>
+      </div>
+      <div class="v3-controls" style="margin-top:8px;">
+        <label style="flex:1;">自定义 CTO 十六进制帧 (0x7A0):
+          <input id="l11Input" type="text" value="FF 00" style="width:260px;font-family:monospace;">
+        </label>
+        <button type="button" class="v3-btn primary" id="l11Send">发送 (0x7A0 →)</button>
+        <button type="button" class="v3-btn danger" id="l11Reset">重置 ECU</button>
+      </div>
+      <div class="v3-metrics">
+        <div class="v3-metric"><small>连接状态</small><strong id="l11Conn">DISCONNECTED</strong></div>
+        <div class="v3-metric"><small>CAL 锁状态</small><strong id="l11Lock">LOCKED (0x01)</strong></div>
+        <div class="v3-metric"><small>当前页 (ECU/XCP)</small><strong id="l11Page">Page 0 (RP)</strong></div>
+        <div class="v3-metric"><small>0x80081020 值</small><strong id="l11Val">50.0 (00 00 48 42)</strong></div>
+      </div>
+      <div id="l11Log" class="v3-log" aria-live="polite" style="min-height:110px;"></div>
+    </section>
+    <p>建议的练习：① 不解锁直接发 8 号 DOWNLOAD，看 <code>FE 25</code>；② 解锁后不切页就 DOWNLOAD，看 <code>FE 23</code>；③ 手动发 <code>F7 04 B4 87 1E 03</code>（只做了左移、没取反的错 Key），体会 Key 错；④ 完整走通后用 9 号读回，确认 <code>65.0</code>。</p>
+
+    <h2 id="lab-l11b">交互实验室 L11-B：CANape 工程上线检查清单 &amp; 自动化配置生成器</h2>
+    <p>上线前最怕“漏检一项”。本实验把第 2 章的上线检查做成清单，并按你选择的传输与参数<strong>实时校验冲突</strong>（如 DLL 与 CANape 位数不一致、ID 越界、EPK 长度不符），同时生成一份 pyXCP 配置草稿（字段名以所装版本为准，仅作模板）。</p>
+    <section class="v3-stage" aria-label="L11-B 上线检查清单与配置生成器">
+      <div class="v3-stage-head">
+        <h3 class="v3-stage-title">L11-B · 检查清单 + pyXCP 配置草稿生成</h3>
+        <span class="v3-stage-badge">Checklist</span>
+      </div>
+      <div class="v3-controls" style="flex-wrap:wrap;gap:10px;">
+        <label>传输层
+          <select id="l11bTransport"><option value="CAN">XCP on CAN-FD</option><option value="ETH">XCP on UDP</option></select>
+        </label>
+        <label>Master ID <input id="l11bMaster" type="text" value="0x7A0" size="7" style="font-family:monospace;"></label>
+        <label>Slave ID <input id="l11bSlave" type="text" value="0x7A1" size="7" style="font-family:monospace;"></label>
+        <label>仲裁波特率
+          <select id="l11bBaud"><option value="500000">500 kbit/s</option><option value="250000">250 kbit/s</option><option value="1000000">1 Mbit/s</option></select>
+        </label>
+        <label><input id="l11bBrs" type="checkbox" checked> BRS 开启</label>
+        <label>CANape 位数
+          <select id="l11bHostBits"><option value="64">64 位</option><option value="32">32 位</option></select>
+        </label>
+        <label>Seed&amp;Key DLL 位数
+          <select id="l11bDllBits"><option value="64">64 位</option><option value="32">32 位</option></select>
+        </label>
+        <label>EPK 字符串 <input id="l11bEpk" type="text" value="VZC1_CAL_20261205_01" size="24" style="font-family:monospace;"></label>
+      </div>
+      <div class="v3-controls" style="margin-top:8px;">
+        <button type="button" class="v3-btn primary" id="l11bGen">生成配置并校验</button>
+        <button type="button" class="v3-btn" id="l11bCopy">复制配置</button>
+        <button type="button" class="v3-btn danger" id="l11bClear">清空勾选</button>
+      </div>
+      <div id="l11bList" style="display:grid;gap:4px;margin:12px 0;"></div>
+      <div class="v3-metrics">
+        <div class="v3-metric"><small>清单进度</small><strong id="l11bProg">0 / 12</strong></div>
+        <div class="v3-metric"><small>冲突告警</small><strong id="l11bWarn">0</strong></div>
+        <div class="v3-metric"><small>上线结论</small><strong id="l11bVerdict">NOT READY</strong></div>
+      </div>
+      <div id="l11bMsg" class="v3-log" aria-live="polite" style="min-height:60px;"></div>
+<pre class="codeblock"><code id="l11bOut"># 点击“生成配置并校验”后在此显示 pyxcp_conf.py 草稿</code></pre>
+    </section>
+
+    <h2 id="inca-map">8. 附录：CANape 与 ETAS INCA 核心术语与操作对照表</h2>
+    <p>跨团队协作时常遇到“你用 CANape、我用 INCA”。两者底层都是 XCP/CCP + A2L，差异主要在概念命名与文件格式：</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>概念 / 操作目标</th><th>Vector CANape</th><th>ETAS INCA</th><th>底层 XCP 动作</th></tr></thead>
+        <tbody>
+          <tr><td>工作环境单元</td><td>Project / Workspace</td><td>Workspace / Experiment</td><td>无（仅工具组织）</td></tr>
+          <tr><td>ECU 描述与连接</td><td>Device（A2L + 驱动）</td><td>Hardware Configuration + Project</td><td><a href="x14.html#cmd-CONNECT"><code>CONNECT</code></a></td></tr>
+          <tr><td>描述文件导入</td><td>Device → New from A2L</td><td>Database → Import ASAP2 (.a2l)</td><td>解析 <code>IF_DATA XCP</code></td></tr>
+          <tr><td>测量变量</td><td>Measurement Object，拖入窗口</td><td>Measure Variable，进 Experiment</td><td>DAQ 配置与启动</td></tr>
+          <tr><td>录数格式</td><td>MDF4（<code>.mf4</code>）、MDF3 等</td><td>MDF（<code>.dat</code> / <code>.mf4</code>）</td><td>主站侧落盘</td></tr>
+          <tr><td>标定参数集</td><td>Parameter Set（<code>.dcm / .par / .cdfx</code>）</td><td>Data Set（<code>.dcm / .hex / .cdfx</code>）</td><td>批量 <a href="x14.html#cmd-UPLOAD"><code>UPLOAD</code></a> / <a href="x14.html#cmd-DOWNLOAD"><code>DOWNLOAD</code></a></td></tr>
+          <tr><td>参考页 / 工作页切换</td><td>RP ↔ WP 开关</td><td>Reference Page ↔ Working Page</td><td><a href="x14.html#cmd-COPY_CAL_PAGE"><code>COPY_CAL_PAGE</code></a> + <a href="x14.html#cmd-SET_CAL_PAGE"><code>SET_CAL_PAGE</code></a></td></tr>
+          <tr><td>Seed&amp;Key DLL 配置位置</td><td>Device 配置 → Protocol → Security 的 DLL 路径</td><td>Hardware Configuration 的保护/解锁 DLL 设置</td><td><a href="x14.html#cmd-GET_SEED"><code>GET_SEED</code></a> + <a href="x14.html#cmd-UNLOCK"><code>UNLOCK</code></a></td></tr>
+          <tr><td>总线报文查看</td><td>Trace Window（Filter XCP）</td><td>Monitor / 总线分析工具</td><td>抓 CRO / DTO 原始帧</td></tr>
+          <tr><td>脚本自动化</td><td>CASL / COM 接口</td><td>Python / COM（INCA-API）</td><td>等价于上位机逻辑</td></tr>
+          <tr><td>EPK 校验</td><td>连接时自动比对，可关闭</td><td>Project 内 EPK 检查</td><td><a href="x14.html#cmd-UPLOAD"><code>UPLOAD</code></a> 读 EPK</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>一个实用提示：不论使用哪个工具，团队内应约定<strong>标定交付物的“最小集合”</strong>——A2L、基线 HEX、差异参数集（<code>.dcm</code>）、关键录数（<code>.mf4</code>）与一份自检 Trace，这样工具再换，流程不变。</p>
+
+    <h2 id="summary">9. 本章小结</h2>
+    <ul>
+      <li>闭环：工程 → 自检 → 测量 → 标定 → 导出合入；入口守住 EPK 与校验和，出口守住基线合入与校验重算。</li>
+      <li>Seed&amp;Key：DLL 位数与 CANape 进程一致；VZC-1 教学算法 NOT+ROL1；错 Key 回 <code>FE 25</code> 且需重取 Seed。</li>
+      <li>测量：Event 分档（5/20/100 ms）+ Pre/Post-trigger + MDF4；DAQ Overload 以 <code>FD 06</code> 告警，靠降频与分档治理。</li>
+      <li>标定：RP 只读（写入 <code>FE 23</code>）、WP 可写；先 COPY 再 SET（mode <code>0x83</code>）；参数集用 dcm 评审、HEX 交付。</li>
+      <li>自动化：pyXCP 三段脚本覆盖“标定回读 / DAQ 判据 / CI 桩”，错误码覆盖率进门禁；API 随版本变化，落地前自检。</li>
+    </ul>
+
+    <section class="quiz-box" aria-label="第 11 章自测">
+      <h3>第 11 章自测（点击提交批改）</h3>
+      <div class="quiz-q" data-answer="A">
+        <p><strong>1.</strong> 用 CANape 连上 ECU 后提示 <code>EPK mismatch</code>，最安全的工程操作是？</p>
+        <label class="quiz-opt"><input type="radio" name="q11_1" value="A"> A. 立即停止标定，向固件方索取与车上版本严格一致的 <code>.a2l</code>（或刷回匹配固件）</label>
+        <label class="quiz-opt"><input type="radio" name="q11_1" value="B"> B. 点击忽略弹窗继续在线改写二维 Map</label>
+        <label class="quiz-opt"><input type="radio" name="q11_1" value="C"> C. 手动把 CAN 波特率翻倍再试</label>
+        <label class="quiz-opt"><input type="radio" name="q11_1" value="D"> D. 把 EPK 校验选项永久关闭</label>
+        <div class="quiz-exp">EPK 不匹配意味着 A2L 地址与车上固件极可能错位，强行写参数可能写坏运行时状态。Trace 里没有 FE 帧，因为这是主站本地比较的结果。</div>
+      </div>
+      <div class="quiz-q" data-answer="C">
+        <p><strong>2.</strong> 在 CANape 调好参数并导出 <code>.dcm</code> 后，如何让它进入下一次发布的量产固件？</p>
+        <label class="quiz-opt"><input type="radio" name="q11_2" value="A"> A. 直接把 .dcm 发到 CAN 总线上</label>
+        <label class="quiz-opt"><input type="radio" name="q11_2" value="B"> B. 什么都不用做，RAM 会自己变成 Flash</label>
+        <label class="quiz-opt"><input type="radio" name="q11_2" value="C"> C. 合入标定源码默认值或用 Hex 合并工具补丁进基线 HEX，重算校验和并回归验证</label>
+        <label class="quiz-opt"><input type="radio" name="q11_2" value="D"> D. 只保留 .mf4 录数文件即可</label>
+        <div class="quiz-exp">RAM 工作页掉电即失，量产交付必须落到源码默认值或发布镜像，并重算校验和后复核。</div>
+      </div>
+      <div class="quiz-q" data-answer="B">
+        <p><strong>3.</strong> 64 位 CANape 加载了 32 位 Seed&amp;Key DLL，Trace 中最典型的特征是？</p>
+        <label class="quiz-opt"><input type="radio" name="q11_3" value="A"> A. ECU 回 <code>FE 20</code> 未知命令</label>
+        <label class="quiz-opt"><input type="radio" name="q11_3" value="B"> B. 有 GET_SEED 应答，却看不到 UNLOCK 帧，后续写命令被 <code>FE 25</code> 拒绝</label>
+        <label class="quiz-opt"><input type="radio" name="q11_3" value="C"> C. CONNECT 回包缺少 MAX_CTO</label>
+        <label class="quiz-opt"><input type="radio" name="q11_3" value="D"> D. DAQ 过载事件 <code>FD 06</code> 持续出现</label>
+        <div class="quiz-exp">DLL 加载失败发生在主站本地，ECU 看不到 UNLOCK；DLL 位数必须与 CANape 进程位数一致。</div>
+      </div>
+      <div class="quiz-q" data-answer="D">
+        <p><strong>4.</strong> 关于 pyXCP 解锁，下列调用写法正确的是？</p>
+        <label class="quiz-opt"><input type="radio" name="q11_4" value="A"> A. <code>x.cond_unlock(["CAL_PAG", "DAQ"])</code></label>
+        <label class="quiz-opt"><input type="radio" name="q11_4" value="B"> B. <code>x.cond_unlock(0x05)</code></label>
+        <label class="quiz-opt"><input type="radio" name="q11_4" value="C"> C. <code>x.cond_unlock(CAL_PAG)</code>（未定义的名字）</label>
+        <label class="quiz-opt"><input type="radio" name="q11_4" value="D"> D. <code>x.cond_unlock(resources="calpag, daq")</code></label>
+        <div class="quiz-exp">本章采用的真实写法是小写、逗号分隔的字符串，而不是大写列表。</div>
+      </div>
+      <div class="quiz-q" data-answer="C">
+        <p><strong>5.</strong> VZC-1 教学算法（逐字节取反再循环左移 1 位）下，Seed <code>5A C3 0F 81</code> 的 Key 是？</p>
+        <label class="quiz-opt"><input type="radio" name="q11_5" value="A"> A. <code>A5 3C F0 7E</code>（只取反）</label>
+        <label class="quiz-opt"><input type="radio" name="q11_5" value="B"> B. <code>B4 87 1E 03</code>（只左移）</label>
+        <label class="quiz-opt"><input type="radio" name="q11_5" value="C"> C. <code>4B 78 E1 FC</code></label>
+        <label class="quiz-opt"><input type="radio" name="q11_5" value="D"> D. <code>5A C3 0F 81</code>（原样返回）</label>
+        <div class="quiz-exp">0x5A→取反 0xA5→ROL1 得 0x4B；其余字节同理。</div>
+      </div>
+      <div class="quiz-q" data-answer="A">
+        <p><strong>6.</strong> CANape 工具栏从 RP 切到 WP，后台主要触发哪组命令？</p>
+        <label class="quiz-opt"><input type="radio" name="q11_6" value="A"> A. COPY_CAL_PAGE + SET_CAL_PAGE（再回读 GET_CAL_PAGE）</label>
+        <label class="quiz-opt"><input type="radio" name="q11_6" value="B"> B. PROGRAM_START + PROGRAM_CLEAR</label>
+        <label class="quiz-opt"><input type="radio" name="q11_6" value="C"> C. FREE_DAQ + ALLOC_DAQ</label>
+        <label class="quiz-opt"><input type="radio" name="q11_6" value="D"> D. DISCONNECT + CONNECT</label>
+        <div class="quiz-exp">先把参考页拷到工作页，再让 ECU 与 XCP 同时切到 Page 1。</div>
+      </div>
+      <div class="quiz-q" data-answer="D">
+        <p><strong>7.</strong> 状态栏 DAQ Overload 计数持续增长，下列最合理的治理手段是？</p>
+        <label class="quiz-opt"><input type="radio" name="q11_7" value="A"> A. 把所有信号都挂到 5 ms 事件上</label>
+        <label class="quiz-opt"><input type="radio" name="q11_7" value="B"> B. 关闭告警提示</label>
+        <label class="quiz-opt"><input type="radio" name="q11_7" value="C"> C. 提高 Master 的重发次数</label>
+        <label class="quiz-opt"><input type="radio" name="q11_7" value="D"> D. 把慢变量移到 20/100 ms 事件、削减快通道信号，必要时改用 UDP 或 Packed DAQ</label>
+        <div class="quiz-exp">过载源于单位时间 DTO 超出 ECU 或总线承载，降低速率与分档是根本办法。</div>
+      </div>
+      <div class="quiz-q" data-answer="B">
+        <p><strong>8.</strong> 仍在 Page 0（参考页）时发送 DOWNLOAD，规范的错误响应是？</p>
+        <label class="quiz-opt"><input type="radio" name="q11_8" value="A"> A. <code>FE 29</code> ERR_SEQUENCE</label>
+        <label class="quiz-opt"><input type="radio" name="q11_8" value="B"> B. <code>FE 23</code> ERR_WRITE_PROTECTED</label>
+        <label class="quiz-opt"><input type="radio" name="q11_8" value="C"> C. <code>FE 20</code> ERR_CMD_UNKNOWN</label>
+        <label class="quiz-opt"><input type="radio" name="q11_8" value="D"> D. <code>FF</code> 成功但写入被丢弃</label>
+        <div class="quiz-exp">参考页只读，写入返回 ERR_WRITE_PROTECTED（0x23）。</div>
+      </div>
+      <div class="quiz-q" data-answer="B">
+        <p><strong>9.</strong> 想抓住“转速超过 6000 rpm”这一偶发事件发生<strong>之前</strong> 5 秒的波形，应使用？</p>
+        <label class="quiz-opt"><input type="radio" name="q11_9" value="A"> A. Post-trigger</label>
+        <label class="quiz-opt"><input type="radio" name="q11_9" value="B"> B. Pre-trigger</label>
+        <label class="quiz-opt"><input type="radio" name="q11_9" value="C"> C. 只手动 Start/Stop</label>
+        <label class="quiz-opt"><input type="radio" name="q11_9" value="D"> D. 增大 Numeric 窗口</label>
+        <div class="quiz-exp">Pre-trigger 保留触发条件之前的缓冲数据，Post-trigger 则延长触发之后的记录。</div>
+      </div>
+      <div class="quiz-q" data-answer="C">
+        <p><strong>10.</strong> 在无硬件的 CI 中验证 XCP 状态机与错误码覆盖率，最合适的做法是？</p>
+        <label class="quiz-opt"><input type="radio" name="q11_10" value="A"> A. 每次都占用台架实车跑</label>
+        <label class="quiz-opt"><input type="radio" name="q11_10" value="B"> B. 只靠人工在 CANape 里点一遍</label>
+        <label class="quiz-opt"><input type="radio" name="q11_10" value="C"> C. pytest + python-can 虚拟总线 + 纯 Python 从站桩，并断言设计内错误码均被触发</label>
+        <label class="quiz-opt"><input type="radio" name="q11_10" value="D"> D. 用随机字节压测并忽略返回值</label>
+        <div class="quiz-exp">桩 + 虚拟总线可重复、可并行，覆盖率断言能让新增错误码缺用例时 CI 变红。</div>
+      </div>
+      <div class="quiz-q" data-answer="A">
+        <p><strong>11.</strong> 跨工具协作时，CANape 的 “Parameter Set” 与 “RP/WP 开关” 在 INCA 中大致对应？</p>
+        <label class="quiz-opt"><input type="radio" name="q11_11" value="A"> A. Data Set（dcm/hex/cdfx）与 Reference/Working Page 切换</label>
+        <label class="quiz-opt"><input type="radio" name="q11_11" value="B"> B. Monitor 与 Experiment 保存</label>
+        <label class="quiz-opt"><input type="radio" name="q11_11" value="C"> C. Database 导入与 Workspace 复制</label>
+        <label class="quiz-opt"><input type="radio" name="q11_11" value="D"> D. 没有任何对应概念</label>
+        <div class="quiz-exp">两者功能等价，仅命名不同，底层都是 COPY/SET_CAL_PAGE 与 UPLOAD/DOWNLOAD。</div>
+      </div>
+      <div class="quiz-q" data-answer="D">
+        <p><strong>12.</strong> 写入 <code>VzcTorqueLim=65.0</code> 后做回读校验，最稳妥的实现是？</p>
+        <label class="quiz-opt"><input type="radio" name="q11_12" value="A"> A. 把字节转字符串比较前 3 个字符</label>
+        <label class="quiz-opt"><input type="radio" name="q11_12" value="B"> B. 用大端 <code>&gt;f</code> 解包再 <code>==</code> 比较</label>
+        <label class="quiz-opt"><input type="radio" name="q11_12" value="C"> C. 不回读，信任 DOWNLOAD 的 <code>FF</code> 应答</label>
+        <label class="quiz-opt"><input type="radio" name="q11_12" value="D"> D. 用小端 <code>&lt;f</code> 打包写入与解包回读，并用容差（<code>isclose</code>）或比较原始 4 字节</label>
+        <div class="quiz-exp">VZC-1 为小端 float32；应答 FF 只代表命令被接受，回读才是写入生效的证据。</div>
+      </div>
+      <button type="button" class="v3-btn primary" data-quiz-submit>提交批改</button>
+      <div class="v3-verdict" data-quiz-result style="margin-top:10px;">选好答案后点击提交批改。</div>
+    </section>
+
+    <div class="pager">
+      <a href="x10.html"><small>← 上一章</small><strong>x10 · AUTOSAR BSW 中的 XCP 栈</strong></a>
+      <a href="x12.html"><small>下一章 →</small><strong>x12 · 高频踩坑、故障诊断与量产边界</strong></a>
+    </div>
+  </main>
+</div>
+<script>
+(function () {
+  function freshState() {
+    return { conn: false, locked: true, seedIssued: false, copied: false, page: 0, mta: 0, p0: [0x00, 0x00, 0x48, 0x42], p1: [0xFF, 0xFF, 0xFF, 0xFF] };
+  }
+  var st = freshState();
+  var SEED = [0x5A, 0xC3, 0x0F, 0x81];
+  var inp = document.getElementById('l11Input');
+  var logEl = document.getElementById('l11Log');
+
+  // VZC-1 教学 Seed&Key：逐字节取反，再循环左移 1 位
+  function vzcKey(seed) {
+    return seed.map(function (b) { var n = (~b) & 0xFF; return ((n << 1) | (n >> 7)) & 0xFF; });
+  }
+  function hexB(arr) { return arr.map(function (b) { return (b & 0xFF).toString(16).toUpperCase().padStart(2, '0'); }).join(' '); }
+  function bytesToF32(b) {
+    var ab = new ArrayBuffer(4), u8 = new Uint8Array(ab);
+    for (var i = 0; i < 4; i++) u8[i] = b[i] & 0xFF;
+    return new DataView(ab).getFloat32(0, true);
+  }
+  function render() {
+    document.getElementById('l11Conn').textContent = st.conn ? 'CONNECTED (VZC-1)' : 'DISCONNECTED';
+    document.getElementById('l11Lock').textContent = st.locked ? 'LOCKED (0x01)' : 'UNLOCKED (0x00)';
+    document.getElementById('l11Page').textContent = st.page === 0 ? 'Page 0 (Flash RP)' : 'Page 1 (RAM WP)';
+    var cur = st.page === 0 ? st.p0 : st.p1;
+    var f = bytesToF32(cur);
+    document.getElementById('l11Val').textContent = (isNaN(f) ? 'NaN (脏RAM)' : f.toFixed(1)) + ' (' + hexB(cur) + ')';
+  }
+  function log(tx, rx, note) {
+    var d = document.createElement('div');
+    d.textContent = '0x7A0 → [' + tx + ']   |   0x7A1 ← [' + rx + ']  // ' + note;
+    logEl.prepend(d);
+    if (logEl.children.length > 14) logEl.removeChild(logEl.lastChild);
+  }
+  function exec(raw) {
+    var parts = raw.trim().split(/[\s,]+/).filter(Boolean).map(function (h) { return parseInt(h, 16); });
+    if (!parts.length || parts.some(isNaN)) { log(raw, 'PARSE_ERR', '请输入空格分隔的十六进制字节'); return; }
+    var pid = parts[0], tx = hexB(parts);
+    if (pid === 0xFF) {
+      st.conn = true;
+      log(tx, 'FF 1D 80 08 08 00 01 01', 'CONNECT 成功：资源0x1D=CAL|DAQ|STIM|PGM，COMM_MODE_BASIC=0x80，Intel 小端，MaxCTO=8，MaxDTO=8');
+    } else if (!st.conn) {
+      log(tx, '(无应答)', 'ECU 尚在 DISCONNECTED 状态，请先发送 FF 00 (CONNECT)！');
+    } else if (pid === 0xFD) {
+      log(tx, 'FF 00 ' + (st.locked ? '01' : '00') + ' 00 00 00', 'GET_STATUS：保护掩码=' + (st.locked ? '0x01(CAL锁)' : '0x00(全解锁)'));
+    } else if (pid === 0xF8) {
+      st.seedIssued = true;
+      log(tx, 'FF 04 ' + hexB(SEED), 'GET_SEED：4B 种子；VZC-1 算法 NOT+ROL1 → 密钥 ' + hexB(vzcKey(SEED)));
+    } else if (pid === 0xF7) {
+      if (!st.seedIssued) { log(tx, 'FE 29', 'ERR_SEQUENCE：请先发 GET_SEED (F8 00 01)'); }
+      else if (parts.slice(2, 6).join(',') === vzcKey(SEED).join(',')) {
+        st.locked = false; st.seedIssued = false;
+        log(tx, 'FF 00', 'UNLOCK 成功！CAL_PAG 资源已解锁');
+      } else {
+        st.seedIssued = false;
+        log(tx, 'FE 25', 'ERR_ACCESS_LOCKED：Key 错误（应为 ' + hexB(vzcKey(SEED)) + '），Seed 已作废，需重新 GET_SEED');
+      }
+    } else if (pid === 0xE4) {
+      if (st.locked) { log(tx, 'FE 25', 'ERR_ACCESS_LOCKED：请先解锁 CAL_PAG！'); }
+      else { st.p1 = st.p0.slice(); st.copied = true; log(tx, 'FF', 'COPY_CAL_PAGE：已将 Page 0 完整拷贝至 Page 1 RAM'); }
+    } else if (pid === 0xEB) {
+      if (st.locked) { log(tx, 'FE 25', 'ERR_ACCESS_LOCKED：请先解锁 CAL_PAG！'); }
+      else if (parts[3] > 1) { log(tx, 'FE 26', 'ERR_PAGE_NOT_VALID：页号只能是 0 或 1'); }
+      else { st.page = parts[3] === 1 ? 1 : 0; log(tx, 'FF', 'SET_CAL_PAGE：已切换至 Page ' + st.page + (st.page === 1 && !st.copied ? '（警告：未先 COPY！）' : '')); }
+    } else if (pid === 0xF6) {
+      var addr = ((parts[4] || 0) | ((parts[5] || 0) << 8) | ((parts[6] || 0) << 16) | ((parts[7] || 0) << 24)) >>> 0;
+      st.mta = addr;
+      log(tx, 'FF', 'SET_MTA：游标指向 0x' + addr.toString(16).toUpperCase().padStart(8, '0'));
+    } else if (pid === 0xF0) {
+      if (st.locked) { log(tx, 'FE 25', 'ERR_ACCESS_LOCKED：请先 UNLOCK！'); }
+      else if (st.page === 0) { log(tx, 'FE 23', 'ERR_WRITE_PROTECTED：当前在 Flash 参考页 Page 0，不可写！'); }
+      else if (parts.length < 6) { log(tx, 'FE 21', 'ERR_CMD_SYNTAX：至少需要 4 字节数据'); }
+      else { st.p1 = parts.slice(2, 6); log(tx, 'FF', 'DOWNLOAD 成功：已写入 ' + bytesToF32(st.p1).toFixed(1) + ' 到 Page 1 RAM！'); }
+    } else if (pid === 0xF4) {
+      var cur = st.page === 0 ? st.p0 : st.p1;
+      log(tx, 'FF ' + hexB(cur), 'SHORT_UPLOAD：当前页值 = ' + bytesToF32(cur).toFixed(1));
+    } else if (pid === 0xFC) {
+      log(tx, 'FE 00', 'SYNCH：固定返回 ERR_CMD_SYNCH (0xFE 0x00) 表示命令引擎已同步复位');
+    } else {
+      log(tx, 'FE 20', 'ERR_CMD_UNKNOWN：演示从站未实现 PID 0x' + pid.toString(16).toUpperCase());
+    }
+    render();
+  }
+
+  document.querySelectorAll('[data-xcp-cmd]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var cmd = btn.getAttribute('data-xcp-cmd');
+      inp.value = cmd;
+      exec(cmd);
+    });
+  });
+  document.getElementById('l11Send').addEventListener('click', function () { exec(inp.value); });
+  document.getElementById('l11Reset').addEventListener('click', function () {
+    st = freshState();
+    logEl.innerHTML = '';
+    log('---', 'POWER_ON_RESET', 'VZC-1 模拟从站已复位：尝试直接发 DOWNLOAD 看报错，或按 1→9 完整走通！');
+    render();
+  });
+  render();
+})();
+
+/* ===== L11-B：上线检查清单 + pyXCP 配置草稿生成 ===== */
+(function () {
+  var ITEMS = [
+    'A2L 与 HEX 来自同一次构建（文件名/时间戳/EPK 一致）',
+    'Device 传输层与 ECU 实际一致（CAN-FD 或 UDP）',
+    'Master/Slave ID 与 A2L 中 IF_DATA 一致',
+    '波特率、BRS、采样点与总线其他节点一致',
+    'Seed&Key DLL 位数与 CANape 进程位数一致',
+    'DLL 对拍通过：Seed 5A C3 0F 81 → Key 4B 78 E1 FC',
+    '连接后 EPK 比对通过（无 mismatch 弹窗）',
+    '标定段 BUILD_CHECKSUM 与基线 HEX 一致',
+    '已规划 Event 分档（5/20/100 ms）并预估总线负载',
+    '已配置 MDF4 录制（分段、命名、元数据）',
+    '标定前导出一次参数集快照（dcm）',
+    '收尾流程就绪：切回 RP、合入基线、重算校验和'
+  ];
+  var listEl = document.getElementById('l11bList');
+  var outEl = document.getElementById('l11bOut');
+  var msgEl = document.getElementById('l11bMsg');
+  if (!listEl) return;
+  var boxes = [];
+  ITEMS.forEach(function (t, i) {
+    var lab = document.createElement('label');
+    lab.style.cssText = 'display:flex;gap:8px;align-items:flex-start;font-size:.92rem;';
+    var cb = document.createElement('input');
+    cb.type = 'checkbox'; cb.id = 'l11bChk' + i;
+    cb.addEventListener('change', refresh);
+    lab.appendChild(cb);
+    lab.appendChild(document.createTextNode((i + 1) + '. ' + t));
+    listEl.appendChild(lab);
+    boxes.push(cb);
+  });
+  function val(id) { return document.getElementById(id).value.trim(); }
+  function parseId(s) {
+    var n = /^0x/i.test(s) ? parseInt(s, 16) : parseInt(s, 10);
+    return isNaN(n) ? -1 : n;
+  }
+  function validate() {
+    var w = [];
+    var m = parseId(val('l11bMaster')), s = parseId(val('l11bSlave'));
+    if (m < 0 || m > 0x7FF) w.push('Master ID 不是合法 11 位标准帧 ID（0x000~0x7FF）');
+    if (s < 0 || s > 0x7FF) w.push('Slave ID 不是合法 11 位标准帧 ID（0x000~0x7FF）');
+    if (m >= 0 && m === s) w.push('Master 与 Slave ID 相同，会自收自发');
+    if (val('l11bHostBits') !== val('l11bDllBits')) w.push('CANape 为 ' + val('l11bHostBits') + ' 位而 Seed&Key DLL 为 ' + val('l11bDllBits') + ' 位：加载必然失败（Trace 特征：有 GET_SEED、无 UNLOCK）');
+    if (val('l11bEpk').length !== 20) w.push('EPK 长度为 ' + val('l11bEpk').length + '，与教学工程约定的 20 字符不符，请核对 A2L 的 EPK 声明');
+    if (val('l11bTransport') === 'CAN' && !document.getElementById('l11bBrs').checked) w.push('CAN-FD 未开 BRS：数据段将退回仲裁速率，DAQ 吞吐大幅下降');
+    return w;
+  }
+  function buildConf() {
+    var tr = val('l11bTransport');
+    var L = ['# pyxcp_conf.py —— 由 L11-B 生成的草稿（字段名以所装 pyXCP 版本为准）', 'c = get_config()'];
+    if (tr === 'CAN') {
+      L.push('c.Transport.layer = "CAN"');
+      L.push('c.Transport.Can.interface = "vector"        # 或 pcan / socketcan / virtual');
+      L.push('c.Transport.Can.channel = 0');
+      L.push('c.Transport.Can.bitrate = ' + val('l11bBaud'));
+      L.push('c.Transport.Can.fd = True');
+      L.push('c.Transport.Can.bitrate_switch = ' + (document.getElementById('l11bBrs').checked ? 'True' : 'False'));
+      L.push('c.Transport.Can.can_id_master = ' + val('l11bMaster'));
+      L.push('c.Transport.Can.can_id_slave = ' + val('l11bSlave'));
+    } else {
+      L.push('c.Transport.layer = "ETH"');
+      L.push('c.Transport.Eth.host = "192.0.2.10"        # 文档保留地址，替换为台架实际地址');
+      L.push('c.Transport.Eth.port = 5555');
+      L.push('c.Transport.Eth.protocol = "UDP"');
+    }
+    L.push('# Seed&Key：回调 vzc_seed_key (NOT+ROL1) 在脚本中注入；EPK 预期值 = ' + val('l11bEpk'));
+    return L.join('\n');
+  }
+  function refresh() {
+    var n = boxes.filter(function (b) { return b.checked; }).length;
+    var w = validate();
+    document.getElementById('l11bProg').textContent = n + ' / ' + ITEMS.length;
+    document.getElementById('l11bWarn').textContent = String(w.length);
+    var ready = (n === ITEMS.length && w.length === 0);
+    document.getElementById('l11bVerdict').textContent = ready ? 'READY ✔' : 'NOT READY';
+    msgEl.innerHTML = '';
+    if (!w.length) { var ok = document.createElement('div'); ok.textContent = '✔ 参数一致性校验通过（尚需完成全部清单勾选）。'; msgEl.appendChild(ok); }
+    w.forEach(function (t) { var d = document.createElement('div'); d.textContent = '⚠ ' + t; msgEl.appendChild(d); });
+    return w;
+  }
+  document.getElementById('l11bGen').addEventListener('click', function () { outEl.textContent = buildConf(); refresh(); });
+  document.getElementById('l11bCopy').addEventListener('click', function () {
+    var txt = buildConf(); outEl.textContent = txt;
+    if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(txt).catch(function () {}); }
+  });
+  document.getElementById('l11bClear').addEventListener('click', function () { boxes.forEach(function (b) { b.checked = false; }); refresh(); });
+  ['l11bTransport', 'l11bMaster', 'l11bSlave', 'l11bBaud', 'l11bBrs', 'l11bHostBits', 'l11bDllBits', 'l11bEpk'].forEach(function (id) {
+    var el = document.getElementById(id);
+    el.addEventListener('change', refresh); el.addEventListener('input', refresh);
+  });
+  refresh();
+})();
+</script>
+</body>
+</html>

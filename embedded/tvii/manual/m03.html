@@ -1,0 +1,512 @@
+<!doctype html><html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="基址、偏移、地址、访问权限、访问宽度、默认值分别是什么？"><title>m03 看寄存器手册 | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="manual.css"><link rel="stylesheet" href="../chip/deep.css"><script src="m03.js" defer></script><link rel="stylesheet" href="../shared/v3-stage.css"><script src="../shared/v3-stage.js" defer></script><script src="wave4-v3.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script></head><body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录"><header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ 入门目录</a><a class="home" href="../index.html">⌂ 总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label><div class="shell"><aside id="sidebar" aria-label="手册阅读入门 · 6 章"><div class="vol-h">手册阅读入门 · 6 章</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li><li><a href="m00.html"><span class="no">00</span><span>资料地图</span></a></li><li><a href="m01.html"><span class="no">01</span><span>型号与版本</span></a></li><li><a href="m02.html"><span class="no">02</span><span>读 Datasheet</span></a></li><li><a href="m03.html" class="active" aria-current="page"><span class="no">03</span><span>读寄存器表</span></a></li><li><a href="m04.html"><span class="no">04</span><span>读写陷阱</span></a></li><li><a href="m05.html"><span class="no">05</span><span>引脚查找法</span></a></li></ol><div class="vol-nav"><a href="../index.html">全书总目录</a></div></aside><main class="doc"><div class="doc-kicker">手册阅读入门 · 03</div><h1>读寄存器手册：从一个地址读出一句话</h1>
+<p class="lede">调试器内存窗口里 0x4064_0000 处显示 0x0300_400F，这是什么意思？寄存器手册（Registers TRM）就是把这样的“地址 + 数字”翻译成“哪个模块、哪个实例、哪一位、现在是什么状态”的字典。本篇教你查这本字典：算地址、认访问属性、读复位值和位域表，并用 BACKUP_CTL、GPIO_PRT_CFG、SCB_CTRL、CPUSS_IDENTITY 四个真实寄存器做只读演练。</p>
+<div class="notice"><strong>证据范围：</strong>本篇所有地址、偏移、位域、复位值均对照 TVII-B-E-4M Registers TRM 002-29852 Rev. *E（2026-08-11，共 1840 页，下称 D2）原 PDF 核对，标注 <span class="ev ds">原厂手册</span>。课堂板 HB-1 是据真实原理图改写的假想板卡 <span class="ev board">假想板卡</span>；“读到的值”均为独立构造的示例 <span class="ev hyp">假想示例</span>；TRM 未写明、需要架构手册或实测确认的，标注 <span class="ev todo">待核实</span>。<strong>本篇只读讲解，不提供任何可执行的寄存器写入序列。</strong></div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#v3-m03-microscope">🔬 00 V3 显微镜：Base + 实例步长 + Offset 地址拼接与位域掩码剧场</a></li>
+<li><a href="#why">本篇解决什么问题</a></li>
+<li><a href="#concept">一句话概念与资料</a></li>
+<li><a href="#layout">这本 TRM 怎么编排</a></li>
+<li><a href="#addr">地址怎么算：基址 + 实例 + 偏移</a></li>
+<li><a href="#access">访问属性：权限、软件访问、硬件访问、宽度</a></li>
+<li><a href="#detail">寄存器详情页的八个字段</a></li>
+<li><a href="#bits">位运算速成：从十六进制到位域</a></li>
+<li><a href="#backup">只读演练一：BACKUP_CTL</a></li>
+<li><a href="#gpio">只读演练二：GPIO_PRT18_CFG</a></li>
+<li><a href="#scb">只读演练三：SCB4 的 CTRL</a></li>
+<li><a href="#identity">只读演练四：CPUSS_IDENTITY</a></li>
+<li><a href="#reverse">反查演练：SBC_INT_N 下降沿要看哪些寄存器</a></li>
+<li><a href="#side">只读也有副作用吗</a></li>
+<li><a href="#beyond">TRM 没写的：去 D1、D3 和驱动里找</a></li>
+<li><a href="#value">看一个读数：复位值、配置值、异常值</a></li>
+<li><a href="#hb1map">课堂板 HB-1 寄存器速查</a></li>
+<li><a href="#record">把一次寄存器查阅写成记录</a></li>
+<li><a href="#lab">动手：地址计算器与位域解码器</a></li>
+<li><a href="#debug">常见读错与排查</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#sources">来源与边界</a></li>
+</ol></nav>
+
+
+<h2 id="v3-m03-microscope">零、寄存器地址显微镜：三级地址拼接、位域掩码修改与 C 指针防踩坑剧场</h2>
+<div class="v3-hero-badges">
+  <span class="v3-pill">🔬 基址+步长+偏移拼接显微镜</span>
+  <span class="v3-pill">⚡ 4 套精准位域/指针×4踩歪/漏清掩码/覆盖保留位剧本</span>
+  <span class="v3-pill">📐 UML 图解（可放大）</span>
+  <span class="v3-pill warn">🛡 寄存器 C 代码逐行审计器</span>
+</div>
+<div class="v3-analogy-grid">
+  <div class="v3-card"><strong>1. 三级地址加法公式</strong><span>真实物理地址 = 外设模块基址 + 实例号 × 步长 + 寄存器字节偏移；连读 32 位寄存器偏移按 +0x04 递增！</span></div>
+  <div class="v3-card"><strong>2. C 指针加法的隐蔽×4坑</strong><span>给 uint32_t *base 直接加 0x04 会被编译器乘 4 变成 +0x10！字节偏移必须先转 uintptr_t 再相加！</span></div>
+  <div class="v3-card"><strong>3. 多位域改值必须先清零</strong><span>修改 [5:3] 这类多位域绝不能直接 |= 新值！必须 (reg &amp; ~MASK) | ((val &lt;&lt; POS) &amp; MASK) 先清再写！</span></div>
+  <div class="v3-card"><strong>4. 硬件寄存器必加 volatile</strong><span>漏写 volatile 在开 -O2 编译优化后，轮询硬件就绪位的 while 循环会被编译器直接优化成永久死循环！</span></div>
+</div>
+
+<div id="m03-reg-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ① · 外设基址 → 实例步长+偏移 → 32 位 [hi:lo] 位域掩码修改显微镜</h3>
+    <span class="ev ds">CYT2BL Registers TRM 002-29852 Rev.*E</span>
+  </div>
+  <div class="v3-controls">
+    <label for="v3m03-sc" style="color:#9cb8d4;font-size:.88rem">寄存器操作剧本：</label>
+    <select id="v3m03-sc">
+      <option value="ok">✅ 精准操作：GPIO_BASE + 14×0x80 + 0x04 = 0x40310704 → 按掩码先清旧位再置新值</option>
+      <option value="off_word">💥 惨案 1：对 uint32_t *base 直接写 *(base + 0x04) → 指针自动×4 踩歪 12 字节写飞！</option>
+      <option value="mask_oops">💥 惨案 2：多位域原值是 0b110，没清掩码直接 |= 0b001 → 变成错模式 0b111！</option>
+      <option value="resv_write">⚠ 惨案 3：整字硬写覆盖掉复位值为 1 的 Reserved 保留位 → 触发隐蔽硬件异常！</option>
+    </select>
+    <button type="button" id="v3m03-auto" class="v3-btn primary">▶ 自动慢放算地址</button>
+    <button type="button" id="v3m03-next" class="v3-btn">下一拍 →</button>
+    <button type="button" id="v3m03-reset" class="v3-btn">重置</button>
+  </div>
+  <div class="v3-svg-stage" aria-label="🔬 实验 ① · 外设基址 → 实例步长+偏移 → 32 位 [hi:lo] 位域掩码修改显微镜">
+    <svg viewBox="0 -8 680 180" width="680" height="180" role="img" aria-label="🔬 实验 ① · 外设基址 → 实例步长+偏移 → 32 位 [hi:lo] 位域掩码修改显微镜">
+      <defs><marker id="m03m-cy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#3DDBD9"/></marker></defs>
+      <path id="w-m3-1" d="M 186 86 L 246 86" fill="none" stroke="#60A5FA" stroke-width="2.8" class="v3-wire idle" marker-end="url(#m03m-cy)"/>
+      <path id="w-m3-2" d="M 436 86 L 494 86" fill="none" stroke="#3DDBD9" stroke-width="2.8" class="v3-wire idle" marker-end="url(#m03m-cy)"/>
+      <path id="w-m3-3" d="M 580 130 L 580 154 L 340 154 L 340 130" fill="none" stroke="#34D399" stroke-width="2.8" class="v3-wire idle" marker-end="url(#m03m-cy)"/>
+      <g id="b-m3-base"><rect x="14" y="36" width="172" height="94" rx="10" fill="#13253A" stroke="#60A5FA" stroke-width="1.6"/><text x="100" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#93C5FD">基址 + 实例步长</text><text x="100" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">GPIO + 14×0x80</text><text x="100" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">定位到 Port 14</text></g>
+      <g id="b-m3-off"><rect x="248" y="36" width="188" height="94" rx="10" fill="#102C32" stroke="#3DDBD9" stroke-width="1.6"/><text x="342" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#3DDBD9">+ 寄存器偏移</text><text x="342" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">+0x04 (字节偏移!)</text><text x="342" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">忌 uint32* 直接加</text></g>
+      <g id="b-m3-bits"><rect x="496" y="36" width="170" height="94" rx="10" fill="#132F26" stroke="#34D399" stroke-width="1.6"/><text x="581" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#6EE7B7">32位位域 [hi:lo]</text><text x="581" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">(v &amp; ~MSK) | (val&lt;&lt;p)</text><text x="581" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">必加 volatile + 护保留位</text></g>
+      <g id="v3m03-orb" class="v3-orb" style="opacity:0">
+        <rect x="-56" y="-13" width="112" height="26" rx="13" fill="#156B70" stroke="#8FE3C5" stroke-width="2"/>
+        <text id="v3m03-orb-txt" x="0" y="4" text-anchor="middle" font-size="10.5" font-weight="700" font-family="Consolas,monospace" fill="#FFFFFF">待命</text>
+      </g>
+    </svg>
+    <small id="v3m03-svg-cap" class="v3-svg-caption">待命</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="v3m03-m-base"><small>基址+实例</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3m03-m-off"><small>物理地址</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3m03-m-bits"><small>位域操作</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3m03-m-val"><small>硬件结果</small><strong>—</strong></div>
+  </div>
+  <div id="v3m03-verdict" class="v3-verdict"></div>
+</div>
+
+<div id="m03-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🛡 实验 ② · 寄存器地址计算与位域修改 C 代码逐行审计器</h3>
+    <div style="display:flex;gap:.4rem;flex-wrap:wrap">
+      <button type="button" class="v3-btn primary" data-audit-mode="good">✅ 合规标杆配置</button>
+      <button type="button" class="v3-btn danger" data-audit-mode="bad">💥 高危排雷反例</button>
+    </div>
+  </div>
+  <div class="v3-audit-grid">
+    <div class="v3-audit-list" data-audit-list></div>
+    <div class="v3-verdict" data-audit-detail>点击左侧任一行配置/代码，查看逐行工程裁决。</div>
+  </div>
+</div>
+
+<div class="v3-diagram-grid">
+  <figure class="v3-diagram-card">
+    <img src="diagrams/v3-m03-regbits.svg" alt="CYT2BL 三级寄存器地址拼接与 [hi:lo] 位域安全修改流程图" loading="lazy">
+    <figcaption>
+      <span><strong>高清 PlantUML 图解：</strong>CYT2BL 三级寄存器地址拼接与 [hi:lo] 位域安全修改流程图</span>
+      <span class="v3-diagram-actions">
+        <button type="button" class="v3-btn primary" data-v3-zoom-src="diagrams/v3-m03-regbits.svg" data-v3-zoom-title="CYT2BL 三级寄存器地址拼接与 [hi:lo] 位域安全修改流程图">🔍 180% 放大查看</button>
+        <a class="v3-btn" href="diagrams/v3-m03-regbits.puml" download style="text-decoration:none">⬇ .puml 源码</a>
+      </span>
+    </figcaption>
+  </figure>
+</div>
+
+
+<h2 id="why">本篇解决什么问题</h2>
+<p>在课堂板 HB-1 上调试时 <span class="ev board">假想板卡</span>，你会反复遇到这样的场景：</p>
+<ul>
+<li>SCB4（一条 SPI 总线带三个片选：SBC、外部 NOR Flash、安全元件）没有任何波形。用调试器读它的控制寄存器，得到一个数——它说明 SCB4 被配置过吗？</li>
+<li>电池电压采样脚 P18.1 的读数偏低，怀疑引脚被误开了内部上下拉。端口配置寄存器在哪个地址？读回的 32 位里哪 4 位属于 P18.1？</li>
+<li>板子没装 32.768 kHz 晶体，RTC 却“能跑”或“不能跑”——备份域控制寄存器的复位值把 RTC 时钟源指向了哪里？</li>
+<li>同一段代码在两个核上都可能运行，怎么用一个寄存器判断“现在是哪个核在读”？</li>
+</ul>
+<p>这些场景有一个共同点：手边只有调试器和手册，不能也不应该随手往寄存器里写东西试。车规项目的板子上，乱写一个时钟或保护寄存器可能让芯片复位、锁死调试口，甚至触发不可逆的保护设置；所以本篇坚持“先读懂、再决定由谁去改”。</p>
+<p>回答这些问题都需要同一套技能：<strong>算对地址 → 确认能不能这样访问 → 按位域表拆开读数 → 对照复位值和描述下结论</strong>。本篇把这四步讲透；不讲怎么写配置——写入的风险（RW1C、保留位、读-改-写）在 <a href="m04.html">m04</a>，配置顺序在各模块章节和配置教程卷。</p>
+
+<h2 id="concept">一句话概念与资料</h2>
+<p><strong>一句话：</strong>寄存器是映射到地址空间里的一个 32 位“窗口”，每一位或几位（位域）对应硬件的一个控制或状态；TRM 告诉你窗口在哪、每一位叫什么、谁能读写、上电是什么值。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>资料</th><th>编号与版本</th><th>本篇用到的位置</th></tr></thead><tbody>
+<tr><td>Registers TRM（D2）</td><td>002-29852 Rev. *E，2026-08-11</td><td>Definitions 第 2–5 页；适用料号第 6 页；Memory mapping 第 7 页；BACKUP 第 8–10 页；CPUSS_IDENTITY 第 703 页；GPIO 第 980–1009 页；HSIOM 第 1031–1039 页；SCB 第 1398–1439 页</td></tr>
+<tr><td>Datasheet（D1）</td><td>002-28876 Rev. *J</td><td>Table 14 引脚（第 38–51 页）、Table 26 总线主设备编号（第 133 页）</td></tr>
+<tr><td>Architecture TRM（D3）</td><td>002-19314 Rev. *J</td><td>寄存器“为什么这样设计、按什么顺序配置”，本篇只在“下一步”中引用</td></tr>
+</tbody></table></div>
+<p>先确认适用性：D2 第 6 页“List of Partnumber”列出本 TRM 适用的全部料号，CYT2BL3CAS（64-LQFP，Code Flash 4160 KB、Work Flash 128 KB、SRAM 512 KB）在列 <span class="ev ds">原厂手册</span>。TRM 名字里的“TVII-B-E-4M”是这一组器件的内部代号，不是另一颗芯片。版本核对见 <a href="m01.html">m01</a>。</p>
+<p>这一页还透露了一个事实：同一本 TRM 覆盖 64-LQFP 到 176-LQFP 的全部料号，所以书里的寄存器、端口、实例是按“最大配置”写的。本器件有、但本封装没引出的东西（比如端口 1、端口 3、SCB6），在 TRM 里照样有完整的寄存器描述；本器件在家族里没有的字段，则以清单 Note“not available for this register”的形式出现。读 TRM 的第一条纪律因此是：<strong>任何“有没有”的问题，都以 D1 的封装列为准，不以 TRM 里有没有这个寄存器为准</strong>。</p>
+
+<h2 id="layout">这本 TRM 怎么编排</h2>
+<p>D2 有 1840 页，但结构非常规整，只有三层：</p>
+<figure class="diagram inline-svg" role="img" aria-label="Registers TRM 的三层结构：开头定义与内存映射表，每个 IP 章节的模块头和寄存器清单，以及每个寄存器的详情页，包括头部字段、位域图和位域表">
+<svg viewBox="0 0 860 260" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="m03a" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#70d5d0"/></marker></defs>
+<g font-size="13" fill="#e2eaf2">
+<rect x="10" y="20" width="250" height="220" rx="8" fill="none" stroke="#70d5d0"/>
+<text x="22" y="44">① 全书开头（第 2–7 页）</text>
+<text x="22" y="72" fill="#aabbd0">Register Permission 权限表</text>
+<text x="22" y="96" fill="#aabbd0">Software Access 软件访问表</text>
+<text x="22" y="120" fill="#aabbd0">Hardware Access 硬件访问表</text>
+<text x="22" y="144" fill="#aabbd0">Core, Bus and Memory Access</text>
+<text x="22" y="168" fill="#aabbd0">List of Partnumber 适用料号</text>
+<text x="22" y="192" fill="#f2c18b">Memory mapping 各 IP 基址</text>
+<rect x="300" y="20" width="250" height="220" rx="8" fill="none" stroke="#70d5d0"/>
+<text x="312" y="44">② 每个 IP 一章（如 15 GPIO）</text>
+<text x="312" y="72" fill="#aabbd0">模块头：Description、</text>
+<text x="312" y="92" fill="#aabbd0">Base Address、Size、Slave Num</text>
+<text x="312" y="120" fill="#aabbd0">寄存器清单：名称、绝对地址、</text>
+<text x="312" y="140" fill="#aabbd0">Permission、描述、Note</text>
+<text x="312" y="168" fill="#aabbd0">多实例按实例分节</text>
+<text x="312" y="188" fill="#aabbd0">（15.1 PRT 0、15.2 PRT 1…）</text>
+<rect x="590" y="20" width="260" height="220" rx="8" fill="none" stroke="#70d5d0"/>
+<text x="602" y="44">③ Register Details 详情页</text>
+<text x="602" y="72" fill="#aabbd0">头部 8 字段：Description、</text>
+<text x="602" y="92" fill="#aabbd0">Address、Offset、Retention、</text>
+<text x="602" y="112" fill="#aabbd0">IsDeepSleep、Comment、Default</text>
+<text x="602" y="140" fill="#aabbd0">Bit-field Table 位域图（4 行×8 位）</text>
+<text x="602" y="168" fill="#aabbd0">Bit-fields 位域表：Bits、Name、</text>
+<text x="602" y="188" fill="#aabbd0">SW、HW、Default or Enum、Description</text>
+<text x="602" y="216" fill="#f2c18b">多实例只印第 0 个实例的地址</text>
+<line x1="262" y1="130" x2="296" y2="130" stroke="#70d5d0" marker-end="url(#m03a)"/>
+<line x1="552" y1="130" x2="586" y2="130" stroke="#70d5d0" marker-end="url(#m03a)"/>
+</g></svg>
+<figcaption>简化图：Registers TRM 的三层编排。来源：D2 第 2–10 页及各 IP 章节。</figcaption></figure>
+<p>两个检索技巧：一是<strong>按寄存器全名搜索</strong>，例如搜“GPIO_PRT_CFG”会同时命中清单和详情页，而搜“CFG”会命中上百处；二是<strong>详情页标题里的寄存器名不带实例号</strong>（写“GPIO_PRT_CFG”而不是“GPIO_PRT18_CFG”），带实例号的名字只出现在各实例的清单里——所以要找某实例的绝对地址搜带号的全名，要读位域搜不带号的名字。</p>
+<p>查任何寄存器都是同一条路：在第 7 页 Memory mapping 找到 IP 的基址 → 翻到该 IP 章节的寄存器清单，找到寄存器和实例 → 翻到 Register Details 读位域。PDF 的书签（目录树）就是按这个结构组织的，用书签比全文搜索快得多。</p>
+
+<h2 id="addr">地址怎么算：基址 + 实例 + 偏移</h2>
+<p>第 7 页的 Memory mapping 表给出每个 IP 的基址。和 HB-1 相关的几行 <span class="ev ds">原厂手册</span>：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>IP</th><th>基址</th><th>说明</th><th>HB-1 上的用途</th></tr></thead><tbody>
+<tr><td>CPUSS</td><td>0x4020_0000</td><td>CPU 子系统</td><td>核身份、核控制</td></tr>
+<tr><td>SRSS</td><td>0x4026_0000</td><td>系统资源（时钟、复位、电源）</td><td>时钟树、复位原因（c05、c15）</td></tr>
+<tr><td>BACKUP</td><td>0x4027_0000</td><td>备份域</td><td>RTC、备份寄存器（c18）</td></tr>
+<tr><td>HSIOM</td><td>0x4030_0000</td><td>引脚复用矩阵</td><td>每只脚连到哪个外设（c06）</td></tr>
+<tr><td>GPIO</td><td>0x4031_0000</td><td>端口控制/配置</td><td>驱动模式、输入输出</td></tr>
+<tr><td>TCPWM</td><td>0x4038_0000</td><td>定时器</td><td>心跳测量（c11）</td></tr>
+<tr><td>CANFD 0 / 1</td><td>0x4052_0000 / 0x4054_0000</td><td>CAN 控制器组</td><td>CANA / CANB、ICAN（c08）</td></tr>
+<tr><td>SCB 0 … SCB 7</td><td>0x4060_0000 … 0x4067_0000</td><td>串行通信块，每个相差 0x1_0000</td><td>SCB0、SCB3、SCB4、SCB5（c09）</td></tr>
+<tr><td>PASS</td><td>0x4090_0000</td><td>模拟子系统（SAR ADC）</td><td>电池电压采样（c12）</td></tr>
+</tbody></table></div>
+<p>模块内部的地址按三段相加：</p>
+<div class="calc">寄存器地址 = IP 基址 + 实例号 × 实例步长 + 寄存器偏移
+                  ↑ 第 7 页      ↑ 从清单推出         ↑ Register Details 的 Offset</div>
+<p>实例步长 TRM 不总是直接写出来，要从清单里两个相邻实例的地址相减得到：</p>
+<ul>
+<li><strong>GPIO 端口</strong>：清单里 GPIO_PRT0_OUT 在 0x4031_0000，GPIO_PRT1_OUT 在 0x4031_0080（第 980 页），所以端口步长 0x80；再验证 GPIO_PRT18_OUT 在 0x4031_0900（第 988 页），0x900 = 18 × 0x80，吻合。</li>
+<li><strong>HSIOM 端口</strong>：HSIOM_PRT0_PORT_SEL0 在 0x4030_0000，HSIOM_PRT1_PORT_SEL0 在 0x4030_0010（第 1031 页），步长 0x10。</li>
+<li><strong>SCB 实例</strong>：第 7 页 SCB 0…7 的基址依次相差 0x1_0000。</li>
+</ul>
+<div class="warnbox"><strong>陷阱：详情页只印第 0 个实例的地址。</strong>GPIO_PRT_CFG 的详情页（第 1007 页）写“Address: 0x40310044”，那是端口 0 的；SCB_CTRL 的详情页（第 1398 页）写“Address: 0x40600000”，那是 SCB0 的。你要的实例必须自己用步长换算，或者回到寄存器清单查绝对地址。直接抄详情页的地址，是最常见的“改错了端口”原因。</div>
+<p>还要注意实例是否存在于你的封装。第 980 页 GPIO_PRT0_OUT 一行带 Note：“OUT4 OUT5 OUT6 OUT7 are not available for this register”——端口 0 在整个系列都只有 4 位（D1 Table 14 里 P0.0–P0.3 是仅有的 4 只 GPIO_ENH 增强型脚）。反过来，TRM 里存在的端口在 64-LQFP 上未必引出：按 D1 Table 14 统计，64-LQFP 引出的 49 只 GPIO 分布在端口 0、2、5、6、7、8、11、12、13、14、18、21、22、23，其中 P18.2 在 64-LQFP 上是 NA。寄存器能读写，不代表那只脚存在。</p>
+
+<h2 id="access">访问属性：权限、软件访问、硬件访问、宽度</h2>
+<p>D2 开头四页定义了寄存器清单和详情页里出现的所有访问标记 <span class="ev ds">原厂手册</span>：</p>
+<h3>Permission（第 2 页，寄存器清单的“Permission”列）</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>标记</th><th>用户模式</th><th>特权模式</th><th>非安全访问</th></tr></thead><tbody>
+<tr><td>READ</td><td>读</td><td>读</td><td>允许</td></tr>
+<tr><td>PRIVILEGE - WRITE</td><td>读</td><td>读写</td><td>允许</td></tr>
+<tr><td>NO-ACCESS</td><td>不可访问</td><td>不可访问</td><td>允许</td></tr>
+<tr><td>SECURE - READ</td><td>读</td><td>读</td><td>不允许</td></tr>
+<tr><td>FULL</td><td>读写</td><td>读写</td><td>允许</td></tr>
+</tbody></table></div>
+<p>本篇四个寄存器在清单里都是 FULL。不同权限的寄存器在其他模块里并不少见：例如 PERI_MS 章节里各 PPU 结构的区域基址、大小和属性寄存器标为 PRIVILEGE（即 PRIVILEGE - WRITE，第 1178 页起）——用户模式只能读、特权模式才能写；CPUSS 寄存器清单里也有一批标为 READ 的寄存器（第 690 页），软件只能读。调试时如果“写进去读回来没变”，除了查位域的 SW 列，也要查清单的 Permission 列和代码当时是否运行在特权模式（可以用 CPUSS_IDENTITY 的 P 位确认）。FULL 只说明 CPU 模式层面不设限；芯片还有 PPU/SMPU 等保护单元按“保护上下文”再做一层限制，那一层由启动代码和安全固件配置，TRM 的 Permission 列看不出来（<a href="../chip/c17.html">c17</a>）。</p>
+<h3>Software Access（第 3 页，详情页 SW 列）</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>SW</th><th>软件读</th><th>软件写</th><th>一句话</th></tr></thead><tbody>
+<tr><td>R</td><td>读到内容</td><td>忽略</td><td>只读</td></tr>
+<tr><td>RW</td><td>读到内容</td><td>写入的值生效</td><td>普通读写</td></tr>
+<tr><td>RW1S</td><td>读到内容</td><td>写 1 的位被置 1</td><td>写 1 置位</td></tr>
+<tr><td>RW1C</td><td>读到内容</td><td>写 1 的位被清 0</td><td>写 1 清零（中断标志常用）</td></tr>
+<tr><td>W</td><td>读到 0</td><td>写入的值生效</td><td>只写</td></tr>
+<tr><td>W1S / W1C</td><td>读到 0</td><td>写 1 置位 / 清零</td><td>只写的置位/清零</td></tr>
+</tbody></table></div>
+<p>表里还有 RW0S、RW0C（写 0 置位/清零）以及若干标为“Illegal”的组合。RW1C 为什么危险、读-改-写怎样误清标志，见 <a href="m04.html">m04</a>。一个真实例子：GPIO_PRT_INTR 的 EDGE0–EDGE7 位是 RW1C（第 1002 页）——硬件在引脚出现边沿时置位，软件写 1 清除。</p>
+<h3>Hardware Access（第 4 页，详情页 HW 列）</h3>
+<p>HW 列说明<strong>硬件</strong>会不会改这个位域。实用读法：HW 为 R 的位域，硬件只读取它，值只会因软件写入而改变（配置类，如 GPIO_PRT_CFG）；HW 为 W 的位域，硬件会自己写它，值可能随时变化（状态类，如 CPUSS_IDENTITY）。详情页里还常见 HW 为“A”的位域（如 BACKUP_CTL 各字段、GPIO_PRT_INTR 的 EDGE 位）；第 4 页的硬件访问表对“A”的说明与列标题的对应关系在原文中不易判读 <span class="ev todo">待核实</span>，本篇按位域描述理解其行为。</p>
+<h3>访问宽度与空洞（第 5 页）</h3>
+<p>第 5 页“Core, Bus and Memory Access”有两条硬规则：</p>
+<ol>
+<li><strong>MMIO 寄存器除非另有说明，必须用 32 位访问</strong>；8 位或 16 位访问会产生 AHB-Lite 总线错误。存储类结构（Flash、SRAM、ROM）才允许 8/16/32 位访问。</li>
+<li><strong>地址空间里的空洞是保留的，不要访问</strong>；访问空洞可能导致 HardFault 或总线错误，取决于所在总线段。</li>
+</ol>
+<p>第一条对调试特别重要：调试器内存窗口如果按“字节”方式显示外设区，读操作本身可能就是 8 位访问，读回乱码甚至触发错误。看外设寄存器时，把显示格式设成 32 位字。</p>
+
+<h2 id="detail">寄存器详情页的八个字段</h2>
+<p>每个 Register Details 页开头都有一组字段，以第 9 页 BACKUP_CTL 为例：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>字段</th><th>BACKUP_CTL 的值</th><th>怎么理解</th></tr></thead><tbody>
+<tr><td>Description</td><td>Control</td><td>一句话功能</td></tr>
+<tr><td>Address</td><td>0x40270000</td><td>第 0 个实例的绝对地址（BACKUP 只有一个实例）</td></tr>
+<tr><td>Offset</td><td>0x0</td><td>相对 IP 基址的偏移</td></tr>
+<tr><td>Retention</td><td>Retained</td><td>低功耗时内容是否保持；Not Retained 的寄存器睡醒后要重新确认</td></tr>
+<tr><td>IsDeepSleep</td><td>No</td><td>该寄存器所在逻辑是否属于 DeepSleep 下仍工作的部分；SCB_CTRL 写作“No (supported for SCB0_CTRL)”，即只有 SCB0 的这一寄存器属于 DeepSleep 可用逻辑（<a href="../chip/c14.html#deep">c14</a>）</td></tr>
+<tr><td>Comment</td><td>These bits are in vddbak domain.</td><td>补充说明：这里提示位于备份电源域</td></tr>
+<tr><td>Default</td><td>0x0</td><td>复位后的值；也可能写“Undefined”</td></tr>
+<tr><td>Bit-field Table / Bit-fields</td><td>见下节</td><td>位域图与位域表</td></tr>
+</tbody></table></div>
+<p>Retention 一栏值得多看一眼。本篇的寄存器里，BACKUP_CTL、GPIO_PRT_CFG、HSIOM_PRT_PORT_SEL0、SCB_CTRL 都是 Retained，CPUSS_IDENTITY、SCB_STATUS、SCB_RX_FIFO_RD 是 Not Retained。直观理解：配置类寄存器在低功耗时保持，状态类和数据通路类不保证保持。设计低功耗唤醒流程时，凡是 Not Retained 的状态都要在唤醒后重新读取，不能沿用睡前读到的值（低功耗细节见 <a href="../minimum/s06.html">s06</a>）。</p>
+<p>位域表里有两个容易误读的地方：</p>
+<ul>
+<li><strong>“None [7:4]”</strong> 表示保留位，没有功能。读时忽略，写时应保持原值或按手册要求写 0——本 TRM 开头几页没有写明统一规则 <span class="ev todo">待核实</span>，安全做法见 <a href="m04.html">m04</a>。</li>
+<li><strong>Bits 列的写法</strong>：位域图里写“CLK_SEL [9:8]”（高位在前），位域表 Bits 列却写“8:9”（低位在前）。两者是同一个 2 位字段，不要读成“从 8 到 9 再倒过来”。</li>
+</ul>
+
+<h2 id="bits">位运算速成：从十六进制到位域</h2>
+<p>后面的演练都要把一个 32 位十六进制数拆成位域。第一次接触的读者先练熟三件事：</p>
+<ol>
+<li><strong>一个十六进制位等于 4 个二进制位</strong>。0x0300_400F 从右往左依次是 F、0、0、4、0、0、3、0，分别对应位 [3:0]、[7:4]、[11:8]、[15:12]、[19:16]、[23:20]、[27:24]、[31:28]。下划线只是为了好读，0x0300_400F 和 0x0300400F 是同一个数。</li>
+<li><strong>取一个位域的公式</strong>：位域 [hi:lo] 的值 = （读数 右移 lo 位）与（2 的 (hi−lo+1) 次方 − 1）。例如取 MODE [25:24]：0x0300_400F 右移 24 位得 0x03，与 0x3 得 3。</li>
+<li><strong>位域跨十六进制位时要先展开成二进制</strong>。MEM_WIDTH [15:14] 落在“4”这个十六进制位（位 [15:12]）的高两位：4 = 0100b，高两位是 01b = 1。</li>
+</ol>
+<div class="calc">手算练习：SCB_CTRL = 0x0300_400F
+十六进制位：  0    3    0    0    4    0    0    F
+对应位段：  31:28 27:24 23:20 19:16 15:12 11:8 7:4  3:0
+二进制：    0000 0011 0000 0000 0100 0000 0000 1111
+ENABLED [31]    = 0
+MODE    [25:24] = 11b = 3
+MEM_WIDTH[15:14]= 01b = 1
+OVS     [3:0]   = 1111b = 15</div>
+<p>反方向也一样：如果设计要求 MODE = 1、ENABLED = 1，那么位 24 和位 31 为 1，对应 0x0100_0000 与 0x8000_0000 两项。写寄存器时如何保证“只改想改的位”，是 <a href="m04.html">m04</a> 的主题；本篇只要求能读懂。</p>
+
+<h2 id="backup">只读演练一：BACKUP_CTL</h2>
+<p>这是计划指定的示例寄存器：它字段少、和 HB-1 的硬件差异（没有 32.768 kHz 晶体）直接相关。</p>
+<h3>第 1 步：确认地址</h3>
+<p>D2 第 8 页模块头：BACKUP，Description“SRSS Backup Domain (ver3)”，Base Address 0x40270000，Size 0x10000，Slave Num“MMIO2 - 6”。清单第一行：BACKUP_CTL，地址 0x40270000，Permission FULL，描述 Control，另有 Note“VDDBAK_CTL VBACKUP_MEAS EN_CHARGE_KEY are not available for this register”——这句 Note 说明：这个寄存器在家族其他成员上还有三个字段，<strong>本器件没有</strong>。读其他器件的例程或旧文档时，见到这三个字段名就要警惕。</p>
+<h3>第 2 步：读位域表（第 9–10 页）</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>位</th><th>名称</th><th>SW</th><th>HW</th><th>默认</th><th>含义（据原文整理）</th></tr></thead><tbody>
+<tr><td>3</td><td>WCO_EN</td><td>RW</td><td>A</td><td>0</td><td>WCO 使能。使能后软件必须等 STATUS.WCO_OK = 1 才能配置依赖 clk_lf/clk_bak 的部件（如 RTC、看门狗）；访问此位须遵循 BACKUP_RTC_RW 的流程</td></tr>
+<tr><td>9:8</td><td>CLK_SEL</td><td>RW</td><td>A</td><td>0</td><td>RTC 时钟选择：0 = WCO；1 = ALTBAK（借用 LFCLK，仅 Active/DeepSleep 有效）；2 = ILO（Hibernate 下用需另设 ILO_BACKUP）；3 = LPECO_PRESCALER</td></tr>
+<tr><td>13:12</td><td>PRESCALER</td><td>RW</td><td>A</td><td>0</td><td>WCO_BYPASS = 1 且 CLK_SEL = WCO 时的 RTC 预分频；0 = 32768 Hz 方波输入，1–3 保留；WCO_EN = 1 时不得修改</td></tr>
+<tr><td>16</td><td>WCO_BYPASS</td><td>RW</td><td>A</td><td>0</td><td>0 = 接 32.768 kHz 晶体；1 = 从 WCO 脚输入时钟信号；两只 WCO 脚须配置为模拟连接；WCO_EN = 1 时不得修改</td></tr>
+<tr><td>其余</td><td>None</td><td>—</td><td>—</td><td>—</td><td>保留</td></tr>
+</tbody></table></div>
+<h3>第 3 步：用复位值和 HB-1 对照</h3>
+<div class="board-card"><h3>HB-1 的读法 <span class="ev board">假想板卡</span></h3>
+<p>复位值 0x0 拆开：WCO_EN = 0（WCO 未使能），CLK_SEL = 0（RTC 时钟选 WCO），WCO_BYPASS = 0（按“接晶体”方式），PRESCALER = 0。</p>
+<p>HB-1 的 P21.0/P21.1（WCO 脚）在原理图上是空脚。所以<strong>复位默认状态下，RTC 的时钟源指向一个板上不存在的振荡器</strong>。如果软件不改 CLK_SEL，RTC 就没有时钟；如果有人照搬“先置 WCO_EN、再等 WCO_OK”的例程，WCO_OK 永远等不到。正确的方向是改选 ILO（CLK_SEL = 2）或干脆不用 RTC——这个取舍在 <a href="../chip/c18.html#hb1-rtc">c18</a> 里详细讨论（ILO 精度、Hibernate 下的额外条件）。</p>
+<p>另一个细节：Comment 说这些位在 vddbak 域，Retention 为 Retained。备份域在很多复位下不被清除，所以<strong>读到的值不一定是 0x0</strong>——它可能保留着上一次运行写入的配置。“读到非默认值”不等于“本次启动有人改过”。</p></div>
+<h3>第 4 步：解一个读数</h3>
+<div class="calc">假设调试器读到 BACKUP_CTL = 0x0000_0200（假想示例）
+二进制：…0000 0010 0000 0000
+位 3   WCO_EN     = 0          → WCO 未使能
+位 9:8 CLK_SEL    = 10b = 2    → ILO
+位 13:12 PRESCALER = 0
+位 16  WCO_BYPASS = 0
+结论：RTC 时钟已改选 ILO；WCO 未启用，与 HB-1“无 32.768 kHz 晶体”一致。
+      若在 Hibernate 下也要计时，还需确认 CLK_ILO_CONFIG.ILO_BACKUP（本篇不展开，见 c18）。</div>
+<p>原文要求访问 WCO_EN 等位时遵循 BACKUP_RTC_RW 寄存器描述的流程，这属于写操作，本篇不给步骤。</p>
+
+<h2 id="gpio">只读演练二：GPIO_PRT18_CFG</h2>
+<p>HB-1 的端口 18 用了 7 只脚 <span class="ev board">假想板卡</span>：P18.0 PWR5V_EN（5 V 使能输出）、P18.1 AI_VBAT（电池电压模拟输入）、P18.3 FLASH_WP_N（外部 Flash 写保护输出）、P18.4/P18.5（与协处理器 A 的握手输出/输入）、P18.6/P18.7（CAN1_2 的 TX/RX，连协处理器 A 的 ICAN）。P18.2 在 64-LQFP 上没有引出。</p>
+<h3>第 1 步：算地址</h3>
+<div class="calc">GPIO 基址              0x4031_0000   （第 7 页）
+端口 18 × 步长 0x80    + 0x0000_0900  （步长由 PRT0/PRT1 清单推出，第 980 页）
+CFG 偏移               + 0x0000_0044  （第 1007 页 Offset）
+GPIO_PRT18_CFG       = 0x4031_0944   （第 988 页清单可直接核对）</div>
+<h3>第 2 步：读位域布局（第 1007–1009 页）</h3>
+<p>32 位分成 8 组，每只脚 4 位：低 3 位 DRIVE_MODEn，高 1 位 IN_ENn。脚 n 占位 [4n+3 : 4n]。复位值 0x0，即全部脚为高阻、输入缓冲关闭——这与 D1 §3.4“上电和复位期间 I/O 强制为高阻”一致。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>DRIVE_MODE 值</th><th>枚举名</th><th>GPIO 软件控制时的行为（D_OUT_EN = 1）</th></tr></thead><tbody>
+<tr><td>0</td><td>HIGHZ</td><td>输出关闭，高阻</td></tr>
+<tr><td>1</td><td>（N/A）</td><td>保留，不可用</td></tr>
+<tr><td>2</td><td>PULLUP</td><td>输出 0 强下拉，输出 1 电阻上拉</td></tr>
+<tr><td>3</td><td>PULLDOWN</td><td>输出 0 电阻下拉，输出 1 强上拉</td></tr>
+<tr><td>4</td><td>OD_DRIVESLOW</td><td>开漏：输出 0 强下拉，输出 1 高阻</td></tr>
+<tr><td>5</td><td>OD_DRIVESHIGH</td><td>开漏：输出 0 高阻，输出 1 强上拉</td></tr>
+<tr><td>6</td><td>STRONG</td><td>强推挽</td></tr>
+<tr><td>7</td><td>PULLUP_DOWN</td><td>电阻上拉或下拉</td></tr>
+</tbody></table></div>
+<p>表里还有一句关键说明（第 1007 页）：除 GPIO 和 UDB/DSI 以外的外设，会直接控制输出和输出使能，在 OFF（0）以外的任何驱动模式下都能输出强 0 或强 1。也就是说，脚被 HSIOM 交给外设（如 CAN TX）后，DRIVE_MODE 的意义和 GPIO 软件控制时不同。IN_ENn 的说明：模拟信号所在的脚应清 0，避免输入缓冲产生“crowbar”穿通电流（第 1009 页）。</p>
+<h3>第 3 步：解一个读数</h3>
+<div class="calc">假设读到 GPIO_PRT18_CFG = 0x8E8E_E00E（假想示例，按手册原则构造，非任何工程实值）
+按 4 位一组，从 P18.7 到 P18.0：  8   E   8   E   E   0   0   E
+P18.0 = E = 1 110 → IN_EN=1, STRONG       PWR5V_EN 推挽输出 ✓
+P18.1 = 0 = 0 000 → IN_EN=0, HIGHZ        AI_VBAT 模拟输入 ✓（输入缓冲关）
+P18.2 = 0                                 64-LQFP 未引出，保持复位值 ✓
+P18.3 = E → IN_EN=1, STRONG               FLASH_WP_N 推挽输出
+P18.4 = E → IN_EN=1, STRONG               握手输出
+P18.5 = 8 = 1 000 → IN_EN=1, HIGHZ        握手输入（数字输入）✓
+P18.6 = E → IN_EN=1, STRONG               CAN TX（外设控制）
+P18.7 = 8 → IN_EN=1, HIGHZ                CAN RX 输入 ✓
+若 P18.1 读出 0xA（IN_EN=1, PULLUP）：输入缓冲打开且接了内部上拉——这正是“电池电压读数偏差”的可疑点（误差算例见 c06）。</div>
+<p>注意：本例只说明怎样“读懂”数值。每只脚该配什么，要结合 HSIOM（脚交给谁）、外部电路（开漏、上拉）和驱动配置一起决定，见 <a href="../chip/c06.html#board">c06</a> 和 <a href="../bringup/b05.html">b05</a>。</p>
+
+<h2 id="scb">只读演练三：SCB4 的 CTRL</h2>
+<p>回到本篇开头的问题：0x4064_0000 处读到 0x0300_400F。</p>
+<h3>第 1 步：反查地址属于谁</h3>
+<p>0x4064_0000 落在第 7 页 SCB 4 的基址上；偏移 0x0 对应 SCB_CTRL（第 1398 页）。SCB4 在 HB-1 上是三片选 SPI 总线 <span class="ev board">假想板卡</span>。</p>
+<h3>第 2 步：读详情页</h3>
+<p>SCB_CTRL：Description“Generic control”，Address 0x40600000（SCB0 的！），Offset 0x0，Retention Retained，IsDeepSleep“No (supported for SCB0_CTRL)”，Default 印作“0x300400F”——这是省略了前导 0 的 32 位值 0x0300_400F <span class="ev ds">原厂手册</span>。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>位</th><th>名称</th><th>默认</th><th>含义（第 1399–1403 页）</th></tr></thead><tbody>
+<tr><td>3:0</td><td>OVS</td><td>15</td><td>过采样：OVS + 1 个 SCB 时钟构成一个串行位周期；SPI 主机有效范围 [3, 15]，UART 标准子模式 [7, 15]</td></tr>
+<tr><td>8</td><td>EC_AM_MODE</td><td>0</td><td>地址匹配/片选检测逻辑：0 内部时钟，1 外部时钟（仅从机）</td></tr>
+<tr><td>9</td><td>EC_OP_MODE</td><td>0</td><td>其余逻辑的时钟方式</td></tr>
+<tr><td>10</td><td>EZ_MODE</td><td>0</td><td>EZ 模式</td></tr>
+<tr><td>12</td><td>CMD_RESP_MODE</td><td>0</td><td>CMD_RESP 模式</td></tr>
+<tr><td>15:14</td><td>MEM_WIDTH</td><td>1</td><td>FIFO 元素宽度：0 BYTE、1 HALFWORD、2 WORD、3 N/A</td></tr>
+<tr><td>16</td><td>ADDR_ACCEPT</td><td>0</td><td>收到的匹配地址是否放进 RX FIFO</td></tr>
+<tr><td>17</td><td>BLOCK</td><td>0</td><td>外部时钟逻辑与 CPU 访问冲突时是否插等待</td></tr>
+<tr><td>25:24</td><td>MODE</td><td>3</td><td>0 = I²C，1 = SPI，2 = UART，<strong>3 = Reserved</strong></td></tr>
+<tr><td>28</td><td>EC_ACCESS</td><td>0</td><td>EZ 存储器访问时钟使能</td></tr>
+<tr><td>31</td><td>ENABLED</td><td>0</td><td>SCB 使能</td></tr>
+</tbody></table></div>
+<h3>第 3 步：下结论</h3>
+<div class="calc">0x0300_400F 拆开：
+位 31     ENABLED   = 0      → SCB 未使能
+位 25:24  MODE      = 11b=3  → Reserved（复位值，不是任何协议）
+位 15:14  MEM_WIDTH = 01b=1  → HALFWORD（复位值）
+位 3:0    OVS       = 1111b  → 15（复位值）
+其余全 0
+结论：读数与复位值完全相同 → SCB4 自复位以来从未被配置。
+      SPI 无波形的原因在上游：驱动没初始化、初始化没执行到、或写到了别的实例（例如照抄详情页地址写到了 SCB0）。</div>
+<p>对比一个配置后的读数 <span class="ev hyp">假想示例</span>：0x8100_0009 → ENABLED = 1、MODE = 1（SPI）、MEM_WIDTH = 0（BYTE）、OVS = 9（每位 10 个 SCB 时钟）。“复位值 MODE = 3（保留）”是个很好的设计：它让“没配置”一眼可辨。</p>
+<p>ENABLED 位的描述（第 1403 页）还写了初始化的推荐顺序：先配协议相关的 SPI_CTRL/UART_CTRL/I2C_CTRL，再配 TX_CTRL/RX_CTRL，再配 TX_FIFO_CTRL/RX_FIFO_CTRL，最后配 CTRL 并置 ENABLED；使能后一般不应再改控制信息，改模式要先关闭，关闭会丢失 FIFO 内容等状态。这段描述告诉你“驱动应该是什么顺序”，用于审查驱动行为；具体写入由驱动完成，本篇不展开。相关偏移：SPI_CTRL 0x20、UART_CTRL 0x40、TX_CTRL 0x200、TX_FIFO_CTRL 0x204、RX_CTRL 0x300、RX_FIFO_CTRL 0x304（第 1408–1439 页）。SCB 原理见 <a href="../chip/c09.html#regs">c09</a>。</p>
+
+<h2 id="identity">只读演练四：CPUSS_IDENTITY</h2>
+<p>CPUSS_IDENTITY（第 703 页）是“问芯片谁在读”的寄存器：Address 0x40200000，Offset 0x0，Retention <strong>Not Retained</strong>，Default 写作“Undefined as one or more bit fields have a default value that is undefined”——因为它的值不是存储的，而是由<strong>读它的那次总线传输</strong>决定。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>位</th><th>名称</th><th>SW</th><th>HW</th><th>含义</th></tr></thead><tbody>
+<tr><td>0</td><td>P</td><td>R</td><td>W</td><td>读这次传输的特权状态：0 用户，1 特权</td></tr>
+<tr><td>1</td><td>NS</td><td>R</td><td>W</td><td>安全属性：0 安全，1 非安全</td></tr>
+<tr><td>7:4</td><td>PC</td><td>R</td><td>W</td><td>保护上下文</td></tr>
+<tr><td>11:8</td><td>MS</td><td>R</td><td>W</td><td>总线主设备编号</td></tr>
+</tbody></table></div>
+<p>它是“SW = R、HW = W”的典型：软件只能读，硬件在每次读时填入。MS 的编号要到 D1 Table 26（第 133 页）查：0 = Cortex-M0+，1 = Crypto，2 = P-DMA0，3 = P-DMA1，4 = M-DMA0，14 = Cortex-M4F，15 = 调试接口 TAP <span class="ev ds">原厂手册</span>。这就是“一本手册给位域、另一本给编码”的典型例子。</p>
+<div class="calc">假设某段共享代码读到 CPUSS_IDENTITY = 0x0000_0001（假想示例）
+位 0   P  = 1 → 特权模式
+位 1   NS = 0 → 安全
+位 7:4 PC = 0
+位 11:8 MS = 0 → Cortex-M0+
+结论：这次读取来自 CM0+、特权、保护上下文 0。
+注意：调试器在内存窗口里读它时，读到的是调试访问自己的属性（按 Table 26 推断 MS 应为 15，
+      即调试接口，待实测），不是当前运行的核——“谁读就是谁”，要让代码自己读并存到变量里。</div>
+<p>c01 用另一个读数 0x0E61 做了 CM4 的例子，见 <a href="../chip/c01.html#regs">c01</a>；保护上下文 PC 的含义见 <a href="../chip/c17.html#pc">c17</a>。</p>
+
+<h2 id="reverse">反查演练：SBC_INT_N 下降沿要看哪些寄存器</h2>
+<p>前面四个演练都是“已知寄存器、读懂它”。实际调试更多是反过来：<strong>已知一个现象，要找出该看哪几个寄存器</strong>。以 HB-1 的 SBC 中断线为例 <span class="ev board">假想板卡</span>：SBC_INT_N 接 P2.1，低有效，板上 47 kΩ 上拉；软件期望在下降沿进中断，但中断从来不进。</p>
+<p>把“一只脚产生一次中断”沿信号方向拆开，每一环对应一个寄存器：</p>
+<div class="calc">环节                     寄存器（端口 2）            地址          看哪几位
+① 脚交给谁               HSIOM_PRT2_PORT_SEL0        0x4030_0020   IO1_SEL [12:8]，应为 GPIO（0）
+② 输入缓冲是否打开       GPIO_PRT2_CFG               0x4031_0144   脚 1：[7:4]，IN_EN1 = 1，DRIVE_MODE1 = HIGHZ
+③ 引脚当前电平           GPIO_PRT2_IN                0x4031_0110   位 1：空闲应为 1（外部上拉）
+④ 选哪种边沿             GPIO_PRT2_INTR_CFG          0x4031_0140   EDGE1_SEL [3:2]：2 = 下降沿
+⑤ 边沿是否被检测到       GPIO_PRT2_INTR              0x4031_0114   EDGE1 位 1（RW1C）
+⑥ 是否放行到中断线       GPIO_PRT2_INTR_MASK         0x4031_0118   EDGE1 位 1 = 1
+⑦ 放行后的结果           GPIO_PRT2_INTR_MASKED       0x4031_011C   EDGE1 位 1
+⑧ 系统中断号             D1 Table 18：23 号 ioss_interrupts_gpio_2，DeepSleep 可用
+⑨ 路由到哪个核、NVIC     见 c07（CPUSS 中断路由，不在 GPIO 章）</div>
+<p>地址全部按“基址 + 端口 × 步长 + 偏移”算出：GPIO 端口 2 起点 0x4031_0100，HSIOM 端口 2 起点 0x4030_0020。INTR_CFG 的编码在第 1006 页：每只脚 2 位，0 禁用、1 上升沿、2 下降沿、3 双沿；同一寄存器高位还有 FLT_EDGE_SEL [17:16] 和 FLT_SEL [20:18]，用于端口内一只脚的毛刺滤波 <span class="ev ds">原厂手册</span>。</p>
+<p>排查时<strong>从上游往下游读</strong>：①不是 GPIO，后面全白看；②输入缓冲关着，③永远读到 0；③读到的电平和示波器对不上，问题在脚或电路；④没选边沿，⑤永远不会置位；⑤置位了而⑦没有，是⑥没放行；⑦有了而 CPU 没进中断，问题已经离开 GPIO，转去看⑧⑨。每一环都只需要“读”，不需要改任何东西——这就是本篇说的“只读诊断”。中断的完整链路在 <a href="../minimum/s04.html">s04</a> 和 <a href="../chip/c07.html#hb1">c07</a>。</p>
+<div class="tipbox">注意第⑤环是 RW1C：调试器读它没有副作用，但如果你在代码里用“读-改-写”的方式改同一个寄存器里的别的位，会把其他脚刚产生的边沿标志一并清掉。原因和规避方法见 <a href="m04.html">m04</a>。</div>
+
+<h2 id="side">只读也有副作用吗</h2>
+<p>大多数寄存器“读”是安全的，但有一类寄存器读一次就会改变硬件状态：FIFO 的读口。以 SCB_RX_FIFO_RD 为例（第 1442 页，偏移 0x340）<span class="ev ds">原厂手册</span>：</p>
+<ul>
+<li>位域 DATA [31:0]，SW = R、HW = W，复位值 Undefined，Retention 为 Not Retained；</li>
+<li>描述写明“读一个数据帧会把它从 FIFO 中移除，类似出栈（POP）”；CTRL.MEM_WIDTH 为 0 时只有 DATA[7:0] 有效，为 1 时只有 DATA[15:0] 有效；</li>
+<li>FIFO 为空时去读，会把 INTR_RX.UNDERFLOW 置 1；SCB 未使能或 FIFO 为空时读回 0xFFFF_FFFF；</li>
+<li>特别说明：<strong>通过调试器读取时，数据帧不会被移除</strong>，行为与 SCB_RX_FIFO_RD_SILENT（偏移 0x344，“静默读”）相同。</li>
+</ul>
+<p>这几句给出三条实用结论：第一，代码里“为了看看”去读 RX_FIFO_RD 会吃掉一个字节，要看数据而不取走，用 RX_FIFO_RD_SILENT；第二，读回 0xFFFF_FFFF 不一定是线上全 1，可能是 SCB 没使能或 FIFO 为空，先查 CTRL.ENABLED 和 FIFO 状态；第三，本 TRM 对 SCB 的调试读取做了特殊处理，但这不能推广到所有外设的读清寄存器——每遇到一个“读取有副作用”的寄存器，都要读它自己的 Comment 和 Description <span class="ev todo">待核实</span>（其他外设逐个确认）。</p>
+
+<h2 id="beyond">TRM 没写的：去 D1、D3 和驱动里找</h2>
+<p>寄存器手册是“字典”，它把每一位解释清楚，但不负责讲“先做什么、后做什么、为什么”。读寄存器时常常需要跳到别的资料：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>你在 D2 里看到</th><th>D2 说到哪一步</th><th>还要去哪里</th></tr></thead><tbody>
+<tr><td>HSIOM 的 IOn_SEL 编码</td><td>Comment：“DS_x、ACT_x 对应哪个外设见数据手册引脚章节”（第 1037 页）</td><td>D1 Table 13/14 与引脚复用表，见 <a href="m05.html">m05</a></td></tr>
+<tr><td>CPUSS_IDENTITY 的 MS 字段</td><td>只说“总线主设备编号”</td><td>D1 Table 26（第 133 页）给编号含义</td></tr>
+<tr><td>BACKUP_CTL.WCO_EN</td><td>要求遵循 BACKUP_RTC_RW 的访问流程</td><td>D3 备份域章节与 <a href="../chip/c18.html">c18</a></td></tr>
+<tr><td>SCB_CTRL.ENABLED</td><td>给出了初始化顺序（少见的例外）</td><td>SCB 时钟来自外设分频器，在 PERI 与时钟章节（<a href="../chip/c05.html">c05</a>）</td></tr>
+<tr><td>GPIO_PRT_CFG.DRIVE_MODE</td><td>给出每种模式的电气行为</td><td>D1 Table 32 的电平和电流（条件里的 drive_sel，见 <a href="m02.html#q5">m02 演练五</a>）</td></tr>
+<tr><td>寄存器清单的 Permission 列</td><td>只有 CPU 模式与安全属性</td><td>PPU/SMPU 保护在 D3 保护章节与 <a href="../chip/c17.html">c17</a></td></tr>
+</tbody></table></div>
+<p>换句话说：D2 回答“这一位是什么”，D1 回答“这个外设/引脚有没有、电气上保证什么”，D3 回答“这些位按什么顺序、在什么条件下改”，驱动和配置工具把三者落成代码。只拿 D2 拼初始化代码，几乎一定会漏掉时钟、保护或时序条件。</p>
+
+<h2 id="value">看一个读数：复位值、配置值、异常值</h2>
+<p>拿到一个读数，先别急着逐位翻译，先把它归到三类之一：</p>
+<ol>
+<li><strong>等于复位值</strong>（Default 一栏）：说明自复位以来没人写过，或者写入被忽略了。SCB4 CTRL 读到 0x0300_400F 就是这一类。对 Retained 的寄存器还要想一想：备份域、DeepSleep 保持的寄存器，“复位”可能没有发生在你以为的时刻。</li>
+<li><strong>合理的配置值</strong>：每个位域都落在枚举范围内，且与设计意图一致。这时再逐位核对，比如 GPIO_PRT18_CFG 里 P18.1 是不是 HIGHZ、IN_EN = 0。</li>
+<li><strong>异常值</strong>：保留位（None）上出现 1；位域落在“N/A”“Reserved”编码上（如 DRIVE_MODE = 1、MEM_WIDTH = 3、BACKUP_CTL.PRESCALER = 1–3）；或者两次读数不一样而寄存器 HW 列不是 W。常见原因是地址算错（读到了相邻寄存器）、访问宽度不对、或者读的是空洞。</li>
+</ol>
+<p>对状态类寄存器（HW 为 W，如 CPUSS_IDENTITY、各 STATUS、INTR）要换一种心态：它们的值本来就会变，读一次只代表那一瞬间。比较“读两次是否一样”，只适合配置类寄存器。</p>
+<p>还有一个容易忽略的来源：<strong>启动代码和引导程序也会写寄存器</strong>。原厂 Flash 引导会配置一部分时钟和保护（<a href="../minimum/s01.html">s01</a>），所以进入 main 时有些寄存器已经不是 TRM 印的复位值。判断“有没有被配置”时，要区分是你的驱动写的、还是更早的引导阶段写的。</p>
+
+<h2 id="hb1map">课堂板 HB-1 寄存器速查</h2>
+<p>把本篇的方法用到 HB-1 的主要信号上，得到下面这张速查表 <span class="ev board">假想板卡</span>。地址全部按 D2 第 7 页基址和本篇推出的步长、偏移计算，可以用下方计算器复核；“看什么”一列只列只读诊断时最先看的位域。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>HB-1 信号/功能</th><th>寄存器</th><th>地址</th><th>先看什么</th></tr></thead><tbody>
+<tr><td>SPI 到射频协处理器 A（SCB0）</td><td>SCB0 CTRL</td><td>0x4060_0000</td><td>ENABLED、MODE = 1</td></tr>
+<tr><td>协处理器 B 链路（SCB3，装配选项）</td><td>SCB3 CTRL</td><td>0x4063_0000</td><td>MODE 是 SPI(1) 还是 UART(2)，须与贴装一致（c06）</td></tr>
+<tr><td>三片选 SPI（SCB4）</td><td>SCB4 CTRL</td><td>0x4064_0000</td><td>是否仍为复位值 0x0300_400F</td></tr>
+<tr><td>调试串口（SCB5）</td><td>SCB5 CTRL / UART_CTRL</td><td>0x4065_0000 / 0x4065_0040</td><td>MODE = 2、OVS 在 [7, 15]</td></tr>
+<tr><td>SBC_INT_N（P2.1）</td><td>GPIO_PRT2_INTR_CFG / INTR</td><td>0x4031_0140 / 0x4031_0114</td><td>EDGE1_SEL = 2；EDGE1</td></tr>
+<tr><td>CANB_STB（P5.1）</td><td>GPIO_PRT5_OUT / CFG</td><td>0x4031_0280 / 0x4031_02C4</td><td>OUT 位 1 电平；脚 1 驱动模式</td></tr>
+<tr><td>SPI4 片选与数据（P6.0–P6.5）</td><td>HSIOM_PRT6_PORT_SEL0/1</td><td>0x4030_0060 / 0x4030_0064</td><td>各脚是否交给 SCB4</td></tr>
+<tr><td>开漏复位线 COPB_RST_N / COPA_RST_N</td><td>GPIO_PRT11_CFG / GPIO_PRT12_CFG</td><td>0x4031_05C4 / 0x4031_0644</td><td>P11.1、P12.1 应为开漏模式（c06）</td></tr>
+<tr><td>COPA_ALIVE 心跳（P14.2）</td><td>GPIO_PRT14_IN</td><td>0x4031_0710</td><td>位 2 是否在翻转</td></tr>
+<tr><td>AI_VBAT（P18.1）</td><td>GPIO_PRT18_CFG</td><td>0x4031_0944</td><td>脚 1：IN_EN = 0、HIGHZ</td></tr>
+<tr><td>RTC 时钟源（无 WCO）</td><td>BACKUP_CTL</td><td>0x4027_0000</td><td>CLK_SEL 不应为 0（WCO）</td></tr>
+<tr><td>“现在是哪个核”</td><td>CPUSS_IDENTITY</td><td>0x4020_0000</td><td>MS：0 = CM0+，14 = CM4F</td></tr>
+</tbody></table></div>
+<p>这张表的用途是调试时“直接去看”，而不是配置清单。CAN 控制器（CANFD0 基址 0x4052_0000、CANFD1 基址 0x4054_0000）和 SAR ADC（PASS 基址 0x4090_0000）的内部寄存器结构更复杂，按各自章节 <a href="../chip/c08.html#regs">c08</a>、<a href="../chip/c12.html#regs">c12</a> 查找。</p>
+
+<h3>一个容易混淆的组合：OUT、OUT_SET、OUT_CLR、OUT_INV</h3>
+<p>GPIO 每个端口有四个与输出有关的寄存器，偏移 0x00、0x04、0x08、0x0C（第 997–1000 页）：OUT 是“输出数据”本身；OUT_CLR、OUT_SET、OUT_INV 分别是“清零”“置位”“翻转”的操作口——往某一位写 1，就对 OUT 的同一位做相应操作，写 0 的位不受影响。它们在详情页里的 SW 列也写作 RW、HW 列为 A（第 998 页），读回什么以各自的描述为准；诊断时直接看 OUT（软件想输出什么）和 IN（脚上实际是什么）就够了，后三个是给软件做“只改一位”的操作口。OUT 与 IN 不一致，通常说明驱动模式、HSIOM 选择或外部电路有问题。这种“一个数据寄存器 + 几个操作口”的设计在中断标志上也有（INTR 与 INTR_SET），理解了它，就不会在调试器里对着 OUT_SET 的读数发愁。为什么操作口能避免读-改-写竞争，见 <a href="m04.html">m04</a>。</p>
+
+<h2 id="record">把一次寄存器查阅写成记录</h2>
+<p>和读数据手册一样，读寄存器的结论也应该能被别人复核。调试记录里建议固定五项：</p>
+<div class="calc">寄存器：SCB4 SCB_CTRL
+地址算法：0x4060_0000（D2 p7 SCB 0 基址）+ 4 × 0x1_0000 + 0x0（D2 p1398 Offset）= 0x4064_0000
+读取方式：调试器 32 位字读取，目标处于 main 之后、SPI 驱动初始化之后（时间点要写）
+读数：0x0300_400F
+解读：等于 Default；ENABLED = 0、MODE = 3（Reserved）→ SCB4 未被配置（依据 D2 p1402–1403）
+下一步：确认 SPI 驱动初始化是否执行、写入目标实例是否为 SCB4</div>
+<p>其中“读取方式”和“时间点”最容易漏写：同一个寄存器在引导阶段、驱动初始化前后、DeepSleep 唤醒后读，结论可能完全不同；而访问宽度错误本身就会让读数失真。</p>
+
+<h2 id="lab">动手：地址计算器与位域解码器</h2>
+<p>左半部分：选模块、实例和寄存器，算出绝对地址，并提示该实例在 64-LQFP 上是否引出。右半部分：选一个寄存器，输入十六进制读数，按 D2 位域表拆开。</p>
+<section class="lab" id="m03lab" aria-label="地址计算器与位域解码器">
+<h3>地址计算器</h3>
+<div class="lab-row">
+<label>模块 <select id="m03-ip"><option value="gpio">GPIO 端口</option><option value="hsiom">HSIOM 端口</option><option value="scb">SCB</option><option value="backup">BACKUP</option><option value="cpuss">CPUSS</option></select></label>
+<label>实例号 <input id="m03-inst" type="number" value="18" min="0" max="23" step="1"></label>
+<label>寄存器 <select id="m03-reg"></select></label>
+</div>
+<div class="lab-out" id="m03-addr" aria-live="polite"></div>
+<h3>位域解码器</h3>
+<div class="lab-row">
+<label>寄存器 <select id="m03-dreg"><option value="backup">BACKUP_CTL</option><option value="gpiocfg">GPIO_PRTx_CFG</option><option value="scbctrl">SCB_CTRL</option><option value="ident">CPUSS_IDENTITY</option></select></label>
+<label>读数 0x <input id="m03-val" type="text" value="0300400F" maxlength="8" size="10" spellcheck="false"></label>
+<button type="button" id="m03-reset">填入复位值</button>
+</div>
+<div class="lab-out" id="m03-dec" aria-live="polite"></div>
+<noscript><div class="lab-out">脚本已关闭。纸面版本：GPIO 端口 n 的寄存器地址 = 0x4031_0000 + n × 0x80 + 偏移（OUT 0x00、IN 0x10、INTR 0x14、INTR_CFG 0x40、CFG 0x44、CFG_IN 0x48、CFG_OUT 0x4C、CFG_IN_AUTOLVL 0x58）；HSIOM 端口 n 的 PORT_SEL0/1 = 0x4030_0000 + n × 0x10 + 0x0/0x4；SCB n 的寄存器 = 0x4060_0000 + n × 0x1_0000 + 偏移（CTRL 0x0、STATUS 0x4、SPI_CTRL 0x20、UART_CTRL 0x40、TX_CTRL 0x200、TX_FIFO_CTRL 0x204、RX_CTRL 0x300、RX_FIFO_CTRL 0x304）。解码示例：SCB_CTRL = 0x0300400F → ENABLED 0、MODE 3（Reserved）、MEM_WIDTH 1（HALFWORD）、OVS 15，即复位值、未配置。</div></noscript>
+</section>
+<p>建议试一试：把实例号改成 1，看提示“端口 1 在 64-LQFP 上没有引出”；在解码器里选 GPIO_PRTx_CFG，输入 0000000A，看 P18.0 被解成“上拉 + 输入使能”；选 SCB_CTRL，把 0300400F 改成 0300000F，看 MEM_WIDTH 变成 BYTE。</p>
+
+<h2 id="debug">常见读错与排查</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>现象</th><th>可能原因</th><th>证据与下一步</th></tr></thead><tbody>
+<tr><td>改了“GPIO_PRT_CFG”，结果别的端口变了</td><td>照抄详情页地址 0x40310044，那是端口 0</td><td>用基址 + n × 0x80 + 0x44 重算；对照寄存器清单的绝对地址</td></tr>
+<tr><td>读外设寄存器触发总线错误</td><td>调试器或代码用了 8/16 位访问</td><td>按第 5 页规则改为 32 位访问</td></tr>
+<tr><td>访问某地址进 HardFault</td><td>地址落在空洞或 IP 未引出的区域</td><td>回第 7 页和模块头 Size 核对；空洞不可访问</td></tr>
+<tr><td>读数与复位值完全相同</td><td>该模块从未被配置</td><td>查驱动初始化是否执行、是否写到别的实例</td></tr>
+<tr><td>BACKUP_CTL 一上电就不是 0</td><td>备份域保留了上次运行的值</td><td>Retained + vddbak 域；查复位类型（c15、c18）</td></tr>
+<tr><td>例程里的字段名在本器件 TRM 找不到</td><td>家族其他成员才有（如 BACKUP_CTL 的 VDDBAK_CTL）</td><td>看寄存器清单的 Note“not available”</td></tr>
+<tr><td>位域值读出来“差一倍”</td><td>位编号数错，或把 Bits 列“8:9”当成高位在前</td><td>写出二进制，从位 0 开始数</td></tr>
+<tr><td>CPUSS_IDENTITY 在调试器里读出的 MS 不是 0 也不是 14</td><td>调试器自己在读</td><td>让目标代码读取并保存到变量</td></tr>
+<tr><td>代码读 RX_FIFO_RD 想“看一眼”，结果少收了一个字节</td><td>该寄存器读即出栈</td><td>改用 RX_FIFO_RD_SILENT（偏移 0x344）</td></tr>
+<tr><td>RX_FIFO_RD 读回 0xFFFF_FFFF</td><td>SCB 未使能或 FIFO 为空</td><td>先查 CTRL.ENABLED 与 FIFO 状态、INTR_RX.UNDERFLOW</td></tr>
+<tr><td>GPIO 中断标志置位了，但 CPU 不进中断</td><td>INTR_MASK 未放行，或系统中断路由未配</td><td>按“反查演练”①–⑨顺序逐环读</td></tr>
+<tr><td>GPIO_PRTn_OUT 与 IN 的同一位不一致</td><td>脚没交给 GPIO、驱动模式为高阻或开漏、外部电路拉住</td><td>先读 HSIOM 选择，再读 CFG 的驱动模式，最后量脚</td></tr>
+<tr><td>寄存器能读写，但脚上没反应</td><td>该脚在 64-LQFP 上未引出（如 P18.2）</td><td>查 D1 Table 14 的 64-LQFP 列</td></tr>
+</tbody></table></div>
+
+<h2 id="quiz">自测</h2>
+<div class="quiz">
+<details><summary>1. 算出 GPIO_PRT13_CFG 和 SCB3 的 SCB_UART_CTRL 的绝对地址，并说明依据。</summary><p>GPIO_PRT13_CFG = 0x4031_0000 + 13 × 0x80 + 0x44 = 0x4031_06C4；SCB3 UART_CTRL = 0x4060_0000 + 3 × 0x1_0000 + 0x40 = 0x4063_0040。依据：第 7 页基址、第 980 页端口步长、第 1007 页 CFG 偏移、第 1415 页 UART_CTRL 偏移。</p></details>
+<details><summary>2. SCB_CTRL 复位值 MODE = 3 是什么意思？读到它说明什么？</summary><p>MODE = 3 是 Reserved，不是任何协议。读到 CTRL 等于 0x0300_400F 说明该 SCB 自复位后没有被配置过。</p></details>
+<details><summary>3. 为什么不能用 8 位方式读外设寄存器？</summary><p>D2 第 5 页规定 MMIO 寄存器除另有说明外必须 32 位访问，其他宽度产生 AHB-Lite 总线错误；只有存储类结构允许 8/16 位访问。</p></details>
+<details><summary>4. HB-1 上 BACKUP_CTL 的复位值有什么隐患？</summary><p>复位值 CLK_SEL = 0 选 WCO，而 HB-1 没装 32.768 kHz 晶体，RTC 默认没有时钟源。要么改选 ILO，要么不用 RTC；照搬“使能 WCO 并等待 WCO_OK”的例程会一直等不到。</p></details>
+<details><summary>5. GPIO_PRT18_CFG 读到 P18.1 的 4 位是 0xA，说明什么？</summary><p>0xA = 1 010：IN_EN = 1，DRIVE_MODE = 2（PULLUP）。模拟输入脚被开了输入缓冲和内部上拉，会使 ADC 读数偏差，也违背“模拟脚应关闭输入缓冲”的说明（第 1009 页）。</p></details>
+<details><summary>6. CPUSS_IDENTITY 为什么没有确定的复位值？用调试器读它为什么没有意义？</summary><p>它的各字段由读取这次传输的属性（特权、安全、保护上下文、主设备号）实时填入，HW 为 W、Retention 为 Not Retained。调试器读取时反映的是调试访问自己的属性（按 Table 26 推断为调试接口编号 15，待实测），不是正在运行的核。</p></details>
+<details><summary>7. SBC_INT_N（P2.1）下降沿中断不进，最先读哪两个寄存器？为什么？</summary><p>先读 HSIOM_PRT2_PORT_SEL0（0x4030_0020）的 IO1_SEL，确认脚交给了 GPIO；再读 GPIO_PRT2_CFG（0x4031_0144）脚 1 的 IN_EN，确认输入缓冲打开。这两环不成立，后面的边沿检测和中断都无从谈起；排查应从上游往下游。</p></details>
+<details><summary>8. 为什么不能只凭 D2 写出完整的外设初始化代码？</summary><p>D2 只定义每一位的含义；外设时钟、保护设置、操作顺序和等待条件分散在 D1（资源与电气保证）、D3（工作原理与流程）以及驱动实现中。SCB_CTRL.ENABLED 的说明给出了顺序是少见的例外。</p></details>
+<details><summary>9. 手算：GPIO_PRT2_INTR_CFG 读到 0x0000_0008，P2.1 设置的是哪种边沿？</summary><p>0x8 = 1000b，EDGE0_SEL [1:0] = 00b（脚 0 禁用），EDGE1_SEL [3:2] = 10b = 2，即脚 1 下降沿（第 1006 页编码：0 禁用、1 上升、2 下降、3 双沿）。与 SBC_INT_N 低有效、下降沿触发的设计一致。</p></details>
+</div>
+
+<h2 id="sources">来源与边界</h2>
+<p class="source">原厂手册：TVII-B-E-4M Registers TRM 002-29852 Rev. *E（2026-08-11）——Register Permission（第 2 页）、Software Access（第 3 页）、Hardware Access（第 4 页）、Core, Bus and Memory Access（第 5 页）、List of Partnumber（第 6 页）、Memory mapping（第 7 页）、BACKUP 模块与 BACKUP_CTL（第 8–10 页）、CPUSS_IDENTITY（第 703 页）、GPIO 模块与端口清单（第 980、988 页）、GPIO_PRT_OUT/OUT_CLR/OUT_SET/OUT_INV（第 997–1000 页）、PERI_MS PPU 寄存器权限（第 1178 页）、CPUSS 寄存器清单（第 690 页）、GPIO_PRT_INTR（第 1002 页）、GPIO_PRT_INTR_CFG（第 1006 页）、GPIO_PRT_CFG（第 1007–1009 页）、GPIO_PRT_CFG_IN_AUTOLVL（第 1030 页）、HSIOM（第 1031–1039 页）、SCB_CTRL 与 SCB 寄存器偏移（第 1398–1439 页）、SCB_RX_FIFO_RD 与 RX_FIFO_RD_SILENT（第 1442–1443 页）。CYT2BL Datasheet 002-28876 Rev. *J——§3.4 I/O（第 19 页）、Table 14 引脚（第 38–51 页）、Table 18 中断与唤醒源（第 71 页）、Table 26 总线主设备（第 133 页）。</p>
+<p class="source">假想与待核实：课堂板 HB-1 为据真实原理图改写的假想板卡，不代表任何产品；BACKUP_CTL = 0x200、GPIO_PRT18_CFG = 0x8E8EE00E、SCB_CTRL = 0x81000009、CPUSS_IDENTITY = 0x1 均为独立构造的示例读数，不来自任何工程。待核实：HW 列“A”标记的确切定义；保留位的写入规则；IsDeepSleep 字段的完整语义。本篇不含任何可执行的寄存器写入序列；BACKUP_RTC_RW 访问流程、SCB 初始化等写操作请按驱动与架构手册执行。</p>
+<div class="pager"><a href="m02.html">← 读 Datasheet</a><a class="nx" href="m04.html">下一篇：读写陷阱 →</a></div></main></div></body></html>

@@ -1,0 +1,463 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="看门狗、存储、异常与重启如何纳入运行闭环？"><title>b07 正常运行和故障诊断 | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="../chip/deep.css"><script src="b07.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script>  <link rel="stylesheet" href="../shared/v3-stage.css"/>
+</head>
+<body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录"><header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ 本卷目录</a><a class="home" href="../index.html">⌂ 总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell"><aside id="sidebar" aria-label="从上电到正常运行 · 8 篇"><div class="vol-h">从上电到正常运行 · 8 篇</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li><li><a href="b00.html"><span class="no">b00</span><span>上电准备</span></a></li><li><a href="b01.html"><span class="no">b01</span><span>CM0+ 启动</span></a></li><li><a href="b02.html"><span class="no">b02</span><span>CM4 与 IPC</span></a></li><li><a href="b03.html"><span class="no">b03</span><span>AUTOSAR 调度</span></a></li><li><a href="b04.html"><span class="no">b04</span><span>时钟配置</span></a></li><li><a href="b05.html"><span class="no">b05</span><span>GPIO 配置</span></a></li><li><a href="b06.html"><span class="no">b06</span><span>CAN 收发</span></a></li><li><a href="b07.html" class="active" aria-current="page"><span class="no">b07</span><span>运行与诊断</span></a></li></ol><div class="vol-nav"><a href="../minimum/index.html">最小系统原理</a><a href="../index.html">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">配置实操 · b07</div>
+<h1>建立运行与故障诊断闭环<br><em>监督、存储、错误记录和复位取证连成一圈</em></h1>
+<p class="lede">到上一篇为止，课堂板 HB-1 已经能启动、调度、收发 CAN。“能跑”之后还差一圈：任务卡住时谁发现、多久复位；复位以后怎样知道上次为什么复位；用户数据和故障记录在掉电前写进 Flash，下次上电能读回来；关机流程不被看门狗打断。这一篇按配置顺序把 Wdg、WdgIf、WdgM、Fls、Fee、NvM、Det、Dem 和复位原因串成一个闭环，并给出每一环的取值依据、时间预算和无破坏的验收方法。</p>
+<div class="notice"><strong>证据范围：</strong>芯片的看门狗、复位原因、Work Flash 参数摘自 CYT2BL Datasheet（D1，002-28876 Rev.*J）、Registers TRM（D2，002-29852 Rev.*E）和 Body Entry Architecture TRM（D3，002-19314 Rev.*J），标 <span class="ev ds">原厂手册</span>；标准参数名、API 原型、状态机规则按 AUTOSAR CP R22-11 的 Watchdog Driver / Interface / Manager、Flash Driver、Flash EEPROM Emulation、NVRAM Manager、Default Error Tracer、Diagnostic Event Manager、MCU Driver、ECU State Manager SWS 原文核对。课堂板 HB-1 是据一份真实原理图改写的假想板卡，标 <span class="ev board">假想板卡</span>；SBC 看门狗的存在、窗口与协议是本站假设。所有周期、窗口、块大小、触发值、时间预算均为本站构造，标 <span class="ev hyp">假想示例</span>。本篇只做无破坏讲解：不擦写 Flash 的保护区、不改生命周期、不做任何解锁；属于“可手工推导的示意”档，未生成、未编译、未上板。</div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#goal">本篇目标与完成标志</a></li>
+<li><a href="#prereq">先决条件</a></li>
+<li><a href="#loop">闭环总图</a></li>
+<li><a href="#s1">步骤 1：周期与主函数</a></li>
+<li><a href="#s2">步骤 2：两个看门狗设备</a></li>
+<li><a href="#s3">步骤 3：监督实体</a></li>
+<li><a href="#s4">步骤 4：模式、触发条件与最坏复位时间</a></li>
+<li><a href="#s5">步骤 5：Fls、Fee、NvM 块</a></li>
+<li><a href="#s6">步骤 6：全读、全写与关机预算</a></li>
+<li><a href="#s7">步骤 7：Det 与 Dem</a></li>
+<li><a href="#s8">步骤 8：复位取证与重启策略</a></li>
+<li><a href="#recon">生成之后：纸面对账</a></li>
+<li><a href="#verify">无破坏验收</a></li>
+<li><a href="#lab">交互：运行闭环检查器</a></li>
+<li><a href="#debug">失败排查</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#sources">来源与边界</a></li>
+</ol></nav>
+
+
+
+
+
+<div class="v3-intro-banner" id="b07-diag-microscope-sec">
+  <span class="v3-badge">V3 显微镜标杆 · 大白话 → 芯片/工程级实战</span>
+  <h2>🔬 互动实验室：运行健康与故障诊断闭环显微镜</h2>
+  <p>验证“四项可观测健康指标 → 故障注入留痕（.noinit + Dem）→ 可控自恢复 + UDS $19 读回”量产级四步闭环！</p>
+</div>
+
+<div id="b07-diag-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🧪 实验 ① · b07 正常运行指标 + 黑匣子留痕 + 故障注入闭环</h3>
+    <div class="v3-controls">
+      <select class="v3-select" id="v3b07-sc" aria-label="选择实战剧本">
+          <option value="ok">✅ 正常闭环：健康基线在线 → 故障注入留痕 → 自恢复 + $19 读回</option>
+          <option value="silent_reset">💥 惨案 1：重启清光 SRAM 且没建 .noinit 黑匣子，偶发复位死无对证</option>
+          <option value="wdg_fake">💥 惨案 2：在 1ms 定时 ISR 里无脑喂狗，主任务死锁系统却变僵尸</option>
+          <option value="no_recover">⚠ 惨案 3：拔插总线触发 Bus-Off 后没配自恢复，必须拔电瓶才好</option>
+      </select>
+      <button type="button" class="v3-btn primary" id="v3b07-auto">▶ 自动慢放排障闭环</button>
+      <button type="button" class="v3-btn" id="v3b07-next">⏭ 下一步</button>
+      <button type="button" class="v3-btn" id="v3b07-reset">↺ 重置</button>
+    </div>
+  </div>
+  <div class="v3-microscope-stage">
+    <svg class="v3-stage-svg" viewBox="0 0 680 185" role="img" aria-label="b07 正常运行指标 + 黑匣子留痕 + 故障注入闭环">
+      <rect width="680" height="185" rx="10" fill="#0B131E"/>
+          <path id="w-b7-1" class="v3-wire" d="M 166 86 L 270 86" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="218" y="76" fill="#8FB0D0" font-size="10.5" text-anchor="middle">活体 WdgM 监督</text>
+          <path id="w-b7-2" class="v3-wire" d="M 410 86 L 514 86" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="462" y="76" fill="#8FB0D0" font-size="10.5" text-anchor="middle">.noinit→NvM/Dem</text>
+          <path id="w-b7-3" class="v3-wire" d="M 584 124 L 584 156 L 96 156 L 96 124" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="340" y="148" fill="#8FB0D0" font-size="10.5" text-anchor="middle">故障解除自动回到健康态</text>
+          <g id="b-b7-hlth" class="v3-box"><rect x="26" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#2EC4B6" stroke-width="1.8"/><text x="96" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">4 项健康基线</text><text x="96" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">周期/负载/栈/TEC</text></g>
+          <g id="b-b7-inj" class="v3-box"><rect x="270" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#4CC9F0" stroke-width="1.8"/><text x="340" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">故障注入+黑匣子</text><text x="340" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">RES_CAUSE+CFSR</text></g>
+          <g id="b-b7-act" class="v3-box"><rect x="514" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#F7B801" stroke-width="1.8"/><text x="584" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">Dem + 可控自恢复</text><text x="584" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">$19 读回 DTC</text></g>
+      <g id="v3b07-orb" class="v3-orb" style="opacity:0">
+        <rect x="-76" y="-14" width="152" height="28" rx="14" fill="#1B3B5A" stroke="#7DE8F8" stroke-width="1.6"/>
+        <text id="v3b07-orb-txt" x="0" y="4" fill="#E6F1FF" font-size="11" font-weight="700" text-anchor="middle">准备就绪</text>
+      </g>
+    </svg>
+    <small id="v3b07-svg-cap" class="v3-svg-caption">点击“自动慢放”或切换实战剧本，用显微镜透视关键信号与工程边界。</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="v3b07-m-health"><small>健康指标</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3b07-m-fault"><small>故障注入</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3b07-m-record"><small>黑匣子/DTC</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3b07-m-recover"><small>自恢复结果</small><strong>—</strong></div>
+  </div>
+  <div id="v3b07-verdict" class="v3-verdict">提示：切换不同惨案剧本，直观对比合规做法与量产高频踩坑。</div>
+</div>
+
+<div id="b07-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🛡 实验 ② · 逐行工程审计器（合规做法 vs 血泪反例）</h3>
+    <div style="display:flex;gap:.4rem;flex-wrap:wrap">
+      <button type="button" class="v3-btn primary" data-audit-mode="good">✅ 合规标杆配置</button>
+      <button type="button" class="v3-btn danger" data-audit-mode="bad">💥 高危排雷反例</button>
+    </div>
+  </div>
+  <div class="v3-audit-grid">
+    <div class="v3-audit-list" data-audit-list></div>
+    <div class="v3-verdict" data-audit-detail>点击左侧任一行配置/代码，查看逐行工程裁决。</div>
+  </div>
+</div>
+
+<div class="v3-diagram-grid">
+  <figure class="v3-diagram-card">
+    <img src="diagrams/v3-b07-diagloop.svg" alt="b07 正常运行指标 + 黑匣子留痕 + 故障注入闭环" loading="lazy">
+    <figcaption>
+      <span><strong>高清 PlantUML 图解：</strong>b07 正常运行指标 + 黑匣子留痕 + 故障注入闭环</span>
+      <span class="v3-diagram-actions">
+        <button type="button" class="v3-btn primary" data-v3-zoom-src="diagrams/v3-b07-diagloop.svg" data-v3-zoom-title="b07 正常运行指标 + 黑匣子留痕 + 故障注入闭环">🔍 180% 放大查看</button>
+        <a class="v3-btn" href="diagrams/v3-b07-diagloop.puml" download style="text-decoration:none">⬇ .puml 源码</a>
+      </span>
+    </figcaption>
+  </figure>
+</div>
+
+
+<h2 id="goal">一、本篇目标与完成标志</h2>
+<p>“运行闭环”在本篇指四件事都成立，而且每件都有独立证据：</p>
+<ol>
+<li><strong>监督：</strong>任何一个被监督的周期活动停下来，系统在可计算的最坏时间内复位；正常运行时从不误复位。课堂板的假想需求是“任务停滞后 250 ms 内复位”。<span class="ev hyp">假想示例</span></li>
+<li><strong>取证：</strong>每次复位后，软件能区分至少五类原因：上电、片内看门狗、SBC 看门狗、软件主动复位、欠压，并把结论写进一个启动记录块。</li>
+<li><strong>持久化：</strong>用户设置、累计运行时间、故障记录在正常关机时写入 Work Flash；异常掉电后，下次上电至少能读到上一份完整数据。</li>
+<li><strong>关机不被打断：</strong>从开始关机到可以断电，总时间在预算内（假想 1.2 s），而且这期间两个看门狗都不会误触发。</li>
+</ol>
+<p>本篇的验收不靠“跑一晚没出事”，而靠把每条链的最坏时间算出来、再用无破坏的手段逐段取证。</p>
+
+<h2 id="prereq">二、先决条件</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">前置篇</th><th scope="col">必须已成立</th><th scope="col">本篇用它做什么</th></tr></thead><tbody>
+<tr><td><a href="b01.html">b01</a></td><td>启动代码在 Wdg 驱动接管之前服务过片内 WDT；启动早期能读 RES_CAUSE</td><td>步骤 8 的取证从这里开始</td></tr>
+<tr><td><a href="b03.html">b03</a></td><td>OS 任务与主函数分配：T_Sys_8ms 跑 EcuM、BswM、Dem、WdgM；T_Mem_32ms 跑 NvM、Fee、Fls；BswM 规则在 ReadAll 完成后调用 Dem_Init</td><td>所有周期计算的出发点</td></tr>
+<tr><td><a href="b04.html">b04</a></td><td>ILO0 为片内 WDT 计时；16 MHz 晶体可用来校准 ILO</td><td>看门狗超时的上下界</td></tr>
+<tr><td><a href="b06.html">b06</a></td><td>CANB 收发正常；SPI4 上 SBC 与外部 NOR 的访问已按优先级划分</td><td>SBC 看门狗服务不会被长传输饿死</td></tr>
+</tbody></table></div>
+<p>原理请先看：看门狗硬件 <a href="../chip/c15.html#wdt">c15</a>，Flash 几何与时间 <a href="../chip/c16.html#geometry">c16</a>，存储与监督的标准分层 <a href="../autosar/a05.html">a05</a>，错误与诊断事件 <a href="../autosar/a13.html">a13</a>，调度与初始化 <a href="../minimum/s05.html">s05</a>。</p>
+
+<h2 id="loop">三、闭环总图</h2>
+<figure class="diagram inline-svg" role="img" aria-label="运行闭环总图：周期任务在检查点向 WdgM 报到，WdgM 每 8 毫秒更新监督状态并通过 WdgIf 给片内 Wdg 驱动和 SBC 外部 Wdg 驱动发放触发许可；片内 Wdg 服务 WDT，SBC 驱动经 SPI 服务 SBC 看门狗。监督失败时许可置零，WDT 或 SBC 复位芯片。复位后启动代码读取 RES_CAUSE 和 SBC 状态，写入 NvM 的启动记录块；Dem 记录诊断事件并存入 NvM；NvM 经 Fee 和 Fls 落到 Work Flash。">
+<svg viewBox="0 0 820 380" width="100%" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="b07a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#e2eaf2"/></marker></defs>
+<rect x="0" y="0" width="820" height="380" fill="#0d1726"/>
+<g font-size="12" fill="#e2eaf2">
+<rect x="20" y="20" width="170" height="64" rx="6" fill="none" stroke="#70d5d0"/><text x="32" y="44">周期任务 / 处理链</text><text x="32" y="66" fill="#aabbd0" font-size="11">检查点 CheckpointReached</text>
+<rect x="250" y="20" width="160" height="64" rx="6" fill="none" stroke="#70d5d0"/><text x="262" y="44">WdgM（8 ms）</text><text x="262" y="66" fill="#aabbd0" font-size="11">本地 / 全局监督状态</text>
+<rect x="470" y="20" width="110" height="64" rx="6" fill="none" stroke="#70d5d0"/><text x="490" y="56">WdgIf</text>
+<rect x="640" y="10" width="160" height="40" rx="6" fill="none" stroke="#f2c18b"/><text x="650" y="35">片内 Wdg → WDT（ILO0）</text>
+<rect x="640" y="60" width="160" height="40" rx="6" fill="none" stroke="#b9c8ff"/><text x="650" y="85">SBC Wdg → SPI4 → SBC</text>
+<rect x="640" y="140" width="160" height="56" rx="6" fill="none" stroke="#ff9f9f"/><text x="660" y="164">复位：WDT 或 XRES</text><text x="660" y="184" fill="#aabbd0" font-size="11">高压类，SRAM 不保持</text>
+<rect x="420" y="140" width="170" height="56" rx="6" fill="none" stroke="#70d5d0"/><text x="432" y="164">启动早期取证</text><text x="432" y="184" fill="#aabbd0" font-size="11">RES_CAUSE + SBC 状态</text>
+<rect x="250" y="140" width="130" height="56" rx="6" fill="none" stroke="#70d5d0"/><text x="262" y="164">Det / Dem</text><text x="262" y="184" fill="#aabbd0" font-size="11">事件、去抖、记录</text>
+<rect x="250" y="250" width="340" height="44" rx="6" fill="none" stroke="#70d5d0"/><text x="262" y="277">NvM（32 ms）：设置、运行时间、启动记录、Dem 数据</text>
+<rect x="250" y="320" width="340" height="44" rx="6" fill="none" stroke="#f2c18b"/><text x="262" y="347">MemIf → Fee → Fls → Work Flash（2 KB 扇区）</text>
+<rect x="20" y="250" width="170" height="64" rx="6" fill="none" stroke="#70d5d0"/><text x="32" y="274">BswM / EcuM</text><text x="32" y="296" fill="#aabbd0" font-size="11">ReadAll、WriteAll、模式切换</text>
+</g>
+<g stroke="#e2eaf2" fill="none">
+<path d="M190,52 H248" marker-end="url(#b07a)"/><path d="M410,52 H468" marker-end="url(#b07a)"/>
+<path d="M580,44 L638,30" marker-end="url(#b07a)"/><path d="M580,62 L638,80" marker-end="url(#b07a)"/>
+<path d="M720,100 V138" marker-end="url(#b07a)"/><path d="M640,168 H592" marker-end="url(#b07a)"/>
+<path d="M505,196 V248" marker-end="url(#b07a)"/><path d="M315,196 V248" marker-end="url(#b07a)"/>
+<path d="M420,294 V318" marker-end="url(#b07a)"/>
+<path d="M190,282 H248" marker-end="url(#b07a)"/>
+<path d="M105,250 V86" stroke-dasharray="4 3" marker-end="url(#b07a)"/>
+<path d="M330,84 V138" stroke-dasharray="4 3" marker-end="url(#b07a)"/>
+</g>
+<g font-size="11" fill="#aabbd0"><text x="196" y="44">报到</text><text x="414" y="44">许可</text><text x="110" y="180">WdgM_SetMode</text><text x="336" y="118">失败上报</text></g>
+</svg>
+<figcaption>图 1 · HB-1 运行闭环。实线为每个周期都在发生的数据流，虚线为模式切换与失败上报。简化图；分层依据 a05 图 1 与 a13，复位等级依据 D3 表 19-1。<span class="ev hyp">假想示例</span></figcaption>
+</figure>
+<p>这张图里最容易被忽略的一条边是右下角的“高压类，SRAM 不保持”。片内 WDT 复位和 XRES 复位都属于高压类复位（HV），复位后 SRAM 不保持（D3 表 19-1，见 <a href="../autosar/a08.html">a08</a>、<a href="../minimum/s03.html">s03</a>）。很多资料建议“在看门狗复位前把临终记录写进保持 RAM”，在 CYT2BL 上，这条建议只对低压类复位（软件复位、MCWDT、故障复位）成立。步骤 8 会把这个事实变成一个配置决策。<span class="ev ds">原厂手册</span></p>
+
+<h2 id="s1">四、步骤 1：周期与主函数</h2>
+<p>闭环里每个模块都靠主函数推进，周期决定了所有时间预算。沿用 b03 的分配：<span class="ev hyp">假想示例</span></p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">任务（优先级）</th><th scope="col">与本篇相关的主函数（按调用顺序）</th><th scope="col">配置周期参数</th></tr></thead><tbody>
+<tr><td>T_Sys_8ms（8）</td><td><code>EcuM_MainFunction</code> → <code>BswM_MainFunction</code> → <code>Dem_MainFunction</code> → <code>WdgM_MainFunction</code></td><td><code>DemTaskTime</code> = 0.008；WdgM 的 <code>WdgMMainFunctionModePropsTimePeriod</code> = 0.008（R22-11 中标为草案，按所用版本核实 <span class="ev todo">待核实</span>）</td></tr>
+<tr><td>T_Mem_32ms（4）</td><td><code>NvM_MainFunction</code> → <code>Fee_MainFunction</code> → <code>Fls_MainFunction</code></td><td><code>NvMMainFunctionPeriod</code>、<code>FeeMainFunctionPeriod</code>、<code>FlsMainFunctionPeriod</code> = 0.032</td></tr>
+<tr><td>T_Bsw_4ms（11）</td><td>通信相关主函数（b06）</td><td>4 ms</td></tr>
+<tr><td>T_App_8ms（6）</td><td>应用周期可运行实体；末尾报到检查点</td><td>8 ms</td></tr>
+<tr><td>T_SBC（12，事件）</td><td>收到 SBC 中断后经 Spi 读 SBC 状态</td><td>事件触发</td></tr>
+</tbody></table></div>
+<p>两个顺序约定直接影响监督：<strong>WdgM 放在 T_Sys_8ms 最后</strong>，表示“本周期其他系统服务都已完成”；<strong>存储栈放在最低优先级</strong>，因为它最慢、最不急，但这也意味着它最容易被饿死——步骤 6 的关机预算正是被它的 32 ms 周期主导的。</p>
+
+<h2 id="s2">五、步骤 2：两个看门狗设备</h2>
+<p>HB-1 有两只独立的看门狗：片内 WDT（由 ILO0 计时，与 MCU 共享电源和复位逻辑），以及 SBC 自带的窗口看门狗（独立失效域，失效时拉低 XRES_L）。在 AUTOSAR 里它们是 WdgIf 下的两个设备：<span class="ev board">假想板卡</span></p>
+<div class="board-card"><h3>配置项卡 2-1：WdgIf 设备表</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">WdgIfDeviceIndex</th><th scope="col">WdgIfDriverRef 指向</th><th scope="col">类型</th><th scope="col">说明</th></tr></thead><tbody>
+<tr><td>0</td><td>片内 Wdg 驱动（<code>WdgIndex</code> = 0）</td><td>MCAL</td><td>服务 WDT；硬件超时按模式取值（供应商扩展）</td></tr>
+<tr><td>1</td><td>SBC 外部 Wdg 驱动（<code>WdgIndex</code> = 1）</td><td>板载设备抽象</td><td>经 Spi 服务 SBC；OFF / SLOW / FAST 映射到 SBC 的工作模式</td></tr>
+</tbody></table></div>
+<p>依据：WdgIf SWS 的设备容器 <code>WdgIfDevice</code>（<code>WdgIfDeviceIndex</code>、<code>WdgIfDriverRef</code>）；接口 <code>void WdgIf_SetTriggerCondition(uint8 DeviceIndex, uint16 Timeout)</code>（WdgIf SWS 第 8 章）。<span class="ev ds">规范</span></p></div>
+<div class="board-card"><h3>配置项卡 2-2：片内 Wdg 驱动</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">参数</th><th scope="col">取值</th><th scope="col">依据与说明</th></tr></thead><tbody>
+<tr><td><code>WdgDisableAllowed</code></td><td>FALSE</td><td>运行中不允许切到 OFF；与 c15 中“锁定 WDT”的硬件能力对应</td></tr>
+<tr><td><code>WdgInitialTimeout</code></td><td>0.5 s</td><td><code>Wdg_Init</code> 之后、WdgM 第一次给许可之前的许可时长；必须覆盖 Wdg_Init 到 WdgM_Init 之间的最坏时间（b03 的启动时间线）</td></tr>
+<tr><td><code>WdgMaxTimeout</code></td><td>0.6 s</td><td><code>Wdg_SetTriggerCondition</code> 允许的最大值，超过报 <code>WDG_E_PARAM_TIMEOUT</code>（a05 §10）</td></tr>
+<tr><td><code>WdgDefaultMode</code></td><td>SLOW</td><td>启动阶段先用慢速模式，进入运行再由 WdgM 切 FAST</td></tr>
+<tr><td><code>WdgSettingsFast</code> / <code>WdgSettingsSlow</code></td><td>硬件超时 64 ms / 512 ms（标称）</td><td>容器内是供应商扩展参数；按 ILO0 32 kHz 换算，ILO0 ±5% 使实际超时为 60.8–67.2 ms / 486–538 ms（D1 SID320，见 c15）<span class="ev hyp">假想示例</span></td></tr>
+</tbody></table></div></div>
+<p>SBC 设备这边，本站假设 SBC 看门狗在正常模式下要求“两次服务间隔落在 [8, 40) ms 窗口内”，早于 8 ms 或晚于 40 ms 都会拉复位。<span class="ev hyp">假想示例</span>真实 SBC 的窗口、服务报文格式、上电后的初始长窗口，都要以器件手册为准 <span class="ev todo">待核实</span>。SBC 外部 Wdg 驱动的服务例程放在 T_Sys_8ms 中每两次执行一次，标称间隔 16 ms。它的最坏间隔要加上两项：任务抖动（高优先级任务最坏响应，按 s05 的算例取 2 ms），以及 SPI4 被外部 NOR 占用的最长时间（b06/a10 已把 NOR 传输拆成不超过 4 KB 的序列，约 3.3 ms）：16 + 2 + 3.3 = 21.3 ms，落在窗口内，下限也不会触碰：最短间隔 16 − 2 = 14 ms ≥ 8 ms。</p>
+
+<h2 id="s3">六、步骤 3：监督实体</h2>
+<p>先决定“监督谁”。原则是监督<strong>会导致功能失效的执行流</strong>，而不是每个任务都挂一个。HB-1 选三个：<span class="ev hyp">假想示例</span></p>
+<div class="board-card"><h3>配置项卡 3-1：三个监督实体</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">实体（本站自拟名）</th><th scope="col">监督方式</th><th scope="col">检查点放在哪里</th><th scope="col">关键参数</th></tr></thead><tbody>
+<tr><td>SE_App（ID 1）</td><td>存活</td><td>T_App_8ms 末尾</td><td><code>WdgMSupervisionReferenceCycle</code> = 5（40 ms），<code>WdgMExpectedAliveIndications</code> = 5，<code>WdgMMinMargin</code> = 1，<code>WdgMMaxMargin</code> = 1，<code>WdgMFailedAliveSupervisionRefCycleTol</code> = 1</td></tr>
+<tr><td>SE_Bsw（ID 2）</td><td>存活</td><td>T_Bsw_4ms 末尾</td><td>参考 4 个监督周期（32 ms），期望 8，余量 ±1，失败容忍 1</td></tr>
+<tr><td>SE_SbcChain（ID 3）</td><td>截止</td><td>起点：SBC 中断服务例程；终点：T_SBC 处理完毕</td><td><code>WdgMDeadlineMin</code> = 0，<code>WdgMDeadlineMax</code> = 0.006 s，<code>WdgMEnableTimeoutDetection</code> = TRUE</td></tr>
+</tbody></table></div></div>
+<p><strong>存活参数怎么推。</strong>监督周期 8 ms，参考周期取 5 个监督周期即 40 ms；T_App_8ms 每 8 ms 报到一次，期望 40 / 8 = 5 次。T_App_8ms 与 T_Sys_8ms 由同一个闹钟链激活，正常情况下计数稳定在 5；但当某个参考周期的边界落在 T_App_8ms 被推迟的那一拍时，可能数到 4 或 6，所以余量取 ±1。T_Bsw_4ms 与 WdgM 不同步，32 ms 内报到 8 次，同样可能数到 7 或 9，余量 ±1。失败容忍取 1：偶发的一次越界先进入 FAILED，下一个参考周期正常就回到 OK（SWS_WdgM_00203–00205，a05 §9）。</p>
+<p><strong>截止监督的分辨率。</strong>规范要求截止监督用 OS 计数器测时间：检查点到达时调用 <code>GetElapsedValue</code>，计数器由 <code>WdgMOSCounter</code> 指定，每个配置了截止监督的实体都要有一个（WdgM SWS 第 56 页，SWS_WdgM_CONSTR_06513）。<span class="ev ds">规范</span> HB-1 的系统计数器每 1 ms 一拍，所以测得的时间只能精确到 ±1 ms。s04 算过 SBC 中断链最坏约 0.6 ms，加上 SPI4 被 NOR 占用的 3.3 ms 也不到 4 ms；把上限设成 6 ms 而不是 4 ms，就是为了给 1 ms 的量化和未来增加的工作留余量。截止监督“结束点永远不到”只有开启超时检测才会被主函数发现（SWS_WdgM_00403）。</p>
+<p><strong>为什么本篇没有用逻辑监督？</strong>逻辑监督检查检查点的先后顺序是否符合配置的转移图（<code>WdgMInternalTransition</code>），适合“必须按 A → B → C 走完”的处理链，例如一次读传感器、计算、输出的控制环。HB-1 的三个监督对象里，两个是简单周期任务，存活监督已经足够；SBC 处理链只有起点和终点，截止监督就能说明问题。逻辑监督的代价是：每个检查点都要在转移图里登记，代码一改动（例如插入一个新步骤）配置就要同步改，否则正常运行也会判错，而且逻辑监督出错没有失败容忍，实体直接进入 EXPIRED（SWS_WdgM_00202、00206，见 a05 §9）。所以它应该用在“顺序错了真的危险”的地方，而不是为了覆盖率到处挂。<span class="ev ds">规范</span></p>
+<p>检查点调用的原型：<code>Std_ReturnType WdgM_CheckpointReached(WdgM_SupervisedEntityIdType SEID, WdgM_CheckpointIdType CheckpointID)</code>（WdgM SWS 第 8 章）。放置位置决定“监督的到底是什么”：放在 T_App_8ms 开头，只能说明任务被激活了；放在末尾，说明整条可运行实体链都跑完了。<span class="ev ds">规范</span></p>
+
+<h2 id="s4">七、步骤 4：模式、触发条件与最坏复位时间</h2>
+<p>WdgM 用“模式”把不同运行阶段的监督参数打包。每个模式下，给每个看门狗一个 <code>WdgMTrigger</code>：<code>WdgMTriggerConditionValue</code> 是许可时长（毫秒），<code>WdgMWatchdogMode</code> 是该模式下看门狗的工作模式。<span class="ev hyp">假想示例</span></p>
+<div class="board-card"><h3>配置项卡 4-1：三个 WdgM 模式</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">模式（WdgMModeId）</th><th scope="col">何时进入</th><th scope="col">启用的实体</th><th scope="col">设备 0（片内）</th><th scope="col">设备 1（SBC）</th></tr></thead><tbody>
+<tr><td>0 启动（<code>WdgMInitialMode</code>）</td><td>WdgM_Init 之后</td><td>SE_Bsw</td><td>SLOW，许可 400 ms</td><td>SLOW，许可 400 ms</td></tr>
+<tr><td>1 运行</td><td>BswM 在 ReadAll 完成、RTE 启动后调用 <code>WdgM_SetMode(1)</code></td><td>全部三个</td><td>FAST，许可 48 ms</td><td>FAST，许可 48 ms</td></tr>
+<tr><td>2 关机前</td><td>BswM 开始关机流程时</td><td>SE_Bsw</td><td>SLOW，许可 400 ms</td><td>SLOW，许可 400 ms</td></tr>
+</tbody></table></div></div>
+<p>为什么启动模式不监督 SE_App？应用在 RTE 启动之前不运行，提前启用它的存活监督只会制造误复位。为什么运行模式的许可取 48 ms？许可必须明显大于监督周期：WdgM 每 8 ms 刷新一次许可，只要它自己在运行，许可就不会耗尽；48 ms 相当于允许 WdgM 主函数连续五次被推迟。取得再大，调度整体卡死时复位就更慢。</p>
+<figure class="diagram inline-svg" role="img" aria-label="从任务停滞到复位的时间线：T_App_8ms 在零时刻停止报到；最坏要等当前参考周期结束再加一个失败容忍周期和一个判定周期，共 120 毫秒，实体进入 EXPIRED；过期容忍两个监督周期 16 毫秒后全局进入 STOPPED，许可置零；片内 WDT 最多再过 67.2 毫秒复位，合计约 203 毫秒。下方另一条线表示调度整体卡死：许可剩余最多 48 毫秒，加硬件超时 67.2 毫秒，约 115 毫秒；但 SBC 窗口上限 40 毫秒更早触发外部复位。">
+<svg viewBox="0 0 820 250" width="100%" xmlns="http://www.w3.org/2000/svg">
+<rect x="0" y="0" width="820" height="250" fill="#0d1726"/>
+<g font-size="12" fill="#e2eaf2">
+<text x="20" y="28">情形 A：SE_App 停止报到（WdgM 仍在运行）</text>
+<rect x="40" y="40" width="360" height="26" fill="none" stroke="#70d5d0"/><text x="150" y="58">检测 120 ms</text>
+<rect x="400" y="40" width="48" height="26" fill="none" stroke="#f2c18b"/><text x="404" y="58">16</text>
+<rect x="448" y="40" width="202" height="26" fill="none" stroke="#ff9f9f"/><text x="490" y="58">WDT ≤ 67.2 ms</text>
+<text x="660" y="58" fill="#8fe3c5">≈ 203 ms</text>
+<text x="20" y="110">情形 B：调度整体卡死（WdgM 也停了）</text>
+<rect x="40" y="122" width="144" height="26" fill="none" stroke="#f2c18b"/><text x="56" y="140">许可剩余 ≤ 48</text>
+<rect x="184" y="122" width="202" height="26" fill="none" stroke="#ff9f9f"/><text x="220" y="140">WDT ≤ 67.2 ms</text>
+<text x="396" y="140" fill="#8fe3c5">≈ 115 ms</text>
+<rect x="40" y="160" width="120" height="26" fill="none" stroke="#b9c8ff"/><text x="48" y="178">SBC ≤ 40 ms</text>
+<text x="170" y="178" fill="#b9c8ff">SBC 先触发 → XRES</text>
+<text x="20" y="222" fill="#aabbd0" font-size="11">比例：每 1 ms ≈ 3 像素。情形 A 若开启 WdgMImmediateReset，则在 STOPPED 时刻（≈136 ms）直接软件复位，不等 WDT。</text>
+</g>
+</svg>
+<figcaption>图 2 · 两种失效情形下的最坏复位时间。数值来自下方算例。<span class="ev hyp">假想示例</span></figcaption>
+</figure>
+<div class="calc">情形 A：SE_App 停止报到，WdgM 和调度器仍在运行
+  T_detect ≈ 参考周期 × (失败容忍 + 2) = 40 × (1 + 2) = 120 ms      （a05 §10 的估算式）
+  T_expire ≈ 监督周期 × 过期容忍       =  8 × 2       =  16 ms      （WdgMExpiredSupervisionCycleTol = 2）
+  T_reset  ≈ 硬件超时上限             = 64 × 1.05    =  67.2 ms    （ILO0 −5% 时最慢）
+  合计 ≈ 203 ms  &lt; 需求 250 ms ✓
+
+情形 B：整个调度卡死，WdgM 也不再运行
+  许可剩余 ≤ 48 ms，再加硬件超时 ≤ 67.2 ms → ≈ 115 ms
+  但 SBC 窗口上限 40 ms：从最后一次服务算起 ≤ 40 ms，SBC 先拉 XRES
+
+情形 C：只有 SBC 驱动的服务被 SPI 长时间阻塞
+  服务间隔 &gt; 40 ms → SBC 复位，片内 WDT 毫无察觉</div>
+<p>这三个情形给出一个对 HB-1 很重要的结论：<strong>调度整体卡死时，几乎总是 SBC 先动手。</strong>而 SBC 复位在 MCU 一侧只留下 RESET_XRES 一位，并且会清掉之前的低压类原因位（c15）。如果软件只看 MCU 的复位原因，会把“任务卡死”与“欠压后 SBC 复位”“调试器复位”混为一谈。步骤 8 专门处理这件事。</p>
+
+<h2 id="s5">八、步骤 5：Fls、Fee、NvM 块</h2>
+<p>存储栈自下而上配置。Fee 区放在 Work Flash 的 2 KB 大扇区：Work Flash 为反复擦写优化，2 KB 扇区擦除典型 80 ms、最长 160 ms，写入单位 32 位、每字最长 60 µs（D1 SID261、SID266，见 <a href="../chip/c16.html#timing">c16</a>）。<span class="ev ds">原厂手册</span></p>
+<div class="board-card"><h3>配置项卡 5-1：Fls（Work Flash 大扇区）</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">参数</th><th scope="col">取值</th><th scope="col">依据</th></tr></thead><tbody>
+<tr><td><code>FlsBaseAddress</code></td><td>0x1400_0000</td><td>Work Flash 大扇区区起点（单 bank 映射，c16）</td></tr>
+<tr><td><code>FlsTotalSize</code></td><td>96 KB</td><td>48 × 2 KB；小扇区区不交给本 Fee 使用 <span class="ev hyp">假想示例</span></td></tr>
+<tr><td><code>FlsSector</code>：<code>FlsSectorStartaddress</code> / <code>FlsSectorSize</code> / <code>FlsNumberOfSectors</code> / <code>FlsPageSize</code></td><td>0x1400_0000 / 2048 / 48 / 4</td><td>页大小 4 字节即 Work Flash 的编程单位（32 位）</td></tr>
+<tr><td><code>FlsMainFunctionPeriod</code></td><td>0.032 s</td><td>与 T_Mem_32ms 一致</td></tr>
+<tr><td>擦写期间是否阻塞 CPU</td><td>供应商扩展</td><td>必须确认是非阻塞（由主函数轮询完成状态），否则 160 ms 的擦除会撑破 64 ms 的 WDT 快速超时 <span class="ev todo">待核实</span></td></tr>
+</tbody></table></div></div>
+<div class="board-card"><h3>配置项卡 5-2：NvM 块与 Fee 块号</h3>
+<p>全局 <code>NvMDatasetSelectionBits</code> = 2，所有块 <code>NvMBlockUseCrc</code> = TRUE、<code>NvMBlockCrcType</code> = NVM_CRC32。Fee 块号 = (<code>NvMNvBlockBaseNumber</code> &lt;&lt; 2) + 数据索引（NvM SWS 第 28 页）。<span class="ev hyp">假想示例</span></p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">块（自拟名）</th><th scope="col">类型</th><th scope="col">NvMNvBlockLength</th><th scope="col">基础块号 → Fee 块号</th><th scope="col">全读 / 全写</th><th scope="col">理由</th></tr></thead><tbody>
+<tr><td>用户设置</td><td>NATIVE + ROM 默认值</td><td>28 B</td><td>2 → 8</td><td>是 / 是</td><td>丢了可回默认值</td></tr>
+<tr><td>累计运行时间</td><td>REDUNDANT</td><td>12 B</td><td>3 → 12、13</td><td>是 / 是</td><td>单调累加，丢了无法重建</td></tr>
+<tr><td>启动记录</td><td>DATASET × 4</td><td>36 B</td><td>4 → 16–19</td><td>否 / 否</td><td>每次启动早期显式写一份，环形覆盖</td></tr>
+<tr><td>故障记录（Dem 主存储）</td><td>NATIVE</td><td>120 B</td><td>5 → 20</td><td>是 / 是</td><td>长度由 Dem 配置决定；Dem_Init 要等它读完</td></tr>
+</tbody></table></div>
+<p>Fee 侧的 <code>FeeBlockNumber</code> 必须与上表右侧逐一对上；<code>FeeBlockSize</code> 是否要在 <code>NvMNvBlockLength</code> 之外再加 4 字节 CRC，取决于 NvM 实现把 CRC 放在哪里 <span class="ev todo">待核实</span>。启动记录块设 <code>FeeImmediateData</code> = TRUE，让它在 Fee 整理期间也能优先写入。<code>FeeNumberOfWriteCycles</code> 取 125 000：Work Flash 在 125 k 次擦写时保证 20 年保持，250 k 次时只保证 10 年（D1 SID268/269）。</p></div>
+<p>块号还有两个硬规则：块 ID 0、1 被 NvM 保留（0 用于查询多块请求的结果，1 存放配置 ID），应用块从 2 开始；<code>NvMDatasetSelectionBits</code> 一旦定下就影响所有块的 Fee 编号，以后改它，旧数据按新编号读不回来（a05 §5）。</p>
+
+<h2 id="s6">九、步骤 6：全读、全写与关机预算</h2>
+<p><strong>启动：</strong>b03 已经配好 BswM 规则：初始化列表执行完后调用 <code>NvM_ReadAll()</code>；NvM 报告完成后，再调用 <code>Dem_Init</code>、启动 RTE、允许通信。顺序的依据是 EcuM SWS 的集成说明：Com、Dem、FiM 的初始化要由集成者安排在 ReadAll 结束之后，NvM 会在 ReadAll 完成时通知 BswM（EcuM SWS 第 39 页）；Dem SWS 也写明 Dem_Init 在 NVRAM 恢复完成后调用（第 41 页）。<span class="ev ds">规范</span>ReadAll 是异步的，期间 WdgM 停在启动模式（400 ms 许可），所以即使读数据要几个 32 ms 周期，也不会误复位。</p>
+<p><strong>运行：</strong>累计运行时间每 10 分钟更新一次 RAM 镜像并调用 <code>NvM_SetRamBlockStatus</code> 标记“已改变”，不立即写 Flash；启动记录在启动早期用 <code>NvM_SetDataIndex</code> 选好索引后 <code>NvM_WriteBlock</code> 显式写入。</p>
+<p><strong>关机：</strong>BswM 的关机规则按序执行：清除唤醒事件 → <code>WdgM_SetMode(2)</code> → <code>Dem_Shutdown</code> → <code>NvM_WriteAll()</code> → 等待完成 → <code>EcuM_SelectShutdownTarget</code> 选目标 → EcuM 进入关机。“清唤醒事件要在 Dem_Shutdown 和 NvM_WriteAll 之前”是 EcuM SWS 给出的集成要求（第 123 页）。WriteAll 只写<strong>被标记为已改变</strong>的块：处于“有效 / 未改变”状态的块不会被写（NvM SWS 第 51–52 页），这既省时间，也省擦写寿命。<span class="ev ds">规范</span></p>
+<div class="calc">关机预算（假想示例：假设每写一份 NV 数据需要 3 个 T_Mem_32ms 周期——下发、写入、完成确认）
+
+需要写的份数：用户设置 1 + 运行时间 2（冗余两份）+ 故障记录 1 = 4 份
+正常情况：4 × 3 × 32 ms                       = 384 ms
+碰上 Fee 整理：擦一个 2 KB 扇区最长 160 ms → 占 5 个周期（160/32）= 160 ms
+              复制有效记录约 2 个周期            =  64 ms
+最坏合计：384 + 160 + 64                       = 608 ms
+加上关机流程其余步骤（Dem、BswM、EcuM，按 3 个 8 ms 周期计）≈ 24 ms
+                                              ≈ 632 ms  &lt; 需求 1.2 s ✓（余量约 570 ms）
+
+看门狗：关机模式许可 400 ms，但 WdgM 每 8 ms 都在刷新许可 → 只要调度正常，不会误复位
+SBC：SBC 驱动仍在每 16 ms 服务 → 不会误复位（前提：Fls 擦写不阻塞 CPU）</div>
+<p>算例暴露的真正瓶颈不是 Flash，而是 <strong>32 ms 的存储主函数周期</strong>：4 份数据光排队就要 384 ms。一些项目在关机阶段把存储栈主函数临时放到更快的循环里推进；这属于集成设计，要确认所用 NvM/Fee 实现允许在不同周期下调用 <span class="ev todo">待核实</span>。另一点：如果供电在关机途中消失（例如电池被断开），写到一半的块靠 CRC 和冗余副本兜底，这正是“累计运行时间”选 REDUNDANT 的理由。</p>
+
+<h3 id="life">写入频率与 Work Flash 寿命</h3>
+<p>关机预算说的是“一次写多久”，寿命说的是“一辈子能写多少次”。以累计运行时间块为例做一次粗算。<span class="ev hyp">假想示例</span>假设每天 20 次上下电、累计运行 2 小时；每 10 分钟标记一次改变，但只在关机 WriteAll 时真正写入，所以每天写 20 次，每次写两份（冗余）。每份占 Fee 的一条记录：12 字节数据 + 4 字节 CRC + 约 8 字节记录头（Fee 实现相关 <span class="ev todo">待核实</span>）≈ 24 字节，取整到 8 字节虚拟页仍为 24 字节。</p>
+<div class="calc">每天写入量：20 次 × 2 份 × 24 B                = 960 B
+其他块（设置、故障记录）按每天 1 KB 估            ≈ 1 024 B
+合计 ≈ 2 KB / 天，约等于每天写满一个 2 KB 扇区
+
+Fee 区 16 个扇区轮转（32 KB），每个扇区每 16 天被擦一次
+15 年 × 365 天 / 16 ≈ 342 次擦除 / 扇区     ≪ 125 000 次 ✓
+
+反例：若把“每 10 分钟标记改变”改成“每 10 分钟立即 NvM_WriteBlock”：
+  每天 12 × 2 份 × 24 B ≈ 576 B 额外写入 —— 仍远低于寿命上限，
+  但每次写入都可能触发一次 160 ms 的扇区擦除，运行中的看门狗与通信时序要承受这些尖峰。</div>
+<p>结论有两层。第一，对 HB-1 这种写入量，寿命不是瓶颈；a05 §7 给出过“每秒写一次”导致寿命耗尽的反例，那才是真正的风险区。第二，写入时机比写入总量更影响运行：把写入集中在关机阶段，运行期就几乎不会碰上 Fee 整理。代价是异常掉电会丢失上次关机以来的更新——对“累计运行时间”这种量，丢失几十分钟通常可以接受；对“故障记录”则不一定，所以 a13 给心跳丢失事件设了“首次出现立即保存”。</p>
+<h2 id="s7">十、步骤 7：Det 与 Dem</h2>
+<p><strong>Det 只在开发阶段有用。</strong>各模块的 <code>…DevErrorDetect</code> 开关决定是否检查参数和调用顺序；检查到错误时调用 <code>Std_ReturnType Det_ReportError(uint16 ModuleId, uint8 InstanceId, uint8 ApiId, uint8 ErrorId)</code>（Det SWS 第 8 章）。课堂板在开发构建里把 Det 的报告写进一个环形缓冲，用调试器只读查看；量产构建关闭开发错误检测，但保留运行时错误（<code>Det_ReportRuntimeError</code>）的记录，例如 b06 中 CanIf 的数据长度错误。<span class="ev ds">规范</span></p>
+<p><strong>Dem 记录诊断事件。</strong>沿用 a13 第十一节的三个假想事件（总线 B 连续总线关闭、协处理器 A 心跳丢失、电池电压越限），这里只补本闭环新增的两个：<span class="ev hyp">假想示例</span></p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">事件</th><th scope="col">谁报告、何时</th><th scope="col">去抖</th><th scope="col">说明</th></tr></thead><tbody>
+<tr><td>E4：监督失效导致的复位</td><td>启动记录分析完成后，由启动管理的软件组件报告</td><td>监测器内部已确定，只报 FAILED</td><td>复位前 WdgM 无法可靠写 Flash，只能复位后“补报”</td></tr>
+<tr><td>E5：SBC 看门狗复位</td><td>同上，依据 SBC 状态</td><td>同上</td><td>与 E4 分开，才能区分“任务卡死”与“SPI 被占”</td></tr>
+</tbody></table></div>
+<div class="board-card"><h3>配置项卡 7-1：E4、E5 两个事件与 Det 钩子</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">参数（DemEventParameter 下）</th><th scope="col">E4 监督复位</th><th scope="col">E5 SBC 看门狗复位</th><th scope="col">为什么</th></tr></thead><tbody>
+<tr><td><code>DemEventKind</code></td><td>DEM_EVENT_KIND_SWC</td><td>DEM_EVENT_KIND_SWC</td><td>报告者是启动管理的软件组件，不是某个 BSW 模块</td></tr>
+<tr><td><code>DemDebounceAlgorithmClass</code></td><td>监测器内部去抖（<code>DemDebounceMonitorInternal</code>）</td><td>同左</td><td>复位已经发生，结论在启动记录里确定，Dem 不再计数</td></tr>
+<tr><td><code>DemEventConfirmationThreshold</code></td><td>2</td><td>2</td><td>与 a13 的三个事件一致：两个上下电循环都失败才确认，单次偶发只留“待定”</td></tr>
+<tr><td><code>DemOperationCycleRef</code></td><td>上下电循环</td><td>上下电循环</td><td>同 a13；进入 RUN 时由模式管理重启循环</td></tr>
+<tr><td><code>DemEnableConditionRef</code></td><td>无</td><td>“供电正常”</td><td>SBC 在欠压时也会拉复位，那不应记成看门狗故障</td></tr>
+</tbody></table></div>
+<p>Det 侧的两个钩子在开发构建里很有用：<code>DetErrorHook</code> 在每次开发错误时调用集成者的函数，课堂板用它把模块号、API 号、错误号连同 OS 计数器值写进环形缓冲；<code>DetReportRuntimeErrorCallout</code> 则在量产构建中仍然保留，把运行时错误转成计数，配合 Dem 判断“通信层偶发错误是否在增多”。两者都只在内存里记录，不在出错的上下文里写 Flash。<span class="ev hyp">假想示例</span></p></div>
+<p>Dem 自己的数据也走 NvM（上表“故障记录”块），所以 Dem 要两段初始化：<code>Dem_PreInit</code> 让 Dem 尽早能接收上报并缓存，<code>Dem_Init</code> 等 ReadAll 完成后才调用（b03、a13）。E4、E5 恰好在这两者之间产生：启动早期就知道了复位原因，但要等 Dem_Init 之后事件才能被处理和存储。</p>
+
+<h2 id="s8">十一、步骤 8：复位取证与重启策略</h2>
+<p>取证顺序必须在“任何可能再次触发复位的初始化”之前开始，并且分两段：<span class="ev hyp">假想示例</span></p>
+<ol>
+<li><strong>启动代码阶段（b01）：</strong>读 RES_CAUSE（0x4026_1800）与 RES_CAUSE2（0x4026_1804）的原始值，放进一个启动代码不清零的变量；此时还没有 SPI。</li>
+<li><strong>EcuM 初始化列表中，Spi 与 SBC 驱动就绪之后：</strong>经 SPI4 读 SBC 的复位 / 看门狗状态 <span class="ev todo">待核实</span>（寄存器以 SBC 手册为准）；用 <code>Mcu_GetResetReason</code> 与 <code>Mcu_GetResetRawValue</code> 取得标准化原因与原始值。</li>
+<li><strong>合并成一条启动记录：</strong>MCU 原始值、SBC 状态、启动计数、上一条记录的索引；在 ReadAll 之后用 DATASET 块写入。</li>
+<li><strong>按手册清除原因寄存器：</strong>识别后清除，才能捕获下一次复位（D3 §19.2，第 257 页）。</li>
+</ol>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">RES_CAUSE 看到的</th><th scope="col">SBC 说</th><th scope="col">结论</th><th scope="col">重启策略（假想）</th></tr></thead><tbody>
+<tr><td>只有 bit30 RESET_PORVDDD</td><td>上电</td><td>正常冷启动</td><td>正常运行</td></tr>
+<tr><td>bit0 RESET_WDT</td><td>—</td><td>片内看门狗复位（WdgM 停止许可，或启动阶段未及时服务）</td><td>报 E4；连续 3 次则进入“降级运行”：只保留通信与诊断</td></tr>
+<tr><td>bit16 RESET_XRES</td><td>看门狗超时</td><td>SBC 看门狗复位</td><td>报 E5；检查 SPI4 占用</td></tr>
+<tr><td>bit16 RESET_XRES</td><td>欠压 / 复位脚被外部拉低</td><td>供电问题或调试器复位</td><td>按欠压处理；开发期注意调试器</td></tr>
+<tr><td>bit4 RESET_SOFT</td><td>—</td><td>软件主动复位（含 WdgM 立即复位）</td><td>读保持 RAM 中的临终记录</td></tr>
+<tr><td>bit17–19 欠压</td><td>—</td><td>MCU 自身欠压检测</td><td>检查擦写中掉电，核对 NvM 读取结果</td></tr>
+</tbody></table></div>
+<p><strong>一个由芯片事实决定的配置项：<code>WdgMImmediateReset</code>。</strong>它为 TRUE 时，全局状态一进入 STOPPED，WdgM 就调用 <code>Mcu_PerformReset</code>，不等硬件看门狗超时（SWS_WdgM_00133，WdgM SWS 第 66 页；前提是 Mcu 打开了 <code>McuPerformResetApi</code>）。<span class="ev ds">规范</span>在 CYT2BL 上，这个选择不只是“快几十毫秒”：</p>
+<ul>
+<li>若 <code>Mcu_PerformReset</code> 产生的是软件复位（RESET_SOFT，低压类），SRAM 在写缓冲已排空时可以保持，WdgM 在过期容忍期间写进保持 RAM 的临终记录（例如第一个过期的实体号）复位后还能读到；</li>
+<li>若等 WDT 超时，那是高压类复位，SRAM 不保持，临终记录必然丢失。</li>
+</ul>
+<p><code>Mcu_PerformReset</code> 执行哪种复位由 <code>McuResetSetting</code> 决定（MCU SWS 第 47 页），对应到 CYT2BL 的哪种硬件复位要查供应商 Mcu 驱动 <span class="ev todo">待核实</span>。课堂板选择 TRUE，并保留 WDT 作为“连 WdgM 都不运行时”的兜底。代价是：立即复位时 WdgM 不再通过 RTE 模式机制通知应用（SWS_WdgM_00134），应用没有机会做自己的收尾。</p>
+
+<h3 id="degrade">降级运行的进入与退出</h3>
+<p>“连续 3 次看门狗复位就降级”这条策略看似简单，落到实现上有四个必须回答的问题：<span class="ev hyp">假想示例</span></p>
+<ol>
+<li><strong>计数放在哪里？</strong>不能放在 SRAM：WDT 与 XRES 复位后 SRAM 不保持。课堂板用启动记录块（DATASET × 4）本身：每次启动读最近三条记录，看复位原因是否都是看门狗类。这要求启动记录在 ReadAll 之后、应用启动之前就写入，否则一个“启动即卡死”的故障会让记录永远写不进去——这时退而求其次，用 Flash 中“上次写入的索引没有前进”作为线索。</li>
+<li><strong>“连续”怎么定义？</strong>两次复位之间系统若正常运行超过一个阈值（例如 10 分钟），就把计数清零；否则长期运行中偶发的单次复位会被累计成降级。</li>
+<li><strong>降级做什么？</strong>BswM 用一个独立的模式：不启动可疑的应用组件（例如协处理器 A 的服务），只保留通信、诊断和看门狗监督；WdgM 切到只监督保留部分的模式，避免因为被关掉的组件不报到而再次复位。</li>
+<li><strong>怎么退出？</strong>只在下一次正常上电（POR）或诊断仪下发明确的复位请求时退出，不在运行中自行恢复，免得系统在“降级—恢复—复位”之间振荡。</li>
+</ol>
+<p>这四个问题的答案都不在 AUTOSAR 标准里，属于系统设计；标准只提供了实现它们所需的零件：复位原因接口、NvM 数据集块、BswM 模式与规则、WdgM 模式。</p>
+<h2 id="recon">十二、生成之后：纸面对账</h2>
+<p>和 b06 一样，生成代码后、上电前先做一次对账。闭环的问题往往不在单个模块，而在模块之间的数字没对上。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">对账项</th><th scope="col">应当相等的两边</th><th scope="col">对不上时的表现</th></tr></thead><tbody>
+<tr><td>WdgM 的主函数周期</td><td>WdgM 配置中的周期 ↔ OS 中 T_Sys_8ms 的实际周期</td><td>参考周期按 8 ms 换算，实际 12 ms 调用：计数系统性偏少，持续 FAILED</td></tr>
+<tr><td>检查点 ID</td><td>代码中调用 <code>WdgM_CheckpointReached</code> 的 SEID/CheckpointID ↔ 生成的符号</td><td>报到给了错误的实体：一个实体永远不来，另一个计数翻倍</td></tr>
+<tr><td>设备索引</td><td>WdgM 中 <code>WdgMWatchdogDeviceRef</code> ↔ WdgIf 设备表</td><td>两个看门狗的许可互换：SBC 收到 400 ms 许可，片内收到 48 ms</td></tr>
+<tr><td>Fee 块号</td><td>NvM 推算 (基础块号 &lt;&lt; 2) + 索引 ↔ Fee 的 <code>FeeBlockNumber</code></td><td>读写落到别的块，或返回参数错误；上电后回默认值</td></tr>
+<tr><td>块长度</td><td><code>NvMNvBlockLength</code>（± CRC）↔ <code>FeeBlockSize</code></td><td>写入被拒或截断</td></tr>
+<tr><td>Dem 块</td><td>Dem 的 <code>DemNvRamBlockId</code> ↔ NvM 块</td><td>Dem 数据不持久，每次上电故障记录清空</td></tr>
+<tr><td>关机规则</td><td>BswM 动作顺序 ↔ 本篇步骤 6 的顺序</td><td>WriteAll 先于 WdgM 切慢速：关机中误复位</td></tr>
+</tbody></table></div>
+<h2 id="verify">十三、无破坏验收</h2>
+<p>验收在开发构建、测试台上进行，不接真实车辆网络。每一条都只观察或使用测试构建中的开关，不改保护设置、不擦写受保护区域。<span class="ev hyp">假想示例</span></p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">#</th><th scope="col">验收项</th><th scope="col">方法</th><th scope="col">期望</th></tr></thead><tbody>
+<tr><td>1</td><td>正常运行不误复位</td><td>连续运行，记录启动计数；示波器监视 XRES_L</td><td>启动计数不变；全局监督状态始终 OK（<code>WdgM_GetGlobalStatus</code>）</td></tr>
+<tr><td>2</td><td>存活监督生效</td><td>测试构建中设一个开关，让 T_App_8ms 跳过检查点；同时翻转一个测试引脚标记开关时刻</td><td>测试引脚到复位的时间 ≤ 约 136 ms（立即复位）；启动记录显示 RESET_SOFT 与第一个过期实体 = SE_App</td></tr>
+<tr><td>3</td><td>截止监督生效</td><td>测试构建中让 T_SBC 处理人为延长到 8 ms</td><td>SE_SbcChain 进入 EXPIRED；同 2</td></tr>
+<tr><td>4</td><td>SBC 看门狗分工</td><td>测试构建中让 SBC 服务例程停止调用</td><td>≤ 40 ms 后 XRES_L 被拉低；启动记录：RESET_XRES + SBC 看门狗</td></tr>
+<tr><td>5</td><td>持久化</td><td>改用户设置 → 正常关机 → 上电读回</td><td>读回新值；NvM 块状态正常</td></tr>
+<tr><td>6</td><td>冗余兜底</td><td>在关机写运行时间的过程中断电（用台架电源，在测试引脚指示“WriteAll 进行中”时断开）</td><td>上电后读回一份完整数据（新或旧其一），不是默认值</td></tr>
+<tr><td>7</td><td>关机预算</td><td>测试引脚在关机开始与“可以断电”时各翻转一次</td><td>≤ 1.2 s，并记录是否碰上 Fee 整理</td></tr>
+</tbody></table></div>
+<div class="warnbox"><strong>调试器会改变看门狗行为。</strong>连着调试器、尤其是在断点处暂停时，片内看门狗与 SBC 的表现可能与独立运行不同（c15 WDT 一节）；SBC 不知道 MCU 被暂停，通常会照常复位整板。监督相关的验收要在不暂停 CPU 的条件下做，必要时断开调试器，只用测试引脚和启动记录取证。</div>
+
+<h2 id="lab">十四、交互：运行闭环检查器</h2>
+<p>把本篇的三类时间预算放在一起：存活参数是否自洽、最坏复位时间是否满足需求、SBC 服务间隔是否落在窗口内、关机写入是否在预算内。改任一参数，看哪条链先出问题。<span class="ev hyp">假想示例</span></p>
+<div class="lab" id="b07-lab">
+<div class="lab-row"><label for="b07-preset">预设</label><select id="b07-preset">
+<option value="ok">HB-1 本篇方案（应全部通过）</option>
+<option value="tight">错误一：余量为 0，偶发抖动就误报</option>
+<option value="slow">错误二：参考周期太长，超出反应时间</option>
+<option value="perm">错误三：许可短于两个监督周期</option>
+<option value="spi">错误四：SPI 一次占用 30 ms，SBC 超窗</option>
+<option value="mem">错误五：存储主函数 80 ms，关机超时</option>
+</select><button type="button" id="b07-load">载入</button><button type="button" id="b07-run">检查</button></div>
+<fieldset class="lab-row"><legend>存活监督（ms / 次）</legend>
+<label for="b07-sup">监督周期</label><input id="b07-sup" size="4" value="8">
+<label for="b07-task">任务周期</label><input id="b07-task" size="4" value="8">
+<label for="b07-ref">参考周期数</label><input id="b07-ref" size="3" value="5">
+<label for="b07-exp">期望次数</label><input id="b07-exp" size="3" value="5">
+<label for="b07-mar">余量 ±</label><input id="b07-mar" size="3" value="1">
+<label for="b07-ftol">失败容忍</label><input id="b07-ftol" size="3" value="1">
+<label for="b07-etol">过期容忍</label><input id="b07-etol" size="3" value="2">
+<label for="b07-jit">最坏推迟（拍）</label><input id="b07-jit" size="3" value="1">
+</fieldset>
+<fieldset class="lab-row"><legend>触发与硬件（ms）</legend>
+<label for="b07-perm">运行模式许可</label><input id="b07-perm" size="4" value="48">
+<label for="b07-hw">WDT 快速超时</label><input id="b07-hw" size="4" value="64">
+<label for="b07-ilo">ILO 偏差 %</label><input id="b07-ilo" size="3" value="5">
+<label for="b07-imm">立即复位</label><select id="b07-imm"><option value="1">是</option><option value="0">否</option></select>
+<label for="b07-req">反应时间需求</label><input id="b07-req" size="4" value="250">
+</fieldset>
+<fieldset class="lab-row"><legend>SBC 窗口（ms）</legend>
+<label for="b07-svc">服务间隔</label><input id="b07-svc" size="4" value="16">
+<label for="b07-sj">任务抖动</label><input id="b07-sj" size="4" value="2">
+<label for="b07-spi">SPI 最长占用</label><input id="b07-spi" size="4" value="3.3">
+<label for="b07-wlo">窗口下限</label><input id="b07-wlo" size="4" value="8">
+<label for="b07-whi">窗口上限</label><input id="b07-whi" size="4" value="40">
+</fieldset>
+<fieldset class="lab-row"><legend>关机</legend>
+<label for="b07-copies">要写的份数</label><input id="b07-copies" size="3" value="4">
+<label for="b07-cyc">每份周期数</label><input id="b07-cyc" size="3" value="3">
+<label for="b07-mem">存储主函数 ms</label><input id="b07-mem" size="4" value="32">
+<label for="b07-gc">含 Fee 整理</label><select id="b07-gc"><option value="1">是（擦除 160 ms + 复制 2 周期）</option><option value="0">否</option></select>
+<label for="b07-budget">关机预算 ms</label><input id="b07-budget" size="5" value="1200">
+</fieldset>
+<output id="b07-out" class="lab-out" aria-live="polite">选择预设后点“载入”，再点“检查”。也可以直接改数值。</output>
+<noscript><p>纸面版：① 期望次数 = 参考周期数 × 监督周期 / 任务周期，应为整数；任务最坏被推迟“拍”数时，计数可能少 1 次，所以余量至少等于推迟拍数。② 情形 A 最坏 = 参考周期数 × 监督周期 × (失败容忍 + 2) + 监督周期 × 过期容忍 + （不立即复位时）WDT 超时 × (1 + ILO 偏差)；须 ≤ 反应时间需求。③ 运行模式许可应 ≥ 2 × 监督周期。④ SBC 最长间隔 = 服务间隔 + 任务抖动 + SPI 最长占用 &lt; 窗口上限；最短间隔 = 服务间隔 − 任务抖动 ≥ 窗口下限。⑤ 关机 = 份数 × 每份周期数 × 存储主函数周期 +（整理时 160 + 2 × 存储主函数周期）+ 24，须 ≤ 预算。</p></noscript>
+</div>
+
+<h2 id="debug">十五、失败排查</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">症状</th><th scope="col">先拿的证据</th><th scope="col">下一步</th></tr></thead><tbody>
+<tr><td>上电几百毫秒后反复复位，启动记录都没写成</td><td>RES_CAUSE 原始值（启动代码阶段保存的那份）；示波器看 XRES_L</td><td>RESET_WDT：<code>WdgInitialTimeout</code> 覆盖不了 Wdg_Init 到 WdgM_Init 的时间；RESET_XRES：SBC 初始窗口内没服务（b03 的 32 ms 约束）</td></tr>
+<tr><td>运行中偶发复位，启动记录显示第一个过期实体是 SE_Bsw</td><td>该参考周期内的检查点计数（开发构建中记录）</td><td>余量不足：T_Bsw_4ms 与 WdgM 不同步，计数在 7–9 之间摆；或高负载时任务真的被推迟</td></tr>
+<tr><td>只在关机时复位</td><td>关机时序的测试引脚；Fls 驱动擦写期间 CPU 是否在忙等</td><td>Fls 阻塞式等待 160 ms 擦除，WDT 快速超时 64 ms 被撑破：确认关机前已切到 SLOW 模式，或改为非阻塞</td></tr>
+<tr><td>启动记录总显示 RESET_XRES，无法区分原因</td><td>SBC 状态是否真的读到了</td><td>SPI 未就绪就去读、或 SBC 状态寄存器读后清零被别的模块先读走</td></tr>
+<tr><td>设置项上电后回到默认值</td><td>NvM 读结果（<code>NvM_GetErrorStatus</code>）</td><td>块从未被写过（RAM 状态没标记为已改变，WriteAll 跳过了它）；或 Fee 块号与 NvM 推算不一致</td></tr>
+<tr><td>关机明显变慢</td><td>关机测试引脚的时间分布</td><td>碰上 Fee 整理；Fee 区剩余空间小，整理频繁：扩大 Fee 区或减少写入</td></tr>
+<tr><td>Dem 事件丢失</td><td>Dem_Init 的调用时刻；事件上报时刻</td><td>事件在 Dem_PreInit 之前上报；或 Dem 数据块读失败导致被初始化</td></tr>
+<tr><td>立即复位后临终记录是乱的</td><td>RES_CAUSE 是否真的是 RESET_SOFT</td><td><code>McuResetSetting</code> 对应的不是软件复位；或写保持 RAM 后写缓冲未排空就复位（a08）</td></tr>
+<tr><td>接上调试器后再也不复位 / 一直复位</td><td>是否在断点暂停</td><td>见上文警告：监督验收不在断点状态下做</td></tr>
+</tbody></table></div>
+
+<h2 id="quiz">十六、自测</h2>
+<div class="quiz">
+<details><summary>1. 为什么监督周期 8 ms、任务周期 8 ms 时还要给存活余量 ±1？</summary><p>参考周期的边界和任务实际执行时刻并不严格对齐：任务被更高优先级工作推迟一拍，恰好跨过边界时，一个参考周期里会数到 4 次、下一个数到 6 次。余量为 0 时这种正常抖动就会被判成失败。</p></details>
+<details><summary>2. 调度整体卡死时，HB-1 上通常是谁先复位？对取证有什么影响？</summary><p>SBC。它的窗口上限 40 ms，比“剩余许可 48 ms + WDT 64 ms”早得多。SBC 复位在 MCU 一侧只留下 RESET_XRES，而且会清掉之前的低压类原因位，所以必须经 SPI 读 SBC 自己的状态才能知道是它的看门狗。</p></details>
+<details><summary>3. 为什么在 CYT2BL 上，开启 WdgMImmediateReset 会影响“临终记录”能否保住？</summary><p>WDT 复位是高压类复位，SRAM 不保持；若 Mcu_PerformReset 产生的是软件复位（低压类），SRAM 在写缓冲排空时可以保持。立即复位让记录有机会跨过复位。前提是确认 McuResetSetting 对应的确实是软件复位。</p></details>
+<details><summary>4. NvM_WriteAll 为什么没有写某个块？</summary><p>WriteAll 只处理选入全写、且 RAM 块处于“有效 / 已改变”的块。读回后从未调用 NvM_SetRamBlockStatus 标记改变的块处于“有效 / 未改变”，WriteAll 不写它。</p></details>
+<details><summary>5. 关机预算算例里，最大的一项是什么？怎样缩短？</summary><p>存储栈主函数的 32 ms 周期造成的排队（4 份 × 3 周期 × 32 ms = 384 ms），比 Flash 本身的写入时间大得多。可以减少要写的块（只标记真正改变的）、在关机阶段加快存储主函数的推进（需确认实现允许），或者把冗余块的写入分散到运行期。</p></details>
+<details><summary>6. 截止上限为什么设 6 ms 而不是实测的 4 ms？</summary><p>截止监督用 OS 计数器测时间，HB-1 的计数器每 1 ms 一拍，测量有 ±1 ms 的量化误差；再给未来增加的处理留余量。上限设得太紧，正常运行也会偶发 EXPIRED，而截止监督没有失败容忍，一次就直接过期。</p></details>
+<details><summary>7. 降级计数为什么不能放在 SRAM 里？</summary><p>需要降级的情形大多由片内 WDT 或 SBC 的 XRES 触发，两者都是高压类复位，复位后 SRAM 不保持，计数每次都会归零。计数要靠 NvM 中的启动记录块：每次启动读最近几条记录，看复位原因是否连续都是看门狗类。</p></details>
+</div>
+
+<h2 id="sources">十七、来源与边界</h2>
+<p class="source">原厂资料：CYT2BL Datasheet 002-28876 Rev.*J：SID320（ILO0 精度）、SID261/266/268/269（Work Flash 擦写时间与寿命）；Body Entry Architecture TRM 002-19314 Rev.*J：表 19-1（复位等级与保持）、§19.2（RES_CAUSE，第 257 页）；Registers TRM 002-29852 Rev.*E：RES_CAUSE 默认值与清除规则（第 1698 页）。芯片细节整理见本站 <a href="../chip/c15.html">c15</a>、<a href="../chip/c16.html">c16</a>。</p>
+<p class="source">AUTOSAR CP R22-11：<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_WatchdogManager.pdf">Watchdog Manager</a>（截止监督与 OS 计数器第 56 页，立即复位第 66 页，配置参数第 10 章）；<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_WatchdogInterface.pdf">Watchdog Interface</a>；<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_WatchdogDriver.pdf">Watchdog Driver</a>；<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_FlashDriver.pdf">Flash Driver</a>；<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_FlashEEPROMEmulation.pdf">Flash EEPROM Emulation</a>；<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_NVRAMManager.pdf">NVRAM Manager</a>（块号公式第 28 页，RAM 块状态第 51–52 页）；<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_DefaultErrorTracer.pdf">Default Error Tracer</a>；<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_DiagnosticEventManager.pdf">Diagnostic Event Manager</a>（Dem_Init 时机第 41 页）；<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_MCUDriver.pdf">MCU Driver</a>（Mcu_PerformReset 第 32 页，McuResetSetting 第 47 页）；<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_ECUStateManager.pdf">ECU State Manager</a>（ReadAll 后初始化的集成说明第 39 页，关机前清唤醒事件第 123 页）。</p>
+<p class="source">本篇属于“可手工推导的示意”。SBC 看门狗的窗口与协议、所有周期、许可、块长度、关机预算为本站构造（<span class="ev hyp">假想示例</span>）；引脚与连接来自 HB-1 原理图（<span class="ev board">假想板卡</span>）。<span class="ev todo">待核实</span>项：SBC 看门狗规格与状态寄存器；Fls 擦写期间是否阻塞；NvM 的 CRC 是否计入 Fee 块长度；WdgM 主函数周期参数在所用版本中的形式；<code>McuResetSetting</code> 对应的硬件复位类型；存储主函数能否在关机阶段改变推进节奏。</p>
+<div class="pager"><a href="b06.html">← 配置 CAN 并完成收发</a><a class="nx" href="index.html">返回本卷目录 →</a></div>
+<section class="v4-bench-check" id="v4-bench-b07" data-check-key="b07">
+  <h3><span class="v4-badge">工位核对清单</span> b07 看门狗、WdgM 与故障注入工位清单</h3>
+  <p class="v4-lead">边点板边打勾（进度自动保存在当前浏览器，支持离线工位复核）：</p>
+  <ul class="v4-check-list">
+    <li><input type="checkbox" id="v4chk-b07-1"><label for="v4chk-b07-1">【窗口上下界对齐】实测主循环喂狗周期落在（下窗口 + 15% 裕量，上窗口 - 15% 裕量）安全带内。</label></li>
+    <li><input type="checkbox" id="v4chk-b07-2"><label for="v4chk-b07-2">【ILO 漂移兜底】按 ILO0 ±5% 温漂最坏组合复算超时上限，确保高低温下不会误咬。</label></li>
+    <li><input type="checkbox" id="v4chk-b07-3"><label for="v4chk-b07-3">【故意早喂/晚喂测试】实板注入“过早喂狗”与“死循环不喂狗”，确认均在预期毫秒数内拉起复位。</label></li>
+    <li><input type="checkbox" id="v4chk-b07-4"><label for="v4chk-b07-4">【复盘复位原因】故障复位重启后，读回 SRSS_RES_CAUSE 确认精确记录了 WDT/MCWDT 或外部 XRES。</label></li>
+    <li><input type="checkbox" id="v4chk-b07-5"><label for="v4chk-b07-5">【关停调试抑制】量产构建发布前务必撤除 SBC SW 调试脚跳线与片内 WDT 调试暂停配置。</label></li>
+  </ul>
+  <div class="v4-check-bar"><span class="v4-check-stat">工位已核对：0 / 5</span><button type="button" class="v4-check-reset">清空本页勾选</button></div>
+</section>
+
+</main></div><script src="../shared/v3-stage.js" defer></script>
+<script src="wave5b-v3.js" defer></script>
+</body></html>

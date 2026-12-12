@@ -1,0 +1,314 @@
+<!doctype html><html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>嵌入式 C 生死七关：指针、对齐、volatile、函数指针表与 container_of · 卷 02 | i.MX6ULL 学习手册</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/viz.css">
+<link rel="stylesheet" href="../assets/iviz.css">
+<link rel="stylesheet" href="../assets/anim2.css">
+<link rel="stylesheet" href="../assets/anim.css">
+<link rel="stylesheet" href="../assets/cpu3.css">
+<link rel="stylesheet" href="../assets/ikit.css">
+<link rel="stylesheet" href="../assets/doc-compat.css">
+<link rel="stylesheet" href="../assets/mobile.css">
+<script src="../assets/readmode.js"></script>
+<script src="../assets/ikit.js" defer></script>
+<script src="../assets/anime.iife.min.js" defer></script>
+<script src="../assets/viz.js" defer></script>
+<script src="../assets/iviz.js" defer></script>
+<script src="../assets/anim2.js" defer></script>
+<script src="../assets/catalog.js" defer></script>
+<script src="../assets/sidebar.js" defer></script>
+<style>
+.clinic{margin:18px 0;padding:15px 16px;border:1px solid rgba(255,184,92,.35);border-radius:12px;background:rgba(255,184,92,.06)}
+.clinic h4{margin:0 0 8px;color:#ffd89a;font-size:15px}
+.clinic-opts{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+.clinic-opt{padding:7px 12px;border-radius:8px;border:1px solid rgba(110,168,254,.3);background:rgba(255,255,255,.03);color:#dce8ff;cursor:pointer;font:600 13px/1.3 inherit}
+.clinic-opt:hover{border-color:#3ddbd9;color:#fff}
+.clinic-opt.ok{background:rgba(67,214,168,.2);border-color:#43d6a8;color:#b8ffe6}
+.clinic-opt.no{background:rgba(255,107,122,.2);border-color:#ff6b7a;color:#ffd4d9}
+.clinic-res{font-size:13.5px;color:#d6e4fb;margin-top:8px;min-height:22px}
+</style>
+</head><body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+    <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+    <div class="spacer"></div>
+    <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home hide-sm" href="../juan/j02.html">☰ 本卷目录</a>
+  <a class="home" href="../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+<aside id="sidebar" data-root="../" data-page="docs/c-embedded-core.html"></aside>
+<main class="doc">
+  <div class="doc-kicker">卷 02<span>·</span>编译与运行<span>·</span>嵌入式 C 核心底座</div>
+  <h1>嵌入式 C 生死七关：看懂 Linux 内核与驱动的入场券</h1>
+  <p class="lede">很多新手学到卷 09 写 Linux 驱动时突然卡壳，根本不是 Linux 太难，而是 C 语言里最贴近硬件的 7 个机制没踩实：<strong>指针、字节序、结构体对齐、函数指针表、volatile、container_of、以及 main() 之前的启动代码</strong>。这一篇全部用大白话 + 动画 + 在 PC 上直接能跑的完整 C 代码一次打穿。</p>
+  <div class="doc-chips">
+    <span class="hot">★ 必修底座</span>
+    <span>读 2h · 敲代码 3h</span>
+    <span>全部代码 PC 可直接 gcc 运行</span>
+    <span>直通 Linux 内核源码</span>
+  </div>
+
+
+<details class="lab-embed" open>
+  <summary><span class="pill">先玩再读</span><span>互动动画：C 指针、小端序、结构体对齐与 container_of 实验室</span><span class="tip">把抽象的内存变成 16 格门牌号，点一下就彻底看懂 *p、p++、padding 和 container_of</span><a class="open-full" href="../viz/c-memory.html" target="_blank" onclick="event.stopPropagation()">↗ 全屏玩</a></summary>
+  <iframe src="../viz/c-memory.html" loading="lazy" style="height:640px" title="C 指针与结构体对齐实验室"></iframe>
+</details>
+
+<div class="card">
+  <h4>一句话看懂为什么非过这七关不可</h4>
+  <p>在 PC 上写普通应用，C 像一门语法课；但在 i.MX6ULL 裸机和 Linux 内核里，<strong>C 就是「带类型检查的高级汇编」</strong>。下面 7 关每一关都直接对应内核和芯片手册里的真实写法。</p>
+</div>
+
+<h2 id="g1">第一关：指针不是魔法，就是「装着门牌号的 4 字节盒子」</h2>
+<p><strong>大白话类比</strong>：把内存想象成一栋有 40 亿个寄存柜的大楼（32 位 ARM 寻址 4GB）。普通变量 <code>int a = 10;</code> 是「第 0x20000000 号柜子里放了 10」；指针 <code>int *p = &amp;a;</code> 是「找另一个柜子叫 <code>p</code>，里面写了一张纸条：<em>0x20000000</em>」。</p>
+<ul>
+  <li><code>&amp;a</code>：问大楼管理员「变量 <code>a</code> 的柜子门牌号是多少？」</li>
+  <li><code>*p</code>：按纸条上的门牌号跑过去，打开那个柜子读写里面的东西。</li>
+  <li><strong>指针类型的唯一作用</strong>：告诉 CPU 到了那个门牌号后，<strong>一次连着开几个柜子</strong>（<code>uint8_t*</code> 开 1 格，<code>uint32_t*</code> 连开 4 格），以及 <code>p++</code> 往后跳几格。</li>
+</ul>
+<p><strong>写裸机和驱动时最常见的一行代码，其实就是把芯片手册上的地址强转成指针：</strong></p>
+<pre><code>/* i.MX6ULL GPIO1_DR 物理地址是 0x0209C000 */
+#define GPIO1_DR   (*(volatile unsigned int *)0x0209C000)
+
+/* 裸机里这一句赋值，硬件上就是往地址 0x0209C000 写 4 字节 */
+GPIO1_DR &amp;= ~(1U &lt;&lt; 3);   /* 把 bit3 拉低，点亮 LED0 */</code></pre>
+<p>拆开看毫不神秘：<code>(volatile unsigned int *)0x0209C000</code> 把数字变成「指向 4 字节硬件寄存器的门牌号」，最外面的 <code>*</code> 就是「打开门往里写」。</p>
+
+<h2 id="g2">第二关：二级指针 <code>**p</code>（为什么内核函数老爱传双星号？）</h2>
+<p><strong>大白话类比</strong>：如果你想让朋友帮你<strong>把你手里的钥匙换成一把新钥匙</strong>，光把钥匙的复印件给他没用——你必须告诉他「钥匙放在你哪个兜里」（兜的地址 = 指针的地址 = 二级指针）。</p>
+<pre><code>// test_ptr2.c —— 在 PC 上直接 gcc test_ptr2.c -o test_ptr2 &amp;&amp; ./test_ptr2
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+
+/* ❌ 错：只改了形参副本，调用者的 p 依然是 NULL */
+void alloc_bad(int *p) {
+    p = malloc(sizeof(int));
+    if (p) *p = 42;
+}
+
+/* ✓ 对：传进来的是「指针变量 p 自己的门牌号」 */
+void alloc_good(int **pp) {
+    *pp = malloc(sizeof(int));
+    if (*pp) **pp = 42;
+}
+
+int main(void) {
+    int *p = NULL;
+    alloc_bad(p);
+    printf("alloc_bad  后 p = %p\n", (void *)p);   // 依然是 (nil)!
+
+    alloc_good(&amp;p);
+    printf("alloc_good 后 p = %p, *p = %d\n", (void *)p, *p); // 真正拿到内存和 42!
+    free(p);
+    return 0;
+}</code></pre>
+<p>Linux 内核里大量 API（如 <code>request_firmware(&amp;fw, ...)</code>、驱动 probe 里通过参数返回对象指针）全部用二级指针，正是为了在返回错误码的同时，把新分配出来的指针带出来。</p>
+
+<h2 id="g3">第三关：大小端字节序、结构体对齐与 <code>__packed</code></h2>
+<p>在上面的互动实验台里你已经亲眼看到了：</p>
+<ol>
+  <li><strong>小端序（Little-Endian）</strong>：i.MX6ULL（ARM Cortex-A7）和 x86 默认都是小端——数字 <code>0x12345678</code> 存到内存里，低字节 <code>0x78</code> 放低地址，高字节 <code>0x12</code> 放高地址。而以太网/TCP/IP 报文都是<strong>大端序（网络字节序）</strong>，所以写网络程序必须用 <code>htons()</code> / <code>htonl()</code> 翻个个儿。</li>
+  <li><strong>结构体对齐（Padding）</strong>：把大字段放前面（<code>int</code> → <code>short</code> → <code>char</code>），不写一行额外代码就能省掉 30%~50% 的 RAM。</li>
+  <li><strong>寄存器组映射实战</strong>：为什么芯片手册里的外设寄存器往往每隔 4 字节排一个？就是为了让你直接用一个结构体盖上去：</li>
+</ol>
+<pre><code>/* i.MX6ULL GPIO 控制器寄存器块（每项严格 4 字节对齐） */
+typedef struct {
+    volatile unsigned int DR;        /* +0x00 数据寄存器 */
+    volatile unsigned int GDIR;      /* +0x04 方向寄存器 */
+    volatile unsigned int PSR;       /* +0x08 引脚状态寄存器 */
+    volatile unsigned int ICR1;      /* +0x0C 中断配置 1 */
+    volatile unsigned int ICR2;      /* +0x10 中断配置 2 */
+    volatile unsigned int IMR;       /* +0x14 中断屏蔽 */
+    volatile unsigned int ISR;       /* +0x18 中断状态 (W1C!) */
+    volatile unsigned int EDGE_SEL;  /* +0x1C 双边沿选择 */
+} GPIO_Type;
+
+#define GPIO1   ((GPIO_Type *)0x0209C000)
+/* 使用起来像普通对象一样清爽： */
+// GPIO1-&gt;GDIR |= (1U &lt;&lt; 3);
+// GPIO1-&gt;DR   &amp;= ~(1U &lt;&lt; 3);</code></pre>
+<p>注意：如果手册里两个寄存器之间跳过了 <code>0x08</code> 字节的保留区，结构体里就必须塞一个 <code>unsigned int RESERVED[2];</code> 占位，否则后面的偏移全错位！</p>
+
+<h2 id="g4">第四关：<code>volatile</code> —— 没加这一个词，你的板子会神秘死机</h2>
+<p><strong>大白话类比</strong>：编译器像一个过于勤快的秘书。你写了个循环等硬件状态位变 1：</p>
+<pre><code>/* 等待 UART 发送缓冲区为空（假设 bit14 = TRDC） */
+unsigned int *status = (unsigned int *)0x02020094;
+while ((*status &amp; (1U &lt;&lt; 14)) == 0) {
+    /* 循环体里没人改 *status */
+}</code></pre>
+<p>开启 <code>-O2</code> 优化后，勤快的编译器一看：“哎？循环里根本没人修改 <code>*status</code> 啊！我帮你优化一下，只从内存读一次放进寄存器 <code>R0</code>，后面原地死循环就行，多快！”——它根本不知道<strong>硬件外设在悄悄改写这个地址的值</strong>！</p>
+<table>
+<thead><tr><th>写法</th><th><code>arm-linux-gnueabihf-gcc -O2</code> 生成的真实汇编</th><th>板子上结果</th></tr></thead>
+<tbody>
+<tr><td><code>unsigned int *status</code><br>（没加 volatile）</td><td><code>ldr r3, [r0]</code>（循环外只读一次！）<br><code>tst r3, #0x4000</code><br><code>.L2: beq .L2</code>（原地无限死循环！）</td><td><strong>永远卡死！</strong>即使硬件早就把 bit14 置 1 了，CPU 压根不再去读内存。</td></tr>
+<tr><td><code>volatile unsigned int *status</code><br>（加上 volatile）</td><td><code>.L2: ldr r3, [r0]</code>（每次都老老实实重读！）<br><code>tst r3, #0x4000</code><br><code>beq .L2</code></td><td><strong>正常退出！</strong>硬件一置位立刻感知。</td></tr>
+</tbody>
+</table>
+<p><strong>铁律三条（记住这三种地方必加 <code>volatile</code>）</strong>：① 硬件外设寄存器；② 中断服务函数（ISR）和主循环共享的标志变量；③ 多核/多线程无锁轮询的状态变量（在 Linux 驱动里优先使用 <code>readl()</code>/<code>writel()</code> 与 <code>READ_ONCE()</code>/<code>WRITE_ONCE()</code>，它们内部已经替你包好了 <code>volatile</code> 和内存屏障）。</p>
+
+<h2 id="g5">第五关：函数指针表 —— Linux 驱动 <code>file_operations</code> 的全部真相</h2>
+<p>新手第一次看 Linux 驱动最懵的就是：<code>my_led_write()</code> 我明明没调用它，它怎么自己运行了？</p>
+<p><strong>大白话类比</strong>：你去餐厅点菜（应用调用 <code>write()</code>），服务员（VFS 内核框架）不会亲自炒菜，他手里有一张<strong>「菜系 → 厨师通讯录」（结构体里的函数指针表）</strong>。川菜厨师入职时把自己的手机号填进表里（<code>register_chrdev</code>），客人一点川菜，服务员照表拨号（<code>fops-&gt;write(...)</code>）！</p>
+<p><strong>下面这段 45 行完整 C 代码，直接复制到 PC 上 <code>gcc</code> 编译运行，你立刻就看穿了 Linux 字符设备驱动框架的底层骨架：</strong></p>
+<pre><code>// mini_vfs.c —— 45 行在 PC 上模拟 Linux VFS + file_operations 回调机制
+#include &lt;stdio.h&gt;
+#include &lt;string.h&gt;
+
+/* 1. 内核定义好的「通讯录模板」（对应 Linux 的 struct file_operations） */
+struct mini_fops {
+    const char *name;
+    int (*open)(void);
+    int (*write)(const char *buf, int len);
+};
+
+/* 2. 内核维护的全局设备表 */
+static const struct mini_fops *g_devs[8];
+static int g_cnt = 0;
+
+void register_dev(const struct mini_fops *ops) { g_devs[g_cnt++] = ops; }
+
+/* 3. 模拟用户态调用 write("/dev/led", "1", 1) */
+int sys_write(const char *dev_name, const char *buf, int len) {
+    for (int i = 0; i &lt; g_cnt; i++) {
+        if (strcmp(g_devs[i]-&gt;name, dev_name) == 0) {
+            return g_devs[i]-&gt;write(buf, len); /* 照表回调你的驱动函数! */
+        }
+    }
+    printf("[VFS] 找不到设备: %s (-ENODEV)\n", dev_name);
+    return -1;
+}
+
+/* 4. 你写的 LED 驱动实现 */
+static int led_write(const char *buf, int len) {
+    printf("[LED驱动] 收到 %d 字节 '%c' → 操作 GPIO1_DR %s LED!\n",
+           len, buf[0], buf[0] == '1' ? "点亮" : "熄灭");
+    return len;
+}
+static const struct mini_fops led_fops = { .name = "/dev/led", .write = led_write };
+
+int main(void) {
+    register_dev(&amp;led_fops);              /* 等价于 insmod + cdev_add */
+    sys_write("/dev/led", "1", 1);        /* 等价于 echo 1 &gt; /dev/led */
+    sys_write("/dev/led", "0", 1);        /* 等价于 echo 0 &gt; /dev/led */
+    sys_write("/dev/uart", "hi", 2);      /* 未注册的设备 → 报 ENODEV */
+    return 0;
+}</code></pre>
+<p>实际运行输出：</p>
+<pre><code>$ gcc -Wall mini_vfs.c -o mini_vfs &amp;&amp; ./mini_vfs
+[LED驱动] 收到 1 字节 '1' → 操作 GPIO1_DR 点亮 LED!
+[LED驱动] 收到 1 字节 '0' → 操作 GPIO1_DR 熄灭 LED!
+[VFS] 找不到设备: /dev/uart (-ENODEV)</code></pre>
+<p>看明白这段代码，再去读卷 09 的真实 Linux 字符设备驱动，你会发现架构一模一样，只是内核多做了锁、权限和用户/内核空间拷贝检查！</p>
+
+<h2 id="g6">第六关：<code>container_of</code> —— 内核面向对象（继承）的核心魔法</h2>
+<p>在 Linux 驱动里，你经常看到这样的代码：</p>
+<pre><code>struct my_led_dev {
+    int gpio_num;
+    struct cdev cdev;   /* 把内核标准结构体嵌在自己里面 */
+    int state;
+};
+
+static int led_open(struct inode *inode, struct file *filp) {
+    /* 内核只给了 inode-&gt;i_cdev（指向成员 cdev），怎么拿整个 my_led_dev？ */
+    struct my_led_dev *dev = container_of(inode-&gt;i_cdev, struct my_led_dev, cdev);
+    filp-&gt;private_data = dev;
+    return 0;
+}</code></pre>
+<p>把内核源码里那行吓人的 <code>container_of</code> 宏翻译成大白话，其实只有一步小学减法（在上方实验台标签②可以直接点着看）：</p>
+<pre><code>/* 1. 假设一个结构体放在 0 地址，取它 member 成员的地址，得到的就是偏移量 offsetof */
+#define MY_OFFSETOF(type, member)   ((size_t)&amp;(((type *)0)-&gt;member))
+
+/* 2. 把手里成员的地址 ptr 转成 char*（按 1 字节算术），减去偏移量，再强转回大结构体指针！ */
+#define MY_CONTAINER_OF(ptr, type, member) \
+    ((type *)((char *)(ptr) - MY_OFFSETOF(type, member)))</code></pre>
+<p>这就是为什么 C 语言没有 <code>class</code> 关键字，Linux 内核却能用「结构体嵌套 + 函数指针表 + <code>container_of</code>」优雅实现完整的面向对象与多态！</p>
+
+<h2 id="g7">第七关：<code>main()</code> 之前谁替你收拾了烂摊子？（裸机 <code>crt0</code> 启动链）</h2>
+<p>为什么你在 C 语言里写 <code>int g_zero;</code> 它天生就是 0，写 <code>int g_init = 42;</code> 它天生就是 42？芯片上电那一瞬间，RAM 里全是随机雪花乱码！</p>
+<p>在真正跳进 <code>main()</code> 之前，一段约 30 行的启动代码（裸机叫 <code>start.S</code>，Linux 用户态叫 <code>crt1.o</code>）必须先干完三件事：</p>
+<ol>
+  <li><strong>设好栈指针 <code>SP</code></strong>：没有栈，连第一个 C 函数都调不起来（局部变量和 <code>LR</code> 没处放）。</li>
+  <li><strong>把 <code>.data</code> 段从 Flash 复制到 RAM</strong>：已初始化的全局变量初值（比如 <code>42</code>）原本刻在只读 Flash 里，启动代码按链接脚本给出的 <code>__data_load</code> → <code>__data_start .. __data_end</code> 逐字拷贝到可写 RAM。</li>
+  <li><strong>把 <code>.bss</code> 段整片清零</strong>：未初始化或初值为 0 的全局变量不占 Flash 体积，启动代码用循环把 <code>__bss_start .. __bss_end</code> 全部刷成 0。</li>
+</ol>
+<pre><code>/* 裸机启动代码（C 语言版示意，紧跟在汇编设好 SP 之后执行） */
+extern unsigned int __data_load[], __data_start[], __data_end[];
+extern unsigned int __bss_start[], __bss_end[];
+
+void reset_c_init(void) {
+    unsigned int *src = __data_load;
+    unsigned int *dst = __data_start;
+    while (dst &lt; __data_end) *dst++ = *src++;   /* 搬运 .data 初值 */
+    for (dst = __bss_start; dst &lt; __bss_end; dst++) *dst = 0; /* 清零 .bss */
+    main();
+}</code></pre>
+<p>这就是为什么裸机移植时如果链接脚本写错，常出现诡异现象：<strong>「全局变量明明写了 <code>int x = 5;</code>，打印出来却是 <code>0xDEADBEEF</code>」</strong>——十有八九是启动代码漏了搬运 <code>.data</code>！</p>
+
+<h2 id="s-clinic">互动通关：嵌入式 C 找 Bug 诊所（3 题全对算过关）</h2>
+
+<div class="clinic" data-ans="1">
+  <h4>诊所 ①：在 i.MX6ULL 裸机里写按键检测，Debug（<code>-O0</code>）正常，开 <code>-O2</code> 后死循环卡死，最可能漏了什么？</h4>
+  <pre><code>unsigned int *psr = (unsigned int *)0x0209C008;
+while ((*psr &amp; (1U &lt;&lt; 18)) != 0) { }  /* 等按键按下拉低 */</code></pre>
+  <div class="clinic-opts">
+    <button type="button" class="clinic-opt" data-i="0">A. 指针应该改成 uint8_t *</button>
+    <button type="button" class="clinic-opt" data-i="1">B. 指针漏了 volatile，-O2 把 *psr 读操作优化出了循环</button>
+    <button type="button" class="clinic-opt" data-i="2">C. 1U &lt;&lt; 18 会整数溢出</button>
+  </div>
+  <div class="clinic-res"></div>
+</div>
+
+<div class="clinic" data-ans="2">
+  <h4>诊所 ②：32 位 ARM 上，<code>uint32_t *p = (uint32_t *)0x0209C000;</code> 执行 <code>p = p + 1;</code> 后，<code>p</code> 的值是多少？</h4>
+  <div class="clinic-opts">
+    <button type="button" class="clinic-opt" data-i="0">A. 0x0209C001（加 1 字节）</button>
+    <button type="button" class="clinic-opt" data-i="1">B. 0x0209C002（加 2 字节）</button>
+    <button type="button" class="clinic-opt" data-i="2">C. 0x0209C004（加 sizeof(uint32_t) = 4 字节，正好对准下一个寄存器 GDIR！）</button>
+  </div>
+  <div class="clinic-res"></div>
+</div>
+
+<div class="clinic" data-ans="0">
+  <h4>诊所 ③：下面结构体的 <code>sizeof(struct Packet)</code> 在 32 位 ARM 默认对齐下是多少字节？</h4>
+  <pre><code>struct Packet { char head; int len; char crc; };</code></pre>
+  <div class="clinic-opts">
+    <button type="button" class="clinic-opt" data-i="0">A. 12 字节（head 后补 3B，crc 后补 3B）</button>
+    <button type="button" class="clinic-opt" data-i="1">B. 6 字节（1 + 4 + 1）</button>
+    <button type="button" class="clinic-opt" data-i="2">C. 8 字节（自动重排字段）</button>
+  </div>
+  <div class="clinic-res"></div>
+</div>
+
+<nav class="pager">
+  <a href="course-19.html"><span>← 上一篇</span><b>从源码到可执行</b></a>
+  <a class="nx" href="course-th17.html"><span>下一篇 →</span><b>交叉编译与工具链原理</b></a>
+</nav>
+<footer class="doc-foot">本篇属于《i.MX6ULL · 从比特到产品》卷 02 核心底座。七关全部打通，后面读内核和写驱动再无语法黑盒。</footer>
+</main>
+</div>
+<script>
+document.querySelectorAll('.clinic').forEach(function(box){
+  var ans = box.dataset.ans;
+  var res = box.querySelector('.clinic-res');
+  var tips = [
+    ['不对哦：GPIO1_PSR 是 32 位寄存器，用 uint32_t* 是对的。', '✓ 诊断精准！-O2 看到循环里没人改 *psr，只读一次就死循环了；加上 volatile 强迫每次重新读硬件寄存器。', '1U 是无符号 32 位，左移 18 位完全合法，不会溢出。'],
+    ['不对：只有 char* / uint8_t* 加 1 才移动 1 字节。', '不对：uint16_t* 加 1 才移动 2 字节。', '✓ 完全正确！指针算术永远按 sizeof(*p) 步进，+1 正好跳到 +0x04 的 GPIO1_GDIR！'],
+    ['✓ 完全正确！C 编译器绝不会私自重排结构体成员，所以自己写代码时一定要把大字段放前面，或者按协议需要加 __packed。', '不对：没加 __attribute__((packed)) 时，int 必须落在 4 字节对齐的偏移上。', '不对：C 标准禁止编译器私自调换结构体字段顺序（否则寄存器映射和 ABI 全乱套）。']
+  ];
+  var idx = Array.prototype.indexOf.call(document.querySelectorAll('.clinic'), box);
+  box.querySelectorAll('.clinic-opt').forEach(function(btn){
+    btn.addEventListener('click', function(){
+      box.querySelectorAll('.clinic-opt').forEach(function(b){ b.classList.remove('ok','no'); });
+      var ok = btn.dataset.i === ans;
+      btn.classList.add(ok ? 'ok' : 'no');
+      res.innerHTML = tips[idx][+btn.dataset.i];
+    });
+  });
+});
+</script>
+</body></html>

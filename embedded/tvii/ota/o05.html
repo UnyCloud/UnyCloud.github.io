@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="ABORTING + DRAINING 异步排空、跨任务竞态、8 断点拔电瓶与 5 大量产事故排障沙盘"><title>o05 中止排空与掉电排障 | TRAVEO T2G 学习手册</title>
+<link rel="stylesheet" href="../manual/manual.css">
+<link rel="stylesheet" href="../chip/deep.css">
+<link rel="stylesheet" href="ota.css">
+<script src="o05.js" defer></script>
+<link rel="stylesheet" href="../shared/nav.css">
+<script src="../shared/nav.js" defer></script>
+  <link rel="stylesheet" href="../shared/v3-stage.css"/>
+</head>
+<body style="--acc:#3ddbd9">
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+  <div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div>
+  <div class="spacer"></div>
+  <label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label>
+  <a class="home hide-sm" href="index.html">☰ OTA 专题</a>
+  <a class="home" href="../index.html">⌂ 总目录</a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+<aside id="sidebar" aria-label="车载 OTA 与刷写专题 · 6 章">
+  <div class="vol-h">车载 OTA 与刷写 · 6 章</div>
+  <ol>
+    <li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li>
+    <li><a href="o00.html"><span class="no">o00</span><span>OTA 全景与硬件舞台</span></a></li>
+    <li><a href="o01.html"><span class="no">o01</span><span>UDS 刷写与主状态机</span></a></li>
+    <li><a href="o02.html"><span class="no">o02</span><span>流式解包与传输保护</span></a></li>
+    <li><a href="o03.html"><span class="no">o03</span><span>多节点路由与异步驱动</span></a></li>
+    <li><a href="o04.html"><span class="no">o04</span><span>CYT2BL 双 Bank 烧写</span></a></li>
+    <li><a href="o05.html" class="active" aria-current="page"><span class="no">o05</span><span>中止排空与掉电排障</span></a></li>
+  </ol>
+  <div class="vol-nav"><a href="../index.html">全书总目录</a></div>
+</aside>
+
+<main class="doc">
+<div class="doc-kicker">第 7 卷 · 车载 OTA 与双 Bank 刷写 · o05（专家收官）</div>
+<h1>o05 · 中止排空、掉电恢复与专家排障：<em>能把最坏情况全兜住，才算真专家</em></h1>
+<p class="lede">顺风局人人都会写，区分普通码农和车载 OTA 架构师的分水岭全在<strong>逆风局</strong>：收到 <code>DCM_CANCEL</code> 时为何绝不能瞬间回 <code>IDLE</code>？<code>ABORTING + DRAINING</code> 怎么防住“迟到异步回调毒杀下一轮升级”？8 个生死断电点重启后会发生什么？10 ms 诊断任务与 5 ms 烧写任务撞车怎么办？最后在 5 大量产事故排障沙盘里亲手破案通关！</p>
+
+<div class="notice"><strong>证据与脱敏说明：</strong>本篇的异步排空时序、跨任务互斥方案、8 断点掉电分析与 5 大排障案例均为面向车规 MCU 的通用工程教学模型 <span class="ev hyp">假想示例</span>；SBC 窗口看门狗与外部 64 Mbit SPI NOR 暂存对比参考通用车规器件特性 <span class="ev board">假想板卡</span>。任何主机桩测试通过均不代表实板台架已全部闭环，文末附实板必测清单。</div>
+
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+  <li><a href="#drain">一、大白话 + UML 时序图：为什么中止必须“异步排空”？</a></li>
+  <li><a href="#race">二、跨任务竞态：10 ms 诊断任务撞上 5 ms 烧写任务</a></li>
+  <li><a href="#power">三、8 个生死断电点全景恢复表（拔电瓶绝不变砖）</a></li>
+  <li><a href="#extflash">四、外围硬件闭环：SBC 看门狗预算 &amp; 外部 SPI NOR 暂存对比</a></li>
+  <li><a href="#lab">五、交互排障沙盘：亲手侦破 5 大量产级 OTA 事故！</a></li>
+  <li><a href="#bench">六、实板台架必验清单（从主机桩到真车上线）</a></li>
+</ol></nav>
+
+
+
+<div class="v3-intro-banner" id="o05-drain-microscope-sec">
+  <span class="v3-badge">V3 显微镜标杆 · 大白话 → 车载量产级 OTA 专家</span>
+  <h2>🔬 V3 显微镜实验室：两级异步排空（ABORTING+DRAINING）与 8 断电点</h2>
+  <p>直击量产最狠的两个难题：取消重入野回调污染与 8 个生死断电时刻，外加片内双 Bank vs 片外 PY25Q64 NOR 架构对比！</p>
+</div>
+
+<div id="o05-drain-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🧪 V3 显微镜 ① · o05 ABORTING + DRAINING 两级异步排空与 8 断电点恢复</h3>
+    <div class="v3-controls">
+      <select class="v3-select" id="v3o05-sc" aria-label="选择 OTA 实战剧本">
+          <option value="ok">✅ 完美排空：DCM_CANCEL → ABORTING(0x21) → DRAINING 等全闲 → 无尘回 IDLE</option>
+          <option value="fake_idle">💥 惨案 1：不等硬件排空就强行置 IDLE，旧 HSM 回调把新会话炸崩</option>
+          <option value="power_mid_write">🛡 场景 2：写到 60% 突然拔电瓶，靠未写 Seal + 旧 Bank 完好自动生还</option>
+          <option value="ext_nor_tradeoff">⚠ 场景 3：片内双 Bank（快/2MB）vs 片外车规 NOR（8MB/需搬运）选型对比</option>
+      </select>
+      <button type="button" class="v3-btn primary" id="v3o05-auto">▶ 自动慢放排空与掉电</button>
+      <button type="button" class="v3-btn" id="v3o05-next">⏭ 下一步</button>
+      <button type="button" class="v3-btn" id="v3o05-reset">↺ 重置</button>
+    </div>
+  </div>
+  <div class="v3-microscope-stage">
+    <svg class="v3-stage-svg" viewBox="0 0 680 185" role="img" aria-label="o05 ABORTING + DRAINING 两级异步排空与 8 断电点恢复">
+      <rect width="680" height="185" rx="10" fill="#0B131E"/>
+          <path id="w-o5-1" class="v3-wire" d="M 166 86 L 270 86" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="218" y="76" fill="#8FB0D0" font-size="10.5" text-anchor="middle">发 Cancel 停机令</text>
+          <path id="w-o5-2" class="v3-wire" d="M 410 86 L 514 86" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="462" y="76" fill="#8FB0D0" font-size="10.5" text-anchor="middle">释锁+ABORT_DONE</text>
+          <path id="w-o5-3" class="v3-wire" d="M 584 124 L 584 156 L 96 156 L 96 124" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="340" y="148" fill="#8FB0D0" font-size="10.5" text-anchor="middle">干净接纳下一次全新 FF00 升级</text>
+          <g id="b-o5-ab" class="v3-box"><rect x="26" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#2EC4B6" stroke-width="1.8"/><text x="96" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">主态 ABORTING</text><text x="96" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">新 FF00 一律 0x21</text></g>
+          <g id="b-o5-dr" class="v3-box"><rect x="270" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#4CC9F0" stroke-width="1.8"/><text x="340" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">底层 DRAINING</text><text x="340" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">等 CFls+HSM 全闲</text></g>
+          <g id="b-o5-next" class="v3-box"><rect x="514" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#F7B801" stroke-width="1.8"/><text x="584" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">回 IDLE / 抗掉电</text><text x="584" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">8 断电点不死机</text></g>
+      <g id="v3o05-orb" class="v3-orb" style="opacity:0">
+        <rect x="-76" y="-14" width="152" height="28" rx="14" fill="#1B3B5A" stroke="#7DE8F8" stroke-width="1.6"/>
+        <text id="v3o05-orb-txt" x="0" y="4" fill="#E6F1FF" font-size="11" font-weight="700" text-anchor="middle">准备就绪</text>
+      </g>
+    </svg>
+    <small id="v3o05-svg-cap" class="v3-svg-caption">点击“自动慢放”或切换实战剧本，联动下方深度 OTA 沙盒一起演练。</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="v3o05-m-abort"><small>外层状态</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3o05-m-drain"><small>硬件排空</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3o05-m-power"><small>掉电保护</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3o05-m-next"><small>下次升级</small><strong>—</strong></div>
+  </div>
+  <div id="v3o05-verdict" class="v3-verdict">提示：切换不同惨案剧本，直观对比合规架构与量产 OTA 高危坑点。</div>
+</div>
+
+<div id="o05-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🛡 V3 审计 ② · 逐行 OTA 工程审计器（合规做法 vs 血泪反例）</h3>
+    <div style="display:flex;gap:.4rem;flex-wrap:wrap">
+      <button type="button" class="v3-btn primary" data-audit-mode="good">✅ 合规标杆配置</button>
+      <button type="button" class="v3-btn danger" data-audit-mode="bad">💥 高危排雷反例</button>
+    </div>
+  </div>
+  <div class="v3-audit-grid">
+    <div class="v3-audit-list" data-audit-list></div>
+    <div class="v3-verdict" data-audit-detail>点击左侧任一行设计/代码，查看逐行量产裁决。</div>
+  </div>
+</div>
+
+<div class="v3-diagram-grid">
+  <figure class="v3-diagram-card">
+    <img src="diagrams/v3-o05-drain.svg" alt="o05 ABORTING + DRAINING 两级异步排空与 8 断电点恢复" loading="lazy">
+    <figcaption>
+      <span><strong>高清 PlantUML 图解：</strong>o05 ABORTING + DRAINING 两级异步排空与 8 断电点恢复</span>
+      <span class="v3-diagram-actions">
+        <button type="button" class="v3-btn primary" data-v3-zoom-src="diagrams/v3-o05-drain.svg" data-v3-zoom-title="o05 ABORTING + DRAINING 两级异步排空与 8 断电点恢复">🔍 180% 放大查看</button>
+        <a class="v3-btn" href="diagrams/v3-o05-drain.puml" download style="text-decoration:none">⬇ .puml 源码</a>
+      </span>
+    </figcaption>
+  </figure>
+</div>
+
+
+<h2 id="drain">一、大白话 + UML 时序图：为什么中止必须“异步排空”？</h2>
+<div class="ota-analogy">
+  <span class="tag">大白话秒懂</span>
+  <p>想象你在饭店点了一份现炒龙虾，刚点完 1 分钟你喊“退单！不吃了！”，于是你直接起身走人，下一桌客人马上坐了进来。结果 3 分钟后后厨把你的龙虾端出来，一把塞给了下一桌客人——全场大乱！</p>
+  <p>在异步硬件 OTA 里，这就是最阴险的<strong>“迟到回调毒杀案”</strong>：Dcm 刚发出 <code>DCM_CANCEL</code>，但底层的 CM0+ Flash 驱动或外部 SPI 正在干一半呢！如果主状态机不等后厨停火就立刻切回 <code>IDLE</code>，几百毫秒后新一轮 <code>FF00</code> 进来，旧硬件干完活弹出一个迟到的 <code>OnJobDone</code>，新状态机当场串台崩盘！</p>
+  <p>正确解法叫<strong>“两级异步排空（ABORTING + DRAINING）”</strong>：主状态机进入 <code>ABORTING</code> 期间，如果有心急的新 <code>FF00</code> 来敲门，一律微笑回复 <strong><code>NRC 0x21</code>（busyRepeatRequest：正在打扫桌面，请稍候重试）</strong>，直到后厨彻底停火释放 Flash 锁并回报 <code>ABORT_DONE</code>，才把牌子翻回 <code>IDLE</code>！</p>
+</div>
+
+<figure class="diagram inline-svg" role="img" aria-label="异步排空收敛 UML 时序图：擦除或写入中途 Dcm 发起 DCM_CANCEL，状态机进入 ABORTING 通知节点 Cancel，底层驱动进入 DRAINING 等待硬件空闲并释放 Flash 锁；期间若有新 FF00 到达则回 NRC 0x21 拒绝；待硬件停稳后回调 ABORT_DONE，状态机收敛回 IDLE 接受新升级">
+<svg viewBox="0 0 880 310" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="q5a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#70d5d0"/></marker>
+    <marker id="q5w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#f2c18b"/></marker>
+    <marker id="q5e" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#ff9f9f"/></marker>
+    <marker id="q5g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#8fe3c5"/></marker>
+  </defs>
+  <rect width="880" height="310" fill="#0d1726" rx="8"/>
+  <g font-size="11.5" fill="#e6f0f8">
+    <rect x="20" y="14" width="124" height="30" rx="6" fill="#172c45" stroke="#72c8ff"/><text x="82" y="34" text-anchor="middle" font-weight="700">诊断仪 / Dcm</text>
+    <rect x="234" y="14" width="146" height="30" rx="6" fill="#173842" stroke="#3ddbd9"/><text x="307" y="34" text-anchor="middle" font-weight="700">主状态机 (SM)</text>
+    <rect x="466" y="14" width="160" height="30" rx="6" fill="#3a1922" stroke="#ff9f9f"/><text x="546" y="34" text-anchor="middle" font-weight="700">主控节点驱动</text>
+    <rect x="708" y="14" width="152" height="30" rx="6" fill="#232945" stroke="#b9c8ff"/><text x="784" y="34" text-anchor="middle" font-weight="700">CFls / HSM 硬件</text>
+
+    <line x1="82" y1="44" x2="82" y2="294" stroke="#364e6b" stroke-dasharray="4 4"/>
+    <line x1="307" y1="44" x2="307" y2="294" stroke="#364e6b" stroke-dasharray="4 4"/>
+    <line x1="546" y1="44" x2="546" y2="294" stroke="#364e6b" stroke-dasharray="4 4"/>
+    <line x1="784" y1="44" x2="784" y2="294" stroke="#364e6b" stroke-dasharray="4 4"/>
+
+    <line x1="82" y1="70" x2="305" y2="70" stroke="#ff9f9f" stroke-width="1.8" marker-end="url(#q5e)"/><text x="193" y="64" text-anchor="middle" fill="#ffb8b8">1. DCM_CANCEL（中止当前擦写）</text>
+    <rect x="242" y="80" width="130" height="22" rx="4" fill="#3a1922" stroke="#ff9f9f"/><text x="307" y="95" text-anchor="middle" font-size="10.5" fill="#ffd2d2">进入 ABORTING 态</text>
+    <line x1="307" y1="114" x2="544" y2="114" stroke="#ff9f9f" stroke-width="1.6" marker-end="url(#q5e)"/><text x="425" y="108" text-anchor="middle">2. Node_Cancel() + 停解包器</text>
+    <rect x="472" y="122" width="148" height="22" rx="4" fill="#3b2616" stroke="#f2c18b"/><text x="546" y="137" text-anchor="middle" font-size="10.5" fill="#ffe1bd">进入 DRAINING 排空态</text>
+
+    
+    <line x1="82" y1="166" x2="305" y2="166" stroke="#f2c18b" stroke-width="1.6" marker-end="url(#q5w)"/><text x="193" y="160" text-anchor="middle" fill="#ffe0bc">3. 心急的新 FF00 突然到来！</text>
+    <line x1="305" y1="188" x2="84" y2="188" stroke="#f2c18b" stroke-width="1.8" marker-end="url(#q5w)"/><text x="194" y="182" text-anchor="middle" fill="#ffe0bc">4. 稳回 7F 31 21 (busyRepeatRequest)</text>
+
+    
+    <line x1="784" y1="218" x2="548" y2="218" stroke="#8fe3c5" stroke-width="1.6" marker-end="url(#q5g)"/><text x="666" y="212" text-anchor="middle" fill="#b4fae0">5. 当前扇区操作结束，硬件彻底空闲</text>
+    <rect x="466" y="226" width="160" height="22" rx="4" fill="#153b35" stroke="#8fe3c5"/><text x="546" y="241" text-anchor="middle" font-size="10.5" fill="#c7fae7">清会话 · 释放 Flash 锁</text>
+    <line x1="546" y1="262" x2="309" y2="262" stroke="#8fe3c5" stroke-width="1.8" marker-end="url(#q5g)"/><text x="427" y="256" text-anchor="middle" fill="#a8f5d9">6. 上报 ABORT_DONE → 安全回 IDLE！</text>
+    <line x1="82" y1="286" x2="305" y2="286" stroke="#70d5d0" stroke-width="1.6" marker-end="url(#q5a)"/><text x="193" y="280" text-anchor="middle" fill="#8df3ee">7. 下一次 FF00 进来，干干净净 0 残留！</text>
+  </g>
+</svg>
+<figcaption>图 1：两级异步排空（<code>ABORTING + DRAINING</code>）UML 时序图 <span class="ev hyp">假想示例</span>。哪怕硬件还需要 200 ms 才停稳，也不会放进新升级，也不会漏放 Flash 锁。</figcaption>
+</figure>
+
+<h2 id="race">二、跨任务竞态：10 ms 诊断任务撞上 5 ms 烧写任务</h2>
+<p>在真实 AUTOSAR OS 工程里，Dcm 服务回调往往运行在 <strong>10 ms 诊断任务</strong>，而主控 Flash 驱动的周期函数（推进 SROM 擦写与 HSM 轮询）常运行在 <strong>5 ms 高优先级任务</strong>。如果不加保护：</p>
+<ul>
+  <li>10 ms 任务正把页缓冲填到一半（<code>pageLen = 256</code>），还没来得及设状态位，5 ms 高优先级任务突然抢占进来把半截页刷进 Flash，或者直接看到不一致的指针导致数据错位！</li>
+</ul>
+<div class="ota-expert">
+  <span class="tag">车规工程标准防竞态两招</span>
+  <p><strong>招式 1（最省心）：同任务串行调度</strong>——把 OTA 协议处理与主控烧写周期函数放进同一个非抢占周期任务（如同一个 5 ms / 10 ms 通信与刷写 Runnable 组），天然零竞态！<br>
+  <strong>招式 2（跨任务必需）：短临界区 + 命令槽隔离</strong>——当两者必须分属不同优先级任务时，用 <code>RTE ExclusiveArea</code> 或 <code>OS Resource</code> 包住对共享命令/状态变量的读写（微秒级开关，绝不在锁内等 Flash），同时严格保证 <code>Node_MainFunction</code> 只在 <code>pendingCmd</code> 完整提交后才消费！</p>
+</div>
+
+<h2 id="power">三、8 个生死断电点全景恢复表（拔电瓶绝不变砖）</h2>
+<p>做车载 OTA 评审时，安全总监最爱拿笔沿着流程戳：“要是车主在这一秒拔掉电瓶，车还能打着火吗？”下面这张表直接给你满分答案：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>断电瞬间</th><th>Bank A（旧 v1.0）</th><th>Bank B（新 v2.0）</th><th>重新上电结果</th><th>后续怎么恢复</th></tr></thead><tbody>
+  <tr><td>1. FF00 擦除到一半</td><td>完好无损</td><td>半擦除未知态</td><td>✅ 稳启 Bank A (v1.0)</td><td>重发 FF00 完整重擦即可</td></tr>
+  <tr><td>2. $36 写到第 142 块</td><td>完好无损</td><td>半截数据 + 空封印槽</td><td>✅ 稳启 Bank A (v1.0)</td><td>重发 FF00 重擦重刷</td></tr>
+  <tr><td>3. 写完 $37 但没验签</td><td>完好无损</td><td>满数据但封印槽仍空</td><td>✅ 稳启 Bank A (v1.0)</td><td>未切 Bank，重走流程安全</td></tr>
+  <tr><td>4. FF01 验签中（未落印）</td><td>完好无损</td><td>封印槽仍空</td><td>✅ 稳启 Bank A (v1.0)</td><td>无任何副作用</td></tr>
+  <tr><td>5. 已落印但还没切 Bank</td><td>完好无损</td><td>已盖章，但映射仍指 A</td><td>✅ 稳启 Bank A (v1.0)</td><td>安全（旧版照常跑）</td></tr>
+  <tr><td>6. $51 01 发出前断电</td><td>完好无损</td><td>未切换</td><td>✅ 稳启 Bank A (v1.0)</td><td>诊断仪判激活失败可重发</td></tr>
+  <tr><td>7. 切 Bank 瞬间异常</td><td>完好无损</td><td>未复位前实时查验 + Revert</td><td>✅ 确定回 Bank A</td><td>靠 S4 实时标记核对保底</td></tr>
+  <tr><td>8. 切 Bank 完成后复位</td><td>完好保留作底牌</td><td><strong>已验签 + 已盖章完整 v2.0</strong></td><td>✅ 丝滑启动 Bank B (v2.0)</td><td>若外部从节点半途失配，靠版本检查重刷从节点</td></tr>
+</tbody></table></div>
+
+<h2 id="extflash">四、外围硬件闭环：SBC 看门狗预算 &amp; 外部 SPI NOR 暂存对比</h2>
+<p>把视角从代码拉回到整个 PCB 硬件系统 <span class="ev board">假想板卡</span>：</p>
+<ul>
+  <li><strong>SBC 窗口看门狗（如 TCAN245x）与供电监控：</strong>窗口看门狗既怕“喂太晚”（擦写死循环阻塞主线程导致看门狗超时拉低主控复位脚），也怕“喂太早”（关闭窗口内喂狗照样复位！）。因此 <strong>所有 SROM 擦写与 HSM 验签必须采用非阻塞异步状态机</strong>，让 OS 的看门狗管理模块（WdgM）按节拍稳稳在开窗期喂狗；同时 SBC 的欠压监测能防止电瓶电压跌破下限时误写 Flash 导致半编程损坏。</li>
+  <li><strong>片内双 Bank 直写 vs 外部 8 MB SPI NOR（如 PY25Q64HA）暂存对比：</strong></li>
+</ul>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>方案维度</th><th>方案 A：流式边下边直写片内双 Bank</th><th>方案 B：先下入外部 8 MB SPI NOR 暂存再搬运</th></tr></thead><tbody>
+  <tr><td>BOM 成本</td><td>更低（省外部大 Flash 空间占用）</td><td>需片外 NOR（如 64 Mbit = 8 MB）</td></tr>
+  <tr><td>升级速度</td><td>快（只写一次，边收边落盘）</td><td>慢（先写外部 NOR，校验后再搬进片内 Bank）</td></tr>
+  <tr><td>支持断电续传 / 多从节点超大合包</td><td>较弱（通常断电从 FF00 重来）</td><td>极强（外部 8 MB 可放完整多节点合包 + 断点记录）</td></tr>
+  <tr><td>代码执行能力（XIP）</td><td>直接执行（片内双 Bank 0x1000_0000）</td><td>CYT2BL 不能外部 XIP，最终仍要搬进片内 Code Flash</td></tr>
+</tbody></table></div>
+
+<h2 id="lab">五、交互排障沙盘：亲手侦破 5 大量产级 OTA 事故！</h2>
+<section class="lab ota-lab" id="lab-o05" aria-labelledby="lab-o05-h">
+  <h3 id="lab-o05-h">交互实验室 6：量产 OTA 事故急救室（破案 5/5 拿专家通关徽章！）</h3>
+  <p>下面 5 个按钮对应车企台架和路试中<strong>最常把新手折磨到崩溃的 5 类真实事故</strong>。先选一桩案子，仔细看系统抓到的故障证据链，然后给出你的专家处方——全破 5 案，恭喜你正式出师！</p>
+  <div class="ota-ctrl">
+    <button type="button" id="o5-c0" class="bad active">案1：迟到回调毒杀新升级</button>
+    <button type="button" id="o5-c1" class="warn">案2：第142块拔电瓶</button>
+    <button type="button" id="o5-c2" class="warn">案3：NRC 0x78 触顶取消</button>
+    <button type="button" id="o5-c3" class="bad">案4：擦除饿死 SBC 看门狗</button>
+    <button type="button" id="o5-c4" class="warn">案5：验签拖垮全车 NvM</button>
+    <span class="ota-pos" id="o5-score">破案进度：0 / 5</span>
+  </div>
+  <div class="ota-badges" id="o5-kv"></div>
+  <div class="ota-log" id="o5-log" aria-label="故障现场抓包与日志证据"></div>
+  <div class="ota-ctrl" id="o5-choices" style="margin-top:12px"></div>
+  <div class="ota-explain" id="o5-note" aria-live="polite"></div>
+</section>
+
+<h2 id="bench">六、实板台架必验清单（从主机桩到真车上线）</h2>
+<div class="warnbox"><strong>诚实工程边界提示：</strong>在 PC 上用同步桩跑通几百条单元测试，只能证明状态机和解包逻辑正确，<strong>绝不能宣称“实板 OTA 已闭环”</strong>！上真板和台架前，必须逐项补齐并签字验收以下 6 项实硬件闭环：
+<ol style="margin:8px 0 0 18px">
+  <li><strong>真实异步 CFls + HSM 联调</strong>：验证 57×32 KB + 7×8 KB 擦除边界、首页 16 B 封印槽绕写后真实安全启动能通过。</li>
+  <li><strong>RWW 与缓存一致性压测</strong>：擦写 Bank B 期间全速跑 CAN 通信、周期中断和 DMA，确认 0 次 BusFault；写后验签前缓存一致性正确。</li>
+  <li><strong><code>$11 01</code> 总线抓包核对</strong>：用 CANoe / 总线分析仪确认 <code>51 01</code> 完整发上总线后才发生硬复位，且重启后硬件 Bank 视图确实翻转。</li>
+  <li><strong><code>SwitchBankRevert</code> 实测</strong>：注入一次切 Bank 超时故障，验证确实读取实时标记并成功扳回原 Bank。</li>
+  <li><strong>真拔电源（KL30）冲击测试</strong>：在擦除、写首页、写中段、验签、落印 5 个节点分别硬断电 20 次，确认 100% 从旧 Bank 秒启不丢车。</li>
+  <li><strong>长时擦写 + WDT + NvM 并发测试</strong>：验证全程 SBC 窗口看门狗 0 次误复位、验签期间 NvM 正常写盘不超期。</li>
+</ol></div>
+
+<div class="pager">
+  <a href="o04.html"><span>上一章</span><b>← o04 CYT2BL 双 Bank 烧写</b></a>
+  <a class="nx" href="index.html"><span>本卷完结</span><b>⌂ 返回 OTA 专题目录</b></a>
+</div>
+</main>
+</div>
+<script src="../shared/v3-stage.js" defer></script>
+<script src="wave6-v3.js" defer></script>
+</body>
+</html>

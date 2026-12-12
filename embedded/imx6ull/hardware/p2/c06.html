@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>2.6 电源 IC：LDO 与 DCDC 的分工 | 第二篇 · 元器件深度解剖 | i.MX6ULL 学习手册</title>
+<meta name="description" content="LDO 的压差/静态电流/耗散、DCDC 的反馈分压与效率；用本板 ME6209、XC6206、TMI3113、MT3420B、DCJW5060 的真实阻值算出每一路输出。">
+<link rel="stylesheet" href="../../assets/style.css">
+<link rel="stylesheet" href="../../assets/book.css">
+<link rel="stylesheet" href="../../assets/mobile.css">
+</head><body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+  <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+  <div class="spacer"></div>
+  <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home" href="../../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+
+<div class="shell">
+  <aside id="sidebar"><div class="vol-h">第二篇 · 元器件深度解剖</div><ol id="sideList"></ol><div class="vol-nav" id="volNav"></div></aside>
+  <main class="doc book">
+    <div class="ch-meta"><span class="lv">第二篇 · 元器件</span><span class="sep">/</span>第 6 章<span class="sep">/</span>约 55 分钟</div>
+    <h1>电源 IC：LDO 与 DCDC 的分工</h1>
+    <p class="lede">这块板上有 8 颗电源芯片：CORE 板上 U7（ME6209A33）供 SNVS、U12（XC6206P282）供 CSI 2.8V、U6/U11（MT3420B）供 ARM/SOC 与 DDR 1.35V、U8（TMI3113）供 VDD_HIGH、U9（TMI6030）供 SD 1.8/3.3V；MINI 板上 U6/U4（DCJW5060）把 DC_IN 先降到 5V、再降到 3.3V。它们的分工不是随意的：<b>大电流、高压差必须 DCDC；小电流、低噪声、常电用 LDO</b>。</p>
+
+    <figure class="fig">
+      <img src="../../assets/img/parts/ldo_sot235.jpg" alt="SOT-23-5 封装电源芯片实拍" loading="lazy">
+      <figcaption><b>实拍 · SOT-23-5</b>　五脚小封装：一侧 3 脚、另一侧 2 脚，<b>单独那个脚通常靠近 Pin1</b>。LDO 与 DCDC 都用它，<b>脚位顺序不是标准</b>：同样 SOT-23-5，各厂的 IN/GND/EN/OUT 排列不同，接错直接烧。板上 U7、U12、U9 都是这个尺寸，唯一可靠判据是手册里的 Pin Configuration 图，<b>不能按「1 脚是 IN」的习惯猜</b>。</figcaption>
+    </figure>
+
+    <div class="goals">
+      <h4>读完这一章，你应该能</h4>
+      <ol>
+        <li>用压差、静态电流、效率三个数决定「LDO 还是 DCDC」</li>
+        <li>算 LDO 的耗散与结温，判断它贴在小板上会不会烫</li>
+        <li>用 V<sub>out</sub>=V<sub>ref</sub>(1+R<sub>1</sub>/R<sub>2</sub>) 反推本板每一路输出，并核对图上标注</li>
+        <li>解释前馈电容、软启动、使能、PG 四个脚各自解决什么问题</li>
+        <li>按布局规则判断一块电源板为什么会「纹波大/不稳/发热」</li>
+      </ol>
+    </div>
+
+    <h2><span class="n">2.6.1</span>LDO：三个参数，一个算式</h2>
+    <table>
+      <thead><tr><th>参数</th><th>含义</th><th>本板实例</th><th>陷阱</th></tr></thead>
+      <tbody>
+        <tr><td class="nm">V<sub>dropout</sub></td><td>维持稳压所需的最小输入-输出差</td><td>ME6209 约 0.1–0.3V@100mA</td><td>输入降到 3.4V 时 3.3V 输出开始塌</td></tr>
+        <tr><td class="nm">I<sub>q</sub></td><td>静态电流（无负载时自耗）</td><td>ME6209 约 1–3µA；XC6206 约 1µA</td><td>待机功耗预算的主要项</td></tr>
+        <tr><td class="nm">PSRR</td><td>电源抑制比（dB）</td><td>1kHz 约 60–70dB，高频迅速下降</td><td>不能靠它滤 DCDC 的高频纹波</td></tr>
+      </tbody>
+    </table>
+    <p>LDO 的本质是<b>一个受控的耗散型器件</b>：输入输出差全部变成热。核心算式：</p>
+    <p style="text-align:center">P<sub>diss</sub> = (V<sub>in</sub> − V<sub>out</sub>) × I<sub>out</sub> + V<sub>in</sub> × I<sub>q</sub></p>
+    <p>算例：<b>U7（ME6209A33）</b>，输入 5V、输出 3.3V、负载 150mA：P=(5−3.3)×0.15=<b>0.255W</b>。SOT-23-5 的 R<sub>θJA</sub>≈250°C/W，温升 64°C；环境 50°C 时 T<sub>j</sub>≈114°C——<b>能工作，但已经很烫</b>。</p>
+    <p>若换成 12V 输入降到 3.3V、同样 150mA：P=1.3W，温升 325°C，芯片直接烧。这就是「高压差必须 DCDC」的硬理由——<b>LDO 的效率约等于 V<sub>out</sub>/V<sub>in</sub></b>，12V→3.3V 只有 27%，其余 73% 全变热。</p>
+
+    <h2><span class="n">2.6.2</span>DCDC：反馈分压决定输出，V<sub>ref</sub> 决定一切</h2>
+    <p>所有可调 DCDC 的输出都由同一个公式给出：</p>
+    <p style="text-align:center">V<sub>out</sub> = V<sub>ref</sub> × (1 + R<sub>top</sub>/R<sub>bottom</sub>)</p>
+    <p>本板逐路核对（图上真实阻值）：</p>
+    <table>
+      <thead><tr><th>芯片</th><th>R<sub>top</sub> / R<sub>bottom</sub></th><th>V<sub>ref</sub></th><th>输出</th></tr></thead>
+      <tbody>
+        <tr><td class="nm">U8 TMI3113（VDD_HIGH）</td><td class="nm">R64 100K / R66 22K</td><td class="nm">0.6V（图上标注）</td><td class="nm">0.6×(1+4.545)=<b>3.33V</b></td></tr>
+        <tr><td class="nm">U6 MT3420B（ARM/SOC）</td><td class="nm">R56 124K / R61 100K</td><td class="nm">0.6V</td><td class="nm">0.6×2.24=<b>1.34V</b></td></tr>
+        <tr><td class="nm">U11 MT3420B（LVDDR3）</td><td class="nm">R78 124K / R81 100K</td><td class="nm">0.6V</td><td class="nm"><b>1.34V</b></td></tr>
+        <tr><td class="nm">U4 DCJW5060（DCDC_3V3）</td><td class="nm">R55 49.9K / R68 15K</td><td class="nm">≈0.768V</td><td class="nm">0.768×4.327=<b>3.32V</b></td></tr>
+        <tr><td class="nm">U6 DCJW5060（VBIN）</td><td class="nm">R54 84.5K / R69 15K</td><td class="nm">≈0.768V</td><td class="nm">0.768×6.633=<b>5.09V</b></td></tr>
+      </tbody>
+    </table>
+    <p>这张表就是「读原理图」的核心训练：<b>看到两颗电阻跨在反馈脚（FB）与地之间，就套公式算输出</b>，再和图上标注对照。算出来差 5% 以上，要么阻值抄错、要么 V<sub>ref</sub> 不是你以为的值。</p>
+    <p>注意 U4 与 U6 用的是<b>同一个 V<sub>ref</sub></b>（0.768V），却给出 3.32V 与 5.09V 两个输出——差别全在 R<sub>top</sub>。这也是 49.9K 与 84.5K 是 E96 值的原因：<b>为了把输出精确到 1% 以内，必须用细分的阻值</b>。</p>
+
+    <h2><span class="n">2.6.3</span>效率与损耗：DCDC 的钱花在哪</h2>
+    <p>同步 Buck 的效率可以拆成四项损耗：</p>
+    <ol>
+      <li><b>导通损耗</b>：I²×(R<sub>ds(on),HS</sub>×D + R<sub>ds(on),LS</sub>×(1−D))</li>
+      <li><b>开关损耗</b>：≈½×V<sub>in</sub>×I<sub>out</sub>×(t<sub>r</sub>+t<sub>f</sub>)×f<sub>s</sub></li>
+      <li><b>电感铜损</b>：I²×DCR</li>
+      <li><b>驱动与静态损耗</b>：Q<sub>g</sub>×V<sub>gs</sub>×f<sub>s</sub> + V<sub>in</sub>×I<sub>q</sub></li>
+    </ol>
+    <p>算例（12V→5V/1A/500kHz，HS 50mΩ、LS 30mΩ、DCR 45mΩ）：</p>
+    <ul>
+      <li>导通：1²×(0.05×0.417+0.03×0.583)=39mW</li>
+      <li>开关：0.5×12×1×(20ns)×500k≈60mW</li>
+      <li>电感：45mW</li>
+      <li>合计 ≈144mW，输出 5W → 效率约 <b>97%</b>（未计磁芯与驱动）</li>
+    </ul>
+    <p>对比 LDO 同样 12V→5V/1A：耗散 (12−5)×1=7W，效率 42%。<b>这就是为什么板上除了常电/低噪声域，几乎全是 DCDC</b>。</p>
+
+    <h2><span class="n">2.6.4</span>四个「小脚」：EN、SS、PG、FB 前馈</h2>
+    <ul>
+      <li><b>EN（使能）</b>：本板用 R53 100K 上拉到 VM，配合分压设定开启阈值。EN 悬空会随机开关，必须给确定电平。</li>
+      <li><b>SS（软启动）</b>：外接电容决定输出电压爬升时间，防止上电浪涌把输入拉塌。</li>
+      <li><b>PG（Power Good）</b>：开漏输出，电压到位才释放，供 SoC 做时序控制。</li>
+      <li><b>FB 前馈（R52 1K + C11 102）</b>：在反馈分压上端并一颗小电容，给环路加一个零点提升瞬态响应。零点 f≈1/(2π×1k×1nF)=<b>159kHz</b>。</li>
+    </ul>
+    <p>前馈电容不是「随便加」：太大会让高频增益过高、噪声放大甚至振荡；太小则没效果。经验值是让零点落在 1/2–1 倍穿越频率。</p>
+
+    <h2><span class="n">2.6.5</span>布局：电源好不好，一半看 PCB</h2>
+    <ol class="steps">
+      <li><b>输入电容紧贴 V<sub>in</sub>-GND 脚</b>：高 di/dt 环路越小，辐射与振铃越小。放在电感对面是无效的。</li>
+      <li><b>FB 走线短、远离 SW 节点</b>：FB 是高阻节点，一根长线就是天线，会把开关噪声直接注入环路。</li>
+      <li><b>SW 节点铜皮小</b>：它是 dv/dt 最大的节点，铜皮越大辐射越强（散热上有利，需折中）。</li>
+      <li><b>功率地与信号地单点汇合</b>，在芯片 GND 脚附近；不要让 FB 的地回路绕过大电流路径。</li>
+      <li><b>大电流走线宽度</b>：1oz 铜、温升 10°C 时，1A 约需 0.5mm、2A 约 1mm、3A 约 1.5mm；实际常按 2 倍余量走。</li>
+    </ol>
+    <p>本板 CORE p1 的电源区域把「输入电容阵列 + 电感 + 输出电容」排成一条直线，FB 分压紧贴芯片——这就是可复制的布局范式。</p>
+
+    <div class="demo">
+      <div class="dh"><b>LDO 耗散 / DCDC 反馈 二合一计算器</b><span>上排算 LDO 结温，下排由阻值反推 DCDC 输出</span></div>
+      <div class="db">
+        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px">
+          <div><div style="font-size:12px;color:#9fb0c7">LDO V<sub>in</sub> <b id="iv" style="color:#5ff1ef">5.0</b> V</div><input id="vin" type="range" min="3" max="24" step="0.1" value="5" style="width:100%;accent-color:#5ff1ef"></div>
+          <div><div style="font-size:12px;color:#9fb0c7">V<sub>out</sub> <b id="ov" style="color:#5ff1ef">3.3</b> V</div><input id="vout" type="range" min="0.8" max="12" step="0.1" value="3.3" style="width:100%;accent-color:#5ff1ef"></div>
+          <div><div style="font-size:12px;color:#9fb0c7">负载 <b id="lv" style="color:#5ff1ef">150</b> mA</div><input id="il" type="range" min="1" max="500" step="5" value="150" style="width:100%;accent-color:#5ff1ef"></div>
+          <div><div style="font-size:12px;color:#9fb0c7">R<sub>θJA</sub> <b id="tv" style="color:#5ff1ef">250</b> °C/W</div><input id="th" type="range" min="50" max="400" step="10" value="250" style="width:100%;accent-color:#5ff1ef"></div>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:12px">
+          <div><div style="font-size:12px;color:#9fb0c7">DCDC V<sub>ref</sub> <b id="refv" style="color:#5ff1ef">0.768</b> V</div><input id="vref" type="range" min="0.5" max="1.3" step="0.002" value="0.768" style="width:100%;accent-color:#5ff1ef"></div>
+          <div><div style="font-size:12px;color:#9fb0c7">R<sub>top</sub> <b id="rtv" style="color:#5ff1ef">49.9</b> kΩ</div><input id="rt" type="range" min="1" max="200" step="0.1" value="49.9" style="width:100%;accent-color:#5ff1ef"></div>
+          <div><div style="font-size:12px;color:#9fb0c7">R<sub>bottom</sub> <b id="rbv" style="color:#5ff1ef">15.0</b> kΩ</div><input id="rb" type="range" min="1" max="200" step="0.1" value="15" style="width:100%;accent-color:#5ff1ef"></div>
+        </div>
+        <div id="pOut" style="margin-top:14px;padding:14px 16px;border-radius:12px;border:1px solid rgba(95,241,239,.3);background:rgba(95,241,239,.06);font-size:13.5px;line-height:2;color:#cfdcf7"></div>
+      </div>
+    </div>
+
+    <h2><span class="n">2.6.6</span>怎么测：四个动作</h2>
+    <ol class="steps">
+      <li><b>空载/满载电压</b>：差值反映负载调整率；超过 3% 说明反馈或走线有问题。</li>
+      <li><b>纹波</b>：示波器 20MHz 带宽、短地弹簧，测输出电容两端。&gt;100mV<sub>pp</sub>（3.3V 轨）要查输出电容与布局。</li>
+      <li><b>效率</b>：P<sub>out</sub>/P<sub>in</sub>，输入电流用分流电阻或电源读数。低于 80%（Buck）说明损耗异常。</li>
+      <li><b>热</b>：满载 10 分钟后点温。电感 &gt;80°C、DCDC &gt;90°C 都要复核。</li>
+    </ol>
+
+    <div class="box pit">
+      <h5>五个坑</h5>
+      <p>① 12V 直接 LDO 到 3.3V：效率 27%，芯片烧。</p>
+      <p>② 只看 V<sub>ref</sub> 不看分压：输出差 5% 以上通常是把 R<sub>top</sub>/R<sub>bottom</sub> 抄反了。</p>
+      <p>③ 输入电容放在电感远端：等于没放，SW 振铃照样打穿。</p>
+      <p>④ FB 走线过长：输出抖动、纹波大，甚至振荡。</p>
+      <p>⑤ 忽视软启动：大容量输出上电瞬间把输入拉到欠压，系统反复重启。</p>
+    </div>
+
+    <h3>练习（答案在折叠里）</h3>
+    <details class="quiz"><summary>1. 5V→3.3V、150mA 的 LDO，耗散多少？</summary><div class="ans">(5−3.3)×0.15=0.255W。</div></details>
+    <details class="quiz"><summary>2. V<sub>ref</sub>=0.6V、R<sub>top</sub>=100K、R<sub>bottom</sub>=22K，输出？</summary><div class="ans">0.6×(1+4.545)=3.33V（本板 U8 TMI3113）。</div></details>
+    <details class="quiz"><summary>3. 124K/100K、V<sub>ref</sub>=0.6V，输出？</summary><div class="ans">0.6×2.24=1.34V（U6/U11，DDR 1.35V 域）。</div></details>
+    <details class="quiz"><summary>4. R52 1K + C11 102 的零点频率？</summary><div class="ans">1/(2π×1k×1nF)≈159kHz。</div></details>
+    <details class="quiz"><summary>5. 为什么 DCDC 的输入电容必须紧贴芯片？</summary><div class="ans">开关电流的高 di/dt 环路越小，寄生电感引起的振铃与辐射越小；远离等于把环路拉长。</div></details>
+    <details class="quiz"><summary>6. 同步 Buck 与异步 Buck 的差别？</summary><div class="ans">同步用低侧 MOS 替代续流二极管，导通损耗更低、效率更高，但需要死区控制防直通。</div></details>
+
+    <div class="ch-nav">
+      <a href="c05.html"><span>上一章</span><b>← 2.5 三极管与 MOS</b></a>
+      <a class="nx" id="chNavNext" href="c07.html"><span>下一章</span><b>2.7 连接器与开关 →</b></a>
+    </div>
+  </main>
+</div>
+
+<script src="../../assets/parts.js"></script>
+<script src="../../assets/part.js"></script>
+<script>
+renderPart('p2','c06.html');
+(function(){
+  function calc(){
+    var vin=+document.getElementById('vin').value, vout=+document.getElementById('vout').value;
+    var il=+document.getElementById('il').value/1000, th=+document.getElementById('th').value;
+    var vref=+document.getElementById('vref').value, rt=+document.getElementById('rt').value, rb=+document.getElementById('rb').value;
+    document.getElementById('iv').textContent=vin.toFixed(1);
+    document.getElementById('ov').textContent=vout.toFixed(1);
+    document.getElementById('lv').textContent=(il*1000).toFixed(0);
+    document.getElementById('tv').textContent=th;
+    document.getElementById('refv').textContent=vref.toFixed(3);
+    document.getElementById('rtv').textContent=rt.toFixed(1);
+    document.getElementById('rbv').textContent=rb.toFixed(1);
+    var P=(vin-vout)*il, eff=vout/vin*100, dT=P*th;
+    var dc=vref*(1+rt/rb);
+    document.getElementById('pOut').innerHTML=
+      '<b style="color:#eaf3ff;font-size:15px">LDO：耗散 '+(P*1000).toFixed(0)+' mW，效率 '+eff.toFixed(0)+'%，温升 '+dT.toFixed(0)+' °C</b> '+(dT<60?'<span style="color:#9df3c2">（可接受）</span>':'<span style="color:#ff9c9c">（过热，改 DCDC）</span>')+'<br>'+
+      'DCDC：V<sub>out</sub> = '+vref.toFixed(3)+'×(1+'+rt.toFixed(1)+'/'+rb.toFixed(1)+') = <b style="color:#5ff1ef">'+dc.toFixed(2)+' V</b><br>'+
+      '<span style="color:#6f7f9c;font-size:11.5px">LDO 效率≈Vout/Vin；DCDC 反馈公式适用于降压/升压的可调版本，具体以手册为准。</span>';
+  }
+  ['vin','vout','il','th','vref','rt','rb'].forEach(function(id){document.getElementById(id).addEventListener('input',calc)});
+  calc();
+})();
+</script>
+</body>
+</html>
+

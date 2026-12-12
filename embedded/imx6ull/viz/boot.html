@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>上电启动链路台 · i.MX6ULL</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0a0e17;color:#e6ecfa;font:15px/1.7 "Noto Sans SC","PingFang SC",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+.wrap{max-width:1040px;margin:0 auto;padding:34px 18px 70px}
+a.back{display:inline-block;margin:0 0 16px;padding:6px 12px;border:1px solid rgba(110,168,254,.28);border-radius:9px;color:#cfdcf7;text-decoration:none;font-size:12.5px}
+a.back:hover{border-color:#5ff1ef;color:#5ff1ef}
+h1{font-size:23px;margin:0 0 6px}
+p.sub{color:#8b9cbb;font-size:13px;margin:0 0 20px}
+.flow{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 16px}
+.st{flex:1;min-width:130px;text-align:left;padding:10px 12px;border:1px solid rgba(110,168,254,.18);border-radius:10px;background:rgba(16,22,36,.9);color:#cfe0ff;cursor:pointer;font-family:inherit;font-size:13px;transition:.16s;position:relative}
+.st:hover{border-color:#5ff1ef}
+.st.on{border-color:#3ddbd9;background:rgba(61,219,217,.1);color:#eafcff;box-shadow:0 0 0 1px rgba(61,219,217,.25)}
+.st b{display:block;font-size:13px;margin-bottom:2px}
+.st small{color:#8b9cbb;font-size:11.5px}
+.map{border:1px solid rgba(110,168,254,.16);border-radius:12px;padding:14px;background:linear-gradient(180deg,rgba(16,22,36,.92),rgba(11,16,27,.94));margin:0 0 14px}
+.detail{border:1px solid rgba(110,168,254,.16);border-radius:12px;padding:16px;background:linear-gradient(180deg,rgba(16,22,36,.92),rgba(11,16,27,.94));min-height:270px}
+.detail h2{font-size:17px;margin:0 0 4px}
+.detail .path{font-family:ui-monospace,Consolas,monospace;font-size:12px;color:#7ee7ff;margin:0 0 12px}
+.detail ul{margin:0;padding-left:18px;color:#b9c8e6;font-size:13.5px;line-height:1.9}
+.detail ul li{margin:0 0 6px}
+.detail .box{margin-top:12px;padding:10px 12px;border-left:2px solid #ffb85c;background:rgba(255,184,92,.06);color:#ffdca8;font-size:12.5px;border-radius:0 8px 8px 0}
+svg.area{display:block;width:100%;height:auto}
+.why{margin-top:16px;border-left:2px solid #3ddbd9;padding:2px 0 2px 12px;color:#a9bad8;font-size:13px;line-height:1.8}
+.why b{color:#e6ecfa}
+@media(max-width:720px){.st{min-width:110px;font-size:12px}.detail{min-height:0}}
+</style></head>
+<body><div class="wrap">
+<a class="back" href="index.html">← 互动台目录</a> <a class="back" href="../index.html">⌂ 学习站入口</a> <a class="back" href="../../../index.html">⌂ 知识库</a>
+<h1>上电启动链路台</h1>
+<p class="sub">复位那一刻 CPU 只知道一个地址。点每一个阶段，看它读了什么、搬了谁、交给了谁。</p>
+
+<div class="flow" id="flow"></div>
+
+<div class="map">
+  <svg class="area" id="area" viewBox="0 0 920 130" xmlns="http://www.w3.org/2000/svg"></svg>
+</div>
+
+<div class="detail" id="detail"></div>
+
+<div class="why">
+<b>为什么第一步一定在 ROM 里？</b> 上电时 DDR 还没初始化，代码不能放在 DRAM；i.MX6ULL 把片内 ROM 映射到 0x00000000，复位后 CPU 直接从那里取指。<br>
+<b>DCD 是干什么的？</b> DDR 的初始化参数（时序、驱动强度）由一小段寄存器写命令组成，BootROM 照着执行，DDR 才能用。板子换颗粒，改的就是这段。<br>
+<b>U-Boot 凭什么接管？</b> IVT 里的 entry 就是它的入口地址；BootROM 把 image 搬到 DDR 后直接跳过去，之后的一切都由 U-Boot 负责。
+</div>
+</div>
+
+<script>
+(function(){
+  var STEPS = [
+    {
+      id: 'reset', title: '① 复位', sub: '取第一条指令',
+      path: 'PC = 0x00000000',
+      items: [
+        '上电 / 复位引脚释放，CPU 的 PC 被硬件置到 ROM 的复位向量。',
+        '此时 DDR 未初始化、时钟只有 24 MHz 晶振，能用的只有片内 ROM 和一小块 OCRAM。',
+        'BootROM 的代码是出厂固化、不可改的，所以启动方式只能被它「选择」，不能被它「替换」。'
+      ],
+      note: '这一阶段没有你的代码，也没有 U-Boot。'
+    },
+    {
+      id: 'rom', title: '② BootROM', sub: '找启动设备',
+      path: '读 BOOT_CFG → 选 SD / eMMC / NAND / USB / 串口',
+      items: [
+        '按 BOOT_CFG 引脚和 eFuse 决定从哪个设备启动，顺序逐个尝试。',
+        '找到可用设备后，从固定偏移读 IVT（SD 卡是 1KB 处，eMMC 是 0 偏移或 1KB，看启动模式）。',
+        '同时把 image 的前 4KB 读进 OCRAM 的临时缓冲，准备解析头部。'
+      ],
+      note: '板子起不来，先查这里：启动设备识别不到，BootROM 会一路往下试到 USB 下载模式。'
+    },
+    {
+      id: 'ivt', title: '③ IVT / DCD', sub: '读头部与 DDR 参数',
+      path: 'IVT：entry / dcd / boot_data / self',
+      items: [
+        'IVT 是 32 字节的结构：entry 是入口地址，dcd 指向 DDR 初始化命令表，boot_data 记录 image 长度和加载地址。',
+        'BootROM 执行 DCD 里的一串「写寄存器」命令，把 DDR 控制器、时序、IO 驱动都配好。',
+        'DCD 跑完，DDR 才第一次可用——这就是为什么镜像必须带 IVT 和 DCD。'
+      ],
+      note: 'DCD 写错一个时序参数，现象是「偶尔能起、温度一变就挂」。'
+    },
+    {
+      id: 'load', title: '④ 搬 image', sub: '设备 → DDR',
+      path: '源：启动设备偏移处  目标：boot_data.load_addr',
+      items: [
+        '按 boot_data 的长度，把整个 image 从启动设备搬进 DDR（小镜像也可以只放 OCRAM）。',
+        '校验：BootROM 会校验 image 头，长度或校验错就放弃这个设备。',
+        '搬完以后，BootROM 的任务就结束了——它只做「把正确的代码放到正确的地址」。'
+      ],
+      note: '镜像长度写小了，后半截不会被搬，跑起来就是随机崩溃。'
+    },
+    {
+      id: 'uboot', title: '⑤ U-Boot', sub: '初始化 + 引导内核',
+      path: 'BSS / 堆栈 → DDR 校准 → 外设 → bootcmd',
+      items: [
+        'U-Boot 从 entry 开始跑，先自搬栈、清 BSS，再把代码重定位到 DDR 高地址。',
+        '初始化串口、网口、MMC、PMIC；跑 DDR 校准（write leveling），这时才真正确认内存稳不稳。',
+        '执行 bootcmd：从 eMMC / TFTP 读内核与设备树，把参数区（ATAGS 或 DTB）放到约定地址，跳转。'
+      ],
+      note: 'U-Boot 只活几秒，但它决定了内核怎么被加载、参数怎么传、设备树放哪。'
+    },
+    {
+      id: 'kernel', title: '⑥ 内核', sub: '解压 → start_kernel',
+      path: 'zImage 自解压 → head.S → start_kernel → init',
+      items: [
+        '内核入口先做自解压（zImage），把真正的 Image 放到运行地址。',
+        'head.S 建页表、开 MMU、切到虚拟地址，然后跳 C 语言入口 start_kernel。',
+        '之后按设备树探测硬件、挂载根文件系统、启动 init / systemd —— 到这里用户态才出现。'
+      ],
+      note: '内核起不来最常见的三件事：DDR 不稳、设备树不匹配、根文件系统找不到。'
+    }
+  ];
+
+  var cur = 0;
+  function el(id){ return document.getElementById(id); }
+
+  var AREAS = [
+    { name: 'BootROM', from: 0x00000000, to: 0x00020000, color: '#3ddbd9', label: '0x0000_0000 · 96KB · 出厂固化' },
+    { name: 'OCRAM', from: 0x00900000, to: 0x00920000, color: '#ffb85c', label: '0x0090_0000 · 128KB · 片内 SRAM' },
+    { name: 'DDR', from: 0x80000000, to: 0x90000000, color: '#8b5cf6', label: '0x8000_0000 · 512MB · 需 DCD 初始化' }
+  ];
+
+  function drawArea(stepId){
+    var svg = el('area');
+    var W = 920, H = 130, x0 = 96, w = W - x0 - 16;
+    var g = '<g font-family="ui-monospace,Consolas,monospace" font-size="11">';
+    AREAS.forEach(function(a, i){
+      var x = x0 + i * (w / 3) + 4;
+      var ww = w / 3 - 10;
+      var hot = (stepId === 'rom' || stepId === 'ivt' || stepId === 'reset') ? i === 0
+        : (stepId === 'load' || stepId === 'uboot' || stepId === 'kernel') ? i === 2 : false;
+      g += '<rect x="' + x + '" y="26" width="' + ww + '" height="56" rx="8" fill="' + a.color + '" opacity="' + (hot ? 0.3 : 0.12) + '" stroke="' + a.color + '" stroke-width="' + (hot ? 1.8 : 1) + '"/>';
+      g += '<text x="' + (x + 12) + '" y="50" fill="' + a.color + '" font-size="12.5">' + a.name + '</text>';
+      g += '<text x="' + (x + 12) + '" y="70" fill="#8b9cbb" font-size="10.5">' + a.label + '</text>';
+    });
+    g += '<line x1="' + x0 + '" y1="104" x2="' + (W - 10) + '" y2="104" stroke="rgba(110,168,254,.3)" stroke-width="1.5"/>';
+    var seq = [
+      { t: '复位取指', k: ['reset', 'rom'] },
+      { t: 'DCD 初始化 DDR', k: ['ivt'] },
+      { t: '搬镜像到 DDR', k: ['load'] },
+      { t: '跳 U-Boot / 内核', k: ['uboot', 'kernel'] }
+    ];
+    seq.forEach(function(s, i){
+      var x = x0 + 40 + i * ((w - 60) / 3.2);
+      var on = s.k.indexOf(stepId) > -1;
+      g += '<circle cx="' + x + '" cy="104" r="4.5" fill="' + (on ? '#5ff1ef' : '#31425f') + '"/>';
+      g += '<text x="' + x + '" y="124" fill="' + (on ? '#5ff1ef' : '#6f83a6') + '" font-size="10.5" text-anchor="middle">' + s.t + '</text>';
+    });
+    g += '</g>';
+    svg.innerHTML = g;
+  }
+
+  function render(){
+    var f = el('flow'); f.innerHTML = '';
+    STEPS.forEach(function(s, i){
+      var b = document.createElement('button');
+      b.className = 'st' + (i === cur ? ' on' : '');
+      b.innerHTML = '<b>' + s.title + '</b><small>' + s.sub + '</small>';
+      b.onclick = function(){ cur = i; render(); };
+      f.appendChild(b);
+    });
+    var s = STEPS[cur];
+    el('detail').innerHTML = '<h2>' + s.title + ' ' + s.sub + '</h2><p class="path">' + s.path + '</p>' +
+      '<ul>' + s.items.map(function(x){ return '<li>' + x + '</li>'; }).join('') + '</ul>' +
+      '<div class="box">' + s.note + '</div>';
+    drawArea(s.id);
+  }
+  render();
+})();
+</script>
+</body></html>

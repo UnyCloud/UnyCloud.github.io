@@ -1,0 +1,649 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="用一个变量练习 Flash 初值、SRAM 运行地址和 MemMap。"><title>c03 内存和地址空间 | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="deep.css"><link rel="stylesheet" href="c03.css"><script src="c04.js" defer></script><script src="c03-lesson.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script></head>
+<body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录"><header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ 芯片专题</a><a class="home" href="../index.html">⌂ 总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell"><aside id="sidebar" aria-label="芯片与模块原理"><div class="vol-h">芯片与模块原理 · 18 章</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li>
+<li><a href="c01.html"><span class="no">c01</span><span>芯片总览与框图</span></a></li>
+<li><a href="c02.html"><span class="no">c02</span><span>双核与核间通信</span></a></li>
+<li><a href="c03.html" class="active" aria-current="page"><span class="no">c03</span><span>内存和地址空间</span></a></li>
+<li><a href="c04.html"><span class="no">c04</span><span>复位与启动</span></a></li>
+<li><a href="c05.html"><span class="no">c05</span><span>时钟树</span></a></li>
+<li><a href="c06.html"><span class="no">c06</span><span>GPIO 和 HSIOM</span></a></li>
+<li><a href="c07.html"><span class="no">c07</span><span>中断与异常</span></a></li>
+<li><a href="c08.html"><span class="no">c08</span><span>CAN FD</span></a></li>
+<li><a href="c09.html"><span class="no">c09</span><span>SCB：UART / SPI / I²C</span></a></li>
+<li><a href="c10.html"><span class="no">c10</span><span>LIN 与 CXPI</span></a></li>
+<li><a href="c11.html"><span class="no">c11</span><span>TCPWM</span></a></li>
+<li><a href="c12.html"><span class="no">c12</span><span>SAR ADC</span></a></li>
+<li><a href="c13.html"><span class="no">c13</span><span>DMA 与触发</span></a></li>
+<li><a href="c14.html"><span class="no">c14</span><span>电源和低功耗</span></a></li>
+<li><a href="c15.html"><span class="no">c15</span><span>看门狗与故障</span></a></li>
+<li><a href="c16.html"><span class="no">c16</span><span>Flash 编程和 OTA 基础</span></a></li>
+<li><a href="c17.html"><span class="no">c17</span><span>安全与保护</span></a></li>
+<li><a href="c18.html"><span class="no">c18</span><span>RTC、Smart I/O、eFuse、其他资源</span></a></li>
+</ol><div class="vol-nav"><a href="../index.html">全书总目录</a></div></aside>
+<main class="doc memory-doc"><div class="doc-kicker">芯片与模块原理 · c03 · 零基础到专家百科标杆章</div>
+<h1>c03 · 内存和地址空间：从零拆穿地址、小端、七大段、双 Bank、ECC、缓存与链接脚本</h1>
+<p class="lede">不管你以前有没有写过单片机，这一章把“内存”彻底揉碎讲透：先用大白话搞懂 32 位门牌号、小端字节和七大段；再用 <strong>5 个原生互动动画实验室 + 6 张可放大 PlantUML/矢量图解</strong>，亲手演练变量 <code>counter = 7</code> 诞生、CYT2BL 真实 4 GB 地址探针、双 Bank A/B 互换、冷上电 ECC 炸机、栈溢出踩爆 <code>.bss</code> 与链接脚本逐行排雷，一路打通到车规专家级实战。</p>
+<div class="notice"><strong>证据范围：</strong>器件事实来自 Infineon CYT2BL Datasheet（002-28876 Rev.*J）、TRAVEO T2G Body Entry Architecture TRM（002-19314 Rev.*J）与 Silicon Errata。课堂板 HB-1 是据真实原理图改写的假想板卡；教学地址尺与链接脚本示例为独立构造，未做实板验证。标记：<span class="ev ds">原厂手册</span> <span class="ev board">假想板卡</span> <span class="ev hyp">假想示例</span> <span class="ev todo">待核实</span>。</div>
+
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#plain-map">00 · 零基础彻底拆穿：地址、字节、小端与指针的本质</a></li>
+<li><a href="#seven-sections">01 · 七大内存段全景：每行 C 代码编完后躺在哪里？</a></li>
+<li><a href="#first-copy">02 · 互动动画 ①：让 SRAM 里的变量变成 7（总线搬运与小端）</a></li>
+<li><a href="#addr-explorer">03 · CYT2BL 真实 4 GB 全景地址表 + 互动动画 ②（地址探针与双 Bank）</a></li>
+<li><a href="#ecc-explorer">04 · 互动动画 ③ &amp; ④：ECC 冷上电炸机、满递减栈溢出、对齐与缓存一致性</a></li>
+<li><a href="#figures">05 · 六张高清 PlantUML / 矢量图解矩阵（点击 180% 放大）</a></li>
+<li><a href="#memmap-chain">06 · 深度拆解：AUTOSAR MemMap、链接脚本、CopyTable 与 5 步动手工坊</a></li>
+<li><a href="#hb1">07 · 课堂板 HB-1 实战 + 互动实验 ⑤（链接脚本逐行审计器）</a></li>
+<li><a href="#debug-matrix">08 · 专家级 10 大量产故障排障总表、纸面算例与 6 题硬核自测</a></li>
+</ol></nav>
+
+
+<section class="startup-section" aria-labelledby="plain-map">
+<h2 id="plain-map"><span>00</span> 零基础彻底拆穿：什么是地址、字节、小端和指针？</h2>
+<p>很多人一看到 <code>0x1000_0000</code>、<code>LMA / VMA</code>、<code>.data / .bss</code>、<code>ECC</code> 就发懵。别被术语唬住——把整颗 CYT2BL 芯片想象成一座<strong>拥有 40 多亿个门牌号的超大型智能厨房</strong>，CPU 就是一个<strong>蒙着眼睛、严格按门牌号伸手拿/放东西的厨师</strong>：</p>
+
+<div class="c03-plain-grid">
+  <div class="c03-plain-card"><span class="c03-pill">Code Flash · 0x1000_0000</span><strong>📚 塑封菜谱书（4160 KB）</strong><p><strong>断电不丢</strong>。你写的所有函数机器码、<code>const</code> 常量，以及变量初值原稿（如 <code>counter = 7</code>）都刻在这里。运行期 CPU 只能照着读，不能拿粉笔在塑封书上直接改写。</p></div>
+  <div class="c03-plain-card"><span class="c03-pill">SRAM · 0x0800_0000</span><strong>🪵 厨房案板（512 KB）</strong><p><strong>断电清空，但读写极快</strong>。开机后启动代码先把菜谱里的 <code>7</code> 抄到案板上，程序运行时的 <code>counter++</code>、局部变量、中断现场压栈全在案板上实时读写。</p></div>
+  <div class="c03-plain-card warn"><span class="c03-pill">Work Flash · 0x1400_0000</span><strong>📒 耐用记事本（128 KB）</strong><p>同样<strong>断电不丢</strong>，专为频繁更新小数据打造（里程、故障码、AUTOSAR NvM/Fee）。擦写寿命远高于 Code Flash，但<strong>严禁直接读取刚擦空的空白页</strong>！</p></div>
+  <div class="c03-plain-card danger"><span class="c03-pill">MMIO 外设 &amp; 片外 NOR</span><strong>🎛 开关面板 &amp; 门外仓库</strong><p><code>0x4000_0000</code> 后面不是内存，而是物理开关面板（<strong>有时仅仅“读一眼”就会把状态灯清零</strong>）；板载外部 SPI NOR 更<strong>不在门牌地图里</strong>，只能派 SPI 快递员发指令取货！</p></div>
+</div>
+
+<h3>0.1 三个最基础但 90% 新手说不清的问题</h3>
+<ul>
+  <li><strong>为什么是 4 GB（<code>0x0000_0000</code> ~ <code>0xFFFF_FFFF</code>），而芯片里只有几 MB 内存？</strong><br>
+  CYT2BL 里的 CM0+ 和 CM4F 都是 <strong>32 位地址总线</strong>，32 根地址线最多能编出 $$2^{32} = 4{,}294{,}967{,}296$$ 个门牌号（即 4 GiB），<strong>每一个门牌号对应正好 1 个字节（8 bit）</strong>。芯片厂把 4 GB 地图划成若干功能街区，只在有硬件的地方建房子（例如 4.16 MB Code Flash、512 KB SRAM），其余绝大多数门牌号都是<strong>“空地（保留空洞）”</strong>——厨师要是伸手去空地抓东西，总线立刻拉响警报（<strong>BusFault / HardFault</strong>）！</li>
+  <li><strong>为什么一个 32 位整数 <code>uint32_t counter = 7;</code> 要占 4 个连续门牌号？什么是小端（Little-Endian）？</strong><br>
+  因为 32 位 = 4 个字节，而 1 个门牌号只能装 1 个字节！ARM Cortex-M 默认采用<strong>小端存储（低字节放低地址）</strong>。把 <code>0x12345678</code> 放进门牌 <code>0x0800_0800</code> 时，4 个格子分别装：
+  <pre><code>地址（门牌号）   0x0800_0800   0x0800_0801   0x0800_0802   0x0800_0803
+存放字节（小端）     78            56            34            12      ← 最低有效字节 0x78 在最前面！
+若存 counter=7：     07            00            00            00      ← 对应十六进制 0x00000007</code></pre>
+  这就是为什么工坊里你看到的 <code>07 00 00 00</code> 读出来是 <code>7</code>，而不是 <code>0x07000000</code>（1.17 亿）！</li>
+  <li><strong>C 语言里的指针 <code>*(volatile uint32_t *)0x08000800 = 8;</code> 到底干了什么？</strong><br>
+  拆开看就是一句话：把数字 <code>0x08000800</code> 当成一个“32 位门牌号”，告诉 CPU“别自作聪明缓存它（<code>volatile</code>），现在立刻往 <code>0x0800_0800 ~ 0x0800_0803</code> 这 4 个格子里按小端写进 <code>08 00 00 00</code>”！同理，读写寄存器本质上也是按固定门牌号读写外设硬件开关。</li>
+</ul>
+</section>
+
+
+<section class="startup-section" aria-labelledby="seven-sections">
+<h2 id="seven-sections"><span>01</span> 七大内存段全景：你写的每一行 C 代码，编完后到底躺在哪里？</h2>
+<p>写 C 代码时，你根本没写“放 Flash 还是放 SRAM”，那是谁决定的？答案是<strong>编译器按变量/代码的性质自动分拣进不同“段（Section）”</strong>，再由<strong>链接器（Linker）</strong>把每个段摆到具体的门牌区间。下表建议收藏——背会这张表，你就跨过了嵌入式内存第一道门槛：</p>
+
+<div class="table-wrap"><table class="regtbl">
+<thead><tr><th>段名</th><th>典型 C 代码例子</th><th>烧录位置（LMA）</th><th>运行位置（VMA）</th><th>断电丢吗 / 能改吗</th><th>上电怎么准备好</th><th>常见 AUTOSAR MemMap 类别</th></tr></thead>
+<tbody>
+<tr><td><code>.vectors</code></td><td>中断向量表数组</td><td>Code Flash</td><td>Code Flash（或迁 SRAM）</td><td>不丢 / 只读</td><td>ROM/Flash Boot 按 1024 B 对齐读取 MSP 与 Reset 入口</td><td>启动专用段（供应商约定）</td></tr>
+<tr><td><code>.text</code></td><td><code>void Calc(void) { ... }</code></td><td>Code Flash</td><td>Code Flash（XIP 就地执行）</td><td>不丢 / 只读</td><td>无需搬运，CPU 直接取指执行（高速关键函数可特例拷入 SRAM）</td><td><code>CODE</code> / <code>CODE_FAST</code></td></tr>
+<tr><td><code>.rodata</code></td><td><code>const uint16_t kTab[64] = {...};</code></td><td>Code Flash</td><td>Code Flash</td><td>不丢 / 只读</td><td>无需搬运，<strong>善用 <code>const</code> 能大幅节省宝贵 SRAM！</strong></td><td><code>CONST_16</code> / <code>CONST_UNSPECIFIED</code></td></tr>
+<tr><td><code>.data</code></td><td><code>int counter = 7;</code>（非零初值）</td><td><strong>Code Flash</strong>（存原稿 7）</td><td><strong>SRAM</strong>（存工作副本）</td><td>原稿不丢，副本断电丢 / <strong>可改</strong></td><td>启动汇编按 <strong>CopyTable</strong> 把原稿从 LMA 抄到 VMA</td><td><code>VAR_INIT_32</code></td></tr>
+<tr><td><code>.bss</code></td><td><code>int errors;</code> / <code>static int x = 0;</code></td><td><strong>不占 Flash！</strong></td><td><strong>SRAM</strong></td><td>断电丢 / <strong>可改</strong></td><td>启动汇编按 <strong>ClearTable</strong> 把整段快速刷 0</td><td><code>VAR_CLEARED_32</code></td></tr>
+<tr><td><code>.noinit</code></td><td>热复位保留计数结构（带 CRC）</td><td>不占 Flash</td><td><strong>SRAM</strong></td><td>热复位视供电而定 / 可改</td><td><strong>跳过清零</strong>；但必须满足供电+ECC+完整性校验才能用！</td><td><code>VAR_NO_INIT_UNSPECIFIED</code></td></tr>
+<tr><td><code>Stack / Heap</code></td><td>函数局部变量 <code>int tmp;</code> / 中断压栈</td><td>不占 Flash</td><td><strong>SRAM</strong></td><td>断电丢 / 动态分配</td><td>SP 指向栈顶高地址，按<strong>满递减</strong>向下生长；车规量产通常禁用 Heap</td><td>OS Task Stack / System Stack</td></tr>
+</tbody></table></div>
+
+<div class="warnbox"><strong>新手高频翻车点（LMA vs VMA 一句话分清）：</strong>
+<br>• <strong>LMA（Load Memory Address，装载地址）</strong>＝“<strong>快递打包寄来时放哪儿</strong>”（烧录器写入 Flash 的位置）；
+<br>• <strong>VMA（Virtual / Run Memory Address，运行地址）</strong>＝“<strong>上班干活时摆在哪儿</strong>”（CPU 运行时实际去读写的地址）。
+<br>对于 <code>.text</code> 和 <code>.rodata</code>，LMA = VMA（都在 Flash）；对于 <code>.data</code>，<strong>LMA 在 Flash、VMA 在 SRAM</strong>——这正是上电后启动代码必须“把 7 从 Flash 抄进 SRAM”的根本原因！</div>
+</section>
+
+
+<section class="startup-section" aria-labelledby="first-copy">
+<h2 id="first-copy"><span>02</span> 互动动画 ①：让 SRAM 里的变量变成 7（总线搬运与小端透视）</h2>
+<div class="startup-target"><div><small>目标</small><strong>亲眼看见小端字节从 Flash 飞进 SRAM，运行副本可 +1，原稿纹丝不动</strong></div><div><small>需要</small><strong>浏览器 · 零门槛</strong></div></div>
+<p>设程序里有两个静态变量：<code>int counter = 7;</code>（<code>.data</code>）和未显式赋初值的 <code>int errors;</code>（<code>.bss</code>）。先点<strong>「▶ 自动慢放」</strong>看完整动画，再切 3 个真实故障剧本亲自“搞破坏”！</p>
+<div id="c03-memory-lab" class="first-light-lab lab" hidden>
+<form class="first-light-controls">
+<label for="mem-scenario">实验剧本</label><select id="mem-scenario">
+<option value="normal">正常：复制 .data 初值并清零 .bss</option>
+<option value="no-copy">对照一：只清零，漏掉 .data 复制</option>
+<option value="wrong-source">对照二：复制源地址写偏 4 字节（错拿 9）</option>
+<option value="overlap">对照三：复制长度写大（0x20）踩坏 .bss！</option>
+</select>
+<button type="button" id="mem-auto" class="c03-primary-btn">▶ 自动慢放</button><button type="button" id="mem-run">一键运行到 C 入口</button><button type="button" id="mem-step">下一步</button><button type="button" id="mem-increment">运行变量 +1</button><button type="button" id="mem-reset">从头再来</button>
+</form>
+<div class="first-light-board" aria-live="polite" aria-atomic="true"><strong id="mem-stage">等待启动</strong><span id="mem-status">还没有观察结果。</span></div>
+
+<div class="bus-track-wrap" aria-label="Flash 到 SRAM 芯片内部总线显微镜动画">
+  <svg id="c03-bus-svg" viewBox="0 -36 680 234" width="680" height="234" role="img" aria-label="芯片内部 CPU、Flash 与 SRAM 数据流实时动画">
+    <defs>
+      <marker id="m-cy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#3DDBD9"/></marker>
+      <marker id="m-warn" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#F2C18B"/></marker>
+      <marker id="m-err" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#FF8585"/></marker>
+    </defs>
+
+    
+    <g id="svg-cpu-box">
+      <rect x="215" y="8" width="250" height="52" rx="10" fill="#13263B" stroke="#3DDBD9" stroke-width="1.6"/>
+      <text x="340" y="29" text-anchor="middle" font-size="12.5" font-weight="700" fill="#EDF6FF">CM4F CPU · 指令与 ALU 引擎</text>
+      <text id="svg-cpu-op" x="340" y="48" text-anchor="middle" font-size="11.5" font-family="Consolas, monospace" fill="#8FE3C5">等待 Reset_Handler 启动...</text>
+    </g>
+
+    
+    <path id="wire-flash-cpu" d="M 105 94 C 105 40, 170 34, 212 34" fill="none" stroke="#3DDBD9" stroke-width="2.6" class="c03-anim-wire idle" marker-end="url(#m-cy)"/>
+    <path id="wire-flash-wrong" d="M 105 148 C 168 148, 178 44, 212 44" fill="none" stroke="#F2C18B" stroke-width="2.6" class="c03-anim-wire idle" marker-end="url(#m-warn)"/>
+    <path id="wire-cpu-cnt" d="M 380 60 C 380 86, 365 90, 365 102" fill="none" stroke="#3DDBD9" stroke-width="2.6" class="c03-anim-wire idle" marker-end="url(#m-cy)"/>
+    <path id="wire-cnt-cpu" d="M 332 104 C 332 82, 332 76, 332 63" fill="none" stroke="#8FE3C5" stroke-width="2.6" class="c03-anim-wire idle" marker-end="url(#m-cy)"/>
+    <path id="wire-cpu-err" d="M 465 34 C 540 34, 575 56, 575 102" fill="none" stroke="#3DDBD9" stroke-width="2.6" class="c03-anim-wire idle" marker-end="url(#m-cy)"/>
+    <path id="wire-overlap" d="M 448 134 L 494 134" fill="none" stroke="#FF8585" stroke-width="3.5" class="c03-anim-wire fast idle" marker-end="url(#m-err)"/>
+
+    
+    <rect x="12" y="88" width="194" height="100" rx="10" fill="#0E252C" stroke="#3DDBD9" stroke-width="1.5"/>
+    <text x="109" y="106" text-anchor="middle" font-size="11.5" font-weight="700" fill="#8FE3C5">🔒 Code Flash（只读原稿 LMA）</text>
+    <rect id="svg-fl-0" x="22" y="114" width="174" height="30" rx="6" fill="#10363E" stroke="#3DDBD9"/>
+    <text x="30" y="133" font-size="11" font-family="Consolas, monospace" fill="#B6EAE6">0x01000400:</text>
+    <text x="188" y="133" text-anchor="end" font-size="11.5" font-weight="700" font-family="Consolas, monospace" fill="#EDF6FF">07 00 00 00 (7)</text>
+    <rect id="svg-fl-1" x="22" y="150" width="174" height="28" rx="6" fill="#172434" stroke="#4D6E8C"/>
+    <text x="30" y="168" font-size="11" font-family="Consolas, monospace" fill="#9CB4CC">0x01000404:</text>
+    <text x="188" y="168" text-anchor="end" font-size="11.5" font-weight="700" font-family="Consolas, monospace" fill="#F2C18B">09 00 00 00 (9)</text>
+
+    
+    <rect x="256" y="88" width="412" height="100" rx="10" fill="#111F31" stroke="#5B86AE" stroke-width="1.5"/>
+    <text x="462" y="106" text-anchor="middle" font-size="11.5" font-weight="700" fill="#B9D4EE">⚡ 片内 SRAM（可写工作副本 VMA）</text>
+
+    <g id="svg-sram-cnt">
+      <rect id="svg-cnt-rect" x="268" y="114" width="182" height="64" rx="7" fill="#14273D" stroke="#5B86AE" stroke-width="1.5"/>
+      <text x="359" y="132" text-anchor="middle" font-size="11.5" font-weight="700" fill="#EDF6FF">.data · counter (0x02000020)</text>
+      <text id="svg-cnt-val" x="359" y="154" text-anchor="middle" font-size="16" font-weight="700" font-family="Consolas, monospace" fill="#7D96AE">未准备</text>
+      <text id="svg-cnt-hex" x="359" y="170" text-anchor="middle" font-size="10.5" font-family="Consolas, monospace" fill="#89A4BE">?? ?? ?? ??</text>
+    </g>
+
+    <g id="svg-sram-err">
+      <rect id="svg-err-rect" x="498" y="114" width="158" height="64" rx="7" fill="#14273D" stroke="#5B86AE" stroke-width="1.5"/>
+      <rect id="svg-err-wipe" x="499" y="115" width="156" height="62" rx="6" fill="rgba(61,219,217,0.38)" opacity="0" class="c03-wipe-bar"/>
+      <text x="577" y="132" text-anchor="middle" font-size="11.5" font-weight="700" fill="#EDF6FF">.bss · errors (..0030)</text>
+      <text id="svg-err-val" x="577" y="154" text-anchor="middle" font-size="16" font-weight="700" font-family="Consolas, monospace" fill="#7D96AE">未准备</text>
+      <text id="svg-err-hex" x="577" y="170" text-anchor="middle" font-size="10.5" font-family="Consolas, monospace" fill="#89A4BE">?? ?? ?? ??</text>
+    </g>
+
+    
+    <g id="bus-pkt" class="c03-orb" style="opacity:0">
+      <rect x="-46" y="-14" width="92" height="28" rx="14" fill="#1D8A8C" stroke="#8FE3C5" stroke-width="2"/>
+      <text id="bus-pkt-txt" x="0" y="4" text-anchor="middle" font-size="11.5" font-weight="700" font-family="Consolas, monospace" fill="#FFFFFF">07 00</text>
+    </g>
+  </svg>
+  <small id="bus-caption">总线待命：点「▶ 自动慢放」或「下一步」，观察字节如何从 Flash 飞经 CPU 落进 SRAM！</small>
+</div>
+
+<div class="memory-slots">
+<div id="slot-flash"><small>Flash · 原稿（LMA 只读）</small><strong id="mem-flash">7</strong><code>0x01000400</code><div id="bytes-flash" class="byte-row" aria-label="Flash 小端四字节"></div></div>
+<div id="slot-counter"><small>SRAM · counter（VMA .data）</small><strong id="mem-counter">未准备</strong><code>0x02000020</code><div id="bytes-counter" class="byte-row" aria-label="counter 小端四字节"></div></div>
+<div id="slot-errors"><small>SRAM · errors（VMA .bss）</small><strong id="mem-errors">未准备</strong><code>0x02000030</code><div id="bytes-errors" class="byte-row" aria-label="errors 小端四字节"></div></div>
+</div>
+</div>
+<noscript><p>纸面版：启动把 7 复制到 counter 的运行地址，并将 errors 清零；之后 counter 加一得到 8，Flash 仍是 7。漏复制时不能把尚未准备的 counter 当作零或旧值。</p></noscript>
+<ol class="lesson-steps">
+<li><strong>先看正常全流程</strong><p>点「▶ 自动慢放」：观察小端字节 <code>07 00 00 00</code> 飞进 SRAM，随后 <code>errors</code> 清零；运行期 <code>+1</code> 只改低字节 <code>07→08→09</code>，Flash 原稿始终是 7。</p></li>
+<li><strong>对照一：只停掉复制</strong><p>清零仍成功，<code>errors = 0</code>，但 <code>counter</code> 停在 <code>?? ?? ?? ??</code>。<strong>绝不能看一个变量正常就以为启动代码全跑对了。</strong></p></li>
+<li><strong>对照二：复制源写偏</strong><p>误从 <code>0x01000404</code> 复制会拿到看似合理的 <code>9</code>。Flash 原稿并没坏，要查链接脚本或启动复制表的源地址。</p></li>
+<li><strong>对照三：长度写大踩坏邻居</strong><p>把长度从 <code>0x10</code> 写成 <code>0x20</code>，第 1 步会直接踩脏 <code>errors</code>；第 2 步清零又把它刷白掩盖！这种暗雷必须靠核对 map 区间抓出来。</p></li>
+</ol>
+</section>
+
+
+<section class="startup-section" aria-labelledby="addr-explorer">
+<h2 id="addr-explorer"><span>03</span> CYT2BL 真实 4 GB 地址全景图谱 + 互动动画 ②（地址探针与双 Bank 互换）</h2>
+<p>刚才用的是简化的教学地址尺，现在切换到 <strong>CYT2BL 真实 32 位地址空间</strong>（依据 Datasheet 002-28876 Rev.*J Figure 2 &amp; Table 6–11 + Architecture TRM + Silicon Errata）。拿到任意一个地址，永远先用<strong>“三问法则”</strong>：① 是谁发的（CM0+ / CM4F / DMA）？② 门牌后面是什么硬件？③ 此刻电源、时钟、权限与 ECC 允许访问吗？</p>
+
+<h3 id="address-map">3.1 CYT2BL 完整 12 窗口物理地址地图（建议收藏速查）</h3>
+<div class="table-wrap"><table class="regtbl">
+<thead><tr><th>窗口名称</th><th>起始地址</th><th>结束地址（含）</th><th>容量 / 物理结构</th><th>关键硬约束与踩坑提醒</th></tr></thead>
+<tbody>
+<tr><td><strong>Boot ROM</strong></td><td><code>0x0000_0000</code></td><td><code>0x0000_7FFF</code></td><td>32 KB（只读）</td><td>原厂固化 ROM Boot；执行完不等于用户代码或 AUTOSAR 已就绪 <span class="ev ds">原厂手册</span></td></tr>
+<tr><td><strong>SRAM0 前 2 KB</strong></td><td><code>0x0800_0000</code></td><td><code>0x0800_07FF</code></td><td>2 KB（原厂保留）</td><td><strong>❌ 严禁用户段或栈落入！</strong>链接脚本可用 SRAM 至少从 <code>0x0800_0800</code> 起 <span class="ev ds">原厂手册</span></td></tr>
+<tr><td><strong>SRAM0 主区</strong></td><td><code>0x0800_0800</code></td><td><code>0x0803_FFFF</code></td><td>254 KB（含首 32 KB 余 30 KB）</td><td>DeepSleep 下支持按 <strong>32 KB 粒度</strong>选择保持；首 32 KB 须维持供电/保持；带 32+7 ECC <span class="ev ds">原厂手册</span></td></tr>
+<tr><td><strong>SRAM1 主区</strong></td><td><code>0x0804_0000</code></td><td><code>0x0807_E7FF</code></td><td>250 KB</td><td>DeepSleep 下仅支持<strong>整体保持或整体断电</strong>（不能拆块）；把不需保持的缓冲放这里省静态电流 <span class="ev ds">原厂手册</span></td></tr>
+<tr><td><strong>SRAM1 末尾 6 KB</strong></td><td><code>0x0807_E800</code></td><td><code>0x0807_FFFF</code></td><td>6 KB（勘误避让）</td><td><strong>⚠ Errata [138]/[229]</strong>：ROM/Flash Boot 覆写边界 + SROM 缓冲易失败，强烈建议链接脚本扣掉 <span class="ev ds">原厂勘误</span></td></tr>
+<tr><td><strong>Code Flash（单 Bank）</strong></td><td><code>0x1000_0000</code></td><td><code>0x1040_FFFF</code></td><td>4160 KB（126×32 KB + 16×8 KB）</td><td>小扇区从 <code>0x103F_0000</code> 起；64+8 位 SECDED ECC；双核各 8 KB 只读缓存 <span class="ev ds">原厂手册</span></td></tr>
+<tr><td><strong>Code Flash（双 Bank 窗 0）</strong></td><td><code>0x1000_0000</code></td><td><code>0x1020_7FFF</code></td><td>2080 KB（63×32 KB + 8×8 KB）</td><td>小扇区从 <code>0x101F_8000</code> 起；映射 A→物理半区 0，映射 B→物理半区 1（当前运行窗） <span class="ev ds">原厂手册</span></td></tr>
+<tr><td><strong>Code Flash（双 Bank 窗 1）</strong></td><td><code>0x1200_0000</code></td><td><code>0x1220_7FFF</code></td><td>2080 KB（63×32 KB + 8×8 KB）</td><td>小扇区从 <code>0x121F_8000</code> 起；映射 A→物理半区 1，映射 B→物理半区 0（OTA 待刷窗，支持 RWW） <span class="ev ds">原厂手册</span></td></tr>
+<tr><td><strong>Work Flash（单/双 Bank）</strong></td><td><code>0x1400_0000</code></td><td><code>0x1401_FFFF</code></td><td>单 Bank 128 KB（48×2 KB + 256×128 B）</td><td>单 Bank 小扇区从 <code>0x1401_8000</code> 起；双 Bank 每半 64 KB（窗 1 在 <code>0x1500_0000</code>）；<strong>严禁直接读已擦空单元</strong> <span class="ev ds">原厂手册</span></td></tr>
+<tr><td><strong>SFlash（监督 Flash）</strong></td><td><code>0x1700_0000</code></td><td><code>0x1700_7FFF</code></td><td>32 KB</td><td>存放 TOC2（<code>0x1700_7C00</code>）、安全启动公钥、NAR；严禁当普通存储或随意改写 <span class="ev ds">原厂手册</span></td></tr>
+<tr><td><strong>外设寄存器 MMIO</strong></td><td><code>0x4000_0000</code></td><td><code>0x4FFF_FFFF</code></td><td>外设桥与各模块控制寄存器</td><td>受时钟门控（未开时钟访问会 PERI 超时 BusFault）和 PPU 保护；<strong>读操作可能有清标志副作用</strong> <span class="ev ds">原厂手册</span></td></tr>
+<tr><td><strong>SMIF 空洞（常见误区）</strong></td><td><code>0x6000_0000</code></td><td><code>0x6FFF_FFFF</code></td><td><strong>CYT2BL 无此硬件！</strong></td><td>家族通用手册有此窗口，但 CYT2BL 硅片未集成 SMIF；访问必炸 BusFault <span class="ev ds">原厂手册</span></td></tr>
+<tr><td><strong>内核私有外设 PPB</strong></td><td><code>0xE000_0000</code></td><td><code>0xE00F_FFFF</code></td><td>NVIC / SCB / SysTick / MPU / VTOR</td><td>ARM 内核私有视图：CM0+ 与 CM4F 访问同一地址（如 <code>0xE000_ED08</code> VTOR）各看各的！ <span class="ev ds">原厂手册</span></td></tr>
+</tbody></table></div>
+
+<div id="c03-addr-lab" class="c03-sub-lab lab" hidden>
+  <div class="c03-lab-hd">
+    <h3>互动动画 ②：CYT2BL 32 位地址“点哪查哪”探针 + 双 Bank A/B 物理互换动画</h3>
+    <span>点击任意地址块或自己输十六进制地址，立即输出“三问裁决卡”！</span>
+  </div>
+  <div class="c03-addr-input-row">
+    <label for="addr-input"><strong>测试地址：</strong></label>
+    <input id="addr-input" type="text" value="0x10000000" aria-label="输入 32 位十六进制地址">
+    <button type="button" id="addr-check" class="c03-primary-btn">诊断该地址</button>
+  </div>
+  <div class="c03-chip-row" aria-label="典型测试地址快捷按钮">
+    <button type="button" class="c03-chip active" data-addr="0x10000000">0x10000000 (Code Flash)</button>
+    <button type="button" class="c03-chip" data-addr="0x12000000">0x12000000 (第二 Bank 窗)</button>
+    <button type="button" class="c03-chip" data-addr="0x14000000">0x14000000 (Work Flash)</button>
+    <button type="button" class="c03-chip" data-addr="0x08000100">0x08000100 (前 2KB 禁区!)</button>
+    <button type="button" class="c03-chip" data-addr="0x08008000">0x08008000 (安全 SRAM)</button>
+    <button type="button" class="c03-chip" data-addr="0x0807F000">0x0807F000 (末尾 6KB 勘误!)</button>
+    <button type="button" class="c03-chip" data-addr="0x40240000">0x40240000 (外设 MMIO)</button>
+    <button type="button" class="c03-chip" data-addr="0x60000000">0x60000000 (不存在的 SMIF!)</button>
+  </div>
+
+  <div class="c03-mem-ruler" aria-label="CYT2BL 全景地址尺">
+    <button type="button" class="c03-seg" data-seg="rom" data-sample="0x00000000"><strong>Boot ROM</strong><code>0x0000_0000 · 32KB</code></button>
+    <button type="button" class="c03-seg seg-danger" data-seg="sram-rsv" data-sample="0x08000100"><strong>SRAM 前 2KB</strong><code>原厂保留禁区</code></button>
+    <button type="button" class="c03-seg" data-seg="sram" data-sample="0x08008000"><strong>可用 SRAM</strong><code>0x0800_0800 起</code></button>
+    <button type="button" class="c03-seg seg-danger" data-seg="sram-tail" data-sample="0x0807F000"><strong>SRAM 尾 6KB</strong><code>Errata 避让</code></button>
+    <button type="button" class="c03-seg active" data-seg="cflash0" data-sample="0x10000000"><strong>Code Flash 窗 0</strong><code>0x1000_0000</code></button>
+    <button type="button" class="c03-seg" data-seg="cflash1" data-sample="0x12000000"><strong>Code Flash 窗 1</strong><code>0x1200_0000</code></button>
+    <button type="button" class="c03-seg" data-seg="wflash" data-sample="0x14000000"><strong>Work Flash</strong><code>0x1400_0000 · 128KB</code></button>
+    <button type="button" class="c03-seg" data-seg="sflash" data-sample="0x17007C00"><strong>SFlash/TOC2</strong><code>0x1700_0000</code></button>
+    <button type="button" class="c03-seg" data-seg="peri" data-sample="0x40240000"><strong>外设寄存器</strong><code>0x4000_0000+</code></button>
+    <button type="button" class="c03-seg seg-danger" data-seg="smif" data-sample="0x60000000"><strong>SMIF 空洞</strong><code>CYT2BL 无此模块</code></button>
+  </div>
+
+  <div id="addr-verdict" class="c03-verdict" aria-live="polite"></div>
+
+  <div id="banks" class="bank-anim-box">
+    <div class="c03-lab-hd" style="margin-bottom:.4rem">
+      <strong>🔁 双 Bank 硬件交叉映射开关动画（打破“双 Bank 容量翻倍”误区！）</strong>
+      <div class="c03-chip-row" style="margin:0">
+        <button type="button" class="c03-chip" data-bank-mode="single">单 Bank (4160 KB)</button>
+        <button type="button" class="c03-chip active" data-bank-mode="dualA">双 Bank · 映射 A</button>
+        <button type="button" class="c03-chip" data-bank-mode="dualB">双 Bank · 映射 B (切 Bank 后)</button>
+        <button type="button" class="c03-chip" id="bank-rww-btn">▶ 模拟后台 OTA 边读边写 (RWW)</button>
+      </div>
+    </div>
+    <small id="bank-mode-note" style="color:#9cb8d4;font-weight:600"></small>
+    <div class="bank-svg-stage" aria-label="双 Bank 逻辑窗口与物理半区硬件交叉开关动画">
+      <svg viewBox="0 0 680 192" width="680" height="192" role="img" aria-label="双 Bank 硬件映射开关动态演示">
+        
+        <rect x="28" y="10" width="268" height="46" rx="8" fill="#102C32" stroke="#3DDBD9" stroke-width="1.6"/>
+        <text x="162" y="30" text-anchor="middle" font-size="12" font-weight="700" fill="#8FE3C5">逻辑窗 0 · 0x1000_0000（CPU 执行入口）</text>
+        <text id="bk-top0-sub" x="162" y="47" text-anchor="middle" font-size="10.5" fill="#B9E7E3">CPU 持续在此取指运行...</text>
+
+        <rect id="bk-top1-box" x="384" y="10" width="268" height="46" rx="8" fill="#18273B" stroke="#F2C18B" stroke-width="1.6"/>
+        <text x="518" y="30" text-anchor="middle" font-size="12" font-weight="700" fill="#F2C18B">逻辑窗 1 · 0x1200_0000（OTA 待刷/灾备）</text>
+        <text id="bk-top1-sub" x="518" y="47" text-anchor="middle" font-size="10.5" fill="#DFCEB7">后台刷写偏移 = +0x0200_0000</text>
+
+        
+        <rect x="255" y="76" width="170" height="32" rx="16" fill="#0F1D2F" stroke="#4D7399" stroke-dasharray="4 3"/>
+        <text id="bk-mux-txt" x="340" y="96" text-anchor="middle" font-size="11" font-weight="700" fill="#9CB4CC">FLASHC 地址重映射开关</text>
+
+        <path id="bk-wire-0" d="M 162 56 C 162 96, 162 96, 162 132" fill="none" stroke="#3DDBD9" stroke-width="3.2" class="bank-wire c03-anim-wire"/>
+        <path id="bk-wire-1" d="M 518 56 C 518 96, 518 96, 518 132" fill="none" stroke="#F2C18B" stroke-width="3.2" class="bank-wire c03-anim-wire"/>
+
+        
+        <rect id="bk-phys0-box" x="28" y="134" width="268" height="48" rx="8" fill="#103239" stroke="#3DDBD9" stroke-width="1.8"/>
+        <text id="bk-phys0-t" x="162" y="155" text-anchor="middle" font-size="12.5" font-weight="700" fill="#EDF6FF">物理半区 0（2080 KB · v1.0 旧固件）</text>
+        <text id="bk-phys0-s" x="162" y="172" text-anchor="middle" font-size="10.5" fill="#8FE3C5">硅片物理位置永不移动 · 当前正被 CPU 执行</text>
+
+        <rect id="bk-phys1-box" x="384" y="134" width="268" height="48" rx="8" fill="#2A2116" stroke="#F2C18B" stroke-width="1.8"/>
+        <text id="bk-phys1-t" x="518" y="155" text-anchor="middle" font-size="12.5" font-weight="700" fill="#EDF6FF">物理半区 1（2080 KB · v2.0 新固件）</text>
+        <text id="bk-phys1-s" x="518" y="172" text-anchor="middle" font-size="10.5" fill="#F2C18B">硅片物理位置永不移动 · 后台 OTA 目标</text>
+      </svg>
+    </div>
+    <div class="bank-windows">
+      <div class="bank-win"><div class="bank-win-hd">逻辑窗口 0 · 0x1000_0000（CPU 启动与执行入口）</div><div id="bank-win-0" class="bank-phys"></div></div>
+      <div class="bank-win"><div class="bank-win-hd">逻辑窗口 1 · 0x1200_0000（后台待刷/灾备窗口）</div><div id="bank-win-1" class="bank-phys half-b"></div></div>
+    </div>
+  </div>
+</div>
+
+<p><strong>双 Bank 核心原理一语道破：</strong>无论单 Bank 还是双 Bank，硅片上的 Code Flash 总容量永远是 <strong>4160 KB</strong>。双 Bank 模式下只是把它一分为二（每半 2080 KB = 63×32 KB 大扇区 + 8×8 KB 小扇区），并支持硬件 <strong>RWW（Read-While-Write）</strong>：CPU 在 <code>0x1000_0000</code> 窗口执行现网固件时，可以同时往 <code>0x1200_0000</code> 窗口擦写新固件（把按 <code>0x10xx</code> 链接的新镜像加偏移 <code>+0x0200_0000</code> 写入）。刷完验签、切换映射位并复位后，两片物理半区原地不动，只是映射窗口瞬间对调——完整双 Bank OTA 流程见 <a href="c16.html">c16 Flash 编程与 OTA 基础</a>。</p>
+</section>
+
+
+<section class="startup-section" aria-labelledby="ecc-explorer">
+<h2 id="ecc-explorer"><span>04</span> 互动动画 ③ &amp; ④：ECC 炸机、满递减栈溢出、对齐陷阱与缓存一致性</h2>
+
+<h3>4.1 互动动画 ③：SRAM 32+7 位 ECC —— 为什么冷上电必死、热复位却正常？</h3>
+<p>车规级芯片最怕电磁干扰或宇宙射线把内存里的 1 个比特翻转（比如车速 0 变成 128）。所以 CYT2BL 的片内 SRAM 每个 32 位字都配了 <strong>7 位硬件 SECDED ECC（单比特纠错、双比特检错）</strong>，Code Flash 每 64 位配 8 位 ECC，Work Flash 每 32 位配 7 位 ECC <span class="ev ds">原厂手册</span>。<strong>但这个安全盾牌在冷上电瞬间自带一个经典新手陷阱——亲手点一遍下面实验就终身难忘！</strong></p>
+
+<div id="c03-ecc-lab" class="c03-sub-lab lab" hidden>
+  <div class="c03-lab-hd">
+    <h3>实验 ③：SRAM 32+7 位 SECDED ECC 互动炸机实验室</h3>
+    <span>先点①再点②亲眼复现“只写 1 个字节却触发 HardFault”！</span>
+  </div>
+  <div class="first-light-controls" style="margin-bottom:.5rem">
+    <button type="button" data-ecc-act="por">① 冷上电 POR（随机雪花）</button>
+    <button type="button" data-ecc-act="rmw">② 直接 8 位写 / 读栈（复现炸机!）</button>
+    <button type="button" class="c03-primary-btn" data-ecc-act="clean">③ 汇编 32 位全字清零（正确姿势）</button>
+    <button type="button" data-ecc-act="bit1">④ 模拟 1-bit 翻转（单纠）</button>
+    <button type="button" data-ecc-act="bit2">⑤ 模拟 2-bit 翻转（双检炸机）</button>
+  </div>
+  <div class="ecc-svg-stage" aria-label="SRAM 32+7 位硬件 SECDED ECC 实时电路流动画">
+    <svg viewBox="0 0 680 154" width="680" height="154" role="img" aria-label="硬件 SECDED ECC 信号检测与故障触发电路动画">
+      
+      <rect id="ecc-svg-mem" x="14" y="20" width="184" height="114" rx="10" fill="#13243A" stroke="#5B86AE" stroke-width="1.6"/>
+      <text x="106" y="42" text-anchor="middle" font-size="12" font-weight="700" fill="#EDF6FF">SRAM 物理单元</text>
+      <rect x="26" y="52" width="160" height="30" rx="6" fill="#0B1522" stroke="#4D7399"/>
+      <text id="ecc-svg-data" x="106" y="71" text-anchor="middle" font-size="11.5" font-weight="700" font-family="Consolas, monospace" fill="#FF9F9F">DATA: A5 3F 91 E2</text>
+      <rect x="26" y="90" width="160" height="30" rx="6" fill="#0B1522" stroke="#4D7399"/>
+      <text id="ecc-svg-code" x="106" y="109" text-anchor="middle" font-size="11.5" font-weight="700" font-family="Consolas, monospace" fill="#FF9F9F">ECC(7b): 1011010</text>
+
+      
+      <path id="ecc-wire-d" d="M 198 67 L 268 67" fill="none" stroke="#3DDBD9" stroke-width="2.8" class="c03-anim-wire"/>
+      <path id="ecc-wire-c" d="M 198 105 L 268 95" fill="none" stroke="#F2C18B" stroke-width="2.8" class="c03-anim-wire"/>
+
+      
+      <g id="ecc-svg-core">
+        <rect id="ecc-svg-core-box" x="270" y="26" width="144" height="102" rx="12" fill="#12283A" stroke="#3DDBD9" stroke-width="2"/>
+        <text x="342" y="52" text-anchor="middle" font-size="12.5" font-weight="700" fill="#EDF6FF">SECDED 校验器</text>
+        <text id="ecc-svg-syn" x="342" y="76" text-anchor="middle" font-size="11.5" font-weight="700" font-family="Consolas, monospace" fill="#F2C18B">Syndrome: ??</text>
+        <text id="ecc-svg-verdict" x="342" y="104" text-anchor="middle" font-size="11.5" font-weight="700" fill="#FF9F9F">等待访问</text>
+      </g>
+
+      
+      <path id="ecc-wire-ok" d="M 414 58 L 492 50" fill="none" stroke="#3DDBD9" stroke-width="2.8" class="c03-anim-wire idle"/>
+      <path id="ecc-wire-flt" d="M 414 98 L 492 108" fill="none" stroke="#FF8585" stroke-width="2.8" class="c03-anim-wire idle"/>
+
+      <rect id="ecc-svg-cpu" x="494" y="22" width="172" height="48" rx="8" fill="#102C32" stroke="#3DDBD9" stroke-width="1.5"/>
+      <text x="580" y="43" text-anchor="middle" font-size="12" font-weight="700" fill="#8FE3C5">CPU 读回 / 写入总线</text>
+      <text id="ecc-svg-cpu-txt" x="580" y="60" text-anchor="middle" font-size="10.5" fill="#B9E7E3">待命</text>
+
+      <rect id="ecc-svg-flt" x="494" y="84" width="172" height="48" rx="8" fill="#1D1720" stroke="#4D4559" stroke-width="1.5"/>
+      <text id="ecc-svg-flt-h" x="580" y="105" text-anchor="middle" font-size="12" font-weight="700" fill="#9CB4CC">Fault / HardFault 警报</text>
+      <text id="ecc-svg-flt-t" x="580" y="122" text-anchor="middle" font-size="10.5" fill="#7D96AE">无故障</text>
+    </svg>
+  </div>
+  <div class="ecc-word-box">
+    <div id="ecc-data-panel" class="ecc-panel"><strong>SRAM 32 位数据字（4 字节）</strong><div id="ecc-data-bits" class="ecc-bits"></div></div>
+    <div id="ecc-chk-panel" class="ecc-panel"><strong>硬件 7 位 SECDED ECC 校验</strong><div id="ecc-chk-bits" class="ecc-bits"></div></div>
+  </div>
+  <div id="ecc-out" class="c03-verdict" aria-live="polite"></div>
+</div>
+
+<h3>4.2 互动动画 ④：满递减栈（Full-Descending SP）与栈溢出踩爆全局 <code>.bss</code></h3>
+<p>ARM Cortex-M 的栈是从<strong>高地址往低地址生长</strong>的（就像往井里倒砖头，栈指针 <code>SP</code> 越压越小）。每次调用函数、声明局部大数组、甚至<strong>突然闯进一个中断（硬件瞬间自动压 8 个 32 位寄存器 = 32 字节，若开 FPU 还要多压 72 字节！）</strong>，<code>SP</code> 都会往下砸。如果没开 MPU 栈底护栏，栈穿底时 CPU 根本不会报错，而是默默把下方全局 <code>.bss</code> 变量踩成乱码！</p>
+
+<div id="c03-stack-lab" class="c03-sub-lab lab" hidden>
+  <div class="c03-lab-hd">
+    <h3>实验 ④：栈向下压栈、中断突发叠加与栈溢出踩爆 <code>.bss</code> 动画</h3>
+    <span>勾/取消「MPU 栈底 Guard 保护页」，对比“静默踩坏车速变量” vs “当场精确拦截”！</span>
+  </div>
+  <div class="first-light-controls" style="margin-bottom:.6rem">
+    <button type="button" id="stk-auto" class="c03-primary-btn">▶ 自动演示栈溢出</button>
+    <button type="button" id="stk-call">调用函数 f()</button>
+    <button type="button" id="stk-bigbuf">声明大局部数组 tmp[128]</button>
+    <button type="button" id="stk-isr">⚡ 突发中断压栈</button>
+    <button type="button" id="stk-pop">函数返回弹栈</button>
+    <button type="button" id="stk-reset">重置栈顶</button>
+    <label style="display:inline-flex;align-items:center;gap:.35rem;margin-left:.4rem;cursor:pointer"><input type="checkbox" id="stk-guard"> 开启 MPU Guard 护栏</label>
+  </div>
+  <div class="stack-stage">
+    <div id="stk-tower" class="stack-tower" aria-label="SRAM 栈空间与 .bss 布局可视化"></div>
+    <div class="stack-meta">
+      <div class="stack-kpi"><small>当前栈指针 SP（向下满递减）</small><strong id="stk-sp">0x08020000</strong></div>
+      <div class="stack-kpi"><small>当前栈深度 / 预算水位</small><strong id="stk-depth">0 B / 320 B 预算</strong></div>
+      <div id="stk-out" class="c03-verdict" aria-live="polite"></div>
+    </div>
+  </div>
+</div>
+
+<h3 id="retention">4.3 专家级底层四大暗坑：对齐、Flash 缓存、写缓冲与多核/DMA 一致性</h3>
+<div class="table-wrap"><table class="regtbl">
+<thead><tr><th>底层机制</th><th>CYT2BL 硬件真实行为</th><th>不注意会发生什么灾难</th><th>工程正确解法</th></tr></thead>
+<tbody>
+<tr><td><strong>内存对齐（Alignment）</strong></td><td><strong>CM0+</strong>（ARMv6-M）严格要求 16 位访问 2 字节对齐、32 位访问 4 字节对齐；<strong>CM4F</strong>（ARMv7E-M）允许常规 <code>LDR/STR</code> 非对齐，但 <code>LDM/STM/LDRD/STRD</code>、独占指令及外设寄存器仍严禁非对齐；中断向量表 VTOR 须 <strong>1024 B 对齐</strong> <span class="ev ds">原厂手册</span></td><td>把网络字节流指针强转 <code>*(uint32_t*)(buf+1)</code>，在 CM4 上侥幸跑通，一搬到 CM0+ 当场 <strong>HardFault</strong>！</td><td>通信报文拆包一律用 <code>memcpy</code> 或逐字节移位拼装，绝不裸强转非对齐指针；结构体慎用 <code>__packed</code>。</td></tr>
+<tr><td><strong>Flash 8 KB 只读缓存</strong></td><td>Flash 控制器为 CM0+ 和 CM4F <strong>各自配了一块 8 KB 只读缓存</strong>（<code>FLASHC_CM0_CA_CTL0</code> / <code>FLASHC_CM4_CA_CTL0</code>，TRM §8.2.2.4）<span class="ev ds">原厂手册</span></td><td>OTA 或参数写入刚把 Flash 改成新值，CM4 立马去读回校验，却读到缓存里的<strong>旧值</strong>，误报刷写失败！</td><td>任意 Flash 擦写、编程或切 Bank 后、读回校验前，必须写 <strong><code>FLASHC_FLASH_CMD.INV = 1</code></strong> 并轮询等待硬件清零！</td></tr>
+<tr><td><strong>SRAM 缓存与写缓冲 / 内存屏障</strong></td><td>CYT2BL 片内 SRAM 无独立数据 Cache（D-Cache），但 Cortex-M4 存在写缓冲（Write Buffer）与指令乱序优化，且编译器会合并/重排普通变量访问</td><td>外设清中断标志后立刻退出 ISR，写缓冲还在路上导致<strong>二次虚假进中断</strong>；双核写完共享区数据先亮标志位，另一核读到半截数据</td><td>外设寄存器加 <code>volatile</code>，清中断后回读一次寄存器或执行 <strong><code>__DSB()</code></strong>；改 VTOR/MPU 后执行 <strong><code>__DSB(); __ISB();</code></strong>。</td></tr>
+<tr><td><strong>热复位 NOINIT 保留</strong></td><td>仅在链接脚本把变量标成 <code>.noinit</code> 只说明“C 启动清零表跳过它”，不保证掉电不丢、不保证 ECC 有效</td><td>热复位后读到看似正常的旧值 <code>12</code>，其实刚经历过欠压掉电，读出的是随机乱码或直接炸 ECC</td><td>必须四证齐全：① 查 <code>RES_CAUSE</code> 确认热复位；② 确认对应 SRAM 块维持供电；③ 避开末尾 6 KB 勘误区；④ 结构体内含 <strong>Magic + 版本 + CRC32</strong>，校验不通过立即走安全默认值！</td></tr>
+</tbody></table></div>
+</section>
+
+
+<section class="startup-section" aria-labelledby="figures">
+<h2 id="figures"><span>05</span> 六张高清图解与 PlantUML 源码（点击任意图 180% 无级放大）</h2>
+<p>每一张图都支持<strong>点击弹窗放大细节（可 180% 缩放滚动）</strong>，并附带可编辑的 <code>.puml</code> PlantUML 源图或 <code>.drawio</code> 源图，方便你直接复制改绘到自己的架构文档里。</p>
+<div class="startup-figures">
+<figure class="manual-figure"><a class="diagram-link light-svg" aria-label="放大图 1：内存映射链" href="../minimum/diagrams/memory-mapping-chain.svg" target="_blank" rel="noopener"><img src="../minimum/diagrams/memory-mapping-chain.svg" width="1162" height="631" alt="从段标记、编译链接到芯片存储与启动初始化"><span>点击放大</span></a><figcaption>图 1：从源码段标记、编译链接追到芯片运行地址。<a href="../minimum/diagrams/memory-mapping-chain.drawio">可编辑 draw.io 源图</a></figcaption></figure>
+<figure class="manual-figure"><a class="diagram-link light-svg" aria-label="放大图 2：保留数据检查（PlantUML 活动图）" href="../minimum/diagrams/memory-retention.svg" target="_blank" rel="noopener"><img src="../minimum/diagrams/memory-retention.svg" width="766" height="628" alt="核查复位、保持、ECC、启动覆盖和完整性后再采用候选值"><span>点击放大</span></a><figcaption>图 2（PlantUML 活动图）：热复位旧值能否被本次启动安全采用。<a href="../minimum/diagrams/memory-retention.puml">下载 PlantUML 源图</a></figcaption></figure>
+<figure class="manual-figure"><a class="diagram-link" aria-label="放大图 3：变量 counter=7 的一生（PlantUML 顺序图）" href="diagrams/c03-startup-copy-seq.svg" target="_blank" rel="noopener"><img src="diagrams/c03-startup-copy-seq.svg" width="1120" height="640" alt="PlantUML 顺序图：源码编译、链接 LMA 与 VMA、冷上电刷 SRAM ECC、复制 .data、清零 .bss 与 main 运行"><span>点击放大</span></a><figcaption>图 3（PlantUML 顺序图）：变量 <code>counter=7</code> 从 <code>.c</code> 到 <code>main()</code> 的完整时序。<a href="diagrams/c03-startup-copy-seq.puml">下载 .puml 源图</a>
+<details class="puml-toggle"><summary>展开查看 PlantUML 源码</summary><pre><code>@startuml
+participant "源码 (.c)" as SRC
+participant "链接器 (.ld)" as LD
+participant "Code Flash (LMA)" as FLASH
+participant "启动汇编" as BOOT
+participant "SRAM (VMA + ECC)" as SRAM
+participant "main()" as MAIN
+SRC -&gt; LD : 分入 .data / .bss
+LD -&gt; FLASH : 烧录原稿 07 00 00 00 @ 0x01000400
+BOOT -&gt; SRAM : 32 位全字写刷清 SRAM（先建合法 ECC!）
+BOOT -&gt; FLASH : 读取 LMA 原稿 7
+BOOT -&gt; SRAM : 复制 .data (counter=7) &amp; 清零 .bss (errors=0)
+BOOT -&gt; MAIN : 进入 main()，修改只改 SRAM 副本
+@enduml</code></pre></details></figcaption></figure>
+<figure class="manual-figure"><a class="diagram-link" aria-label="放大图 4：CYT2BL 双 Bank、SRAM 禁区与片外 NOR（PlantUML 架构图）" href="diagrams/c03-bank-mapping.svg" target="_blank" rel="noopener"><img src="diagrams/c03-bank-mapping.svg" width="1120" height="620" alt="PlantUML 架构图：双 Bank 映射 A/B 物理半区互换、SRAM 前 2KB 与尾 6KB 禁区、外部 SPI NOR 不在地址空间"><span>点击放大</span></a><figcaption>图 4（PlantUML 架构图）：双 Bank 窗口互换、SRAM 掐头去尾禁区与片外 SPI NOR 边界。<a href="diagrams/c03-bank-mapping.puml">下载 .puml 源图</a>
+<details class="puml-toggle"><summary>展开查看 PlantUML 源码</summary><pre><code>@startuml
+package "Code Flash (4160 KB 恒定)" {
+  rectangle "映射 A：0x1000→半区0, 0x1200→半区1"
+  rectangle "映射 B：0x1000→半区1, 0x1200→半区0"
+}
+package "SRAM (512 KB)" {
+  rectangle "前 2KB 原厂保留"
+  rectangle "用户可用区 (含首 32KB 供电要求)"
+  rectangle "末尾 6KB Errata [138]/[229] 避让区"
+}
+package "片外 SPI NOR" {
+  rectangle "CYT2BL 无 SMIF (0x6000 空洞)，仅经 SCB4 SPI 访问"
+}
+@enduml</code></pre></details></figcaption></figure>
+<figure class="manual-figure"><a class="diagram-link" aria-label="放大图 5：CPU 访问内存的 5 道硬件安检门（PlantUML 决策图）" href="diagrams/c03-ecc-busfault-flow.svg" target="_blank" rel="noopener"><img src="diagrams/c03-ecc-busfault-flow.svg" width="1100" height="620" alt="PlantUML 决策图：有效窗口、时钟上电、MPU/SMPU/PPU、SECDED ECC 0/1/2-bit 判定到成功或 HardFault"><span>点击放大</span></a><figcaption>图 5（PlantUML 决策图）：一次指针访问连过 5 道硬件安检——HardFault 排障总路线。<a href="diagrams/c03-ecc-busfault-flow.puml">下载 .puml 源图</a>
+<details class="puml-toggle"><summary>展开查看 PlantUML 源码</summary><pre><code>@startuml
+start
+:CPU / DMA 发出 32 位地址访问;
+if (① 落在有效物理窗口？) then (否)
+  :总线拒绝 → BusFault; stop
+endif
+if (② 时钟与电源已开？) then (否)
+  :PERI 超时 → BusFault; stop
+endif
+if (③ 通过 MPU/SMPU/PPU？) then (否)
+  :保护拦截 → MemManage/BusFault; stop
+endif
+if (④⑤ SECDED ECC 判定) then (0-bit)
+  :正常返回;
+elseif (1-bit) then
+  :自动纠正返回 + 报 Fault (不回写原单元);
+else (2-bit / 冷上电未初始化)
+  :不可纠正 → BusFault/HardFault;
+endif
+stop
+@enduml</code></pre></details></figcaption></figure>
+<figure class="manual-figure"><a class="diagram-link" aria-label="放大图 6：七大段物理剖面与满递减栈溢出路线（PlantUML 剖面图）" href="diagrams/c03-section-stack-layout.svg" target="_blank" rel="noopener"><img src="diagrams/c03-section-stack-layout.svg" width="1120" height="660" alt="PlantUML 剖面图：Flash 中 .vectors/.text/.rodata/.data LMA 与 SRAM 中保留区/.data/.bss/.noinit/Heap/Stack 溢出路径"><span>点击放大</span></a><figcaption>图 6（PlantUML 剖面图）：七大段完整物理布局与满递减栈向下溢出踩爆 <code>.bss</code> 的真实路径。<a href="diagrams/c03-section-stack-layout.puml">下载 .puml 源图</a>
+<details class="puml-toggle"><summary>展开查看 PlantUML 源码</summary><pre><code>@startuml
+package "Code Flash (LMA)" {
+  rectangle ".vectors (1024B 对齐)"
+  rectangle ".text 机器指令"
+  rectangle ".rodata 只读常量"
+  rectangle ".data 原稿 (LMA)"
+}
+package "SRAM 512 KB (VMA)" {
+  rectangle "前 2KB 原厂保留"
+  rectangle ".data 运行副本"
+  rectangle ".bss 清零区"
+  rectangle ".noinit 保留候选"
+  rectangle "Heap 向上生长"
+  rectangle "Stack 向下满递减 ↓"
+  rectangle "尾 6KB Errata 避让"
+}
+@enduml</code></pre></details></figcaption></figure>
+</div></section>
+
+
+<section id="memmap" class="startup-section" aria-labelledby="memmap-chain">
+<h2 id="memmap-chain"><span>06</span> 深度拆解：AUTOSAR MemMap、链接脚本、启动搬运与 5 步动手工坊</h2>
+<p>在车规 AUTOSAR 项目里，你经常看到变量上下夹着两行诡异的 <code>#define ..._START_SEC_...</code> 和 <code>#include "App_MemMap.h"</code>。新手常常误以为“写了这句变量就自动飞进某个物理地址”——<strong>大错特错！</strong>它只是一条 4 棒接力赛的第 1 棒，任何一棒掉了链子都会翻车：</p>
+
+<pre><code>/* 第 1 棒：源码 (.c) 只表达“意图”，不写死任何编译器语法或物理地址 */
+#define App_START_SEC_VAR_INIT_32
+#include "App_MemMap.h"
+uint32 counter = 7u;   /* ← 期望：可写、32 位对齐、上电初值为 7 */
+#define App_STOP_SEC_VAR_INIT_32
+#include "App_MemMap.h"
+
+/* 第 2 棒：MemMap.h 把抽象宏翻译成具体编译器指令（示例，非可执行工程代码） */
+#ifdef App_START_SEC_VAR_INIT_32
+  #undef App_START_SEC_VAR_INIT_32
+  #pragma section ".data.App_32" aw   /* 不同编译器语法不同：GCC 用 __attribute__((section(...))) */
+#endif
+
+/* 第 3 棒：链接脚本 (.ld) 把输入段装进输出段，同时指定 VMA(>SRAM) 和 LMA(AT>FLASH) */
+SECTIONS {
+  .data : {
+    __data_vma_start__ = .;
+    *(.data .data.*)           /* ← 注意！如果前面有宽泛的 *(.data*)，专用段就会被提前吸走！ */
+    __data_vma_end__   = .;
+  } &gt; SRAM_CM4 AT &gt; CM4_CODE   /* ← VMA 在 SRAM，LMA 在 Flash！ */
+  __data_lma_start__ = LOADADDR(.data);
+}
+
+/* 第 4 棒：启动代码（Reset_Handler）在进 main() 前干三件事（教学伪代码，不可直接编译） */
+// ① 汇编 32 位全字清零 SRAM（绝不能在 C 栈上做！先建立合法 ECC）
+// ② 复制 .data：for (dst = __data_vma_start__, src = __data_lma_start__; dst &lt; __data_vma_end__; ) *dst++ = *src++;
+// ③ 清零 .bss ：for (dst = __bss_start__; dst &lt; __bss_end__; ) *dst++ = 0;</code></pre>
+
+<div class="warnbox"><strong>AUTOSAR 验收铁律（提交“五列证据”而不是一张配置截图）：</strong>
+配置工具里勾选“有初值”完全不能证明真跑通了！对每个关键变量建立五列可复查证据：① <strong>源码意图</strong>（只读/初值/清零/NOINIT/归属核）→ ② <strong>对象文件 <code>.o</code> 输入段</strong>（<code>objdump -h</code> 确认没被宏拼写错误漏掉）→ ③ <strong>最终 <code>.map</code> 输出段与 LMA/VMA 区间</strong>（确认没被前面的宽泛通配符 <code>*(.data*)</code> 吸走、没撞前 2 KB 或尾 6 KB）→ ④ <strong>启动 CopyTable/ClearTable 记录</strong>（确认真被初始化且没被另一核重复清零）→ ⑤ <strong>运行观测</strong>（首读=7，写后=8，冷启动复原=7）。详见 <a href="../autosar/a08.html">a08 MemMap</a> 与 <a href="../minimum/s03.html">s03 最小系统内存映射</a>。</div>
+
+<h3 id="lab">6.1 动手工坊：从一个变量追到构建产物（5 步实操推导）</h3>
+<p>沿用教学地址尺，每一步先自己动手在草稿纸上算一遍，再点开「对答案」核对！</p>
+<div class="startup-workshop">
+<details class="workshop-step" open><summary><span class="startup-index">01</span><strong>从 map 读出两个地址（区分 VMA 与 LMA）</strong></summary><div class="workshop-inside">
+<pre><code>输出段       运行地址(VMA)  装载地址(LMA)  字节数
+.data       0x02000020     0x01000400     0x10
+.bss        0x02000030     —              0x20
+符号 counter 运行地址 0x02000020
+符号 errors  运行地址 0x02000030</code></pre>
+<p><strong>动手：</strong>指出 CPU 在 C 入口之后从哪里读 <code>counter</code>，启动复制又该从哪里读原稿。然后算出两段的排他上界。</p>
+<details><summary>对答案</summary><p><code>counter</code> 在 <code>0x02000020</code> 读写；初值来自 <code>0x01000400</code>。目的区止于 <code>0x02000030</code>，清零区止于 <code>0x02000050</code>（两个上界都不包含）。前一个上界刚好等于后一个起点，正常配置无重叠。</p></details></div></details>
+<details class="workshop-step"><summary><span class="startup-index">02</span><strong>解码原稿，比较错误的复制来源</strong></summary><div class="workshop-inside">
+<pre><code>假想可装载地址    可看到的四字节（小端）
+0x01000400       07 00 00 00
+0x01000404       09 00 00 00</code></pre>
+<p>把复制源误填为后一行，最先落到 <code>counter</code> 的是什么？可复制这条命令解码：</p>
+<pre><code>python -c "import struct; print(struct.unpack('&lt;II', bytes.fromhex('07 00 00 00 09 00 00 00')))"</code></pre>
+<details><summary>对答案</summary><p>输出是 <code>(7, 9)</code>。运行区出现 9 时，说明 Flash 原稿没坏，错在复制表源地址偏了 4 字节。</p></details></div></details>
+<details class="workshop-step"><summary><span class="startup-index">03</span><strong>把长度写错一次，找出重叠与掩盖</strong></summary><div class="workshop-inside">
+<p>把复制长度从 <code>0x10</code> 误改成 <code>0x20</code>（可回到实验 ① 选「对照三」亲眼看动画！）。写出半开区间：复制目的 <code>[0x02000020, 0x02000040)</code>，清零区 <code>[0x02000030, 0x02000050)</code>，算出重叠字节范围。</p>
+<details><summary>对答案</summary><p>重叠 16 字节：<code>0x02000030 ~ 0x0200003F</code>。源端同样多读了 16 字节。即使紧接着的 <code>.bss</code> 清零把脏数据刷回了 0，也绝不能放过，必须回到链接脚本/复制表生成规则修复。</p></details></div></details>
+<details class="workshop-step"><summary><span class="startup-index">04</span><strong>按 CYT2BL 手册算出安全 SRAM 净窗口</strong></summary><div class="workshop-inside">
+<p>原厂 Datasheet 图 2 的 SRAM0 从 <code>0x08000000</code> 起共 512 KiB，前 2 KiB 原厂保留；另按 Silicon Errata [138]/[229] 避让末尾 6 KiB。算出安全起止地址与净容量（KiB）。</p>
+<details><summary>对答案</summary><p>安全起点 = <code>0x08000000 + 0x800 = 0x08000800</code>；安全排他上界 = <code>0x08080000 - 0x1800 = 0x0807E800</code>（末地址 <code>0x0807E7FF</code>）；净名义容量 = <code>512 - 2 - 6 = 504 KiB</code>（再继续从中切分两核栈、共享区、保护隔离等）。</p></details></div></details>
+<details class="workshop-step"><summary><span class="startup-index">05</span><strong>给 AUTOSAR 对象写一份五列验收单</strong></summary><div class="workshop-inside">
+<p>用五列记录 <code>counter = 7</code>：源码语义、<code>.o</code> 输入段、最终 <code>.map</code> LMA/VMA、启动复制表、运行三态验证。只给配置界面截图为什么不合格？</p>
+<details><summary>对答案</summary><p>配置界面只是意图；必须证明最终 <code>.map</code> 与启动表落地，且运行期实测首读=7、加一=8、下一次冷启动恢复=7。</p></details></div></details>
+</div>
+</section>
+
+
+<section class="startup-section" aria-labelledby="hb1">
+<h2 id="hb1"><span>07</span> 课堂板 HB-1 实例：片内存储、外部 SPI NOR 与交互链接脚本审计</h2>
+<div class="board-card"><p><span class="ev board">假想板卡</span> 课堂板 HB-1 是根据一份真实原理图改写的假想板卡（见 <a href="c01.html#hb1">c01</a>）。它用 CYT2BL3CAS（64-LQFP），另外在 SCB4 的 SPI 总线上挂了一颗外部 SPI NOR Flash：片选是 SEL1（脚 13，P6.4），写保护脚接 P18.3（脚 43，FLASH_WP_N）。下面彻底讲清三个高频实战问题。</p></div>
+
+<h3>7.1 64-LQFP 封装的存储容量：和最大封装完全一样！</h3>
+<p>Datasheet Table 1（第 8 页）明确写明全封装共享同一套硅片存储：Code Flash 4160 KB（4032 KB + 128 KB）、Work Flash 128 KB（96 KB + 32 KB）、SRAM 512 KB、ROM 32 KB。型号第 6 位 “L” 唯一对应这一容量组合。所以 64 脚封装<strong>砍掉的是引脚数和部分外设通道，存储丝毫没缩水</strong>。<span class="ev ds">原厂手册</span></p>
+
+<h3>7.2 外部 SPI NOR（如 64 Mbit 车规 NOR）和片内 Flash 的本质鸿沟</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">比较项</th><th scope="col">片内 Code / Work Flash</th><th scope="col">HB-1 的外部 SPI NOR（挂 SCB4）</th></tr></thead><tbody>
+<tr><td>在 32 位地址图里吗</td><td><strong>在</strong>，CPU 可直接用指针按地址读</td><td><strong>不在！</strong>CYT2BL 无 SMIF 存储映射接口，只能经 SCB4 SPI 收发命令字访问</td></tr>
+<tr><td>能直接执行代码（XIP）吗</td><td>能（就地取指执行）</td><td><strong>绝对不能</strong>；必须先搬进 SRAM 或刷进片内 Code Flash 才能执行</td></tr>
+<tr><td>写进链接脚本 MEMORY 吗</td><td>写，作为真实 MEMORY 区域</td><td><strong>绝不能写！</strong>它是外设，不是 CPU 寻址内存</td></tr>
+<tr><td>擦写与保护机制</td><td>CM0+ SROM API + 片内 MPU/SMPU</td><td>SPI 驱动 + 外部 Flash 驱动发指令（0x06/0x20/0x02）+ 外部状态寄存器与 WP 脚（P18.3）</td></tr>
+<tr><td>硬件 ECC</td><td>片内 SECDED ECC（64+8 / 32+7）</td><td>标准 SPI NOR（如常见 64 Mbit 车规 NOR）通常无片内硬件 ECC，须靠软件 CRC/签名校验 <span class="ev ds">原厂手册</span></td></tr>
+<tr><td>典型用途</td><td>程序代码、常量、标定、仿真 EEPROM</td><td>大体积日志、OTA 升级包暂存仓库、语音/字库大文件</td></tr>
+</tbody></table></div>
+
+<h3>7.3 互动实验 ⑤：拿到一份链接脚本，点击逐行排雷！</h3>
+<p>真实项目里的链接脚本常常是“家族通用模板”改出来的，里面偷偷藏着<strong>容量超标、硬件不存在、撞原厂保留区</strong>的致命隐患。下面是一份独立构造的假想 <code>MEMORY</code> 脚本——<strong>点击每一行看对照 D1 手册的裁决</strong>，还可以一键切到「合规修复版」对比每一处修改！<span class="ev hyp">假想示例</span></p>
+
+<div id="c03-ld-lab" class="c03-sub-lab lab" hidden>
+  <div class="c03-lab-hd">
+    <strong>🔎 HB-1 链接脚本逐行审计器（点击任意一行查隐患）</strong>
+    <div class="c03-chip-row" style="margin:0">
+      <button type="button" class="c03-chip active" data-ld-mode="broken">⚠️ 问题原稿（含 4 处隐患）</button>
+      <button type="button" class="c03-chip" data-ld-mode="fixed">✅ 合规修复版（双 Bank + 勘误安全）</button>
+    </div>
+  </div>
+  <div id="ld-audit-list" class="ld-audit-list" role="group" aria-label="链接脚本 MEMORY 逐行列表"></div>
+  <div id="ld-audit-detail" class="c03-verdict" aria-live="polite"></div>
+</div>
+
+<p><strong>审查链接脚本四步口诀：</strong>① 每块 <code>MEMORY</code> 的起止地址都落在 D1 Figure 2 实际区域内；② 不跨保留空洞、不碰 SRAM 前 2 KB 与末尾 6 KB 勘误避让区；③ 打开最终 <code>.map</code> 文件核对<strong>实际输出段落点</strong>（<code>MEMORY</code> 里声明了什么不重要，<code>.map</code> 里实际装了什么才致命）；④ 双 Bank 模式下，确认链接地址与长度严守 2080 KB 窗口（<code>0x0020_8000</code>）。</p>
+</section>
+
+
+<section class="startup-section" aria-labelledby="debug-matrix">
+<h2 id="debug-matrix"><span>08</span> 专家级 10 大量产故障排障总表、纸面算例与 6 题自测</h2>
+
+<h3>8.1 10 大真实车载现场排障总表（按症状秒查根因与修法）</h3>
+<div class="table-wrap"><table class="regtbl">
+<thead><tr><th>#</th><th>现场症状</th><th>头号嫌疑根因</th><th>第一步取证证据</th><th>根治方案</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>冷上电必进 HardFault，按复位键热复位却正常</td><td>启动代码在 32 位刷清 SRAM 前就用了栈或做了 8/16 位写，触发 <strong>2-bit ECC 故障</strong></td><td>查 Fault 结构记录的 SRAM ECC 地址 + 反汇编看 <code>Reset_Handler</code> 首段</td><td>在任何 C 函数和压栈前，纯汇编用 32 位 <code>STR</code> 刷清整块 SRAM</td></tr>
+<tr><td>2</td><td>进 <code>main()</code> 后 <code>counter</code> 是 0 或随机垃圾，但 <code>.bss</code> 正常</td><td><code>.data</code> 复制表遗漏、源地址写错，或清零区间与 <code>.data</code> 重叠</td><td>核对 <code>.map</code> 中 <code>.data</code> LMA/VMA、Flash 镜像原稿字节与 CopyTable</td><td>修正链接脚本 LMA/VMA 边界并确保启动调用复制表</td></tr>
+<tr><td>3</td><td>刚写完片内 Flash 立刻读回校验，却读出旧数据</td><td>CM0+/CM4 各自 <strong>8 KB 只读 Flash 缓存</strong>未失效</td><td>查看写入后是否操作了 <code>FLASHC_FLASH_CMD.INV</code></td><td>每次擦写/编程/切 Bank 后写 <code>FLASHC_FLASH_CMD.INV=1</code> 并等硬件清零</td></tr>
+<tr><td>4</td><td>CM4 上跑得好好的报文解析代码，挪到 CM0+ 当场 HardFault</td><td><strong>非对齐访问</strong>（如 <code>*(uint32_t*)(buf+1)</code>）；CM0+ 严禁非对齐 16/32 位访问</td><td>查异常栈帧 PC 指向的 <code>LDR/STR</code> 指令与目标地址末两位</td><td>改用 <code>memcpy</code> 或逐字节移位拼装，杜绝强转非对齐指针</td></tr>
+<tr><td>5</td><td>某无关全局变量 <code>g_speed</code> 运行一段时间莫名变乱码</td><td><strong>满递减栈向下溢出</strong>穿底踩进了紧邻的 <code>.bss</code></td><td>看 <code>.map</code> 栈底与 <code>.bss</code> 相对位置 + 栈填充魔数 <code>0xA5A5A5A5</code> 水位检查</td><td>增大任务/中断栈预算 + 启用 MPU 栈底 Guard 禁区页抓现行</td></tr>
+<tr><td>6</td><td>热复位后 <code>.noinit</code> 里的关键变量莫名被清零</td><td>落进了 <strong>SRAM 末尾 6 KB（Errata [138]）</strong>，或低功耗下对应 SRAM 块断电</td><td>核对 <code>.map</code> 地址是否 ≥ <code>0x0807_E800</code>，查 SRAM0/1 保持位配置</td><td>迁入 SRAM0 保持区并远离末尾 6 KB，加 Magic+CRC32 校验</td></tr>
+<tr><td>7</td><td>调用 SROM API 写 Flash 偶发返回错误</td><td>SROM 参数缓冲落在 <strong>SRAM 末尾边界（Errata [229]）</strong>，或同 Bank 读冲突</td><td>查传给 IPC/SROM 的结构体地址与当前执行代码所在 Bank</td><td>链接脚本统一避让 SRAM 末尾 6 KB；擦写时确保同 Bank 无读/取指/ISR</td></tr>
+<tr><td>8</td><td>读一个外设地址时直接进 BusFault</td><td>该外设组时钟未开（PERI 超时），或访问了 CYT2BL 不存在的 <code>0x6000_0000</code> SMIF</td><td>查 <code>CFSR</code> / <code>BFAR</code> 与对应外设组时钟使能寄存器</td><td>先开时钟与取消复位再访问外设；对照 D1 核实硬件存在性</td></tr>
+<tr><td>9</td><td>双核共享缓冲里，CM4 偶尔读到全 0 或旧值</td><td>后启动的 CM4 把共享区划进自己的 <code>.bss</code> 顺手清零了，或缺少内存屏障/IPC 同步</td><td>比对两核的 <code>.map</code> 与 ClearTable 区间</td><td>指定唯一初始化核，另一核链接脚本标 <code>NOLOAD</code>，用 IPC + <code>__DSB()</code> 同步</td></tr>
+<tr><td>10</td><td>AUTOSAR 里加了专用 MemMap 宏，但变量仍在默认 <code>.data</code></td><td>链接脚本中宽泛的 <code>*(.data*)</code> 排在了专用段匹配规则之前，把段提前吸走了</td><td>查 <code>.o</code> 实际输入段名与 <code>.map</code> 归属输出段</td><td>调整链接脚本把更具体的专用段规则排在通用通配符前面</td></tr>
+</tbody></table></div>
+
+<h3>8.2 四道硬核纸面算例（一算就通）</h3>
+<div class="calc">【算例 1 · 小扇区起始地址】CYT2BL 双 Bank 模式下每半区有 63 个 32 KB 大扇区 + 8 个 8 KB 小扇区：
+  大扇区总大小 = 63 × 32 KiB = 2016 KiB = 2016 × 1024 = 2,064,384 B = 0x001F_8000
+  窗 0 小扇区起点 = 0x1000_0000 + 0x001F_8000 = 0x101F_8000（结束于 0x1020_7FFF，共 2080 KiB）
+  窗 1 小扇区起点 = 0x1200_0000 + 0x001F_8000 = 0x121F_8000（结束于 0x1220_7FFF，共 2080 KiB）
+
+【算例 2 · OTA 待刷地址换算】新固件按运行窗链接某函数地址为 0x1008_4200，后台 OTA 写入非活动 Bank 时实际目标地址：
+  目标烧写地址 = 0x1008_4200 + 0x0200_0000 = 0x1208_4200（切 Bank 复位后硬件自动把该物理页映回 0x1008_4200！）
+
+【算例 3 · SRAM0 按 32 KB 粒度省电布局】假设 DeepSleep 仅需保持 40 KB 关键数据：
+  前 2 KB 原厂保留 + 40 KB 关键数据 = 42 KB → 需向上取整到 2 个 32 KB 块（64 KB：0x0800_0000–0x0800_FFFF）保持供电；
+  其余 SRAM0 后 6 块（192 KB）与整个 SRAM1（256 KB）可在 DeepSleep 下断电以大幅降低静态电流！
+
+【算例 4 · 栈最坏深度粗算】主调链 5 层函数（共 280 B）+ 2 级嵌套中断（每级 32 B 基本帧 + 96 B 局部 + 72 B FPU 帧 = 200 B）：
+  理论最坏栈消耗 ≥ 280 + 2 × 200 = 680 B → 加上安全系数（1.5×~2×）建议至少分配 1024 B ~ 1536 B，并留 MPU Guard 页！</div>
+
+<h3>8.3 六道自测题（从零基础到专家逐题通关）</h3>
+<div class="quiz">
+<details><summary>题 1（零基础）：程序里写 <code>const uint8_t kTable[4096] = {1,2,...};</code> 和去掉 <code>const</code> 有什么区别？</summary><p>加 <code>const</code> 后放进 Flash 的 <code>.rodata</code>，<strong>0 字节占用 SRAM</strong>；去掉 <code>const</code> 后变成 <code>.data</code>，既占 4 KB Flash（存原稿），又占 4 KB SRAM（存副本），上电还要花时间搬运！车规固件里所有不改的查表/字符串务必加 <code>const</code>。</p></details>
+<details><summary>题 2（进阶）：Code Flash 切换到双 Bank 模式后，总容量是不是从 4160 KB 翻倍成了 8320 KB？</summary><p><strong>不是！</strong>总容量依然恒定为 4160 KB，只是被拆成两个各 2080 KB 的半区，通过 <code>0x1000_0000</code> 和 <code>0x1200_0000</code> 两扇窗口交替映射，以实现 RWW 与无感回滚 OTA。</p></details>
+<details><summary>题 3（进阶）：为什么把变量放进 <code>.noinit</code> 段，热复位后也不能盲目相信里面读出的数值？</summary><p><code>.noinit</code> 只保证“C 启动清零表跳过它”。若经历过欠压/冷上电、低功耗对应 SRAM 块断电、落进末尾 6 KB 被 Boot 覆写，或未过 ECC，读出的可能是乱码甚至触发 HardFault。必须结合复位原因 + 供电确认 + Magic/CRC 完整性校验。</p></details>
+<details><summary>题 4（专家）：为什么冷上电时“只往未初始化 SRAM 写 1 个字节（<code>STRB</code>）”也会触发 2-bit ECC HardFault？</summary><p>SRAM ECC 按 32 位整字计算。做 8 位/16 位窄写时，硬件必须先执行<strong>读-改-写（RMW）</strong>：先把整 32 位旧字读出来校验 ECC，改掉 1 字节后再写回。冷上电旧字与 ECC 随机不匹配，刚读那一拍就炸机！所以启动汇编必须先做 32 位全字写。</p></details>
+<details><summary>题 5（专家）：外部 SPI NOR 里存了一份新固件，CPU 能不能直接把函数指针指到 <code>0x6000_0000</code> 跳转执行？</summary><p><strong>绝对不能！</strong>CYT2BL 硅片根本没有 SMIF 模块，<code>0x6000_0000</code> 是保留空洞，访问必炸 BusFault。HB-1 的外部 SPI NOR 挂在 SCB4 SPI 上，只能通过 SPI 驱动分块读出来、验签并刷入片内 Code Flash 非活动 Bank 后再切 Bank 执行。</p></details>
+<details><summary>题 6（专家）：CM4 刚通过 SROM API 往非活动 Bank 写完一页数据，马上用指针去读回比对却发现读到的是旧的 <code>0xFF</code>，可能漏了哪一步？</summary><p>漏了清 Flash 缓存！CM0+ 和 CM4F 各有 8 KB 只读 Flash 缓存，擦写后必须向 <code>FLASHC_FLASH_CMD.INV</code>（bit0）写 1 并轮询等硬件自动清零，才能读到最新写入的物理 Flash 数据。</p></details>
+</div>
+
+<details class="startup-sources"><summary>参考资料与适用边界</summary><p class="source">公开资料：Infineon CYT2BL Datasheet 002-28876 Rev. *J（PDF 第 8、12、21–22、206 页）；TRAVEO T2G Body Entry Architecture TRM 002-19314 Rev. *J（Code Flash、Work Flash、SRAM 与 Flash 缓存 §8.2.2.4 章节）；TRAVEO T2G Silicon Errata（[138]/[229] SRAM 末尾边界）；AUTOSAR CP R22-11 Memory Mapping；常见车规 64 Mbit SPI NOR 手册。下一步建议联动阅读：<a href="c04.html">c04 复位与启动</a>、<a href="c16.html">c16 Flash 编程与 OTA 基础</a>、<a href="../autosar/a08.html">a08 AUTOSAR MemMap</a>、<a href="../minimum/s03.html">s03 最小系统内存映射</a>。</p></details>
+</section>
+
+<div class="pager"><a href="c02.html">← 双核与核间通信</a><a class="nx" href="c04.html">复位与启动 →</a></div>
+<section class="v4-reg-card" id="v4-reg-c03">
+  <h3><span class="v4-badge">工位速查卡</span> 内存地图与双 Bank / ECC 高频寄存器 <span class="ev ds">原厂手册</span></h3>
+  <p class="v4-lead">上板排障时无需临时翻千页 Registers TRM：先按这张速查卡核对 4 个核心寄存器与第一取证动作。</p>
+  <div class="table-wrap"><table class="regtbl">
+    <thead><tr><th>寄存器</th><th>基址 / 偏移</th><th>关键位域</th><th>正常预期与含义</th><th>异常排障第一动作</th></tr></thead>
+    <tbody>
+<tr><td><code>FLASHC_FLASH_CTL</code></td><td><code>0x4024_0000</code></td><td>MAIN_WS[3:0] / MAIN_MAP[8] / MAIN_BANK_MODE[12]</td><td>160 MHz 时 MAIN_WS≥1；BANK_MODE=1 为双 Bank</td><td>提频 HardFault 先查 MAIN_WS 是否仍为 0</td></tr>
+<tr><td><code>FLASHC_FM_CTL_ECT_WORK_FLASH_SAFETY</code></td><td><code>0x4024_F008</code></td><td>WORKFLASHWRITEENABLE</td><td>Work Flash 擦写前须打开安全写门</td><td>Fee 写失败先查 Work Flash 安全使能位</td></tr>
+<tr><td><code>FAULT_STRUCT0_STATUS</code></td><td><code>0x4021_000C</code></td><td>VALID[31] / IDX[6:0]</td><td>锁存首条 Code/Work Flash 2-bit ECC 不可纠错故障</td><td>总线 BusFault 后第一时间读 DATA0 锁定坏地址</td></tr>
+<tr><td><code>CPUSS_CM4_CA_CTL0</code></td><td><code>0x4024_0480</code></td><td>ENABLED[31] / PREF_EN[30]</td><td>CM4 8 KB 只读缓存使能控制</td><td>擦写完 Flash 读回旧值须写 FLASH_CMD.INV 清缓存</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+</main></div>
+<dialog id="diagram-preview" aria-labelledby="diagram-title">
+  <div class="diagram-toolbar">
+    <strong id="diagram-title">图解预览</strong>
+    <button id="diagram-zoom" type="button" aria-pressed="false">放大细节</button>
+    <form method="dialog"><button type="submit" autofocus>关闭</button></form>
+  </div>
+  <div class="diagram-stage" tabindex="0" role="region" aria-label="图解内容，放大后可滚动">
+    <img src="../minimum/diagrams/memory-mapping-chain.svg" alt="从源码到芯片运行内存">
+  </div>
+</dialog>
+</body></html>

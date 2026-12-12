@@ -1,0 +1,24 @@
+@startuml
+skinparam backgroundColor #0D1726
+skinparam shadowing false
+skinparam sequenceArrowThickness 2
+title s01 · CYT2BL 上电到首个周期任务五线接力 UML 时序图
+
+participant "电源/XRES\n(3.3V & 脚54)" as P0
+participant "ROM+FlashBoot\n(CM0+ 原厂固化)" as P1
+participant "CM0+ 入口\n(0x1000_0000)" as P2
+participant "CM4F 主核\n(1024B 对齐)" as P3
+participant "AUTOSAR OS\n(Init & Alarm)" as P4
+
+P0 -> P1 : 1. VDDD达标 & XRES_L>2.31V (SID70 265µs)
+P1 -> P1 : 2. Trim+100MHz+清末2KB+开SWJ+20ms窗+写IPC2
+P1 -> P2 : 3. 取用户向量表[0]=SP, [1]=Reset|1 交棒
+P2 -> P2 : 4. 快照RES_CAUSE+汇编32位清SRAM建ECC
+P2 -> P3 : 5. 写CM4_VECTOR_TABLE_BASE + 0x05FA_0003放核
+P3 -> P3 : 6. 拷.data/清.bss + ECO+PLL→160MHz + EcuM_Init
+P3 -> P4 : 7. StartOS(AppMode) → 激活 InitTask
+P4 -> P4 : 8. EcuM_StartupTwo 就绪 → SetRelAlarm(10,10)
+P2 --> P3 : [失败红线] 漏清ECC/漏0x05FA/自动Alarm抢跑 → 死机或相位错!
+
+note over P0,P4 : 记住四棒接力顺序：原厂固化(CM0+) → 用户汇编建ECC(CM0+) → 0x05FA放核(CM4F) → 就绪后动态 SetRelAlarm！
+@enduml

@@ -1,0 +1,34 @@
+@startuml
+!include _style.puml
+title 动态 DAQ 分配顺序规则（XCP 1.3 §4.1.6 表 3）
+hide empty description
+
+state "空池\n（FREE_DAQ 之后）" as F
+state "已分配 DAQ 列表\nALLOC_DAQ" as D
+state "分配 ODT 阶段\nALLOC_ODT × N" as O
+state "分配 Entry 阶段\nALLOC_ODT_ENTRY × M" as E
+state "填写条目阶段\nSET_DAQ_PTR + WRITE_DAQ" as W
+
+[*] --> F : D6
+F --> D : D5 00 cnt_L cnt_H
+D --> O : D4 00 daq_L daq_H n
+O --> O : D4（下一个列表）
+O --> E : D3 00 daq_L daq_H odt n
+E --> E : D3（下一个 ODT）
+E --> W : E2 / E1 / C7
+W --> F : D6 重新开始
+
+F -[#ff8585]-> F : D4 或 D3 ⇒ FE 29
+O -[#ff8585]-> O : D5 ⇒ FE 29
+E -[#ff8585]-> E : D5 或 D4 ⇒ FE 29
+
+note bottom of E
+  池不够 ⇒ FE 30 ERR_MEMORY_OVERFLOW
+  整套 DAQ 配置作废，必须从 D6 重来
+end note
+
+note right of D
+  VZC-1 动态池 6144 B
+  DAQ 16 B / ODT 4 B / Entry 8 B
+end note
+@enduml

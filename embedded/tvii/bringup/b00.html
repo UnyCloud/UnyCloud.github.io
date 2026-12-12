@@ -1,0 +1,420 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="为什么没有满足电源、复位和时钟条件时，软件无法可靠启动？"><title>b00 上电前检查 | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="../chip/deep.css"><script src="b00.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script>  <link rel="stylesheet" href="../shared/v3-stage.css"/>
+</head>
+<body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录"><header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ 本卷目录</a><a class="home" href="../index.html">⌂ 总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell"><aside id="sidebar" aria-label="从上电到正常运行 · 8 篇"><div class="vol-h">从上电到正常运行 · 8 篇</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li><li><a href="b00.html" class="active" aria-current="page"><span class="no">b00</span><span>上电准备</span></a></li><li><a href="b01.html"><span class="no">b01</span><span>CM0+ 启动</span></a></li><li><a href="b02.html"><span class="no">b02</span><span>CM4 与 IPC</span></a></li><li><a href="b03.html"><span class="no">b03</span><span>AUTOSAR 调度</span></a></li><li><a href="b04.html"><span class="no">b04</span><span>时钟配置</span></a></li><li><a href="b05.html"><span class="no">b05</span><span>GPIO 配置</span></a></li><li><a href="b06.html"><span class="no">b06</span><span>CAN 收发</span></a></li><li><a href="b07.html"><span class="no">b07</span><span>运行与诊断</span></a></li></ol><div class="vol-nav"><a href="../minimum/index.html">最小系统原理</a><a href="../index.html">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">配置实操 · b00</div><h1>上电前检查<br><em>把原理图变成一张“能不能通电”的核对表</em></h1>
+<p class="lede">软件验证的第一步不是打开配置工具，而是确认电源、复位、晶体、调试口和每一根出线在 MCU 还没跑代码时处于什么状态。本篇以课堂板 HB-1 为对象，逐项核对、计算、打分，最后用只读手段完成第一次上电。</p>
+<div class="notice"><strong>证据范围：</strong>器件参数来自 Infineon 公开资料，标 <span class="ev ds">原厂手册</span>；课堂板 HB-1 据一份真实原理图改写，去掉了公司、项目、位号和外围芯片型号，标 <span class="ev board">假想板卡</span>；算例里的电源能力、晶体参数、分压比等为独立构造的教学数值，标 <span class="ev hyp">假想示例</span>；没查到或原理图看不出的标 <span class="ev todo">待核实</span>。本篇全部内容属于“可手工推导的示意”一档：没有用实际工具生成或编译，也没有上板。</div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#goal">本篇目标与完成标志</a></li>
+<li><a href="#pre">先决条件、资料与工具</a></li>
+<li><a href="#overview">硬件速览：要检查的八处</a></li>
+<li><a href="#steps">核对步骤 1–9</a></li>
+<li><a href="#calc">纸面算例：浪涌、复位沿、负载电容、分压</a></li>
+<li><a href="#handoff">检查结果怎样交给后续配置</a></li>
+<li><a href="#first-power">第一次上电：只读取证</a></li>
+<li><a href="#record">记录样例与常见误区</a></li>
+<li><a href="#lab">交互：核对表打分器</a></li>
+<li><a href="#debug">失败排查</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#sources">来源与边界</a></li>
+</ol></nav>
+
+
+
+
+
+<div class="v3-intro-banner" id="b00-power-microscope-sec">
+  <span class="v3-badge">V3 显微镜标杆 · 大白话 → 芯片/工程级实战</span>
+  <h2>🔬 互动实验室：上电前硬件体检显微镜（电源 / VCCD / XRES / SWD）</h2>
+  <p>从断电蜂鸣档排短路、12V 限流上电、VCCD=1.1V 与 XRES 波形到读出 DAP IDCODE，先拿硬件清白证再碰软件！</p>
+</div>
+
+<div id="b00-power-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🧪 实验 ① · b00 上电前 8 点硬件体检与 SWD 就绪链路</h3>
+    <div class="v3-controls">
+      <select class="v3-select" id="v3b00-sc" aria-label="选择实战剧本">
+          <option value="ok">✅ 正常路径：断电排雷 → 限流上电 → SWD 读出 IDCODE</option>
+          <option value="vccd_short">💥 惨案 1：VCCD 滤波电容焊反短路，限流电源救芯片</option>
+          <option value="xres_stuck">💥 惨案 2：SBC 未喂狗周期拉低 XRES_L，SWD 刚连就断</option>
+          <option value="swd_swap">💥 惨案 3：SWDIO/SWCLK 接反或漏接 VTref 报 No Target</option>
+      </select>
+      <button type="button" class="v3-btn primary" id="v3b00-auto">▶ 自动慢放上电体检</button>
+      <button type="button" class="v3-btn" id="v3b00-next">⏭ 下一步</button>
+      <button type="button" class="v3-btn" id="v3b00-reset">↺ 重置</button>
+    </div>
+  </div>
+  <div class="v3-microscope-stage">
+    <svg class="v3-stage-svg" viewBox="0 0 680 185" role="img" aria-label="b00 上电前 8 点硬件体检与 SWD 就绪链路">
+      <rect width="680" height="185" rx="10" fill="#0B131E"/>
+          <path id="w-b0-1" class="v3-wire" d="M 166 86 L 270 86" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="218" y="76" fill="#8FB0D0" font-size="10.5" text-anchor="middle">3.3V→VCCD</text>
+          <path id="w-b0-2" class="v3-wire" d="M 410 86 L 514 86" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="462" y="76" fill="#8FB0D0" font-size="10.5" text-anchor="middle">XRES=1 释放</text>
+          <path id="w-b0-3" class="v3-wire" d="M 584 124 L 584 156 L 96 156 L 96 124" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="340" y="148" fill="#8FB0D0" font-size="10.5" text-anchor="middle">8 点检查签字闭环</text>
+          <g id="b-b0-pwr" class="v3-box"><rect x="26" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#2EC4B6" stroke-width="1.8"/><text x="96" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">程控限流电源</text><text x="96" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">12V/0.3A→3.3V</text></g>
+          <g id="b-b0-vcc" class="v3-box"><rect x="270" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#4CC9F0" stroke-width="1.8"/><text x="340" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">VCCD + XRES_L</text><text x="340" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">1.10V & 复位高</text></g>
+          <g id="b-b0-swd" class="v3-box"><rect x="514" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#F7B801" stroke-width="1.8"/><text x="584" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">SWD 调试入口</text><text x="584" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">读出 DAP IDCODE</text></g>
+      <g id="v3b00-orb" class="v3-orb" style="opacity:0">
+        <rect x="-76" y="-14" width="152" height="28" rx="14" fill="#1B3B5A" stroke="#7DE8F8" stroke-width="1.6"/>
+        <text id="v3b00-orb-txt" x="0" y="4" fill="#E6F1FF" font-size="11" font-weight="700" text-anchor="middle">准备就绪</text>
+      </g>
+    </svg>
+    <small id="v3b00-svg-cap" class="v3-svg-caption">点击“自动慢放”或切换实战剧本，用显微镜透视关键信号与工程边界。</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="v3b00-m-rail"><small>主电源轨</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3b00-m-vccd"><small>核心 VCCD</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3b00-m-xres"><small>XRES_L 状态</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3b00-m-swd"><small>SWD 连通性</small><strong>—</strong></div>
+  </div>
+  <div id="v3b00-verdict" class="v3-verdict">提示：切换不同惨案剧本，直观对比合规做法与量产高频踩坑。</div>
+</div>
+
+<div id="b00-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🛡 实验 ② · 逐行工程审计器（合规做法 vs 血泪反例）</h3>
+    <div style="display:flex;gap:.4rem;flex-wrap:wrap">
+      <button type="button" class="v3-btn primary" data-audit-mode="good">✅ 合规标杆配置</button>
+      <button type="button" class="v3-btn danger" data-audit-mode="bad">💥 高危排雷反例</button>
+    </div>
+  </div>
+  <div class="v3-audit-grid">
+    <div class="v3-audit-list" data-audit-list></div>
+    <div class="v3-verdict" data-audit-detail>点击左侧任一行配置/代码，查看逐行工程裁决。</div>
+  </div>
+</div>
+
+<div class="v3-diagram-grid">
+  <figure class="v3-diagram-card">
+    <img src="diagrams/v3-b00-powercheck.svg" alt="b00 上电前 8 点硬件体检与 SWD 就绪链路" loading="lazy">
+    <figcaption>
+      <span><strong>高清 PlantUML 图解：</strong>b00 上电前 8 点硬件体检与 SWD 就绪链路</span>
+      <span class="v3-diagram-actions">
+        <button type="button" class="v3-btn primary" data-v3-zoom-src="diagrams/v3-b00-powercheck.svg" data-v3-zoom-title="b00 上电前 8 点硬件体检与 SWD 就绪链路">🔍 180% 放大查看</button>
+        <a class="v3-btn" href="diagrams/v3-b00-powercheck.puml" download style="text-decoration:none">⬇ .puml 源码</a>
+      </span>
+    </figcaption>
+  </figure>
+</div>
+
+
+<h2 id="goal">一、本篇目标与完成标志</h2>
+<p>拿到一块新板，电源指示灯亮了，只能说明指示灯那一路有电。MCU 能不能可靠启动，取决于四件事是否同时成立：每个必需的电源脚都接对、电压和上电过程在规格内；复位脚能被正确拉低、也能被正确释放；启动阶段需要的时钟存在；调试器有一条可用的连接路径。除此之外还有一件常被忽略的事：<strong>MCU 复位期间、还没有执行任何一行用户代码时，它的每一根输出脚都是高阻</strong>，这时外围器件看到的电平完全由板上的上拉、下拉电阻决定。外围器件在这段时间里会不会误动作，也属于“上电前检查”。</p>
+<p>本篇做完，你手里应该有三样东西：</p>
+<ol>
+<li>一张 HB-1 上电前核对表，每一行写着检查项、手册依据（页码）、板上事实、判定，以及“这一项会作为哪一步配置的输入”；</li>
+<li>四个纸面算例的结论：上电浪涌是否会拖垮 3.3 V、复位释放沿要多久、晶体负载电容是否匹配、电池电压采样分压在最坏情况下是否安全；</li>
+<li>一份第一次上电的只读取证记录：VDDD 和 XRES_L 的波形、调试器能否停住 CM0+、程序计数器落在哪个地址区。</li>
+</ol>
+<p><strong>完成标志：</strong>核对表里没有“阻断”级别的不通过项；第一次上电时示波器上 XRES_L 只出现一次上升沿，之后在至少几秒内不再变低；调试器能停住 CM0+ 并读到复位原因寄存器。做到这里，才进入 <a href="b01.html">b01 从复位到 CM0+ 运行</a>。</p>
+
+<h2 id="pre">二、先决条件、资料与工具</h2>
+<p>本篇是整个配置教程的第一篇，没有前置教程，但需要以下资料。资料不全时可以做“方法层”的审查，不能宣称板级条件通过。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>资料</th><th>本篇用到的位置</th><th>回答什么问题</th></tr></thead><tbody>
+<tr><td>CYT2BL Datasheet 002-28876 Rev. *J（D1）</td><td>表 15 电源脚（第 52 页）；表 29 推荐工作条件 SID40/SID41（第 141 页）；表 30 SID603 浪涌（第 147 页）；表 31 与图 17 XRES_L 与复位时序（第 148 页）；表 50–52 IMO/ILO/ECO（第 194–195 页）；表 14 引脚复用（第 39–51 页）；§8 启动序列（第 26 页）</td><td>电源范围、电容、浪涌、复位门限、晶体范围和起振时间</td></tr>
+<tr><td>Body Entry Architecture TRM 002-19314 Rev. *J（D3）</td><td>§19 复位（第 253–258 页）；§22 I/O（复位后 GPIO 状态）；§34 Flash 引导（第 708–726 页）</td><td>复位种类、引脚复位态、引导期间调试脚怎样被配置</td></tr>
+<tr><td>Registers TRM 002-29852 Rev. *E（D2）</td><td>RES_CAUSE（第 1698 页）；WDT 默认值（第 1738–1747 页）</td><td>第一次上电要读哪些寄存器、默认值是多少</td></tr>
+<tr><td>课堂板 HB-1 原理图（假想板卡）</td><td>MCU 页、电源与 SBC 页、外设页</td><td>板上每一根线实际接到哪里、有没有上拉下拉</td></tr>
+<tr><td>SBC、CAN 收发器、外部 NOR、晶体的器件手册</td><td>本篇只引用“需要查什么”，不写型号</td><td>复位输出结构、看门狗首次期限、待机脚极性、晶体负载电容</td></tr>
+</tbody></table></div>
+<p>工具：数字万用表；双通道以上示波器；带限流的可调电源（如果板子允许绕过 SBC 单独给 3.3 V 供电，否则用整板电源加电流表）；调试器与调试软件（只用“连接、停住、读寄存器”三个功能）。这些工具在本教程里只泛称，不涉及具体品牌和版本。</p>
+<div class="warnbox"><strong>边界：</strong>本篇不修改任何保护设置、生命周期、TOC2 或 SFlash，也不擦写 Flash。上电取证时只读不写；调试器连接时不要执行“擦除”“解锁”之类的操作。需要这些操作的场合要先取得授权并准备恢复方案，不在本教程范围内。</div>
+
+<h2 id="overview">三、硬件速览：要检查的八处</h2>
+<p>HB-1 的 MCU 是 CYT2BL3CAS（64-LQFP），全板由一颗 SBC（系统基础芯片）给 MCU 提供 3.3 V，并驱动 MCU 的复位脚。原理部分已在前面几卷讲过：电源结构见 <a href="../chip/c01.html#hb1">c01 第九节</a> 与 <a href="../chip/c14.html">c14</a>，复位与调试口见 <a href="../chip/c04.html#hb1">c04 第 5 节</a>，晶体与时钟见 <a href="../chip/c05.html#board">c05</a>，引脚电气见 <a href="../chip/c06.html#board">c06</a>，最小链路的依赖关系见 <a href="../minimum/s00.html#hb1">s00 第六节</a>。本篇只把它们排成一张要逐项打勾的清单。图 1 标出了八个检查位置。</p>
+<figure class="diagram inline-svg" role="img" aria-label="课堂板 HB-1 上电前检查的八个位置：SBC 供电、VCCD 电容、XRES_L 电路、16 MHz 晶体、WCO 悬空、调试口、外设出线在复位期间的电平、电池电压采样分压。">
+<svg viewBox="0 0 760 430" width="100%" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="b00a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#9fb3c8"/></marker></defs>
+<rect x="270" y="110" width="220" height="210" rx="10" fill="#132238" stroke="#70d5d0"/>
+<text x="380" y="140" fill="#e2eaf2" font-size="15" text-anchor="middle">CYT2BL3CAS（64-LQFP）</text>
+<text x="380" y="162" fill="#9fb3c8" font-size="12" text-anchor="middle">复位期间：所有 GPIO 为高阻</text>
+<rect x="20" y="20" width="180" height="70" rx="8" fill="none" stroke="#f2c18b"/>
+<text x="110" y="45" fill="#f2c18b" font-size="14" text-anchor="middle">SBC</text>
+<text x="110" y="65" fill="#e2eaf2" font-size="12" text-anchor="middle">VCC1 3.3 V · 复位输出</text>
+<text x="110" y="81" fill="#e2eaf2" font-size="12" text-anchor="middle">内部看门狗 · CANA 收发器</text>
+<path d="M200,50 L300,110" stroke="#9fb3c8" marker-end="url(#b00a)"/>
+<text x="228" y="70" fill="#8fe3c5" font-size="13">① 电源脚</text>
+<rect x="300" y="20" width="160" height="50" rx="8" fill="none" stroke="#9fb3c8"/>
+<text x="380" y="42" fill="#e2eaf2" font-size="12" text-anchor="middle">VCCD（58 脚）</text>
+<text x="380" y="60" fill="#e2eaf2" font-size="12" text-anchor="middle">只接 10 µF + 100 nF</text>
+<path d="M380,70 V108" stroke="#9fb3c8" marker-end="url(#b00a)"/>
+<text x="470" y="48" fill="#8fe3c5" font-size="13">② 电容与浪涌</text>
+<rect x="20" y="130" width="180" height="70" rx="8" fill="none" stroke="#9fb3c8"/>
+<text x="110" y="152" fill="#e2eaf2" font-size="12" text-anchor="middle">XRES_L（54 脚）</text>
+<text x="110" y="170" fill="#e2eaf2" font-size="12" text-anchor="middle">47 kΩ 上拉 · 1 nF 对地</text>
+<text x="110" y="188" fill="#e2eaf2" font-size="12" text-anchor="middle">调试口经 1 kΩ</text>
+<path d="M200,165 H268" stroke="#9fb3c8" marker-end="url(#b00a)"/>
+<text x="206" y="155" fill="#8fe3c5" font-size="13">③</text>
+<rect x="20" y="230" width="180" height="60" rx="8" fill="none" stroke="#9fb3c8"/>
+<text x="110" y="252" fill="#e2eaf2" font-size="12" text-anchor="middle">ECO 52/53 脚：16 MHz</text>
+<text x="110" y="272" fill="#e2eaf2" font-size="12" text-anchor="middle">2 × 10 pF 接 VSSQ</text>
+<path d="M200,260 H268" stroke="#9fb3c8" marker-end="url(#b00a)"/>
+<text x="206" y="250" fill="#8fe3c5" font-size="13">④</text>
+<rect x="20" y="310" width="180" height="40" rx="8" fill="none" stroke="#9fb3c8" stroke-dasharray="4 3"/>
+<text x="110" y="335" fill="#e2eaf2" font-size="12" text-anchor="middle">WCO 50/51 脚：悬空</text>
+<path d="M200,330 L268,300" stroke="#9fb3c8" stroke-dasharray="4 3" marker-end="url(#b00a)"/>
+<text x="206" y="352" fill="#8fe3c5" font-size="13">⑤</text>
+<rect x="290" y="350" width="180" height="60" rx="8" fill="none" stroke="#9fb3c8"/>
+<text x="380" y="373" fill="#e2eaf2" font-size="12" text-anchor="middle">8 针调试口</text>
+<text x="380" y="393" fill="#e2eaf2" font-size="12" text-anchor="middle">P23.4–P23.7 · P2.0 · XRES_L</text>
+<path d="M380,350 V322" stroke="#9fb3c8" marker-end="url(#b00a)"/>
+<text x="478" y="380" fill="#8fe3c5" font-size="13">⑥</text>
+<rect x="560" y="110" width="185" height="150" rx="8" fill="none" stroke="#b9c8ff"/>
+<text x="652" y="133" fill="#b9c8ff" font-size="13" text-anchor="middle">外设出线（复位期间）</text>
+<text x="572" y="156" fill="#e2eaf2" font-size="12">CANB_STB：100 kΩ 下拉</text>
+<text x="572" y="176" fill="#e2eaf2" font-size="12">FLASH_WP_N：10 kΩ 上拉</text>
+<text x="572" y="196" fill="#e2eaf2" font-size="12">协处理器复位：开漏</text>
+<text x="572" y="216" fill="#e2eaf2" font-size="12">ICAN_TXD：直连对端</text>
+<text x="572" y="236" fill="#e2eaf2" font-size="12">PWR5V_EN、SE_RST_N …</text>
+<path d="M490,180 H558" stroke="#9fb3c8" marker-end="url(#b00a)"/>
+<text x="500" y="170" fill="#8fe3c5" font-size="13">⑦</text>
+<rect x="560" y="290" width="185" height="60" rx="8" fill="none" stroke="#9fb3c8"/>
+<text x="652" y="313" fill="#e2eaf2" font-size="12" text-anchor="middle">AI_VBAT（P18.1）</text>
+<text x="652" y="333" fill="#e2eaf2" font-size="12" text-anchor="middle">电池分压 + 1 nF</text>
+<path d="M558,315 L492,290" stroke="#9fb3c8" marker-end="url(#b00a)"/>
+<text x="505" y="318" fill="#8fe3c5" font-size="13">⑧</text>
+</svg>
+<figcaption>图 1 · HB-1 上电前检查的八个位置。简化图，据假想板卡 HB-1 原理图重画；电阻电容值取自原理图，外围器件只写功能不写型号。</figcaption></figure>
+<p>八个位置可以分成两类。①–⑥ 决定“MCU 自己能不能起来”，任何一项不成立，后面所有软件配置都无从谈起，在打分器里算“阻断项”。⑦⑧ 决定“MCU 起来之前和起来之后，周边会不会出事”：它们一般不阻止 MCU 启动，但可能让外部器件在错误的时刻工作、让写保护失效，或者让一个模拟输入脚在最坏条件下被过压。图 2 把上电过程画成时间线，标出每一项在哪个时刻起作用。</p>
+<figure class="diagram inline-svg" role="img" aria-label="上电时间线：VCC1 上升，SBC 释放复位，XRES_L 越过门限，265 微秒后进入 ROM 引导，再经 Flash 引导和默认 20 毫秒监听窗口，进入用户代码；片内 WDT 约 1 秒期限，SBC 看门狗期限待核实。">
+<svg viewBox="0 0 760 260" width="100%" xmlns="http://www.w3.org/2000/svg">
+<text x="10" y="40" fill="#9fb3c8" font-size="12">VCC1</text>
+<path d="M70,60 L110,60 L150,25 L740,25" stroke="#8fe3c5" fill="none" stroke-width="2"/>
+<text x="10" y="95" fill="#9fb3c8" font-size="12">XRES_L</text>
+<path d="M70,110 L230,110 L250,80 L740,80" stroke="#f2c18b" fill="none" stroke-width="2"/>
+<text x="10" y="150" fill="#9fb3c8" font-size="12">MCU</text>
+<rect x="70" y="135" width="180" height="24" fill="#2a3448"/><text x="160" y="152" fill="#e2eaf2" font-size="11" text-anchor="middle">复位：GPIO 全高阻</text>
+<rect x="250" y="135" width="40" height="24" fill="#3a4a66"/><text x="270" y="152" fill="#e2eaf2" font-size="10" text-anchor="middle">≤265µs</text>
+<rect x="290" y="135" width="70" height="24" fill="#3d5a80"/><text x="325" y="152" fill="#e2eaf2" font-size="11" text-anchor="middle">ROM 引导</text>
+<rect x="360" y="135" width="50" height="24" fill="#4a6f96"/><text x="385" y="152" fill="#e2eaf2" font-size="11" text-anchor="middle">Flash</text>
+<rect x="410" y="135" width="150" height="24" fill="#2f4f4f"/><text x="485" y="152" fill="#e2eaf2" font-size="11" text-anchor="middle">监听窗口（默认 20 ms）</text>
+<rect x="560" y="135" width="180" height="24" fill="#1f5f4a"/><text x="650" y="152" fill="#e2eaf2" font-size="11" text-anchor="middle">用户代码</text>
+<path d="M110,175 V195" stroke="#9fb3c8"/><text x="85" y="210" fill="#9fb3c8" font-size="11">① 电源</text>
+<path d="M150,175 V225" stroke="#9fb3c8"/><text x="120" y="240" fill="#9fb3c8" font-size="11">② 浪涌</text>
+<path d="M245,175 V195" stroke="#9fb3c8"/><text x="215" y="210" fill="#9fb3c8" font-size="11">③ 释放沿</text>
+<path d="M300,175 V225" stroke="#9fb3c8"/><text x="270" y="240" fill="#9fb3c8" font-size="11">IMO 起步，④ 晶体未用</text>
+<path d="M410,175 V195" stroke="#9fb3c8"/><text x="380" y="210" fill="#9fb3c8" font-size="11">⑥ 调试脚被配置</text>
+<path d="M600,175 V225" stroke="#ff9f9f"/><text x="545" y="240" fill="#ff9f9f" font-size="11">WDT ≈1 s · SBC 看门狗期限</text>
+<text x="150" y="128" fill="#9fb3c8" font-size="10">⑦ 外设出线只靠上下拉</text>
+</svg>
+<figcaption>图 2 · 上电时间线（比例不真实）。依据 D1 图 17、SID68/70/80A/81A（第 146–148 页）与 D3 §34（监听窗口默认 20 ms）。SBC 的复位释放延迟与看门狗首次期限需查 SBC 手册 <span class="ev todo">待核实</span>。</figcaption></figure>
+
+<h2 id="steps">四、核对步骤 1–9</h2>
+<p>每一步都用同一种“检查卡”记录：检查项、依据、HB-1 事实、判定，以及<strong>传给后续配置的输入</strong>。最后一栏是本篇和后续教程的接口：上电前检查得出的很多事实，会直接变成 b04 时钟、b05 端口、b07 看门狗配置里的取值依据。</p>
+
+<h3 id="s1">步骤 1：确认手里的器件就是资料里的器件</h3>
+<p>把 BOM 上的完整订货号、芯片丝印能看清的部分、PCB 装配版本分别记下来。数据手册标题写的是整个产品系列，不同后缀可能代表不同的存储容量、温度等级或封装；先查 D1 订货信息表，确认 CYT2BL3CAS 对应 64-LQFP，再只看 64-LQFP 那一列的引脚表。c01 已经提醒过：64-LQFP 比系列最大封装少的是引脚和外设实例，存储容量相同（<a href="../chip/c01.html#package">c01 封装与资源</a>）。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>检查项</th><th>依据</th><th>HB-1 事实</th><th>判定</th><th>传给</th></tr></thead><tbody>
+<tr><td>料号、封装、温度等级</td><td>D1 订货表、表 15</td><td>CYT2BL3CAS，64-LQFP <span class="ev board">假想板卡</span></td><td>通过（以 BOM 为准）</td><td>所有引脚表只查 64-LQFP 列；配置工具里选择的器件必须与之一致</td></tr>
+<tr><td>适用勘误</td><td>器件勘误文档</td><td>公开 CYT2BL Errata (Rev. A) 关键条目 <span class="ev ds">原厂手册</span>：SROM 4-GB SMPU 保护溢出、CAN FD Rx FIFO <code>FnS=1</code> 指针回绕、同 ID 多 TxBuf 乱序、Arm Erratum 776924 FPU（具体项目仍须对照实片硅版本 Rev 核查全表）</td><td>已补公开关键勘误</td><td>c08 / c17 / p04 规避清单</td></tr>
+</tbody></table></div>
+
+<h3 id="s2">步骤 2：电源脚逐脚核对</h3>
+<p>64-LQFP 的电源脚在 D1 表 15（第 52 页）：VDDD 在 16、48、55 脚，VSSD 在 17、33、49、56、57 脚，VDDIO_2 在 32 脚（这个封装没有 VDDIO_1），VCCD 在 58 脚，VDDA 28 脚、VSSA 27 脚，VREFH 29 脚、VREFL 26 脚 <span class="ev ds">原厂手册</span>。推荐工作条件 SID40 规定 VDDD、VDDA、VDDIO 都在 2.7–5.5 V；脚注 1 说明这些电源没有上电先后要求，可以任意顺序建立，但 VDDA 与 VDDIO_2 的电压关系要参照 ADC 的直流规格（第 141 页）。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>电源脚</th><th>手册要求</th><th>HB-1 接法</th><th>判定</th><th>传给</th></tr></thead><tbody>
+<tr><td>VDDD（16、48、55）</td><td>2.7–5.5 V（SID40）；三脚都要接</td><td>3.3 V，取自 SBC 的 VCC1；每脚就近 100 nF，另有储能电容</td><td>通过</td><td>b04：电压决定 BOD 档位的选择依据</td></tr>
+<tr><td>VSSD（17、33、49、56、57）</td><td>全部接地</td><td>接地</td><td>通过（逐脚用万用表确认）</td><td>—</td></tr>
+<tr><td>VDDIO_2（32）</td><td>2.7–5.5 V；与 VDDA 关系见 ADC 规格</td><td>3.3 V，100 nF + 470 nF</td><td>通过</td><td>b05：该电源域下引脚的高电平为 3.3 V</td></tr>
+<tr><td>VDDA（28）/ VSSA（27）</td><td>2.7–5.5 V</td><td>3.3 V，2.2 µF + 100 nF</td><td>通过</td><td>ADC 量程上限（c12）</td></tr>
+<tr><td>VREFH（29）/ VREFL（26）</td><td>见 ADC 参考规格</td><td>VREFH 接 3.3 V 加 100 nF</td><td>通过</td><td>ADC 换算系数</td></tr>
+<tr><td>VCCD（58）</td><td>只接平滑电容 CS1，3.76–11 µF（SID41），每颗芯片一只，不能外加电源</td><td>10 µF + 100 nF，另有测试点</td><td>标称通过；有效容量 <span class="ev todo">待核实</span></td><td>步骤 3、算例 1</td></tr>
+</tbody></table></div>
+<p>逐脚核对的方法：对照引脚图，在原理图上从每一个电源脚的网络标号追到电源源头，确认没有一个脚漏接或接到别的电源轨上。三根 VDDD 脚少接一根，芯片往往也能启动，但电流集中在另外两根上，大电流瞬间的压降会变大，问题可能只在高负载或低温时出现。</p>
+
+<h3 id="s3">步骤 3：VCCD 电容与上电浪涌</h3>
+<p>VCCD 是片内稳压器的 1.1 V 输出（SID600：1.0–1.15 V），外部只接电容。D1 第 141 页脚注 5 说明 CS1 是“每颗芯片一只”，不是每个 VCCD 脚一只。HB-1 用的 10 µF 在 3.76–11 µF 范围之内，但陶瓷电容在直流偏压和低温下容量会明显下降，器件厂的偏压曲线可能显示 10 µF 标称值在 1.1 V 偏压下只剩七八成。下限 3.76 µF 一般不会被跌破；需要关心的是另一头：如果为了“保险”换成 22 µF，就超出了 11 µF 上限，稳压器的环路稳定性不再有保证。<span class="ev todo">待核实</span>（以所选电容的偏压曲线为准）。</p>
+<p>D1 SID603（第 147 页）给出：稳压器给 CS1 充电期间，VDDD 上的平均浪涌电流可达 <strong>375 mA</strong> <span class="ev ds">原厂手册</span>。这个数字要拿去和 SBC 的 VCC1 输出能力比较。如果 VCC1 的限流点低于浪涌，上电瞬间 VDDD 会被拉低，可能跌到 BOD 门限以下，表现为“上电反复复位、复位原因里有 BOD 位”。这一条在打分器里是阻断项，因为它一旦出问题，现象会被误判成软件问题。算例 1 给出了估算方法。</p>
+
+<h3 id="s4">步骤 4：XRES_L 复位电路</h3>
+<p>D1 表 31（第 148 页）规定：输入高门限 VIH ≥ 0.7 × VDDD，低门限 VIL ≤ 0.3 × VDDD；片内上拉 7–20 kΩ；有效复位脉宽至少 5 µs（SID71）；短于 100 ns 的毛刺被滤掉（SID72）；释放到 Active 最长 265 µs（SID70，不含引导运行时间）<span class="ev ds">原厂手册</span>。在 3.3 V 下，门限换算为：高于 2.31 V 算释放，低于 0.99 V 算有效复位。</p>
+<p>HB-1 上 XRES_L（54 脚）有三个“参与者”：SBC 的复位输出、47 kΩ 上拉加 1 nF 对地、调试连接器经 1 kΩ 拉复位 <span class="ev board">假想板卡</span>。需要核对四件事：</p>
+<ol>
+<li>释放沿够不够快、有没有台阶：由上拉电阻和电容决定，算例 2 给出 7–17 µs 的估算；</li>
+<li>调试器拉复位时能不能拉到 0.99 V 以下：若 SBC 复位输出是开漏，调试器经 1 kΩ 拉低时节点约 0.46 V，满足；以公开车规 CAN-FD SIC SBC（TI TCAN2451-Q1，SLLSFO8C）为例，其 <code>nRST</code> 为<strong>双向开漏输出</strong> <span class="ev ds">原厂手册</span>，不会与调试器产生推挽对抗（选用其他型号 SBC 时须核实该料号手册）；</li>
+<li>SBC 何时释放复位：通常在 VCC1 稳定后、经过一段内部延时才释放，延时长度查 SBC 手册 <span class="ev todo">待核实</span>；</li>
+<li>SBC 的看门狗何时开始计时、首次服务期限多长：这条决定了 b01、b03 中“第一次服务 SBC 看门狗”必须发生在什么时间之前 <span class="ev todo">待核实</span>。</li>
+</ol>
+<p>第 4 条看起来属于软件，但必须在上电前就查清楚，因为第一次上电时如果每隔几百毫秒出现一次 XRES_L 低脉冲，你需要立刻判断这是 SBC 看门狗在复位，而不是 MCU 自己出了问题（<a href="../minimum/s00.html#hb1">s00 第 6.5 节</a>）。</p>
+
+<h3 id="s5">步骤 5：16 MHz 晶体（ECO）</h3>
+<p>HB-1 在 ECO_IN（52 脚，P21.2）和 ECO_OUT（53 脚，P21.3）之间接 16 MHz 晶体，两只 10 pF 负载电容接到 VSSQ，原理图注明 VSSQ 单点接地 <span class="ev board">假想板卡</span>。手册相关的约束有四条：</p>
+<ul>
+<li>频率范围 3.988–33.34 MHz（SID330，第 194 页），16 MHz 在范围内；</li>
+<li>起振时间“主要取决于外部晶体”，4 MHz 晶体最长 10 ms（SID334），33 MHz 晶体最长 1 ms（SID335），时间从软件置 ECO_EN 算到 ECO_READY 置位；16 MHz 晶体的实际起振时间要做晶体匹配测试 <span class="ev todo">待核实</span>；</li>
+<li>D1 第 195 页脚注 16 要求：使能 ECO 之前，TRIM 寄存器（ATRIM、WDTRIM、FTRIM、GTRIM、RTRIM）要按原厂的 ECO 参数设置指南（文档号 002-30194）和晶体厂的匹配测试结果配置；</li>
+<li>D1 第 51 页脚注 6：振荡器使能时，对应 GPIO 必须配置为高阻。</li>
+</ul>
+<p>上电前要做的不是“测晶体”，而是确认三件事：晶体的负载电容规格 CL 与板上 10 pF + 10 pF 的组合是否匹配（算例 3）；晶体厂是否给过匹配测试报告，TRIM 参数从哪里来；VSSQ 是否确实单点接地、晶体走线是否远离高速信号。最后一项只能看 PCB，不能只看原理图。</p>
+<p>还有一个重要事实：<strong>晶体在启动时根本不用</strong>。复位后到 Flash 引导结束，CPU 由内部 IMO 驱动（7.68–8.32 MHz，SID310A），ROM 引导和 Flash 引导都不依赖晶体 <span class="ev ds">原厂手册</span>。所以晶体焊错、没焊、不起振，芯片照样能跑到用户代码；问题会在软件打开 ECO 并等待 ECO_READY 的那一步才暴露（<a href="../chip/c04.html#hb1">c04 第 5.2 节</a>）。这意味着：晶体相关的检查项在打分器里是“警告项”而不是“阻断项”——它不阻止第一次上电取证，但阻止 b04 的时钟配置。</p>
+
+<h3 id="s6">步骤 6：WCO 悬空</h3>
+<p>HB-1 的 WCO 引脚（50、51 脚，P21.0/P21.1）悬空，板上没有 32.768 kHz 晶体 <span class="ev board">假想板卡</span>。这本身不是错误，但会把三条约束传给软件：低频时钟只能用 ILO（31.13–34.41 kHz，误差约 ±5%）；RTC 的走时精度受 ILO 限制（<a href="../chip/c18.html">c18</a>）；任何默认使用 WCO 的配置项都必须改掉。悬空的两个脚复位后是高阻、输入缓冲关闭，D3 §22 建议未用 GPIO 保持这种状态以免产生直通电流（<a href="../chip/c06.html#drive">c06</a>）。在核对表里，这一项的判定是“通过，附约束”。</p>
+
+<h3 id="s7">步骤 7：调试口</h3>
+<p>HB-1 的 8 针调试连接器接 P23.4（TDO）、P23.5（TCLK/SWCLK）、P23.6（TMS/SWDIO）、P23.7（TDI）、P2.0（TRSTN），以及经 1 kΩ 的 XRES_L <span class="ev board">假想板卡</span>。核对三件事：</p>
+<ol>
+<li>连接器每一针的定义与调试器的线序一致（最常见的“连不上”原因之一）；</li>
+<li>这些脚在复位后是普通 GPIO，由 Flash 引导按 TOC2 设置配置成调试功能（D1 第 26 页脚注 14）。所以在 Flash 引导之前出问题时调试口可能还没打开；应用若把这些脚改作他用，应用运行后调试器就会断开；</li>
+<li>P23.7 同时是 64-LQFP 上唯一的 Hibernate 唤醒脚（D1 表 14），HB-1 用它做 TDI，所以这块板的 Hibernate 只能由 RTC 或 WDT 唤醒（<a href="../chip/c14.html">c14</a>、<a href="../minimum/s06.html#hib">s06</a>）。这条约束要传给 b07 和电源模式设计。</li>
+</ol>
+
+<h3 id="s8">步骤 8：外设出线在 MCU 复位期间的电平</h3>
+<p>这是最容易被跳过的一步。D3 §22 规定 GPIO 复位后是高阻、输入缓冲关闭（<a href="../chip/c06.html#drive">c06</a>）<span class="ev ds">原厂手册</span>。从上电到用户代码执行 Port 初始化之前，这段时间至少包括复位释放、ROM 引导、Flash 引导、默认 20 ms 的监听窗口和启动代码——在 HB-1 上可能长达几十毫秒；如果启动失败，就是无限长。在这段时间里，每一根 MCU 输出线的电平完全由板上的上下拉电阻决定。逐根列出来：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>信号（脚）</th><th>复位期间外部电平</th><th>对外设意味着什么</th><th>判定</th><th>传给 b05</th></tr></thead><tbody>
+<tr><td>CANB_STB（8 脚，P5.1）</td><td>收发器一侧 100 kΩ 下拉到地 → 低 <span class="ev board">假想板卡</span></td><td>收发器在低电平时处于哪种模式，要看收发器手册中待机脚的极性</td><td>电平已知；模式 <span class="ev todo">待核实</span></td><td>Port 初始电平应与下拉一致，避免初始化瞬间切换模式</td></tr>
+<tr><td>FLASH_WP_N（43 脚，P18.3）</td><td>Flash 侧 10 kΩ 上拉到 Flash 电源 → 高</td><td>写保护脚低有效：复位期间为高，即“不保护”。只要 SPI 片选也被上拉保持无效，Flash 不会被误写</td><td>通过，附说明</td><td>需要写保护时由软件主动拉低</td></tr>
+<tr><td>SPI4 片选 CS1（外部 NOR）</td><td>Flash 侧有 10 kΩ 上拉 → 高（无效）</td><td>复位期间不会选中 Flash</td><td>通过</td><td>Port 初始电平为高</td></tr>
+<tr><td>SBC_INT_N（6 脚，P2.1，输入）</td><td>47 kΩ 上拉 → 高</td><td>MCU 是输入方，复位期间无影响</td><td>通过</td><td>中断边沿与上拉方向（c07、s04）</td></tr>
+<tr><td>COPA_RST_N（31 脚）、COPB_RST_N（24 脚）</td><td>开漏，上拉位置在对端或板上其他位置 <span class="ev todo">待核实</span></td><td>若有上拉，MCU 复位期间协处理器会先于 MCU 离开复位并开始运行</td><td>需确认</td><td>驱动模式必须是开漏（<a href="../chip/c06.html#board">c06</a>）</td></tr>
+<tr><td>SE_RST_N（23 脚）</td><td>原理图未见上下拉 <span class="ev todo">待核实</span></td><td>安全元件复位脚浮空时状态不确定</td><td>需确认</td><td>初始化后尽早确定电平</td></tr>
+<tr><td>PWR5V_EN（41 脚，P18.0）</td><td>需查 5 V 电源使能脚的内部上下拉 <span class="ev todo">待核实</span></td><td>复位期间 5 V 是开还是关</td><td>需确认</td><td>初始电平</td></tr>
+<tr><td>ICAN_TXD（46 脚，P18.6）</td><td>经 33 Ω 直连协处理器 A 的 CAN 接收脚，无收发器</td><td>对端 CAN 控制器看到浮空的接收线，可能误判总线状态；是否有上拉 <span class="ev todo">待核实</span></td><td>需确认</td><td>CAN 引脚复用的时机（b06）</td></tr>
+</tbody></table></div>
+<p>这张表的结论不是“必须改板”，而是让软件知道：哪些外设在 MCU 起来之前就已经在运行，哪些外设的状态要等 Port 初始化之后才确定。例如协处理器先于 MCU 离开复位，那么 MCU 启动后的第一件事里就应该包括“与协处理器重新握手”，而不是假设它还在复位。</p>
+
+<h3 id="s9">步骤 9：电池电压采样分压</h3>
+<p>AI_VBAT（42 脚，P18.1/ADC2.1）是电池电压经电阻分压后的采样点，脚上接 1 nF 滤波 <span class="ev board">假想板卡</span>。上电前要算一件事：<strong>在最坏的电池电压下，分压点会不会超过 VDDA</strong>。电池电压在车上可能远高于标称值（例如抛负载等瞬态），分压比是按标称值选的，但安全性要按最坏值核对。算例 4 给出方法。超过 VDDA 时，电流会经引脚内部保护二极管流入电源，这时要看手册对注入电流的限制，以及是否需要外部钳位 <span class="ev todo">待核实</span>（注入电流限值以 D1 对应表为准）。分压电阻的取值同时影响 ADC 的采样时间，见 <a href="../chip/c12.html#calc">c12 算例</a>。</p>
+
+<h2 id="calc">五、纸面算例：浪涌、复位沿、负载电容、分压</h2>
+<h3>算例 1：上电浪涌会不会拖垮 3.3 V <span class="ev hyp">假想示例</span></h3>
+<p>设 SBC 的 VCC1 输出限流点为 250 mA（假想值，实际查 SBC 手册），VCCD 电容有效值 8 µF。稳压器给 CS1 充电时平均浪涌 375 mA（SID603）。粗略估算充电时间与电荷：</p>
+<div class="calc">要把 CS1 从 0 充到 1.1 V 的电荷：Q = C × V = 8 µF × 1.1 V = 8.8 µC
+若浪涌全部由 375 mA 提供：t ≈ Q / I = 8.8 µC / 0.375 A ≈ 23 µs
+若 VCC1 只能给 250 mA：缺口 125 mA，持续约 23–35 µs，由 VDDD 上的储能电容补
+VDDD 储能电容 4.7 µF + 3 × 100 nF ≈ 5 µF：
+  ΔV ≈ I缺口 × t / C = 0.125 A × 35 µs / 5 µF ≈ 0.88 V
+  3.3 V − 0.88 V ≈ 2.4 V  → 已低于 2.7 V 的推荐工作下限</div>
+<p>这个估算很粗：浪涌不是恒流，SBC 的限流也不是理想的。但它说明了两点：第一，VDDD 储能电容的大小和 SBC 的限流点要一起看；第二，若估算结果接近门限，第一次上电时就必须用示波器看 VDDD 有没有跌落，并读复位原因里有没有 BOD 位。把 VDDD 储能电容加到 22 µF 时，同样缺口下跌落约 0.2 V，问题就消失了——这正是“上电前算一下”的价值。</p>
+
+<h3>算例 2：复位释放沿要多久</h3>
+<p>SBC 松开复位（设其输出变为高阻）后，节点由 47 kΩ 与片内 7–20 kΩ 上拉的并联给 1 nF 充电。并联电阻约 6.1–14.0 kΩ，时间常数 6.1–14.0 µs；从 0 升到 0.7 × VDDD 需要 ln(1/0.3) ≈ 1.2 个时间常数，即约 7.3–16.9 µs（详细推导见 <a href="../chip/c04.html#hb1">c04 第 5.1 节</a>）。这个时间远短于后面 265 µs 的内部释放和毫秒级的引导，不影响启动时间；它的意义在于确认释放沿是单调的、没有在门限附近来回抖动。示波器上若看到 XRES_L 在 1–2 V 之间停留出现台阶，就要查 SBC 的复位输出结构和是否有别的器件也挂在这根线上。</p>
+
+<h3>算例 3：晶体负载电容匹配 <span class="ev hyp">假想示例</span></h3>
+<p>晶体看到的负载电容是两只外接电容的串联值加上 PCB 与引脚的杂散电容：</p>
+<div class="calc">CL = C1 × C2 / (C1 + C2) + C杂散
+HB-1：C1 = C2 = 10 pF，设 C杂散 = 3 pF（假想）
+CL = 10 × 10 / 20 + 3 = 5 + 3 = 8 pF
+
+若所选晶体的规格 CL = 8 pF  → 匹配，振荡频率在标称附近
+若所选晶体的规格 CL = 12 pF → 实际负载偏小，频率偏高
+
+频率偏移估算（晶体动态电容 C1m、静电容 C0，取假想值 C1m = 5 fF、C0 = 2 pF）：
+Δf/f ≈ (C1m / 2) × [ 1/(C0 + CL实际) − 1/(C0 + CL规格) ]
+     = (0.005 pF / 2) × [ 1/10 − 1/14 ] pF⁻¹
+     = 0.0025 × 0.0286 ≈ 71 × 10⁻⁶  → 约 +71 ppm</div>
+<p>71 ppm 对 CAN 来说微不足道：<a href="../minimum/s02.html#tol">s02 的容差算例</a>算出 250 kbit/s、16 tq 时每端允许约 0.73%，即 7300 ppm。它真正影响的是长期计时（例如每天累计约 6 秒）和起振裕量：负载电容偏离太多时，振荡器的负阻裕量会变化，低温下可能起振慢或不起振。所以负载电容匹配的结论应该写成“频率偏差可接受；起振裕量以晶体匹配测试为准 <span class="ev todo">待核实</span>”。</p>
+
+<h3>算例 4：电池电压采样在最坏情况下是否安全 <span class="ev hyp">假想示例</span></h3>
+<p>沿用 c12 的假想分压：上臂 120 kΩ、下臂 22 kΩ，分压比 22 / 142 ≈ 0.155。</p>
+<div class="calc">标称电池 14 V → 分压点 14 × 0.155 ≈ 2.17 V   （低于 VDDA 3.3 V，可测）
+VDDA 对应的最高可测电池电压 = 3.3 / 0.155 ≈ 21.3 V
+瞬态 40 V（假想的最坏值）→ 分压点 ≈ 6.2 V   （高出 VDDA 约 2.9 V）
+此时流过上臂的电流 ≈ (40 − 3.3 − 0.6) / 120 kΩ ≈ 0.30 mA
+  （假设引脚被保护二极管钳在 VDDA + 约 0.6 V，二极管压降为假想值）</div>
+<p>0.30 mA 是否在手册允许的注入电流以内，要查 D1 的 I/O 绝对最大值与注入电流规格 <span class="ev todo">待核实</span>；更关键的是，注入电流会流进 3.3 V 电源轨，若 SBC 的 VCC1 不能吸收反灌电流，3.3 V 会被抬高。设计上常见的做法是在分压点加钳位或加大上臂电阻。上电前检查只需要把这个结论写进核对表，并注明“抛负载类瞬态只在整车测试中出现，台架上电不会触发”。</p>
+
+<h2 id="handoff">六、检查结果怎样交给后续配置</h2>
+<p>上电前检查不产生任何配置文件，但它产出的事实会成为后续配置项的“取值依据”一栏。把它们集中起来，后面每一篇遇到对应配置时，只需回来查这张表，而不用再翻原理图：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>本篇得出的事实</th><th>落到哪篇、哪类配置</th><th>标准参数或配置对象（举例）</th></tr></thead><tbody>
+<tr><td>ECO 16 MHz，WCO 不可用，低频只有 ILO</td><td>b04 时钟</td><td>Mcu 时钟设置中的参考时钟来源与频率；时钟参考点 <code>McuClockReferencePointFrequency</code>（取值依据：晶体标称值与 PLL 设置的计算结果）</td></tr>
+<tr><td>交接时钟由 TOC2 决定，启动代码运行在 IMO 或 IMO+FLL 上</td><td>b01 启动代码</td><td>启动代码的拷贝、清零耗时估算；看门狗首次服务时机</td></tr>
+<tr><td>开漏复位线、外设出线的复位期间电平</td><td>b05 端口</td><td><code>PortPinInitialMode</code>、<code>PortPinLevelValue</code>、<code>PortPinDirection</code> 等（照 Port SWS 第 10 章）；驱动模式属于供应商扩展</td></tr>
+<tr><td>片内 WDT 复位后默认使能、约 1 s；SBC 看门狗首次期限</td><td>b01、b03、b07</td><td>启动代码对 WDT 的处理；EcuM 早期初始化中 Spi 的位置；WdgIf 的两个设备</td></tr>
+<tr><td>P23.7 是 TDI 也是唯一 Hibernate 唤醒脚</td><td>b07、电源模式设计</td><td>EcuM 唤醒源与睡眠模式选择</td></tr>
+<tr><td>VDDA = 3.3 V，AI_VBAT 分压比</td><td>ADC 配置（c12）</td><td>采样时间、换算系数</td></tr>
+<tr><td>CANB 收发器待机脚的复位态电平</td><td>b06 CAN</td><td>收发器驱动的初始模式；Dio 通道</td></tr>
+</tbody></table></div>
+
+<h2 id="first-power">七、第一次上电：只读取证</h2>
+<p>核对表没有阻断项之后，才进入第一次上电。原则是：<strong>每一步只取一种便宜、无副作用的证据，取到了再走下一步</strong>；每一步失败时，把排查范围限定在这一步和上一步之间。下面的顺序与 <a href="../minimum/s00.html#hb1">s00 第 6.6 节</a> 一致，这里补上判定标准和记录格式。</p>
+<ol>
+<li><strong>限流上电，不接调试器。</strong>电源限流设在明显高于正常工作电流、但能在短路时保护板子的值（具体值按板子的整板功耗定）。上电后看电流：若一直顶在限流点，立即断电，回到步骤 2 查短路。</li>
+<li><strong>示波器同时看 VDDD 和 XRES_L。</strong>期望：VDDD 平稳上升到 3.3 V，没有低于 2.7 V 的跌落；XRES_L 在 VDDD 稳定后出现一次上升沿，之后保持高。记录：VDDD 最低点、XRES_L 上升沿相对 VDDD 的延时。</li>
+<li><strong>观察几秒，看 XRES_L 是否再次变低。</strong>若出现周期性低脉冲，记录间隔。间隔约 1 s 且与 SBC 无关，优先怀疑片内 WDT（复位后默认使能，约 0.95–1.05 s，见 <a href="../chip/c15.html#wdt">c15</a>）——不过 WDT 复位在 MCU 内部，不会拉低 XRES_L 引脚；XRES_L 引脚上出现的低脉冲来自外部，即 SBC。所以：XRES_L 上有周期低脉冲 → 查 SBC 看门狗；XRES_L 不动但调试器看到反复复位 → 查片内 WDT。这个区分在 b01 里还会用到。</li>
+<li><strong>接调试器，只连接、停住 CM0+、读寄存器。</strong>读三样：程序计数器所在地址区（ROM 0x0000_xxxx、SFlash 0x17xx_xxxx、用户 Flash 0x10xx_xxxx）；复位原因 RES_CAUSE（0x4026_1800）和 RES_CAUSE2（0x4026_1804）；Flash 引导状态字 IPC_STRUCT2_DATA0（0x4022_004C）。全新芯片通常是 PC 在 ROM/SFlash、状态字表示进入了内置加载器或空闲，这是正常的（<a href="../minimum/s01.html#flashboot">s01 第六节</a>）。</li>
+<li><strong>拔掉调试器再上电一次，重复第 2、3 步。</strong>调试器连接会改变启动路径（监听窗口、测试模式），脱离调试器的结果才是产品的真实行为。</li>
+</ol>
+<p>记录格式建议按“时间、条件、观测量、数值、结论”五列填写，每次上电一行。条件一栏要写清：是否接调试器、电源限流值、板上装配版本。第一次上电只要得到“XRES_L 一次释放后保持高、调试器能停住 CM0+、能读到 RES_CAUSE”三条证据，本篇就完成了；程序能不能跑到用户代码，是 b01 的事。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>读到的 RES_CAUSE（举例）</th><th>第一次上电时的含义</th></tr></thead><tbody>
+<tr><td>0x4000_0000</td><td>只有上电复位记录（bit30 RESET_PORVDDD），这是正常的第一次上电读数</td></tr>
+<tr><td>0x0001_0000</td><td>只有 XRES（bit16）：XRES_L 被拉低过。若你没有按调试器复位，说明 SBC 在上电后又拉了一次复位</td></tr>
+<tr><td>含 bit17 RESET_BODVDDD</td><td>VDDD 欠压：回到算例 1，查浪涌与储能电容</td></tr>
+<tr><td>含 bit0 RESET_WDT</td><td>片内 WDT 超时：芯片已经跑过一段时间但没有人服务 WDT，属于 b01 的范围</td></tr>
+</tbody></table></div>
+<p>位定义见 D2 第 1698 页与 <a href="../chip/c15.html#rescause">c15</a>。注意 HV 类复位（POR、XRES、BOD、WDT 等）会清掉之前积累的 LV 类原因位，所以读数只反映“最近一次 HV 复位以来”的历史。</p>
+
+<h3 id="record">第一次上电记录样例 <span class="ev hyp">假想示例</span></h3>
+<p>下面是一份按五列格式填写的样例，数值是假想的，用来说明“一行记录应该写到什么程度”。注意每一行都写清了条件，结论只说这一步证明了什么，不多说。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>序</th><th>条件</th><th>观测量</th><th>数值</th><th>结论</th></tr></thead><tbody>
+<tr><td>1</td><td>无调试器；限流 300 mA；装配版本 A</td><td>上电稳态电流</td><td>约 40 mA</td><td>无短路，可继续</td></tr>
+<tr><td>2</td><td>同上</td><td>VDDD 最低点；XRES_L 上升沿相对 VDDD 稳定的延时</td><td>3.05 V；约 12 ms</td><td>浪涌跌落在推荐范围内；SBC 在 VCC1 稳定后才释放复位</td></tr>
+<tr><td>3</td><td>同上，观察 5 s</td><td>XRES_L 是否再次变低</td><td>每隔约 0.26 s 出现一次低脉冲</td><td>外部复位源在周期性复位 MCU，优先查 SBC 看门狗；本步不继续往下</td></tr>
+<tr><td>4</td><td>SBC 置于不要求服务的调试模式（按 SBC 手册与授权）后重复 3</td><td>XRES_L</td><td>5 s 内无低脉冲</td><td>周期复位来源确认为 SBC 看门狗</td></tr>
+<tr><td>5</td><td>接调试器，停住 CM0+</td><td>PC 区域；RES_CAUSE；状态字</td><td>SFlash 区；0x4000_0000；表示空闲或加载器</td><td>全新芯片的正常状态；进入 b01</td></tr>
+</tbody></table></div>
+<p>第 3、4 行展示了取证的纪律：发现异常就停在这一步，用一个只改一个条件的对照实验确认原因，而不是“先往下跑跑看”。如果在第 3 行就接上调试器去看程序，看到的会是一个每 0.26 s 被打断一次的启动过程，很容易误判成软件问题。</p>
+<h3 id="myths">四个常见误区</h3>
+<ol>
+<li><strong>“电源指示灯亮了，MCU 就有电。”</strong>指示灯可能接在 SBC 的另一路输出上。MCU 的三根 VDDD、VDDIO_2、VDDA 要逐脚测。</li>
+<li><strong>“晶体不起振，芯片就启动不了。”</strong>启动用的是 IMO，晶体只在软件打开 ECO 后才用到。</li>
+<li><strong>“复位后引脚是低电平。”</strong>CYT2BL 的 GPIO 复位后是高阻，电平由外部电阻决定；没有外部电阻的线是浮空的。</li>
+<li><strong>“调试器能连上，说明板子没问题。”</strong>调试器只证明那一刻调试访问路径可用；它还会改变启动路径（监听窗口、测试模式）和看门狗行为。最终结论必须用脱离调试器的证据确认。</li>
+</ol>
+<h2 id="lab">八、交互：核对表打分器</h2>
+<section class="lab" aria-labelledby="b00-lab-h">
+<h3 id="b00-lab-h">HB-1 上电前核对表</h3>
+<p>每一项选“通过 / 不通过 / 缺资料”。<strong>阻断项</strong>决定能不能上电，<strong>警告项</strong>决定上电之后哪些配置要等。初始状态按本篇对 HB-1 的结论预填。打分器只做纸面判断，不连接任何硬件。</p>
+<div id="b00-items"></div>
+<div class="lab-row"><button type="button" id="b00-run">评估</button><button type="button" id="b00-reset">恢复预填</button><button type="button" id="b00-allpass">全部设为通过</button></div>
+<output id="b00-out" class="lab-out" aria-live="polite">按“评估”查看结论。</output>
+<noscript><p>浏览器未启用 JavaScript。纸面结论：按本篇预填，阻断项中“供电能力与浪涌”“外设出线复位期间电平”为缺资料，其余阻断项通过 → 只能在限流条件下做只读上电取证（第七节），不能进入 b01 之后的配置；警告项中晶体匹配、SBC 复位输出结构、SBC 看门狗首次期限为缺资料 → b04 时钟配置与 b03 初始化顺序要等这些资料。</p></noscript>
+</section>
+
+<h2 id="debug">九、失败排查</h2>
+<p>排查时始终问一个问题：最早没有证据的是哪一层？下表按第七节的取证顺序排列。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>症状</th><th>证据</th><th>下一步</th></tr></thead><tbody>
+<tr><td>上电电流一直顶在限流点</td><td>电流表；各电源轨对地电阻</td><td>断电，查短路或电源脚错接（步骤 2）；不要提高限流“试一试”</td></tr>
+<tr><td>VDDD 上电时有明显跌落，RES_CAUSE 有 BOD 位</td><td>示波器 VDDD 最低点；RES_CAUSE bit17</td><td>算例 1：比较 SBC 限流与 375 mA 浪涌；加大 VDDD 储能电容或换输出能力更强的电源</td></tr>
+<tr><td>XRES_L 一直为低</td><td>示波器 XRES_L、VCC1</td><td>问题在 SBC 一侧：查 SBC 的复位释放条件、VCC1 是否达到它的门限；与 MCU 软件无关</td></tr>
+<tr><td>XRES_L 释放沿有台阶或抖动</td><td>示波器展开释放沿</td><td>查 SBC 复位输出结构、线上是否挂了别的器件；核对算例 2 的阻容</td></tr>
+<tr><td>XRES_L 周期性出现低脉冲</td><td>脉冲间隔；是否与软件改动有关</td><td>间隔稳定且与软件无关 → SBC 看门狗未被服务（步骤 4 第 4 条）</td></tr>
+<tr><td>XRES_L 不动，但调试器每隔约 1 s 看到重新启动</td><td>RES_CAUSE bit0</td><td>片内 WDT 复位后默认使能；属于 b01 启动代码的范围</td></tr>
+<tr><td>调试器完全连不上</td><td>连接器线序；XRES_L 是否释放；VDDD</td><td>先排除供电与复位；再查线序；最后才考虑器件保护状态（只读确认，不尝试改动）</td></tr>
+<tr><td>接调试器正常，拔掉后行为不同</td><td>脱离调试器时的 XRES_L 与引脚留痕</td><td>监听窗口和测试模式只在调试器连接时生效；用不依赖调试器的证据重新判定</td></tr>
+<tr><td>上电后某个外设先于 MCU 开始工作</td><td>该外设复位脚或使能脚的波形</td><td>回到步骤 8：确认复位期间的上下拉；软件启动后补一次握手或复位</td></tr>
+<tr><td>上电时外部 Flash 状态寄存器被改写</td><td>写保护脚与片选的复位态电平</td><td>步骤 8：片选必须有上拉保持无效；写保护脚的上拉表示“不保护”</td></tr>
+</tbody></table></div>
+
+<h2 id="quiz">十、自测</h2>
+<div class="quiz">
+<details><summary>1. 为什么晶体没焊不影响第一次上电取证？</summary><p>复位后到 Flash 引导结束，CPU 都由内部 IMO 驱动，ROM 引导和 Flash 引导都不用晶体。晶体只在软件打开 ECO 之后才起作用，所以它的问题会在 b04 时钟配置等待 ECO_READY 时才暴露。</p></details>
+<details><summary>2. VCCD 电容换成 22 µF“更保险”，为什么不行？</summary><p>D1 SID41 规定 CS1 为 3.76–11 µF，22 µF 超出上限，片内稳压器的稳定性不再有保证；同时上电充电时间加倍，浪涌持续更久。正确做法是选一只在 1.1 V 偏压和低温下有效容量仍在范围内的电容。</p></details>
+<details><summary>3. XRES_L 上出现周期性低脉冲，和调试器里看到“每 1 s 重启一次”有什么不同？</summary><p>前者是外部（HB-1 上通常是 SBC 看门狗）在拉复位脚，MCU 的 RES_CAUSE 只记为 XRES；后者 XRES_L 引脚不动，是片内 WDT 在内部复位，RES_CAUSE 有 bit0。两者的排查方向完全不同。</p></details>
+<details><summary>4. HB-1 上 FLASH_WP_N 在 MCU 复位期间是高电平，这安全吗？</summary><p>写保护脚低有效，高电平表示不保护。但只要外部 Flash 的片选也有上拉、复位期间保持无效，Flash 就不会收到任何命令，因此不会被误写。安全的前提是两根线一起看，而不是只看写保护脚。</p></details>
+<details><summary>5. 算例 4 中，为什么说台架上电不会触发 40 V 的情况，但仍然要写进核对表？</summary><p>抛负载等瞬态只在整车电源环境中出现，台架用稳压电源不会产生。但上电前检查的目的是让设计约束在软件和硬件评审中可见：如果分压点没有钳位，整车测试时可能损坏引脚或抬高 3.3 V，这需要硬件决定是否加保护，软件决定 ADC 越限时怎么处理。</p></details>
+<details><summary>6. 第一次上电读到 RES_CAUSE = 0x0001_0000，但你没有按过复位，可能的原因是什么？</summary><p>只有 XRES 位，说明 XRES_L 被外部拉低过一次。HB-1 上最可能是 SBC 在上电过程中又拉了一次复位（例如 VCC1 在浪涌时跌到 SBC 自己的欠压门限，或 SBC 看门狗超时）。要对照示波器上 XRES_L 的波形，并查 SBC 的复位条件。</p></details>
+</div>
+
+<h2 id="sources">十一、来源与边界</h2>
+<p class="source">原厂资料：CYT2BL Datasheet 002-28876 Rev. *J（D1）§8 第 26 页；表 14 第 39–51 页（含脚注 6，第 51 页）；表 15 第 52 页；表 29 SID40/SID41 第 141 页；表 30 SID600/SID603 第 147 页；表 31 与图 17 第 148 页；表 50–52 SID310A/SID311/SID330/SID334/SID335 与脚注 16 第 194–195 页。Body Entry Architecture TRM 002-19314 Rev. *J（D3）§19 第 253–258 页，§22 I/O，§34 第 708–726 页。Registers TRM 002-29852 Rev. *E（D2）RES_CAUSE 第 1698 页，WDT 第 1738–1747 页，IPC_STRUCT2 第 1040 页。AUTOSAR CP R22-11 Port Driver SWS 第 10 章（参数名）。页码为 PDF 页码。</p>
+<p><strong>三档标识：</strong>本篇全部内容属于“可手工推导的示意”。没有使用实际配置工具生成、没有编译、没有在实板上执行。HB-1 为据真实原理图改写的假想板卡；SBC 限流、电容有效值、晶体参数、杂散电容、分压比、瞬态电压均为假想示例。待核实：勘误；VCCD 电容在偏压下的有效容量；SBC 复位输出结构、复位释放延迟、看门狗首次期限、VCC1 输出能力；收发器待机脚极性；协处理器复位线、安全元件复位线、5 V 使能线、ICAN 线在复位期间的上下拉；16 MHz 晶体的起振时间与 TRIM 参数；模拟输入注入电流限值。</p>
+<div class="pager"><a href="index.html">← 本卷目录</a><a class="nx" href="b01.html">从复位到 CM0+ 运行 →</a></div>
+
+<section class="v4-bench-check" id="v4-bench-b00" data-check-key="b00">
+  <h3><span class="v4-badge">工位核对清单</span> b00 上电前硬件体检工位清单</h3>
+  <p class="v4-lead">边点板边打勾（进度自动保存在当前浏览器，支持离线工位复核）：</p>
+  <ul class="v4-check-list">
+    <li><input type="checkbox" id="v4chk-b00-1"><label for="v4chk-b00-1">【料号与封装】对照芯片丝印与 BOM 确认精确后缀（如 64-LQFP）及硅片版本 Rev，排除封装引脚表查错列。</label></li>
+    <li><input type="checkbox" id="v4chk-b00-2"><label for="v4chk-b00-2">【电源轨对地阻抗】未上电时万用表逐一测 VDDD / VDDA / VDDIO / VCCD 对地电阻，排除锡珠短路。</label></li>
+    <li><input type="checkbox" id="v4chk-b00-3"><label for="v4chk-b00-3">【VCCD 退耦电容】核实 58 脚 VCCD 仅接 3.76–11 µF 电容（SID41），严禁外灌 1.1 V 电源。</label></li>
+    <li><input type="checkbox" id="v4chk-b00-4"><label for="v4chk-b00-4">【XRES 复位与 SBC】确认 SBC 复位脚类型（如 TCAN2451-Q1 双向开漏）与 1 kΩ 调试下拉无推挽对抗。</label></li>
+    <li><input type="checkbox" id="v4chk-b00-5"><label for="v4chk-b00-5">【16 MHz 晶体与调试口】核实 ECO 负载电容单点接 VSSQ、SWD 线序正确，首测电源限流设 100–200 mA。</label></li>
+  </ul>
+  <div class="v4-check-bar"><span class="v4-check-stat">工位已核对：0 / 5</span><button type="button" class="v4-check-reset">清空本页勾选</button></div>
+</section>
+
+</main></div><script src="../shared/v3-stage.js" defer></script>
+<script src="wave5a-v3.js" defer></script>
+</body></html>

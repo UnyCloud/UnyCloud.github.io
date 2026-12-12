@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>3.10 MINI 第 1 页：连接器、启动拨码、I2C 与 JTAG | 第三篇 | i.MX6ULL 学习手册</title>
+<meta name="description" content="MINI 底板 p1：IMX1/IMX2 两个 60pin 与核心板 J1/J2 的对应，R70-R75 47Ω SD 串阻，I2C 4.7K 上拉与上升时间，JTAG 10K 网络，8 位 BOOT 拨码与 BOOT DEVICE 表。">
+<link rel="stylesheet" href="../../assets/style.css">
+<link rel="stylesheet" href="../../assets/book.css">
+<link rel="stylesheet" href="../../assets/mobile.css">
+</head><body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+  <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+  <div class="spacer"></div>
+  <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home" href="../../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+
+<div class="shell">
+  <aside id="sidebar"><div class="vol-h">第三篇 · 逐页读真实原理图</div><ol id="sideList"></ol><div class="vol-nav" id="volNav"></div></aside>
+  <main class="doc book">
+    <div class="ch-meta"><span class="lv">第三篇 · 读图</span><span class="sep">/</span>第 10 章<span class="sep">/</span>约 55 分钟</div>
+    <h1>MINI 第 1 页：连接器、启动拨码、I2C 与 JTAG</h1>
+    <p class="lede">从这一章开始到底板（MINI V2.2）。第 1 页（IMX6ULL_MINI_CORE.SchDoc）是全板的「总入口」：两个 60 pin 连接器把核心板的 120 个触点接进来，然后立刻分出四件事——<b>SD 总线加 47Ω 串阻、I2C 加 4.7K 上拉、JTAG 加 10K 网络、BOOT 用 8 位拨码</b>。这一页读懂，后面三页就都是「按功能往外接」。</p>
+
+    <figure class="fig sch"><div class="scroller"><img loading="lazy" src="../../assets/img/sch/mini_p1.png" alt="MINI p1 全页：IMX1/IMX2 两个 60pin、SD 串阻、I2C 上拉、JTAG、BOOT 拨码"><a class="zoom" href="../../assets/img/sch/mini_p1.png" target="_blank" rel="noopener">新窗口打开</a></div><figcaption>MINI p1 全页（200dpi）。左半是 <b>IMX1（A1–A60）</b>，右半是 <b>IMX2（B1–B60）</b>；中上 <b>R70–R75 47Ω</b> 串在 SD 总线上；右中 <b>R40/R41/R42/R57 4.7K</b> 是 I2C1/I2C2 上拉；左下 <b>JTAG</b> 区；右下 <b>BOOT</b> 区（R43–R50 + D1–D8 拨码 + BOOT DEVICE 表）。</figcaption></figure>
+
+    <div class="goals">
+      <h4>读完这一章，你应该能</h4>
+      <ol>
+        <li>说出 IMX1/IMX2 与核心板 J1/J2 的对应关系，并解释为何要再画一次符号</li>
+        <li>解释 SD 总线为什么用 47Ω 串阻、而 I2C 用 4.7K 上拉——两种「阻抗」不是一回事</li>
+        <li>用上升时间公式验证 4.7K 上拉能支持多快的 I2C</li>
+        <li>说出 JTAG 那 5 颗 10K 电阻各自防什么</li>
+        <li>按 BOOT DEVICE 表拨出「从 SD 卡启动」</li>
+      </ol>
+    </div>
+
+    <h2><span class="n">3.10.1</span>为什么底板还要再画一遍连接器</h2>
+    <p>核心板 p8 的连接器叫 J1/J2，底板 p1 的连接器叫 IMX1/IMX2，型号相同、脚号相同。这不是重复劳动，而是<b>两块板各自的「接口视图」</b>：</p>
+    <ul>
+      <li>核心板视图：以「SoC 的球」为中心，告诉你每个球引到连接器哪一脚；</li>
+      <li>底板视图：以「底板功能」为中心，告诉你 TF 卡、LCD、CAN 分别接连接器哪一脚。</li>
+    </ul>
+    <p>所以追一根线要「两边对看」：先在底板看到 <b>CSI_MCLK 接 IMX1-A??</b>，再到核心板 p8 找同名网络，得到 SoC 球号。熟练之后可以直接按网络名跳，不必记脚号。</p>
+
+    <h2><span class="n">3.10.2</span>SD 总线：47Ω 串阻 + 47K 上拉</h2>
+    <p>中上部的 <b>R70–R75 = 47Ω</b> 分别串在 <b>USDCLK / USDCMD / DATA0 / DATA1 / DATA2 / DATA3</b> 上。为什么是 47Ω？</p>
+    <ul>
+      <li><b>源端匹配</b>：SoC 的 SD 驱动输出阻抗约 30–40Ω，加 47Ω 接近 50Ω 走线的特征阻抗，抑制反射；</li>
+      <li><b>速率适配</b>：SD 默认模式 25MHz、高速 50MHz，边沿不需要极快，47Ω 让上升沿变缓，EMI 下降；</li>
+      <li><b>与 47K 上拉分工</b>：串阻管「边沿」，上拉管「默认电平」，两者互不替代。TF 卡座的 R1–R5（47K，且标 NC）就是上拉组，见 3.11 节。</li>
+    </ul>
+    <p>注意 R70–R75 是 <b>47Ω</b> 而不是常见的 22Ω/33Ω：值越大边沿越慢，50MHz 下 47Ω 仍有余量，但对 100MHz 以上的 UHS 模式就不够了——这也是 MINI 只做到 SD 高速模式的原因之一。</p>
+
+    <h2><span class="n">3.10.3</span>I2C：4.7K 上拉与上升时间</h2>
+    <p>右侧 <b>R40/R41 = 4.7K</b>（I2C2_SCL/SDA）、<b>R42/R57 = 4.7K</b>（I2C1_SCL/SDA），都上拉到 DCDC_3V3。I2C 是开漏总线，上拉电阻与总线电容决定上升沿：</p>
+    <p style="text-align:center">t<sub>r</sub> ≈ 0.847 × R × C<sub>b</sub></p>
+    <p>Fast Mode（400kHz）要求 t<sub>r</sub> ≤ 300ns。若 C<sub>b</sub>=100pF：t<sub>r</sub>=0.847×4.7k×100p=40ns，余量充足；若挂 5 个器件、C<sub>b</sub> 涨到 400pF：t<sub>r</sub>=160ns，仍合格；但若 C<sub>b</sub> 到 800pF，t<sub>r</sub>=318ns，<b>超标</b>，表现为「示波器看波形圆角、偶发 NACK」。</p>
+    <p>为什么不用 10K？10K 更省电（3.3V/10K=0.33mA vs 0.7mA），但 t<sub>r</sub> 翻倍。本板选 4.7K 是「400kHz + 多器件」的折中；做 100kHz 标准模式时 10K 也够。</p>
+    <p><b>陷阱</b>：I2C 上拉必须接到「与该总线 IO 同电压」的电源。若 IO 是 1.8V 域却上拉到 3.3V，会经 ESD 二极管倒灌。</p>
+
+    <h2><span class="n">3.10.4</span>JTAG：五颗 10K 的分工</h2>
+    <p>左下 JTAG 区有 <b>R58 10K/NC、R59/R60/R61/R62 10K、R67 0R/NC</b>，接一个 <b>10 pin 排针（JTAG1，标 DNP）</b>。它们的作用是「让 JTAG 脚在不接调试器时有确定电平」：</p>
+    <table>
+      <thead><tr><th>信号</th><th>电阻</th><th>默认</th><th>原因</th></tr></thead>
+      <tbody>
+        <tr><td class="nm">JTAG_TDI</td><td>R59 10K 上拉</td><td>1</td><td>TDI 内部有上拉，外部加固</td></tr>
+        <tr><td class="nm">JTAG_TMS</td><td>R60 10K 上拉</td><td>1</td><td>TMS=1 时状态机不进复位</td></tr>
+        <tr><td class="nm">JTAG_TCK</td><td>R61 10K 下拉</td><td>0</td><td>时钟悬空会拾取噪声，产生误移位</td></tr>
+        <tr><td class="nm">JTAG_nTRST</td><td>R62 10K 上拉</td><td>1</td><td>低有效复位，默认不复位</td></tr>
+        <tr><td class="nm">JTAG_MOD</td><td>R58 10K/NC</td><td>—</td><td>模式选择，按需贴</td></tr>
+      </tbody>
+    </table>
+    <p><b>R67 0R/NC</b> 是 JTAG_TDO 与排针之间的可选串联，用于隔离（不接调试器时断开，避免 TDO 变成天线）。<b>JTAG1 标 DNP</b> 说明量产板不焊排针，只在调试版贴。</p>
+
+    <h2><span class="n">3.10.5</span>BOOT 拨码：8 位开关 + 4.7K</h2>
+    <p>右下 BOOT 区是本板最有「动手感」的部分：<b>R43/R44 = 10K</b> 在 BOOT_MODE0/1 上，<b>R45–R50 = 4.7K</b> 在 BOOT_CFG1 的若干位上，<b>D1–D8 八位拨码</b>决定每一位接地还是悬空。旁边的 BOOT DEVICE 表直接给出结论：</p>
+    <table>
+      <thead><tr><th>启动介质</th><th>拨码组合（示意）</th></tr></thead>
+      <tbody>
+        <tr><td class="nm">Micro SD</td><td>D1–D8 全 OFF（BOOT_CFG 取默认，SD 优先）</td></tr>
+        <tr><td class="nm">USB（下载）</td><td>BOOT_MODE=01，D 组按表</td></tr>
+        <tr><td class="nm">eMMC</td><td>按 eMMC 表拨，配合核心板 BOM</td></tr>
+        <tr><td class="nm">NAND</td><td>按 NAND 表拨，配合核心板 BOM</td></tr>
+      </tbody>
+    </table>
+    <p>拨码的电气本质：<b>ON = 把该位通过 0Ω 接到 GND（读 0），OFF = 靠 4.7K 上拉（读 1）</b>。这与核心板 47K 的「弱默认」正好配成 10:1，所以拨码能可靠覆盖核心板默认值（详见 3.8 节的分压计算）。</p>
+    <p>图上 <b>BOOT_DATA7 ↔ LCD_DATA6</b> 这类标注说明：拨码影响的位与 LCD 数据线是同一批球，屏初始化后这些开关就「失效」——所以<b>拨码必须在复位前设好，运行中改无效</b>。</p>
+
+    <h2><span class="n">3.10.6</span>P2：6×2 SDIO WIFI 排针</h2>
+    <p>右上 <b>P2（Header 6X2）</b> 是 12 pin 排针，接 SDIO WIFI 模块：USDHC1 的 CLK/CMD/DATA0–3、WIFI_INT、WIFI_REG_ON、SD1_VSELECT 等。旁边 <b>C26 104</b> 去耦、<b>R22/R39 0R</b> 是可选跳线。</p>
+    <p>为什么用排针而不是板载模块？<b>认证与成本</b>：WIFI 模块需要射频认证，做成可插拔模块，整机认证时只需换模块，不必改主板。</p>
+
+    <div class="demo">
+      <div class="dh"><b>I2C 上拉与上升时间</b><span>改上拉电阻、总线电容、速率，判断是否满足 t<sub>r</sub> 上限</span></div>
+      <div class="db">
+        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px">
+          <div><div class="lbl">上拉 R <b id="rn">4.7</b> kΩ</div><input id="r" type="range" min="1" max="20" step="0.1" value="4.7" style="width:100%;accent-color:#5ff1ef"></div>
+          <div><div class="lbl">总线电容 C<sub>b</sub> <b id="cn">100</b> pF</div><input id="c" type="range" min="20" max="800" step="10" value="100" style="width:100%;accent-color:#5ff1ef"></div>
+          <div><div class="lbl">速率 <b id="fn">400</b> kHz</div><input id="f" type="range" min="100" max="400" step="100" value="400" style="width:100%;accent-color:#5ff1ef"></div>
+          <div><div class="lbl">电源 <b id="vn">3.3</b> V</div><input id="v" type="range" min="1.8" max="5" step="0.1" value="3.3" style="width:100%;accent-color:#5ff1ef"></div>
+        </div>
+        <div id="iOut" style="margin-top:12px;padding:14px 16px;border-radius:12px;border:1px solid rgba(95,241,239,.3);background:rgba(95,241,239,.06);font-size:13.5px;line-height:2;color:#cfdcf7"></div>
+      </div>
+    </div>
+
+    <h3>练习（答案在折叠里）</h3>
+    <details class="quiz"><summary>1. SD 总线上的 47Ω 与 TF 卡的 47K 各管什么？</summary><div class="ans">47Ω 串阻管边沿/反射；47K 上拉管默认电平（且标 NC 可不贴）。</div></details>
+    <details class="quiz"><summary>2. 4.7K、100pF 的 I2C 上升时间？</summary><div class="ans">0.847×4.7k×100p≈40ns，远小于 300ns。</div></details>
+    <details class="quiz"><summary>3. 为什么 JTAG_TCK 要下拉？</summary><div class="ans">时钟脚悬空易拾取噪声，产生误移位；下拉保证默认静止。</div></details>
+    <details class="quiz"><summary>4. 拨码 ON 是读 0 还是 1？</summary><div class="ans">ON 通常把该位接 GND，读 0；OFF 靠上拉读 1。</div></details>
+    <details class="quiz"><summary>5. 运行中改拨码为什么无效？</summary><div class="ans">BOOT_CFG 只在复位瞬间采样，之后这些球复用为 LCD 数据。</div></details>
+    <details class="quiz"><summary>6. P2 为什么用排针接 WIFI？</summary><div class="ans">模块可替换、便于整机射频认证、降低成本。</div></details>
+
+    <div class="ch-nav">
+      <a href="c09.html"><span>上一章</span><b>← 3.9 核心板 60pin 连接器</b></a>
+      <a class="nx" id="chNavNext" href="c11.html"><span>下一章</span><b>3.11 MINI 第 2 页：TF、CAN、RS485 与人机外设 →</b></a>
+    </div>
+  </main>
+</div>
+
+<script src="../../assets/parts.js"></script>
+<script src="../../assets/part.js"></script>
+<script>
+renderPart('p3','c10.html');
+(function(){
+  function calc(){
+    var r=+document.getElementById('r').value, c=+document.getElementById('c').value, f=+document.getElementById('f').value, v=+document.getElementById('v').value;
+    document.getElementById('rn').textContent=r.toFixed(1); document.getElementById('cn').textContent=c;
+    document.getElementById('fn').textContent=f; document.getElementById('vn').textContent=v.toFixed(1);
+    var tr=0.847*r*1000*c*1e-12; // s
+    var limit=(f>=400)?300:(f>=100?1000:1000);
+    var ir=v/(r*1000)*1000;
+    document.getElementById('iOut').innerHTML=
+      't<sub>r</sub> = 0.847×R×C<sub>b</sub> = <b style="color:#5ff1ef">'+(tr*1e9).toFixed(0)+' ns</b>（规范上限 '+limit+' ns @'+f+'kHz）<br>'+
+      '上拉电流（SDA 拉低时）= '+v.toFixed(1)+'V/'+r.toFixed(1)+'kΩ = <b style="color:#5ff1ef">'+ir.toFixed(2)+' mA</b><br>'+
+      (tr*1e9<=limit?'<span style="color:#9ff5c0">满足上升时间要求</span>':'<span style="color:#ffb4a8">超出上限，需减小上拉或降低总线电容</span>')+
+      '<br><span style="color:#6f7f9c;font-size:11.5px">注：0.847 是 RC 上升时间常数近似（10%→90%）；实际还要叠加器件驱动能力。</span>';
+  }
+  ['r','c','f','v'].forEach(function(id){document.getElementById(id).addEventListener('input',calc)});
+  calc();
+})();
+</script>
+<style>
+.demo .lbl{font-size:12px;color:#9fb0c7}
+</style>
+</body>
+</html>

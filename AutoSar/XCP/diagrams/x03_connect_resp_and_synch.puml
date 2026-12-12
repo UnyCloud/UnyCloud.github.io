@@ -1,0 +1,60 @@
+﻿@startuml
+!include _style.puml
+' layout: top to bottom (sequence diagram flows downward)
+title CONNECT 响应字节解剖 + 超时 / SYNCH 恢复流程
+skinparam wrapWidth 300
+skinparam maxMessageSize 300
+skinparam noteBackgroundColor #14243b
+skinparam noteBorderColor #ffd479
+skinparam noteFontColor #ffffff
+skinparam sequenceGroupBackgroundColor #14243b
+skinparam sequenceGroupBorderColor #4c6f9c
+skinparam sequenceGroupFontColor #ffffff
+skinparam sequenceDividerBackgroundColor #1b3556
+skinparam sequenceDividerFontColor #ffd479
+skinparam sequenceDividerBorderColor #4c6f9c
+skinparam sequenceLifeLineBorderColor #7fc4ff
+
+participant "Master\n(0x7A0)" as M
+participant "VZC-1 Slave\n(0x7A1)" as S
+
+== A. CONNECT 响应 8 字节逐位解剖 ==
+M -> S : CONNECT  FF 00
+S --> M : FF 1D 80 08 08 00 01 01
+note over M, S
+B0=FF  正响应 PID
+B1=1D  RESOURCE: bit0 CAL/PAG, bit2 DAQ, bit3 STIM, bit4 PGM
+B2=80  COMM_MODE_BASIC: bit7 OPTIONAL=1 (带 GET_COMM_MODE_INFO), bit0=0 小端, bit1-2=00 粒度 BYTE
+B3=08  MAX_CTO = 8 字节
+B4-5=08 00  MAX_DTO = 8 (小端)
+B6=01  XCP 协议层主版本   B7=01  传输层主版本
+end note
+S --> M : 变体 B (关闭 PGM): FF 1D 80 40 40 00 01 01
+note over M, S
+变体 B: MAX_CTO=0x40=64, MAX_DTO=0x0040 (CAN-FD)
+x10 中的 0x0D = 量产裁剪, 关闭 PGM 位 (bit4)
+end note
+
+== B. 超时 → SYNCH 恢复流程 ==
+M -> S : 命令 (如 UPLOAD)
+alt 从站持续发 EV_CMD_PENDING
+  S --> M : EV  FD 05
+  note over M : 重启定时器, 不重发命令
+else 仍无应答
+  M -> S : SYNCH  FC
+  S --> M : ERR  FE 00
+  note over M, S
+  FE 00 = ERR_CMD_SYNCH, 唯一合法确认 (真实错误码 >= 0x01)
+  收到后丢弃旧回包, 再重发原命令
+  end note
+  M -> S : 重发原命令
+end
+
+alt CONNECT(NORMAL) 超时
+  note over M : t1 到期 → 无前置动作\n直接无限重发 CONNECT
+else 收到 ERR_CMD_BUSY 0x10 / ERR_PGM_ACTIVE 0x12
+  note over M : 等 t7 后重发原命令
+end
+@enduml
+
+

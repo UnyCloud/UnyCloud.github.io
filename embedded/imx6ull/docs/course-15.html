@@ -1,0 +1,194 @@
+<!doctype html><html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>九种寻址方式 · 卷 01 | i.MX6ULL 学习手册</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/viz.css">
+<link rel="stylesheet" href="../assets/iviz.css">
+<link rel="stylesheet" href="../assets/anim2.css">
+<link rel="stylesheet" href="../assets/anim.css">
+<link rel="stylesheet" href="../assets/cpu3.css">
+<link rel="stylesheet" href="../assets/ikit.css">
+<link rel="stylesheet" href="../assets/doc-compat.css">
+<link rel="stylesheet" href="../assets/mobile.css">
+<script src="../assets/readmode.js"></script>
+<script src="../assets/ikit.js" defer></script>
+<script src="../assets/anime.iife.min.js" defer></script>
+<script src="../assets/viz.js" defer></script>
+<script src="../assets/iviz.js" defer></script>
+<script src="../assets/anim2.js" defer></script>
+<script src="../assets/cpu3.js" defer></script>
+<script src="../assets/cpu-cycle.js" defer></script>
+<script src="../assets/catalog.js" defer></script>
+<script src="../assets/sidebar.js" defer></script>
+</head><body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+    <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+    <div class="spacer"></div>
+    <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home hide-sm" href="../juan/j01.html">☰ 本卷目录</a>
+  <a class="home" href="../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+<aside id="sidebar" data-root="../" data-page="docs/course-15.html"></aside>
+<main class="doc">
+  <div class="doc-kicker">卷 01<span>·</span>机器与指令<span>·</span>01.16</div>
+  <h1>九种寻址方式</h1>
+  <p class="lede">所有访存指令都要回答一个问题：地址怎么算出来。ARM 提供了九种算法，从「直接给数字」到「加上一个移位后的寄存器，再把新地址写回」。这一课把它们列清楚，因为C 语言里访问数组、结构体成员、栈、指针，编译出来就是这九种方式的组合。</p>
+  <div class="doc-chips">
+    <span class="hot">◆ 一读</span>
+    <span>纯读约 1 小时</span>
+    <span>左侧是本卷目录</span>
+    <span>理论为主 · 实作可跳</span>
+  </div>
+
+
+
+    
+    
+
+    <div class="viz" data-kind="map" data-title="同一个数组，不同寻址方式算出同一块内存" data-sub="base + offset，offset 可以是立即数、寄存器，或寄存器移位" data-json='{"rows":[{"segs":[{"n":"arr[0]","d":"base+0","c":"cy","size":1},{"n":"arr[1]","d":"base+4","c":"cy","size":1},{"n":"arr[2]","d":"base+8","c":"cy","size":1},{"n":"arr[3]","d":"base+12","c":"or","size":1},{"n":"arr[4..]","d":"base+16 …","c":"vi","size":3}],"ptr":"r1 = &arr[0]"}],"note":"一条 ldr r0, [r1, r2, lsl #2] 就等价于 arr[r2]——偏移寄存器左移 2 位等于「乘以 4」，因为 int 是 4 字节。这是编译器最常用的一条寻址。"}'></div>
+
+    <div class="card">
+      <h4>这一课要回答的问题</h4>
+      <p>① 地址的三种来源分别是什么？② 前索引与后索引差在哪？③ 写回（!）是干什么的？④ 一次读多个寄存器有什么用？⑤ 结构体成员访问编译出什么？</p>
+    </div>
+
+    <h2 id="s1">1. 九种方式一览</h2>
+
+    <pre><code>; ① 立即数偏移
+ldr  r0, [r1, #4]          ; r1 + 4
+
+; ② 寄存器偏移
+ldr  r0, [r1, r2]          ; r1 + r2
+
+; ③ 寄存器移位偏移（最常用于数组）
+ldr  r0, [r1, r2, lsl #2]  ; r1 + (r2 * 4)  ← arr[i]
+
+; ④ 前索引 + 立即数（与①同，但语义上强调「先算地址再访问」）
+; ⑤ 前索引 + 写回
+ldr  r0, [r1, #4]!         ; 先 r1 += 4，再用新 r1 读（r1 被修改）
+
+; ⑥ 后索引
+ldr  r0, [r1], #4          ; 先读 r1，然后 r1 += 4  ← 遍历数组
+
+; ⑦ PC 相对（取常量或跳转表）
+ldr  r0, [pc, #16]         ; 从 PC+8+16 处读
+
+; ⑧ 多寄存器（批量存取，用于栈与拷贝）
+ldmia r0!, {r1-r4}         ; 从 r0 连续读 4 个字，r0 递增
+stmdb sp!, {r0-r12, lr}    ; 压栈（满递减栈，先减后存）
+
+; ⑨ 寄存器间接（偏移为 0 的特例）
+ldr  r0, [r1]              ; 就是 r1 指向的值</code></pre>
+
+    <div class="viz" data-kind="compare" data-title="前索引 vs 后索引：差一个「先加还是后加」" data-sub="这个差别在遍历数组时决定你少写几条 add" data-json='{"bad":{"t":"前索引写回  ldr r0,[r1,#4]!","items":["先算 r1+4，用它读，再把新值写回 r1","循环结束 r1 已指向下一个元素","适合「从第 1 个开始」的遍历"]},"good":{"t":"后索引  ldr r0,[r1],#4","items":["先用当前 r1 读，然后把 r1+4 写回","读到当前元素，指针自然前移","适合「从头到尾」的遍历，最常用"]},"note":"后索引几乎是遍历数组的标准写法：一条指令完成「取值 + 指针自增」，省掉一条 add。这就是寻址方式存在的意义——把常见的地址计算压进指令里。"}'></div>
+
+    <h2 id="s2">2. 结构体成员访问：常量偏移</h2>
+
+    <pre><code>struct point { int x; int y; int z; };
+struct point p;
+
+// C: p.y = 5
+// 汇编（假设 p 地址在 r0）：
+    mov r1, #5
+    str r1, [r0, #4]      ; p.y 在偏移 4 处；p.z 就是 [r0, #8]</code></pre>
+
+    <p>这就是「偏移是立即数」的用处：成员位置是编译期常量，直接编码进指令，零额外指令。但立即数偏移范围有限（12 位，±4095），所以<b>大结构体或大数组的访问会退化成「先算地址再访问」</b>。</p>
+
+    <h2 id="s3">3. 栈操作：多寄存器寻址的主场</h2>
+
+    <p>ARM 的栈是「满递减」（FD）：栈向低地址增长，SP 指向最后压入的元素。压栈用 <code>stmdb sp!, {...}</code>（先减后存），出栈用 <code>ldmia sp!, {...}</code>（先读后加）。</p>
+
+    <p>一次压 14 个寄存器只需一条指令——<b>这是「靠批量传输解决结构冒险」的典型例子</b>，CPU 为它专门做了多寄存器通路。</p>
+
+    <h2 id="s4">4. 与 Linux 的接缝：一次系统调用的寻址链</h2>
+
+    <pre><code>// 用户态 write(fd, buf, len) 最终变成：
+//   mov r7, #4        ; syscall 号
+//   svc #0            ; 陷入内核
+// 内核里 copy_from_user 从 buf 拷贝：
+//   一串 ldrb / strb（字节访问）+ 地址递增
+//   地址来自用户指针 → 经 MMU 转换（第 25 课）
+
+// 你写的驱动里，最常见的两种寻址：
+writel(val, base + REG_OFFSET);        // 立即数偏移
+for (i = 0; i &lt; n; i++) buf[i] = ...;  // 寄存器移位偏移</code></pre>
+
+    <h2 id="s5">5. 实验：让编译器告诉你它在用哪种寻址</h2>
+
+    <pre><code>// t.c
+int sum(int *a, int n) {
+    int s = 0;
+    for (int i = 0; i &lt; n; i++) s += a[i];
+    return s;
+}
+struct S { int x, y, z; };
+int gety(struct S *p) { return p-&gt;y; }
+
+// gcc -O2 -S t.c
+// 观察 sum: 是否用了 ldr r3, [r1], #4   ← 后索引
+// 观察 gety: 是否用了 ldr r0, [r0, #4]  ← 立即数偏移</code></pre>
+
+    <p>跑一次你会看到编译器几乎总是选「后索引」做数组遍历、选「立即数偏移」做结构体访问。<b>这两个选择不是随意的，是寻址方式与使用场景的最佳匹配。</b></p>
+
+    <h2 id="s6">6. 三条常见误解</h2>
+
+    <div class="viz" data-kind="compare" data-title="关于寻址的误解" data-sub="左边是想当然，右边是实际" data-json='{"bad":{"t":"想当然","items":["访问内存就是「给一个地址」，一种方式足够","写回（!）只是语法糖，没有实际影响","多寄存器指令只是省代码行数"]},"good":{"t":"实际","items":["九种方式各有最佳场景：遍历用后索引、成员用立即数、数组用移位偏移","写回会真实修改基址寄存器，忘记这点就是「指针跑偏」bug","多寄存器一次总线事务，减少指令数也减少周期，对栈尤其关键"]},"note":"「写回」引发的 bug 极常见：既用了 [r1,#4]! 又假设 r1 没变，指针就错了。写汇编时一定要标注哪些寄存器被隐式修改。"}'></div>
+
+    <h2 id="s7">7. 自测与动手</h2>
+
+    <div class="q"><span class="n">1</span><p><code>ldr r0, [r1], #4</code> 与 <code>ldr r0, [r1, #4]!</code> 的区别？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>前者：先用 r1 读，再 r1+=4（后索引）；后者：先 r1+=4，再用新值读（前索引写回）。</p>
+    </div></details>
+
+    <div class="q"><span class="n">2</span><p><code>arr[i]</code>（int 数组）为什么是 <code>lsl #2</code>？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>int 占 4 字节，索引要乘 4；左移 2 位等于 ×4，不必过乘法器。</p>
+    </div></details>
+
+    <div class="q"><span class="n">3</span><p>结构体成员访问为什么用立即数偏移而不先算地址？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>偏移是编译期常量，可直接编码进指令，省一条 add；超范围时才退化为先算地址。</p>
+    </div></details>
+
+    <div class="q"><span class="n">4</span><p>压栈为什么用 <code>stmdb</code> 而不是 <code>str</code> 循环？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>多寄存器一次完成，减少指令数与总线事务，语义上也更利于一致性。</p>
+    </div></details>
+
+    <div class="q"><span class="n">5</span><p>为什么 PC 相对寻址对位置无关代码重要？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>代码整体平移时，PC 与目标的相对距离不变，常量与跳转表都仍可正确访问，无需重定位。</p>
+    </div></details>
+
+    <div class="steps">
+      <ol>
+        <li>把九种方式各写一条汇编，编译后 objdump 核对机器码。</li>
+        <li>写遍历数组的 C 函数，<code>-O2 -S</code> 看是否用后索引。</li>
+        <li>故意写超过 4095 偏移的结构体访问，看编译器怎么变通。</li>
+        <li>在驱动里写 <code>writel</code> 与 <code>writel_relaxed</code>，比较反汇编差异。</li>
+      </ol>
+    </div>
+
+    <div class="note">
+      <b>下一课预告</b>
+      寻址解决「地址」，但指令本身只有四类动作：搬数、计算、跳转、陷入内核。第 16 课把这四类讲完——讲完你会发现，汇编没那么需要背。
+    </div>
+
+  
+    <div class="iviz" data-kind="pick" data-iviz="1" data-json='{"title":"九种寻址，本质是算地址的九种算法","hint":"点一种看地址怎么算","note":"不要背名字，只问一句：这条指令的地址是哪几个东西加出来的？答案永远是「寄存器 + 偏移」。","items":[{"b":"立即数","d":"地址直接写在指令里：ldr r0, =0x12345678 就是把常量放进寄存器。"},{"b":"寄存器间接","d":"地址存在寄存器里：ldr r0, [r1]，r1 指哪读哪。指针的本质就是这个。"},{"b":"前索引","d":"先算地址再访问，并且把新地址写回：ldr r0, [r1, #4]! 相当于 r1 += 4 后读。"},{"b":"后索引","d":"先访问老地址，访问完再改：ldr r0, [r1], #4 适合遍历数组。"},{"b":"多寄存器","d":"一条指令搬一串：ldmia r0!, {r1-r4}，常用于函数入口/出口一次保存恢复。"},{"b":"PC 相对","d":"以当前 PC 为基准加减偏移，位置无关代码（PIE）靠它实现。"},{"b":"栈寻址","d":"本质是「满递减」的前索引，push/pop 就是它：sp 先减再存 / 先取再加。"},{"b":"寄存器偏移","d":"偏移量本身也在寄存器里：ldr r0, [r1, r2]，适合变长数组。"},{"b":"块拷贝","d":"带 S 位的多寄存器传输，用于异常返回时批量恢复现场。"}]}'></div>
+  
+
+<nav class="pager">
+  <a href="course-14.html"><span>← 上一篇</span><b>机器码的位段</b></a>
+  <a class="nx" href="course-16.html"><span>下一篇 →</span><b>汇编只有四类动作</b></a>
+</nav>
+<footer class="doc-foot">本篇属于《i.MX6ULL · 从比特到产品》十四卷主线，共 113 篇。左侧是本卷篇目；「动手 / 实作」段落默认折叠，右下角可一键展开。</footer>
+</main>
+</div>
+</body></html>

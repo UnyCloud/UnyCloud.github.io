@@ -1,0 +1,38 @@
+@startuml
+!include _style.puml
+title CLEAR → PROGRAM/NEXT → n=0 → VERIFY
+
+actor "Master" as M
+participant "Slave" as S
+database "页缓存" as PB
+database "PFlash" as FL
+
+M -> S : SET_MTA 0x80080000
+S --> M : FF
+M -> S : PROGRAM_CLEAR 64KB
+S -> FL : 擦除 Sec0
+S --> M : FD 05 PENDING
+S --> M : FF
+
+M -> S : PROGRAM D0 n=24
+M -> S : PROGRAM_NEXT CA 18
+M -> S : PROGRAM_NEXT CA 12
+M -> S : PROGRAM_NEXT CA 06
+S -> PB : 拼装 24B
+S --> M : FF
+PB -> FL : 满 256B 整页编程
+
+M -> S : PROGRAM D0 00
+S -> PB : 补 0xFF 凑满页
+PB -> FL : 尾页编程
+S --> M : FF
+
+M -> S : PROGRAM_VERIFY C8 01
+S -> FL : 回读算 CRC32
+alt 一致
+  S --> M : FF
+  M -> S : PROGRAM_RESET CF
+else 不符
+  S --> M : FE 32 ERR_VERIFY
+end
+@enduml

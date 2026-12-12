@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="L1→L2→L3 三层套娃、半截包头缓存、0xFF 填充过滤与 BSC 0xFF→0x00 回绕（含流式切片沙盒）"><title>o02 流式解包与传输保护 | TRAVEO T2G 学习手册</title>
+<link rel="stylesheet" href="../manual/manual.css">
+<link rel="stylesheet" href="../chip/deep.css">
+<link rel="stylesheet" href="ota.css">
+<script src="o02.js" defer></script>
+<link rel="stylesheet" href="../shared/nav.css">
+<script src="../shared/nav.js" defer></script>
+  <link rel="stylesheet" href="../shared/v3-stage.css"/>
+</head>
+<body style="--acc:#3ddbd9">
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+  <div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div>
+  <div class="spacer"></div>
+  <label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label>
+  <a class="home hide-sm" href="index.html">☰ OTA 专题</a>
+  <a class="home" href="../index.html">⌂ 总目录</a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+<aside id="sidebar" aria-label="车载 OTA 与刷写专题 · 6 章">
+  <div class="vol-h">车载 OTA 与刷写 · 6 章</div>
+  <ol>
+    <li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li>
+    <li><a href="o00.html"><span class="no">o00</span><span>OTA 全景与硬件舞台</span></a></li>
+    <li><a href="o01.html"><span class="no">o01</span><span>UDS 刷写与主状态机</span></a></li>
+    <li><a href="o02.html" class="active" aria-current="page"><span class="no">o02</span><span>流式解包与传输保护</span></a></li>
+    <li><a href="o03.html"><span class="no">o03</span><span>多节点路由与异步驱动</span></a></li>
+    <li><a href="o04.html"><span class="no">o04</span><span>CYT2BL 双 Bank 烧写</span></a></li>
+    <li><a href="o05.html"><span class="no">o05</span><span>中止排空与掉电排障</span></a></li>
+  </ol>
+  <div class="vol-nav"><a href="../index.html">全书总目录</a></div>
+</aside>
+
+<main class="doc">
+<div class="doc-kicker">第 7 卷 · 车载 OTA 与双 Bank 刷写 · o02</div>
+<h1>o02 · 流式三级解包与传输保护：<em>用 4 KB 小桌子拆开 1 MB 俄罗斯套娃</em></h1>
+<p class="lede">为什么 1 MB 的大升级包不需要 1 MB 内存也能无损拆开？拆解三层嵌套包（L1 传输外壳 → L2 多芯片目录 → L3 分段镜像与 0xFF 填充），看懂“一块 <code>$36</code> ≠ 一段数据”的流式状态机、半截包头拼接缓冲、以及第 256 块必定踩到的 <code>BSC = 0xFF → 0x00</code> 回绕与重传幂等机制！</p>
+
+<div class="notice"><strong>证据与脱敏说明：</strong>UDS <code>$36 TransferData</code> 块序号（BSC）规则遵循 ISO 14229-1；本篇的三层包格式、字段尺寸、1 MiB 教学算例及解包状态机均为脱敏通用教学模型 <span class="ev hyp">假想示例</span>，不对应任何特定厂商私有容器格式。</div>
+
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+  <li><a href="#why">一、大白话理解：套娃快递箱与流水线削苹果</a></li>
+  <li><a href="#layers">二、三层嵌套包解剖图（L1 → L2 → L3）</a></li>
+  <li><a href="#bsc">三、传输保护（TransferGuard）：BSC 回绕、重传幂等与跳号拦截</a></li>
+  <li><a href="#uml">四、UML 活动图：流式解包器如何啃下“半截包头”？</a></li>
+  <li><a href="#lab">五、交互实验室：流式解包切片机 &amp; BSC 回绕沙盒</a></li>
+  <li><a href="#math">六、专家算例：1 MiB 大包为什么正好切出 257 块？</a></li>
+  <li><a href="#quiz">七、闯关自测</a></li>
+</ol></nav>
+
+
+
+<div class="v3-intro-banner" id="o02-stream-microscope-sec">
+  <span class="v3-badge">V3 显微镜标杆 · 大白话 → 车载量产级 OTA 专家</span>
+  <h2>🔬 V3 显微镜实验室：三层流式切片与 BSC 0xFF→0x00 回绕显微镜</h2>
+  <p>用 1 MiB 真实算例（256×4093B + 764B）透视跨块头部拼装、零拷贝切片、0–15B 0xFF 填充隔离与 BSC 自然回绕！</p>
+</div>
+
+<div id="o02-stream-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🧪 V3 显微镜 ① · o02 L1/L2/L3 三层套娃流式解包、0xFF 消费与 BSC 回绕</h3>
+    <div class="v3-controls">
+      <select class="v3-select" id="v3o02-sc" aria-label="选择 OTA 实战剧本">
+          <option value="ok">✅ 正常流式：L1→L2→L3 零拷贝切片 + 块 256 BSC=0x00 + 剥离 0xFF</option>
+          <option value="bsc_bug">💥 惨案 1：第 256 块误把 BSC 回绕成 0x01（跳过 0x00），大包必爆 0x73</option>
+          <option value="write_pad">💥 惨案 2：把 16B 对齐用的 0xFF 尾部填充也写进了 Flash 越界踩段</option>
+          <option value="split_hdr">💥 惨案 3：直接强转结构指针解析跨块拆开的 L3 头，当场读越界</option>
+      </select>
+      <button type="button" class="v3-btn primary" id="v3o02-auto">▶ 自动慢放流式切片</button>
+      <button type="button" class="v3-btn" id="v3o02-next">⏭ 下一步</button>
+      <button type="button" class="v3-btn" id="v3o02-reset">↺ 重置</button>
+    </div>
+  </div>
+  <div class="v3-microscope-stage">
+    <svg class="v3-stage-svg" viewBox="0 0 680 185" role="img" aria-label="o02 L1/L2/L3 三层套娃流式解包、0xFF 消费与 BSC 回绕">
+      <rect width="680" height="185" rx="10" fill="#0B131E"/>
+          <path id="w-o2-1" class="v3-wire" d="M 166 86 L 270 86" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="218" y="76" fill="#8FB0D0" font-size="10.5" text-anchor="middle">小缓冲拼跨块头</text>
+          <path id="w-o2-2" class="v3-wire" d="M 410 86 L 514 86" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="462" y="76" fill="#8FB0D0" font-size="10.5" text-anchor="middle">零拷贝切片借用</text>
+          <path id="w-o2-3" class="v3-wire" d="M 584 124 L 584 156 L 96 156 L 96 124" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="340" y="148" fill="#8FB0D0" font-size="10.5" text-anchor="middle">0–15B 0xFF 仅喂校验，绝不落盘</text>
+          <g id="b-o2-in" class="v3-box"><rect x="26" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#2EC4B6" stroke-width="1.8"/><text x="96" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">$36 块窗口输入</text><text x="96" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">4093B / BSC回绕</text></g>
+          <g id="b-o2-fsm" class="v3-box"><rect x="270" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#4CC9F0" stroke-width="1.8"/><text x="340" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">三层流式状态机</text><text x="340" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">L1→L2→L3 零拷贝</text></g>
+          <g id="b-o2-out" class="v3-box"><rect x="514" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#F7B801" stroke-width="1.8"/><text x="584" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">下游事件输出</text><text x="584" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">START/DATA/END</text></g>
+      <g id="v3o02-orb" class="v3-orb" style="opacity:0">
+        <rect x="-76" y="-14" width="152" height="28" rx="14" fill="#1B3B5A" stroke="#7DE8F8" stroke-width="1.6"/>
+        <text id="v3o02-orb-txt" x="0" y="4" fill="#E6F1FF" font-size="11" font-weight="700" text-anchor="middle">准备就绪</text>
+      </g>
+    </svg>
+    <small id="v3o02-svg-cap" class="v3-svg-caption">点击“自动慢放”或切换实战剧本，联动下方深度 OTA 沙盒一起演练。</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="v3o02-m-bsc"><small>BSC 序号</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3o02-m-layer"><small>解析层/事件</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3o02-m-pad"><small>0xFF 填充</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3o02-m-copy"><small>内存拷贝</small><strong>—</strong></div>
+  </div>
+  <div id="v3o02-verdict" class="v3-verdict">提示：切换不同惨案剧本，直观对比合规架构与量产 OTA 高危坑点。</div>
+</div>
+
+<div id="o02-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🛡 V3 审计 ② · 逐行 OTA 工程审计器（合规做法 vs 血泪反例）</h3>
+    <div style="display:flex;gap:.4rem;flex-wrap:wrap">
+      <button type="button" class="v3-btn primary" data-audit-mode="good">✅ 合规标杆配置</button>
+      <button type="button" class="v3-btn danger" data-audit-mode="bad">💥 高危排雷反例</button>
+    </div>
+  </div>
+  <div class="v3-audit-grid">
+    <div class="v3-audit-list" data-audit-list></div>
+    <div class="v3-verdict" data-audit-detail>点击左侧任一行设计/代码，查看逐行量产裁决。</div>
+  </div>
+</div>
+
+<div class="v3-diagram-grid">
+  <figure class="v3-diagram-card">
+    <img src="diagrams/v3-o02-stream.svg" alt="o02 L1/L2/L3 三层套娃流式解包、0xFF 消费与 BSC 回绕" loading="lazy">
+    <figcaption>
+      <span><strong>高清 PlantUML 图解：</strong>o02 L1/L2/L3 三层套娃流式解包、0xFF 消费与 BSC 回绕</span>
+      <span class="v3-diagram-actions">
+        <button type="button" class="v3-btn primary" data-v3-zoom-src="diagrams/v3-o02-stream.svg" data-v3-zoom-title="o02 L1/L2/L3 三层套娃流式解包、0xFF 消费与 BSC 回绕">🔍 180% 放大查看</button>
+        <a class="v3-btn" href="diagrams/v3-o02-stream.puml" download style="text-decoration:none">⬇ .puml 源码</a>
+      </span>
+    </figcaption>
+  </figure>
+</div>
+
+
+<h2 id="why">一、大白话理解：套娃快递箱与流水线削苹果</h2>
+<div class="ota-analogy">
+  <span class="tag">大白话秒懂</span>
+  <p>一次全车模块升级要同时升级：主控 MCU（含程序 + 参数表）、蓝牙芯片、射频芯片、4 个同型号从节点。如果让诊断仪分 7 次刷，产线和云端要发 7 套流程太麻烦了，所以打包工具把它们打成一个<strong>三层俄罗斯套娃快递箱</strong>：</p>
+  <p>📦 <strong>L1 最外层纸箱（传输外壳）</strong>：写着总长度，箱底贴着一张总校验标签（生产环境还带加密/认证），防止路上箱子被撞坏。<br>
+  📋 <strong>L2 中层目录箱（多节点总包）</strong>：打开纸箱是一张“总目录清单”，写着：第 1 号内箱给主控，第 2 号内箱给蓝牙，第 3 号内箱给 4 个从节点……<br>
+  🧩 <strong>L3 最内层零件袋（单芯片镜像）</strong>：每个芯片的 Flash 里往往有好几段不连续的地址（比如代码区 <code>0x1003_0000</code> 和标定区 <code>0x101F_0000</code>），所以 L3 里又附带一张段目录，每段为了 16 字节对齐还在尾巴塞了 0～15 字节的 <code>0xFF</code> 泡沫塑料（填充字节）！</p>
+  <p>最神奇的是：MCU 的 SRAM 桌面只有几 KB，根本摆不下 1 MB 的大箱子！所以每当 <code>$36</code> 搬来 4 KB，解包器必须<strong>当场拆、当场扔掉 <code>0xFF</code> 泡沫、当场把零件递给对应芯片驱动写入</strong>，自己只留一个几十字节的小托盘暂存“刚好被切了一半的目录头”！</p>
+</div>
+
+<h2 id="layers">二、三层嵌套包解剖图（L1 → L2 → L3）</h2>
+<figure class="diagram inline-svg" role="img" aria-label="三层嵌套刷写包结构图：最外层 L1 含魔数头部、总长度和校验尾；中间层 L2 含目录头与多个子包描述符；最内层 L3 含目标 MCU 编号、镜像类型、分段目录，以及按 16 字节对齐并附带 0xFF 填充的多个二进制数据段">
+<svg viewBox="0 0 880 315" xmlns="http://www.w3.org/2000/svg">
+  <rect width="880" height="315" fill="#0d1726" rx="8"/>
+  <g font-size="12" fill="#e6f0f8">
+    
+    <rect x="18" y="18" width="844" height="278" rx="10" fill="#141e33" stroke="#b9c8ff" stroke-width="2"/>
+    <text x="32" y="40" font-weight="700" fill="#d9e1ff">L1 外壳层（传输封装：头部 + 长度前缀 + 完整 L2 载荷 + 校验尾）</text>
+
+    <rect x="32" y="52" width="110" height="228" rx="7" fill="#232c4c" stroke="#b9c8ff"/>
+    <text x="87" y="135" text-anchor="middle" font-weight="700">L1 头 +</text>
+    <text x="87" y="155" text-anchor="middle" font-weight="700">长度字段</text>
+    <text x="87" y="178" text-anchor="middle" font-size="10.5" fill="#c2ccf2">识别格式与</text>
+    <text x="87" y="194" text-anchor="middle" font-size="10.5" fill="#c2ccf2">L2 总字节数</text>
+
+    <rect x="760" y="52" width="88" height="228" rx="7" fill="#3a1c28" stroke="#ff9f9f"/>
+    <text x="804" y="146" text-anchor="middle" font-weight="700" fill="#ffd2d2">L1 校验尾</text>
+    <text x="804" y="168" text-anchor="middle" font-size="10.5" fill="#f5b8b8">核对整包</text>
+    <text x="804" y="184" text-anchor="middle" font-size="10.5" fill="#f5b8b8">未截断篡改</text>
+
+    
+    <rect x="154" y="52" width="594" height="228" rx="8" fill="#1e2436" stroke="#f2c18b" stroke-width="1.8"/>
+    <text x="168" y="73" font-weight="700" fill="#ffe1bd">L2 主包层（多芯片容器：L2 头 + 目录表 + N 个 L2 子项）</text>
+
+    <rect x="168" y="84" width="126" height="182" rx="6" fill="#2e2722" stroke="#f2c18b"/>
+    <text x="231" y="122" text-anchor="middle" font-weight="700" fill="#ffe4c4">L2 目录表</text>
+    <text x="231" y="144" text-anchor="middle" font-size="10.5" fill="#e5d0b8">子项 #0：偏移/长</text>
+    <text x="231" y="164" text-anchor="middle" font-size="10.5" fill="#e5d0b8">子项 #1：偏移/长</text>
+    <text x="231" y="184" text-anchor="middle" font-size="10.5" fill="#e5d0b8">子项 #2：偏移/长</text>
+    <text x="231" y="210" text-anchor="middle" font-size="10" fill="#f2c18b">严格校验子项</text>
+    <text x="231" y="226" text-anchor="middle" font-size="10" fill="#f2c18b">互不重叠越界</text>
+
+    
+    <rect x="306" y="84" width="428" height="182" rx="7" fill="#12283a" stroke="#72c8ff" stroke-width="1.8"/>
+    <text x="320" y="104" font-weight="700" fill="#aee0ff">L3 子包层（每个 L2 子项 = 一个目标芯片的镜像）</text>
+
+    <rect x="320" y="114" width="126" height="138" rx="6" fill="#17354c" stroke="#72c8ff"/>
+    <text x="383" y="142" text-anchor="middle" font-weight="700">L3 头部</text>
+    <text x="383" y="164" text-anchor="middle" font-size="10.5" fill="#c7e6fa">targetMcu（谁用）</text>
+    <text x="383" y="182" text-anchor="middle" font-size="10.5" fill="#c7e6fa">imageType（程序/参数）</text>
+    <text x="383" y="200" text-anchor="middle" font-size="10.5" fill="#c7e6fa">段目录：起止地址</text>
+    <text x="383" y="218" text-anchor="middle" font-size="10.5" fill="#c7e6fa">+ stored 对齐长度</text>
+
+    
+    <rect x="458" y="114" width="174" height="62" rx="6" fill="#163b36" stroke="#8fe3c5"/>
+    <text x="545" y="138" text-anchor="middle" font-weight="700" fill="#b3fae0">段 0 有效载荷</text>
+    <text x="545" y="158" text-anchor="middle" font-size="10.5" fill="#c4e7dc">长度 = end - start + 1</text>
+
+    <rect x="638" y="114" width="84" height="62" rx="6" fill="#202a38" stroke="#7d90a6" stroke-dasharray="4 3"/>
+    <text x="680" y="138" text-anchor="middle" font-weight="700" fill="#b7c6d6">0xFF 填充</text>
+    <text x="680" y="158" text-anchor="middle" font-size="10" fill="#f2c18b">校验后丢弃！</text>
+
+    
+    <rect x="458" y="188" width="198" height="64" rx="6" fill="#163b36" stroke="#8fe3c5"/>
+    <text x="557" y="212" text-anchor="middle" font-weight="700" fill="#b3fae0">段 1 有效载荷（新地址）</text>
+    <text x="557" y="232" text-anchor="middle" font-size="10.5" fill="#c4e7dc">零拷贝切片直接喂给节点</text>
+
+    <rect x="662" y="188" width="60" height="64" rx="6" fill="#202a38" stroke="#7d90a6" stroke-dasharray="4 3"/>
+    <text x="692" y="212" text-anchor="middle" font-weight="700" fill="#b7c6d6">0xFF</text>
+    <text x="692" y="230" text-anchor="middle" font-size="10" fill="#f2c18b">0~15 B</text>
+  </g>
+</svg>
+<figcaption>图 1：三层嵌套升级包结构解剖图 <span class="ev hyp">假想示例</span>。铁律：每段末尾的 0～15 字节 <code>0xFF</code> 填充只在解包器内部校验（全为 <code>0xFF</code>）并消费，<strong>绝不交给下游 Flash 驱动</strong>！</figcaption>
+</figure>
+
+<h2 id="bsc">三、传输保护（TransferGuard）：BSC 回绕、重传幂等与跳号拦截</h2>
+<p>在把 <code>$36</code> 的数据交给解包器之前，必须先过一道保安——<strong>TransferGuard（传输保护）</strong>。它专门检查 <code>$36</code> 的第 1 个参数 <strong>BSC（Block Sequence Counter，1 字节无符号整数）</strong>：</p>
+<ul>
+  <li><strong>怎么计数？</strong>第 1 块永远从 <code>0x01</code> 开始，依次 <code>0x02, 0x03, ..., 0xFE, 0xFF</code>。</li>
+  <li><strong>255 之后是多少？</strong>很多新手写代码写成 <code>next = cur + 1; if (next == 0) next = 1;</code> —— <strong>错大发了！</strong>ISO 14229-1 明确规定：<code>0xFF</code> 的下一块是 <strong><code>0x00</code></strong>，再下一块才是 <code>0x01</code>！也就是标准的 8 位无符号自然溢出：<code>expected = (uint8)(last + 1u)</code>！</li>
+  <li><strong>重传幂等（Duplicate）：</strong>如果收到的 <code>bsc == lastCommittedBsc</code>（例如诊断仪没收到上次的 <code>$76</code> 而重发同一块），保安直接放行返回缓存好的 <code>$76 &lt;bsc&gt;</code>，<strong>绝不让解包器和 Flash 再写一遍</strong>！</li>
+  <li><strong>跳号拦截（Out of Sequence）：</strong>既不等于期望的下一块，也不等于上一块 → 立即判 <code>NRC 0x73</code>（wrongBlockSequenceCounter），并触发 <code>ABORTING</code>！</li>
+</ul>
+
+<div class="ota-expert">
+  <span class="tag">为什么“重复块判断”要在 Commit 之后生效？</span>
+  <p>假设第 5 块正在异步写入 Flash 还没写完，或者第 5 块写 Flash 失败了——此时第 5 块<strong>尚未提交（Commit）</strong>！只有当整块数据经解包器与所有目标节点都成功写入后，状态机才调用 <code>TransferGuard_Commit(5)</code>，把“已提交块号”推进到 5，把“下一期望块号”推进到 6。这保证了：失败的块永远不会被误当成“成功过”！</p>
+</div>
+
+<h2 id="uml">四、UML 活动图：流式解包器如何啃下“半截包头”？</h2>
+<p>新手最容易问：“如果一个 32 字节的 L3 头部，前 10 字节落在第 7 块 <code>$36</code> 的尾巴上，后 22 字节落在第 8 块 <code>$36</code> 的开头，怎么办？”答案是：解包器内部维护一块极小的 <strong>头拼接缓冲（Header Staging Buffer，通常只需几十～几百字节）</strong> 和一个状态变量：</p>
+
+<figure class="diagram inline-svg" role="img" aria-label="UML 活动图：收到一块 $36 数据后进入 while 循环：外层解包器剥离 L1 头并核对总长，将有效载荷送入内层解包器；内层解包器按当前阶段决定把不足长度的包头暂存进 headerBuf 并返回 NEED_MORE_DATA，或产出 START/DATA/END 解析项供路由器分发，或校验 0xFF 填充并跳过，直至消费完当前块或产完整个包返回 COMPLETE">
+<svg viewBox="0 0 880 295" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="actA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#70d5d0"/></marker>
+    <marker id="actW" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#f2c18b"/></marker>
+    <marker id="actE" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#ff9f9f"/></marker>
+  </defs>
+  <rect width="880" height="295" fill="#0d1726" rx="8"/>
+  <g font-size="11.5" fill="#e6f0f8">
+    <rect x="18" y="106" width="118" height="58" rx="8" fill="#173049" stroke="#72c8ff" stroke-width="1.8"/>
+    <text x="77" y="131" text-anchor="middle" font-weight="700">收到一块 $36</text>
+    <text x="77" y="149" text-anchor="middle" font-size="10.5" fill="#a8bed6">(pos = 0..len)</text>
+
+    <rect x="166" y="106" width="150" height="58" rx="8" fill="#232c4c" stroke="#b9c8ff" stroke-width="1.8"/>
+    <text x="241" y="130" text-anchor="middle" font-weight="700">外层 L1 解包器</text>
+    <text x="241" y="148" text-anchor="middle" font-size="10.5" fill="#cbd4f5">剥 L1 头 / 切 L2 窗 / 查尾</text>
+
+    
+    <polygon points="434,88 524,135 434,182 344,135" fill="#183244" stroke="#3ddbd9" stroke-width="2"/>
+    <text x="434" y="131" text-anchor="middle" font-weight="700">内层 L2/L3 状态</text>
+    <text x="434" y="148" text-anchor="middle" font-size="10.5" fill="#9cf3ef">当前字节是啥？</text>
+
+    
+    <rect x="576" y="18" width="286" height="56" rx="8" fill="#2f251b" stroke="#f2c18b" stroke-width="1.8"/>
+    <text x="719" y="40" text-anchor="middle" font-weight="700" fill="#ffe1bd">① L2/L3 头部不够长（半截头）</text>
+    <text x="719" y="59" text-anchor="middle" font-size="10.5" fill="#e6cfa9">拷入小缓冲 headerBuf → 返 NEED_MORE_DATA</text>
+
+    
+    <rect x="576" y="102" width="286" height="66" rx="8" fill="#153b35" stroke="#8fe3c5" stroke-width="1.8"/>
+    <text x="719" y="124" text-anchor="middle" font-weight="700" fill="#b4fae0">② 头部凑齐 / 处于段有效载荷</text>
+    <text x="719" y="143" text-anchor="middle" font-size="10.5" fill="#c7e8dc">零拷贝切片 → 吐出 START / DATA / END</text>
+    <text x="719" y="159" text-anchor="middle" font-size="10.5" fill="#8df3ee">返 OUTPUT（给路由器立刻写盘，pos 前进）</text>
+
+    
+    <rect x="576" y="196" width="286" height="80" rx="8" fill="#2c1d28" stroke="#ff9f9f" stroke-width="1.8"/>
+    <text x="719" y="218" text-anchor="middle" font-weight="700" fill="#ffd2d2">③ 0xFF 填充 或 L1 校验尾</text>
+    <text x="719" y="237" text-anchor="middle" font-size="10.5" fill="#f3c2c2">逐字节查填充 == 0xFF（不写盘！发现非 FF 报 ERROR）</text>
+    <text x="719" y="255" text-anchor="middle" font-size="10.5" fill="#a6e36f">整包与校验尾全部收齐 → 返 COMPLETE！</text>
+
+    <line x1="136" y1="135" x2="164" y2="135" stroke="#70d5d0" stroke-width="1.8" marker-end="url(#actA)"/>
+    <line x1="316" y1="135" x2="342" y2="135" stroke="#70d5d0" stroke-width="1.8" marker-end="url(#actA)"/>
+    <path d="M434,88 V46 H574" stroke="#f2c18b" stroke-width="1.8" fill="none" marker-end="url(#actW)"/>
+    <line x1="524" y1="135" x2="574" y2="135" stroke="#70d5d0" stroke-width="1.8" marker-end="url(#actA)"/>
+    <path d="M434,182 V236 H574" stroke="#ff9f9f" stroke-width="1.8" fill="none" marker-end="url(#actE)"/>
+    
+    <path d="M719,168 V184 H488 V162" stroke="#8fe3c5" stroke-width="1.3" stroke-dasharray="4 3" fill="none" marker-end="url(#actA)"/>
+    <text x="274" y="264" text-anchor="middle" font-size="11" fill="#9fb9d1">核心奥秘：同一块 $36 可以被循环调用多次 ParseBlock()，</text>
+    <text x="274" y="280" text-anchor="middle" font-size="11" fill="#8df3ee">一次吐完 END → 新 START → 新 DATA，直到块内字节吃光！</text>
+  </g>
+</svg>
+<figcaption>图 2：流式解包器核心工作流 UML 活动图 <span class="ev hyp">假想示例</span>。<code>DATA</code> 项采用“零拷贝借用指针”直接指向当前 <code>$36</code> 块缓冲，既省 RAM 又快。</figcaption>
+</figure>
+
+<h2 id="lab">五、交互实验室：流式解包切片机 &amp; BSC 回绕沙盒</h2>
+<section class="lab ota-lab" id="lab-o02" aria-labelledby="lab-o02-h">
+  <h3 id="lab-o02-h">交互实验室 3：亲手切块喂给解包器，看半截包头 &amp; 0xFF 过滤 &amp; BSC 回绕！</h3>
+  <p>下方色条是一份浓缩版三层升级包（含 L1 头、L2 目录、主控 L3 段0 + <code>0xFF</code> 填充、从节点 L3 段0 + <code>0xFF</code> 填充、L1 校验尾，共 240 B）。试试切换不同“切块模式”，再点 <strong>“送入下一块 $36 ▶”</strong>，看看半截包头怎么被 <code>headerBuf</code> 接住、填充怎么被静默剔除，还能故意按 <strong>“重传上一块”</strong> 或 <strong>“篡改填充字节”</strong>！</p>
+  <div class="ota-ctrl">
+    <button type="button" id="o2-m-norm" class="pri active">模式 A：常规大块（80 B/块）</button>
+    <button type="button" id="o2-m-evil" class="warn">模式 B：魔鬼小块（26 B 专切包头!）</button>
+    <button type="button" id="o2-m-wrap" class="pri">模式 C：从 BSC=0xFE 起步演练回绕</button>
+    <button type="button" id="o2-feed" class="pri">送入下一块 $36 ▶</button>
+    <button type="button" id="o2-dup">↻ 重传上一块</button>
+    <button type="button" id="o2-badpad" class="bad">⚡ 篡改 0xFF 填充</button>
+    <button type="button" id="o2-reset">⟲ 重新开始</button>
+    <span class="ota-pos" id="o2-pos">已消费 0 / 240 B</span>
+  </div>
+  <div class="byte-strip" id="o2-strip" aria-label="三层升级包字节切片可视化"></div>
+  <div class="ota-badges" id="o2-kv"></div>
+  <div class="ota-explain" id="o2-note" aria-live="polite"></div>
+  <div class="ota-log" id="o2-log" aria-label="流式解包逐项输出日志"></div>
+</section>
+
+<h2 id="math">六、专家算例：1 MiB 大包为什么正好切出 257 块？</h2>
+<p>用真数字算一遍，你就再也不会被 UDS 下载参数绕晕了 <span class="ev hyp">假想示例</span>：</p>
+<ul>
+  <li>假设协议协商 <code>maxNumberOfBlockLength = 0x0FFF = 4095 B</code>。这个数值包含 <code>$36</code> 的 <strong>2 字节头</strong>（1B SID <code>0x36</code> + 1B BSC），所以每块真正能装的纯载荷上限是 <strong><code>4095 - 2 = 4093 B</code></strong>！</li>
+  <li>假设一份包含主控 + 蓝牙 + 射频 + 4 从节点的完整 L1 套娃总包长 <strong><code>1,048,572 B</code></strong>（约 1 MiB）。</li>
+  <li>算一下块数：
+    $$1{,}048{,}572 = 256 \times 4{,}093 + 764$$
+    总共 <strong>257 个 <code>$36</code> 块</strong>！前 256 块满载 4093 B，最后第 257 块（尾块）装 764 B。</li>
+  <li>看看第 255、256、257 块的 BSC 序号：
+    <ul>
+      <li>第 255 块：<code>BSC = 0xFF</code></li>
+      <li>第 256 块：<code>BSC = 0x00</code>（<strong>精准回绕！</strong>）</li>
+      <li>第 257 块（尾块）：<code>BSC = 0x01</code>（同时吐出最后一段填充校验 + <code>END</code> + L1 校验尾验证 + <code>COMPLETE</code>！）</li>
+    </ul>
+  </li>
+</ul>
+
+<div class="ota-expert">
+  <span class="tag">为什么“单块 7 种形态”是写解包测试的黄金清单？</span>
+  <p>把这 257 块按行为分类，其实只有 7 种形态：① 首块（连穿 L1→L2→L3 头再进数据）、② 单播纯数据块、③ 扇出纯数据块（一块连续喂给 4 个节点）、④ 单播段边界块（一块内先 <code>DATA</code> 再跳 <code>0xFF</code> 再开下一段）、⑤ 跨子包边界块（一块内结束上一芯片 <code>END</code> 立刻 <code>START</code> 下一芯片）、⑥ 扇出段边界块、⑦ 尾块（最后数据 + 填充 + <code>END</code> + L1 校验尾）。测试只要覆盖这 7 种加上“半截包头”，解包器几乎无懈可击！</p>
+</div>
+
+<h2 id="quiz">七、闯关自测</h2>
+<div class="quiz">
+  <details><summary>问题 1：如果一个 L3 段的有效长度是 1003 字节，按 16 字节对齐打包后，<code>stored</code> 长度是多少？填充了几个 <code>0xFF</code>？</summary>
+    <p>向上取 16 的倍数：$$1008 = 63 \times 16$$，所以 <code>stored = 1008 B</code>，末尾填充了 <strong>5 个 <code>0xFF</code></strong>。解包器把前 1003 B 交给节点写入，后 5 B 只核对是不是全 <code>0xFF</code> 然后丢弃，节点根本不知道这 5 B 的存在！</p>
+  </details>
+  <details><summary>问题 2：为什么 <code>$36</code> 第 255 块（<code>BSC = 0xFF</code>）之后，第 256 块的 BSC 是 <code>0x00</code> 而不是 <code>0x01</code>？</summary>
+    <p>这是 ISO 14229-1 强制规定的 8 位无符号计数环（首次为 0x01，到 0xFF 后回绕至 0x00，再递增到 0x01）。很多自研刷写工具踩坑写成跳过 0x00，导致任何超过 1 MB 的包在第 256 块必然报 <code>NRC 0x73</code> 失败！</p>
+  </details>
+</div>
+
+<div class="pager">
+  <a href="o01.html"><span>上一章</span><b>← o01 UDS 刷写与主状态机</b></a>
+  <a class="nx" href="o03.html"><span>下一章</span><b>o03 多节点路由与异步驱动 →</b></a>
+</div>
+</main>
+</div>
+<script src="../shared/v3-stage.js" defer></script>
+<script src="wave6-v3.js" defer></script>
+</body>
+</html>

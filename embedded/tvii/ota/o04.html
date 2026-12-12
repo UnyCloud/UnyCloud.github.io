@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="4160 KB 双 Bank 扇区几何、RWW 红线、512 B 页缓冲绕 16 B 封印槽与 SwitchBankRevert 后悔药"><title>o04 CYT2BL 双 Bank 烧写 | TRAVEO T2G 学习手册</title>
+<link rel="stylesheet" href="../manual/manual.css">
+<link rel="stylesheet" href="../chip/deep.css">
+<link rel="stylesheet" href="ota.css">
+<script src="o04.js" defer></script>
+<link rel="stylesheet" href="../shared/nav.css">
+<script src="../shared/nav.js" defer></script>
+  <link rel="stylesheet" href="../shared/v3-stage.css"/>
+</head>
+<body style="--acc:#3ddbd9">
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+  <div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div>
+  <div class="spacer"></div>
+  <label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label>
+  <a class="home hide-sm" href="index.html">☰ OTA 专题</a>
+  <a class="home" href="../index.html">⌂ 总目录</a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+<aside id="sidebar" aria-label="车载 OTA 与刷写专题 · 6 章">
+  <div class="vol-h">车载 OTA 与刷写 · 6 章</div>
+  <ol>
+    <li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li>
+    <li><a href="o00.html"><span class="no">o00</span><span>OTA 全景与硬件舞台</span></a></li>
+    <li><a href="o01.html"><span class="no">o01</span><span>UDS 刷写与主状态机</span></a></li>
+    <li><a href="o02.html"><span class="no">o02</span><span>流式解包与传输保护</span></a></li>
+    <li><a href="o03.html"><span class="no">o03</span><span>多节点路由与异步驱动</span></a></li>
+    <li><a href="o04.html" class="active" aria-current="page"><span class="no">o04</span><span>CYT2BL 双 Bank 烧写</span></a></li>
+    <li><a href="o05.html"><span class="no">o05</span><span>中止排空与掉电排障</span></a></li>
+  </ol>
+  <div class="vol-nav"><a href="../index.html">全书总目录</a></div>
+</aside>
+
+<main class="doc">
+<div class="doc-kicker">第 7 卷 · 车载 OTA 与双 Bank 刷写 · o04</div>
+<h1>o04 · CYT2BL 双 Bank 烧写：<em>RWW 红线、页缓冲绕槽与切 Bank 后悔药</em></h1>
+<p class="lede">钻进 CYT2BL 片上 Code Flash 的物理底层！一次讲透 4160 KB 双 Bank 真实扇区几何（63×32 KB + 8×8 KB）、<code>0x1000_0000</code> 与 <code>0x1200_0000</code> 视图翻转、RWW 读写并行红线、512 B 页缓冲“精准绕开 16 字节启动封印槽”的绝技、验签期间为何绝不能霸占 Flash 锁、以及切 Bank 超时时怎么靠 <code>SwitchBankRevert</code> 吃后悔药保命！</p>
+
+<div class="notice"><strong>证据与脱敏说明：</strong>CYT2BL Code Flash 4160 KB 容量、双 Bank 2080 KB 结构（63×32 KB + 8×8 KB）、映射地址 <code>0x1000_0000 / 0x1200_0000</code>、SROM IPC 擦写机制及 RWW 约束均来自 Infineon CYT2BL Datasheet（002-28876 Rev. *J）与 Architecture TRM（002-19314 Rev. *J）<span class="ev ds">原厂手册</span>（延伸基础见 <a href="../chip/c16.html">c16</a>）；具体应用分区、封印槽偏移、页缓冲绕槽策略与 HSM 状态机为教学脱敏通用设计 <span class="ev hyp">假想示例</span>。</div>
+
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+  <li><a href="#geo">一、大白话 + 手册原味：CYT2BL 双 Bank 怎么切？地址怎么翻？</a></li>
+  <li><a href="#rww">二、SROM 擦写与 RWW 三条生死红线</a></li>
+  <li><a href="#page">三、512 B 页缓冲与“精准跳过 16 字节启动封印槽”</a></li>
+  <li><a href="#uml">四、UML 状态机图：主控双 Bank 驱动全生命周期</a></li>
+  <li><a href="#lab">五、交互实验室：双 Bank 烧写、绕槽落印 &amp; 切 Bank 撤回沙盒</a></li>
+  <li><a href="#revert">六、专家保命秘籍：Flash 锁释放与 SwitchBankRevert</a></li>
+  <li><a href="#quiz">七、闯关自测</a></li>
+</ol></nav>
+
+
+
+<div class="v3-intro-banner" id="o04-flash-microscope-sec">
+  <span class="v3-badge">V3 显微镜标杆 · 大白话 → 车载量产级 OTA 专家</span>
+  <h2>🔬 V3 显微镜实验室：CYT2BL 双 Bank 硬件烧写、绕 16B Seal 与防重翻</h2>
+  <p>深入硅片底层：护住首 192KB 安全区、32KB+8KB 真实扇区擦、首页 2×8B+15×32B 绕 Seal、验签释锁与 SwitchBankRevert！</p>
+</div>
+
+<div id="o04-flash-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🧪 V3 显微镜 ① · o04 CYT2BL 4160 KB 双 Bank 扇区、绕 Seal 与切 Bank 回滚</h3>
+    <div class="v3-controls">
+      <select class="v3-select" id="v3o04-sc" aria-label="选择 OTA 实战剧本">
+          <option value="ok">✅ 顶级工艺：CommitBank→真实扇区擦→绕 16B Seal→释锁验签→防重翻切换</option>
+          <option value="rww_crash">💥 惨案 1：擦写非活动 Bank 期间同 Bank 偷读（ISR/DMA），当场 AHB BusFault</option>
+          <option value="double_flip">💥 惨案 2：切 Bank 重入连翻两次，从 A→B 又翻回旧版 A</option>
+          <option value="dirty_seal">💥 惨案 3：下载首页时忘了跳过前 16B Seal 槽直接写脏，验签后无法封印</option>
+      </select>
+      <button type="button" class="v3-btn primary" id="v3o04-auto">▶ 自动慢放双 Bank 烧写</button>
+      <button type="button" class="v3-btn" id="v3o04-next">⏭ 下一步</button>
+      <button type="button" class="v3-btn" id="v3o04-reset">↺ 重置</button>
+    </div>
+  </div>
+  <div class="v3-microscope-stage">
+    <svg class="v3-stage-svg" viewBox="0 0 680 185" role="img" aria-label="o04 CYT2BL 4160 KB 双 Bank 扇区、绕 Seal 与切 Bank 回滚">
+      <rect width="680" height="185" rx="10" fill="#0B131E"/>
+          <path id="w-o4-1" class="v3-wire" d="M 166 86 L 270 86" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="218" y="76" fill="#8FB0D0" font-size="10.5" text-anchor="middle">CommitBank 解锁</text>
+          <path id="w-o4-2" class="v3-wire" d="M 410 86 L 514 86" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="462" y="76" fill="#8FB0D0" font-size="10.5" text-anchor="middle">HSM 验签 PASS</text>
+          <path id="w-o4-3" class="v3-wire" d="M 584 124 L 584 156 L 96 156 L 96 124" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="340" y="148" fill="#8FB0D0" font-size="10.5" text-anchor="middle">激活失败对比初始 Bank → Revert</text>
+          <g id="b-o4-er" class="v3-box"><rect x="26" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#2EC4B6" stroke-width="1.8"/><text x="96" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">安全擦除计划</text><text x="96" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">护192K / 32K+8K</text></g>
+          <g id="b-o4-pg" class="v3-box"><rect x="270" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#4CC9F0" stroke-width="1.8"/><text x="340" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">512B 编程+验签</text><text x="340" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">绕16B Seal / 释锁</text></g>
+          <g id="b-o4-bank" class="v3-box"><rect x="514" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#F7B801" stroke-width="1.8"/><text x="584" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">写 Seal + 切 Bank</text><text x="584" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">防重翻 + Revert</text></g>
+      <g id="v3o04-orb" class="v3-orb" style="opacity:0">
+        <rect x="-76" y="-14" width="152" height="28" rx="14" fill="#1B3B5A" stroke="#7DE8F8" stroke-width="1.6"/>
+        <text id="v3o04-orb-txt" x="0" y="4" fill="#E6F1FF" font-size="11" font-weight="700" text-anchor="middle">准备就绪</text>
+      </g>
+    </svg>
+    <small id="v3o04-svg-cap" class="v3-svg-caption">点击“自动慢放”或切换实战剧本，联动下方深度 OTA 沙盒一起演练。</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="v3o04-m-erase"><small>扇区擦除</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3o04-m-prog"><small>首页与写锁</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3o04-m-seal"><small>16B Seal 槽</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3o04-m-swap"><small>切换/回退</small><strong>—</strong></div>
+  </div>
+  <div id="v3o04-verdict" class="v3-verdict">提示：切换不同惨案剧本，直观对比合规架构与量产 OTA 高危坑点。</div>
+</div>
+
+<div id="o04-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🛡 V3 审计 ② · 逐行 OTA 工程审计器（合规做法 vs 血泪反例）</h3>
+    <div style="display:flex;gap:.4rem;flex-wrap:wrap">
+      <button type="button" class="v3-btn primary" data-audit-mode="good">✅ 合规标杆配置</button>
+      <button type="button" class="v3-btn danger" data-audit-mode="bad">💥 高危排雷反例</button>
+    </div>
+  </div>
+  <div class="v3-audit-grid">
+    <div class="v3-audit-list" data-audit-list></div>
+    <div class="v3-verdict" data-audit-detail>点击左侧任一行设计/代码，查看逐行量产裁决。</div>
+  </div>
+</div>
+
+<div class="v3-diagram-grid">
+  <figure class="v3-diagram-card">
+    <img src="diagrams/v3-o04-dualbank.svg" alt="o04 CYT2BL 4160 KB 双 Bank 扇区、绕 Seal 与切 Bank 回滚" loading="lazy">
+    <figcaption>
+      <span><strong>高清 PlantUML 图解：</strong>o04 CYT2BL 4160 KB 双 Bank 扇区、绕 Seal 与切 Bank 回滚</span>
+      <span class="v3-diagram-actions">
+        <button type="button" class="v3-btn primary" data-v3-zoom-src="diagrams/v3-o04-dualbank.svg" data-v3-zoom-title="o04 CYT2BL 4160 KB 双 Bank 扇区、绕 Seal 与切 Bank 回滚">🔍 180% 放大查看</button>
+        <a class="v3-btn" href="diagrams/v3-o04-dualbank.puml" download style="text-decoration:none">⬇ .puml 源码</a>
+      </span>
+    </figcaption>
+  </figure>
+</div>
+
+
+<h2 id="geo">一、大白话 + 手册原味：CYT2BL 双 Bank 怎么切？地址怎么翻？</h2>
+<div class="ota-analogy">
+  <span class="tag">大白话秒懂</span>
+  <p>把 CYT2BL 的双 Bank 想象成一个<strong>旋转双面舞台</strong>：观众（CPU）永远只盯着正前方 <strong><code>0x1000_0000</code></strong> 这扇大门看演出；后台装修区永远在背面 <strong><code>0x1200_0000</code></strong>。</p>
+  <p>现在 Bank A 转在前面演 <strong>v1.0</strong>，我们把新版本 <strong>v2.0</strong> 编译成“按 <code>0x10xx</code> 位置跑”的程序，刷写时自动加上 <strong><code>+0x0200_0000</code></strong> 偏移搬进后台 Bank B。等验收盖章完毕，HSM 拧动舞台转盘并重启——下次上电，<strong>Bank B 转到了前面 <code>0x1000_0000</code></strong>，里面的代码地址分毫不差，立刻丝滑开演 v2.0！</p>
+</div>
+
+<figure class="diagram inline-svg" role="img" aria-label="CYT2BL 双 Bank 地址映射与真实扇区几何图：总 4160 KB 分成两个 2080 KB Bank，每个 Bank 含 63 个 32 KB 大扇区与 8 个 8 KB 小扇区；应用分区保护前段安全引导区与末尾制造数据区，仅擦写中间应用和标定区；写入时自动把逻辑地址 0x10xx 偏移 0x0200_0000 到非活动 Bank 0x12xx">
+<svg viewBox="0 0 880 300" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="f4a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#3ddbd9"/></marker>
+    <marker id="f4w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#f2c18b"/></marker>
+  </defs>
+  <rect width="880" height="300" fill="#0d1726" rx="8"/>
+  <g font-size="11.5" fill="#e6f0f8">
+    
+    <rect x="20" y="18" width="388" height="264" rx="10" fill="#10252c" stroke="#8fe3c5" stroke-width="2"/>
+    <text x="214" y="42" text-anchor="middle" font-weight="700" font-size="13" fill="#a8f5d9">活动视图：0x1000_0000（2080 KB · CPU 正在运行）</text>
+
+    <rect x="36" y="56" width="356" height="44" rx="6" fill="#261c3d" stroke="#b9c8ff"/>
+    <text x="214" y="76" text-anchor="middle" font-weight="700" fill="#dfe4ff">安全引导 / HSM 保护区（如 6 × 32 KB = 192 KB）</text>
+    <text x="214" y="93" text-anchor="middle" font-size="10.5" fill="#b7c2ea">严禁应用 OTA 触碰</text>
+
+    <rect x="36" y="108" width="356" height="84" rx="6" fill="#163c35" stroke="#8fe3c5"/>
+    <text x="214" y="134" text-anchor="middle" font-weight="700">大扇区区（57 × 32 KB = 1824 KB）</text>
+    <text x="214" y="154" text-anchor="middle" font-size="11" fill="#bfe9da">旧版 v1.0 应用程序 + 启动封印槽（已盖章）</text>
+    <text x="214" y="174" text-anchor="middle" font-size="10.5" fill="#9de3cb">← CM4F 持续取指执行，毫不受后台擦写影响 →</text>
+
+    <rect x="36" y="200" width="234" height="68" rx="6" fill="#18383c" stroke="#70d5d0"/>
+    <text x="153" y="226" text-anchor="middle" font-weight="700">小扇区区（7 × 8 KB = 56 KB）</text>
+    <text x="153" y="246" text-anchor="middle" font-size="10.5" fill="#b5dce0">标定参数 + 64B 签名区</text>
+
+    <rect x="278" y="200" width="114" height="68" rx="6" fill="#261c3d" stroke="#b9c8ff"/>
+    <text x="335" y="226" text-anchor="middle" font-weight="700" fill="#dfe4ff">末尾 1×8 KB</text>
+    <text x="335" y="246" text-anchor="middle" font-size="10.5" fill="#b7c2ea">制造数据保留</text>
+
+    
+    <line x1="414" y1="126" x2="466" y2="126" stroke="#3ddbd9" stroke-width="2" marker-end="url(#f4a)"/>
+    <text x="440" y="114" text-anchor="middle" font-size="10" fill="#8df3ee">写入偏址</text>
+    <text x="440" y="144" text-anchor="middle" font-size="10" fill="#8df3ee">+0x0200_0000</text>
+
+    <line x1="466" y1="186" x2="414" y2="186" stroke="#f2c18b" stroke-width="2" marker-end="url(#f4w)"/>
+    <text x="440" y="176" text-anchor="middle" font-size="10" fill="#ffe0bd">切 Bank</text>
+    <text x="440" y="204" text-anchor="middle" font-size="10" fill="#ffe0bd">重启翻转!</text>
+
+    
+    <rect x="472" y="18" width="388" height="264" rx="10" fill="#1b1f33" stroke="#f2c18b" stroke-width="2" stroke-dasharray="6 3"/>
+    <text x="666" y="42" text-anchor="middle" font-weight="700" font-size="13" fill="#ffe1bd">非活动视图：0x1200_0000（2080 KB · OTA 刷写靶场）</text>
+
+    <rect x="488" y="56" width="356" height="44" rx="6" fill="#261c3d" stroke="#b9c8ff"/>
+    <text x="666" y="76" text-anchor="middle" font-weight="700" fill="#dfe4ff">安全引导 / HSM 保护区（跳过不擦！）</text>
+    <text x="666" y="93" text-anchor="middle" font-size="10.5" fill="#b7c2ea">0x1200_0000 ~ 0x1202_FFFF</text>
+
+    <rect x="488" y="108" width="356" height="84" rx="6" fill="#2f2719" stroke="#f2c18b"/>
+    <text x="666" y="131" text-anchor="middle" font-weight="700" fill="#ffe6c7">大扇区区（57 × 32 KB · 真实扇区边界擦除）</text>
+    <rect x="502" y="142" width="136" height="36" rx="5" fill="#462b16" stroke="#ffbf69"/>
+    <text x="570" y="158" text-anchor="middle" font-size="10" font-weight="700" fill="#ffefcc">首 16 B 启动封印槽</text>
+    <text x="570" y="172" text-anchor="middle" font-size="9.5" fill="#f2c18b">下载留空 → 验签后再印!</text>
+    <rect x="646" y="142" width="184" height="36" rx="5" fill="#163c35" stroke="#70d5d0"/>
+    <text x="738" y="158" text-anchor="middle" font-size="10" font-weight="700">v2.0 镜像体（512 B 整页）</text>
+    <text x="738" y="172" text-anchor="middle" font-size="9.5" fill="#b7e7e0">单调递增编程，绝不重写同页</text>
+
+    <rect x="488" y="200" width="234" height="68" rx="6" fill="#2c241b" stroke="#f2c18b"/>
+    <text x="605" y="224" text-anchor="middle" font-weight="700" fill="#ffe1bd">小扇区区（7 × 8 KB）</text>
+    <text x="605" y="244" text-anchor="middle" font-size="10.5" fill="#e8cfa8">★ 按 8 KB 步长擦！绝不能按 32 KB 踩越界</text>
+
+    <rect x="730" y="200" width="114" height="68" rx="6" fill="#261c3d" stroke="#b9c8ff"/>
+    <text x="787" y="226" text-anchor="middle" font-weight="700" fill="#dfe4ff">末尾 1×8 KB</text>
+    <text x="787" y="246" text-anchor="middle" font-size="10.5" fill="#b7c2ea">跳过不擦！</text>
+  </g>
+</svg>
+<figcaption>图 1：CYT2BL 双 Bank 2080 KB 物理几何与教学分区示意（扇区规格 63×32 KB + 8×8 KB 源自 Datasheet 表 6–11 <span class="ev ds">原厂手册</span>，教学分区边界为 <span class="ev hyp">假想示例</span>）。</figcaption>
+</figure>
+
+<h2 id="rww">二、SROM 擦写与 RWW 三条生死红线</h2>
+<p>CYT2BL 的 Flash 硬件有三条绝不可违背的铁律（Architecture TRM 第 14 章与 §8.3.1 <span class="ev ds">原厂手册</span>）：</p>
+<ol>
+  <li><strong>先擦后写，不可复写：</strong>擦除把所有位变成 <code>1</code>（<code>0xFF</code>），编程把需要的位置成 <code>0</code>。对同一块已编程的 64 位字（带 8 位 SECDED ECC）二次覆写，会直接破坏 ECC 校验位导致读出不可纠正错误！</li>
+  <li><strong>擦写中断后先空白检查再重擦：</strong>擦除中途若断电，扇区处于半擦除的未知态，下次重启再次擦除前需按规范校验/重擦。</li>
+  <li><strong>RWW（Read-While-Write）同 Bank 禁读红线：</strong>硬件允许“在 Bank A 取指的同时擦写 Bank B”，但<strong>一旦任何总线主设备（CM4F 代码/常量/中断向量、CM0+、DMA）在擦写期间去读正在擦写的 Bank B</strong>，AHB 总线立刻触发硬件 <strong>BusFault</strong>！另外，CYT2BL 两个核各有 8 KB 只读缓存，写完新镜像要马上做校验读取前，必须注意刷新或绕开缓存，避免读到擦写前残留的旧缓存行！</li>
+</ol>
+
+<h2 id="page">三、512 B 页缓冲与“精准跳过 16 字节启动封印槽”</h2>
+<div class="ota-analogy">
+  <span class="tag">大白话秒懂</span>
+  <p>为什么要把首页开头的 16 字节“留白”？想象一本空白合同：第 1 页最上面是<strong>“法人盖章栏（16 B 封印槽）”</strong>，下面全是合同条款。如果刚抄完第 1 页就把假公章先印上去，万一抄到第 50 页停电了，重启时安全引导芯片一看“哟，有章！”，就会把这半份烂合同当正品执行，车子当场瘫痪！</p>
+  <p>高手的做法：下载阶段，把首页里“盖章栏”那 16 字节刻意空着（保持擦除态 <code>0xFF</code>），只把后面 496 字节（<code>16..511</code>）写进 Flash！具体落盘技巧是用 <strong><code>2 × 8 B + 15 × 32 B = 496 B</code></strong> 精准绕开首 16 B 写完这一页！直到所有页全下完、HSM 把整份镜像验签通过，才由 HSM 亲手往这 16 B 空槽里盖下真正的启动封印！</p>
+</div>
+
+<h2 id="uml">四、UML 状态机图：主控双 Bank 驱动全生命周期</h2>
+<figure class="diagram inline-svg" role="img" aria-label="主控双 Bank 驱动内部 UML 状态图：从 IDLE 出发，擦除阶段经 COMMITTING 到 ERASING；下载阶段处于 PROGRAMMING（含 512B 页缓冲与绕封印槽）；验签阶段经 VERIFYING（不持锁）到 SEALING（重新持锁落印）；切换阶段经 SWITCHING（失败时查实时 Bank 标记决定 REVERTING）；取消或超时进入 DRAINING 等硬件彻底停稳再回 IDLE">
+<svg viewBox="0 0 880 285" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="m4a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#70d5d0"/></marker>
+    <marker id="m4w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#f2c18b"/></marker>
+    <marker id="m4e" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#ff9f9f"/></marker>
+  </defs>
+  <rect width="880" height="285" fill="#0d1726" rx="8"/>
+  <g font-size="11" fill="#e6f0f8">
+    
+    <rect x="18" y="34" width="76" height="44" rx="8" fill="#173a3c" stroke="#8fe3c5" stroke-width="1.8"/><text x="56" y="60" text-anchor="middle" font-weight="700">IDLE</text>
+    <rect x="118" y="34" width="128" height="44" rx="8" fill="#1b2c44" stroke="#b9c8ff"/><text x="182" y="53" text-anchor="middle" font-weight="700">E1: CommitBank</text><text x="182" y="69" text-anchor="middle" font-size="9.5" fill="#c3cef2">解锁非活动 Bank</text>
+    <rect x="270" y="34" width="136" height="44" rx="8" fill="#2c241b" stroke="#f2c18b"/><text x="338" y="53" text-anchor="middle" font-weight="700" fill="#ffe1bd">E2: 逐扇区擦除</text><text x="338" y="69" text-anchor="middle" font-size="9.5" fill="#e8cfa8">持 Flash 锁 · 32K+8K</text>
+    <rect x="430" y="34" width="150" height="44" rx="8" fill="#153b35" stroke="#70d5d0"/><text x="505" y="53" text-anchor="middle" font-weight="700">P1: 512B 页编程</text><text x="505" y="69" text-anchor="middle" font-size="9.5" fill="#b7e7df">持锁 · 首页绕 16B 槽</text>
+    <rect x="604" y="34" width="126" height="44" rx="8" fill="#183049" stroke="#72c8ff"/><text x="667" y="53" text-anchor="middle" font-weight="700">C1: HSM 验签</text><text x="667" y="69" text-anchor="middle" font-size="9.5" fill="#8fe3c5">★ 不持 Flash 锁!</text>
+    <rect x="752" y="34" width="112" height="44" rx="8" fill="#2f3b1e" stroke="#a6e36f"/><text x="808" y="53" text-anchor="middle" font-weight="700" fill="#dcffc4">C2: 写封印</text><text x="808" y="69" text-anchor="middle" font-size="9.5" fill="#c3e8a7">重新持锁落印</text>
+
+    <line x1="94" y1="56" x2="116" y2="56" stroke="#70d5d0" stroke-width="1.6" marker-end="url(#m4a)"/>
+    <line x1="246" y1="56" x2="268" y2="56" stroke="#70d5d0" stroke-width="1.6" marker-end="url(#m4a)"/>
+    <line x1="406" y1="56" x2="428" y2="56" stroke="#70d5d0" stroke-width="1.6" marker-end="url(#m4a)"/>
+    <line x1="580" y1="56" x2="602" y2="56" stroke="#70d5d0" stroke-width="1.6" marker-end="url(#m4a)"/>
+    <line x1="730" y1="56" x2="750" y2="56" stroke="#70d5d0" stroke-width="1.6" marker-end="url(#m4a)"/>
+
+    
+    <rect x="654" y="132" width="210" height="48" rx="8" fill="#1d3c2b" stroke="#a6e36f" stroke-width="1.8"/>
+    <text x="759" y="153" text-anchor="middle" font-weight="700" fill="#dcffc4">S1~S3: SwitchBankVerify</text>
+    <text x="759" y="170" text-anchor="middle" font-size="9.5" fill="#bde3a8">防重复切 · 成功则置已切标记</text>
+
+    <rect x="406" y="132" width="194" height="48" rx="8" fill="#3b2616" stroke="#f2c18b" stroke-width="1.8"/>
+    <text x="503" y="153" text-anchor="middle" font-weight="700" fill="#ffe1bd">S4: 查实时 Bank 标记</text>
+    <text x="503" y="170" text-anchor="middle" font-size="9.5" fill="#e8cfa8">已翻转 → SwitchBankRevert!</text>
+
+    <rect x="654" y="216" width="210" height="46" rx="8" fill="#173a3c" stroke="#3ddbd9" stroke-width="1.8"/>
+    <text x="759" y="236" text-anchor="middle" font-weight="700" fill="#a8f5f0">R1: 延时触发硬复位</text>
+    <text x="759" y="253" text-anchor="middle" font-size="9.5" fill="#bce6e4">新 Bank 正式上位运行！</text>
+
+    <rect x="44" y="176" width="286" height="58" rx="8" fill="#3a1922" stroke="#ff9f9f" stroke-width="2"/>
+    <text x="187" y="199" text-anchor="middle" font-weight="700" fill="#ffd2d2">D1: DRAINING（异步排空态）</text>
+    <text x="187" y="218" text-anchor="middle" font-size="10" fill="#f3bdbd">等 CFls 与 HSM 彻底空闲 → 释锁 → 回 IDLE</text>
+
+    <path d="M808,78 V130" stroke="#70d5d0" stroke-width="1.6" marker-end="url(#m4a)"/>
+    <path d="M759,180 V214" stroke="#70d5d0" stroke-width="1.8" marker-end="url(#m4a)"/>
+    <text x="795" y="201" font-size="10" fill="#a6e36f">切 Bank OK</text>
+    <line x1="654" y1="156" x2="602" y2="156" stroke="#f2c18b" stroke-width="1.8" marker-end="url(#m4w)"/>
+    <text x="628" y="148" text-anchor="middle" font-size="9.5" fill="#ffe1bd">失败/超时</text>
+
+    
+    <path d="M338,78 V120 H187 V174" stroke="#ff9f9f" stroke-width="1.4" stroke-dasharray="5 3" fill="none" marker-end="url(#m4e)"/>
+    <path d="M505,78 V120 H187" stroke="#ff9f9f" stroke-width="1.4" stroke-dasharray="5 3" fill="none"/>
+    <text x="330" y="114" text-anchor="middle" font-size="10" fill="#ff9f9f">Cancel / 超时：绝不暴力抢释锁，先排空硬件！</text>
+    <path d="M44,205 H28 V80" stroke="#ff9f9f" stroke-width="1.6" fill="none" marker-end="url(#m4e)"/>
+  </g>
+</svg>
+<figcaption>图 2：主控双 Bank 烧写驱动 UML 状态机图 <span class="ev hyp">假想示例</span>。把所有异步硬件动作串在清晰的单线程状态机里，每 5 ms 周期步进一次，彻底杜绝并发乱序。</figcaption>
+</figure>
+
+<h2 id="lab">五、交互实验室：双 Bank 烧写、绕槽落印 &amp; 切 Bank 撤回沙盒</h2>
+<section class="lab ota-lab" id="lab-o04" aria-labelledby="lab-o04-h">
+  <h3 id="lab-o04-h">交互实验室 5：亲手操作双 Bank 扇区、体验绕封印槽、RWW 雷区与 Revert 后悔药！</h3>
+  <p>下面把 Bank A 与 Bank B 的 16 个代表性扇区（含受保护安全引导区、32 KB 大扇区、8 KB 小扇区、制造数据区与首页 16 B 启动封印槽）铺在你面前。按 <strong>①→②→③→④→⑤</strong> 跑完正常双 Bank 切换；中间随时可以按 <strong>“⚡ 故意读正在擦写的 Bank B”</strong> 亲眼触发 RWW 硬件 BusFault，或者在落印后按 <strong>“⚡ 模拟切 Bank 超时（演练 Revert）”</strong> 体验后悔药保命！</p>
+  <div class="ota-ctrl">
+    <button type="button" id="o4-s1" class="pri">① Commit + 擦除 Bank B</button>
+    <button type="button" id="o4-s2" class="pri">② 写首页（绕 16B 封印槽）</button>
+    <button type="button" id="o4-s3" class="pri">③ 写完其余页 + 64B 签名</button>
+    <button type="button" id="o4-s4" class="pri">④ HSM 验签（不持锁）+ 落印</button>
+    <button type="button" id="o4-s5" class="pri">⑤ 切 Bank + 复位上线!</button>
+    <button type="button" id="o4-rww" class="bad">⚡ 违规：擦写时读 Bank B</button>
+    <button type="button" id="o4-rev" class="warn">⚡ 故障：切 Bank 超时→Revert</button>
+    <button type="button" id="o4-reset">⟲ 恢复初始态</button>
+  </div>
+
+  <div class="bank-cols" style="margin-bottom:10px">
+    <div class="bank-box">
+      <h4><span id="o4-a-title">物理 Bank A</span><span id="o4-a-tag" class="bank-tag run">运行 0x1000_0000</span></h4>
+      <div class="sec-grid" id="o4-grid-a"></div>
+    </div>
+    <div class="bank-box">
+      <h4><span id="o4-b-title">物理 Bank B</span><span id="o4-b-tag" class="bank-tag idle">非活动 0x1200_0000</span></h4>
+      <div class="sec-grid" id="o4-grid-b"></div>
+    </div>
+  </div>
+  <div class="ota-badges" id="o4-kv"></div>
+  <div class="ota-explain" id="o4-note" aria-live="polite"></div>
+</section>
+
+<h2 id="revert">六、专家保命秘籍：Flash 锁释放与 SwitchBankRevert</h2>
+<div class="ota-expert">
+  <span class="tag">两个价值百万的真实量产踩坑总结</span>
+  <p>1. <strong>为什么验签期间必须先释放 Flash 锁？</strong><br>
+  在 AUTOSAR 车规系统里，Code Flash 擦写驱动（CFls）和 Work Flash 参数管理（Fee / NvM）共用一把互斥 Flash 锁，防止两路同时操作底层闪存控制器。而 HSM 做 2 MB 整包哈希 + ECDSA 签名验证通常要跑 <strong>1～3 秒</strong>，期间只读不写！如果验签前不放锁，整车 NvM 写故障码、存里程全被阻塞超期！正确做法：下载收尾刷完最后一页就立刻放锁 → 验签不持锁 → 验签 PASS 准备写 16 B 封印前再重新上锁！</p>
+  <p>2. <strong>为什么切 Bank 失败时绝不能拍脑袋说“应该没切吧”？</strong><br>
+  切 Bank 是给 HSM 发异步命令翻转硬件 Bank 标记。万一命令发下去后 IPC 回执超时，现实中存在两种可能：① HSM 压根没翻；② HSM 其实已经翻过去了，只是回执晚了一步！如果不查实时标记就退出，下次断电重启就会跳进一个未知状态！因此 S4 步必须主动查询 <strong>HSM 实时 Bank 标记</strong> 对比上电时记住的 <code>bootBank</code>：若不同，立刻发 <strong><code>SwitchBankRevert</code></strong> 强制扳回 <code>bootBank</code>，确保 100% 确定性！</p>
+</div>
+
+<h2 id="quiz">七、闯关自测</h2>
+<div class="quiz">
+  <details><summary>问题 1：为什么在下载首页（512 B）时，非要用 <code>2×8 B + 15×32 B</code> 绕开首 16 B，而不是直接把前 16 B 填成 <code>0xFF</code> 一起写整页？</summary>
+    <p>因为对于带 SECDED ECC 的 CYT2BL Code Flash，哪怕把全 <code>0xFF</code> 当数据“编程”进那 16 字节，硬件也会写入对应的 ECC 位！等后续验签通过、HSM 再往那 16 字节写真正的启动封印时，就变成了“对已编程字做二次覆盖写”，直接触发 ECC 毁坏或编程失败！真正安全的做法是<strong>彻底跳过这 16 B，让它保持真正的擦除态</strong>。</p>
+  </details>
+  <details><summary>问题 2：为什么 <code>bankSwitchedThisBoot</code> 标志规定“一次上电周期内绝不允许调用第二次切 Bank”？</summary>
+    <p>因为硬件 <code>SwitchBank</code> 本质上是一个 <strong>Toggle（翻转）操作</strong>（A→B，再点一次就 B→A）！如果因为上层重试不小心调了两次，刚切好的新 Bank B 会瞬间又被翻回旧 Bank A，导致用户重启后莫名其妙“升级白忙活”！</p>
+  </details>
+</div>
+
+<div class="pager">
+  <a href="o03.html"><span>上一章</span><b>← o03 多节点路由与异步驱动</b></a>
+  <a class="nx" href="o05.html"><span>下一章</span><b>o05 中止排空与掉电排障 →</b></a>
+</div>
+</main>
+</div>
+<script src="../shared/v3-stage.js" defer></script>
+<script src="wave6-v3.js" defer></script>
+</body>
+</html>

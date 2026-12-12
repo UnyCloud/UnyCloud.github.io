@@ -1,0 +1,21 @@
+@startuml
+skinparam backgroundColor #0D1726
+skinparam shadowing false
+title c16 · CYT2BL Dual-Bank 硬件 X-交叉重映射、RWW 与 SROM 代理烧写架构
+
+package "① 逻辑地址视图（软件永远只见这两段）" as Z0 { }
+package "② 硬件 Bank-Map 交叉开关 (BANK_MAP)" as Z1 { }
+package "③ 物理 Flash 阵列与 CM0+ SROM 唯一写手" as Z2 { }
+package "④ RWW（边读边写）与 SECDED ECC 两条保命铁律" as Z3 { }
+component "活动执行视图 (Active Bank)\n0x1000_0000 .. 0x1020_7FFF (2080 KB)\nCM4F/CM0+ 实时取指执行当前稳定固件" as N0
+component "非活动升级视图 (Inactive Bank)\n0x1200_0000 .. 0x1220_7FFF (2080 KB)\nOTA 后台静默擦写新版本（末段含 8KB 小扇区）" as N1
+component "MAPPING = 0 (默认直连)\nActive → 物理 Bank A\nInactive → 物理 Bank B" as N2
+component "MAPPING = 1 (OTA 切换后)\nActive → 物理 Bank B\nInactive → 物理 Bank A (零重编译!)" as N3
+component "物理 Code Flash Bank A / B\n每半 2080KB (32KB大 + 8KB小)\n64+8 bit SECDED ECC；双Bank物理独立" as N4
+component "Work Flash (EEPROM 仿真)\n128KB (2KB大 + 128B小扇区)\n32+7 bit ECC；空读防 ECC 需先擦写规范" as N5
+component "SROM API (唯一合法擦写引擎)\nCM4 严禁直写 Flash 控制器!\n必须经 IPC 发命令由 CM0+ 触发 IRQ0 执行" as N6
+component "铁律① 严禁对正在擦写的同一物理 Bank 取指/读常量\n否则瞬间触发 AHB BusFault！跨 Bank 才支持真 RWW\n" as N7
+component "铁律② 擦写后必须失效两核 8KB Flash Cache + 写缓冲\n调用 FLASHC_CM0/CM4_CA_CMD.INV，防读到陈旧缓存指令!\n" as N8
+
+note bottom : Dual-Bank 精髓：永远在 0x1000_0000 跑老程序、在 0x1200_0000 写新程序，验签通过后只翻转硬件 Bank Map！
+@enduml

@@ -1,0 +1,420 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>I2C / SPI 串行总线示波器沙盘 · i.MX6ULL</title>
+<style>
+*{box-sizing:border-box}
+:root{
+  --bg:#0a0e17; --card:#101726; --line:rgba(110,168,254,.18);
+  --fg:#e6ecfa; --muted:#8ea0c0; --cy:#3ddbd9; --ac:#7c9cff; --ok:#43d6a8; --warn:#ffb85c; --bad:#ff6b7a;
+  --mono:ui-monospace,SFMono-Regular,"Cascadia Mono",Consolas,monospace;
+}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+.wrap{max-width:1060px;margin:0 auto;padding:24px 16px 52px}
+body.in-iframe .wrap{padding:12px 12px 24px}
+body.in-iframe .nav-top{display:none}
+.nav-top{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px}
+a.back{display:inline-block;padding:6px 12px;border:1px solid rgba(110,168,254,.28);border-radius:9px;color:#cfdcf7;text-decoration:none;font-size:12.5px}
+a.back:hover{border-color:var(--cy);color:var(--cy)}
+h1{font-size:22px;margin:0 0 6px}
+.sub{color:var(--muted);font-size:13.5px;margin:0 0 14px}
+.tabs{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px}
+.tab{padding:8px 15px;border-radius:10px;border:1px solid var(--line);background:#0c1220;color:var(--muted);cursor:pointer;font:600 13.5px/1 inherit}
+.tab.on{background:rgba(61,219,217,.14);border-color:var(--cy);color:#eafcff}
+.pane{display:none}.pane.on{display:block}
+.box{border:1px solid var(--line);border-radius:14px;padding:16px;background:linear-gradient(180deg,rgba(16,23,38,.94),rgba(11,16,28,.96));margin-bottom:14px}
+.btns{display:flex;flex-wrap:wrap;gap:7px;align-items:center;margin-bottom:10px}
+.btn{padding:6px 11px;border-radius:8px;border:1px solid rgba(110,168,254,.26);background:rgba(255,255,255,.03);color:#d5e2fa;font:600 12.5px/1.2 inherit;cursor:pointer}
+.btn:hover{border-color:var(--cy);color:#fff}
+.btn.on{background:rgba(61,219,217,.18);border-color:var(--cy);color:#fff}
+.btn.bad.on{background:rgba(255,107,122,.22);border-color:var(--bad);color:#fff}
+select{padding:6px 10px;border-radius:8px;border:1px solid var(--line);background:#0c1322;color:#eef4ff;font:600 12.5px/1.2 var(--mono)}
+canvas{width:100%;height:auto;display:block;border-radius:10px;border:1px solid rgba(110,168,254,.2);background:#070c15}
+.scrubber{display:flex;align-items:center;gap:10px;margin:10px 0}
+.scrubber input[type=range]{flex:1;accent-color:#3ddbd9}
+.narr{padding:11px 14px;border-radius:10px;border-left:3px solid var(--cy);background:rgba(61,219,217,.07);font-size:13.5px;color:#dce8ff;min-height:54px}
+.legend{display:flex;flex-wrap:wrap;gap:14px;font-size:12px;color:var(--muted);margin-bottom:8px}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px;vertical-align:middle}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="nav-top">
+    <a class="back" href="index.html">← 互动台目录</a>
+    <a class="back" href="../index.html">⌂ i.MX6ULL 学习站</a>
+    <a class="back" href="../../../index.html">⌂ 知识库</a>
+  </div>
+  <h1>I2C / SPI 串行总线示波器沙盘</h1>
+  <p class="sub">两根线怎么同时传地址、方向、应答和数据？SPI 的 4 种模式（CPOL/CPHA）到底差在哪？直接看实时示波器波形一秒搞懂。</p>
+
+  <div class="tabs">
+    <button type="button" class="tab on" data-tab="t-i2c">① I2C 两线示波器（START / 地址 / ACK / 数据 / STOP）</button>
+    <button type="button" class="tab" data-tab="t-spi">② SPI 四线示波器（CPOL / CPHA 采样红点实时看）</button>
+  </div>
+
+  
+  <div class="pane on" id="t-i2c">
+    <div class="box">
+      <div class="btns">
+        <span style="font-size:12px;color:var(--muted)">从机地址：</span>
+        <select id="i2cAddr">
+          <option value="0x1E">0x1E (AP3216C 光感)</option>
+          <option value="0x50">0x50 (AT24C02 EEPROM)</option>
+          <option value="0x68">0x68 (MPU6050 陀螺仪)</option>
+        </select>
+        <span style="font-size:12px;color:var(--muted)">写入字节：</span>
+        <select id="i2cData">
+          <option value="0xA5">0xA5 (1010_0101)</option>
+          <option value="0x55">0x55 (0101_0101)</option>
+          <option value="0x03">0x03 (0000_0011)</option>
+        </select>
+        <button type="button" class="btn bad" id="i2cNack">⚠ 模拟从机掉线（制造 NACK）</button>
+        <button type="button" class="btn on" id="i2cPlay">▶ 逐拍播放</button>
+      </div>
+      <div class="legend">
+        <span><i class="dot" style="background:#ffb85c"></i>SCL 时钟线（主机发）</span>
+        <span><i class="dot" style="background:#3ddbd9"></i>SDA 数据线（主机控）</span>
+        <span><i class="dot" style="background:#43d6a8"></i>ACK 低电平（从机拉低表示收到！）</span>
+        <span><i class="dot" style="background:#ff6b7a"></i>NACK 高电平（没人理你！）</span>
+      </div>
+      <canvas id="cvI2c" width="980" height="230"></canvas>
+      <div class="scrubber">
+        <button type="button" class="btn" id="i2cPrev">← 上一拍</button>
+        <input type="range" id="i2cRange" min="0" max="19" value="19">
+        <button type="button" class="btn" id="i2cNext">下一拍 →</button>
+      </div>
+      <div class="narr" id="i2cNarr"></div>
+    </div>
+  </div>
+
+  
+  <div class="pane" id="t-spi">
+    <div class="box">
+      <div class="btns">
+        <span style="font-size:12px;color:var(--muted)">SPI 模式：</span>
+        <button type="button" class="btn on" data-mode="0">Mode 0 (CPOL=0, CPHA=0)</button>
+        <button type="button" class="btn" data-mode="1">Mode 1 (CPOL=0, CPHA=1)</button>
+        <button type="button" class="btn" data-mode="2">Mode 2 (CPOL=1, CPHA=0)</button>
+        <button type="button" class="btn" data-mode="3">Mode 3 (CPOL=1, CPHA=1)</button>
+        <span style="font-size:12px;color:var(--muted);margin-left:6px">发送字节：</span>
+        <select id="spiByte">
+          <option value="0xA5">0xA5 (1010_0101)</option>
+          <option value="0x3C">0x3C (0011_1100)</option>
+          <option value="0x91">0x91 (1001_0001)</option>
+        </select>
+        <button type="button" class="btn on" id="spiPlay">▶ 逐位播放</button>
+      </div>
+      <div class="legend">
+        <span><i class="dot" style="background:#b388ff"></i>CS 片选（低电平选中从机）</span>
+        <span><i class="dot" style="background:#ffb85c"></i>SCLK 时钟</span>
+        <span><i class="dot" style="background:#3ddbd9"></i>MOSI 主→从数据</span>
+        <span><i class="dot" style="background:#ff6b7a"></i>红点 = 从机采样读数的精确沿！</span>
+      </div>
+      <canvas id="cvSpi" width="980" height="270"></canvas>
+      <div class="scrubber">
+        <button type="button" class="btn" id="spiPrev">← 上一位</button>
+        <input type="range" id="spiRange" min="0" max="9" value="9">
+        <button type="button" class="btn" id="spiNext">下一位 →</button>
+      </div>
+      <div class="narr" id="spiNarr"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function(){
+  if(window.self !== window.top) document.body.classList.add('in-iframe');
+  function openTab(id){
+    document.querySelectorAll('.tab').forEach(function(x){ x.classList.toggle('on', x.dataset.tab===id); });
+    document.querySelectorAll('.pane').forEach(function(p){ p.classList.toggle('on', p.id===id); });
+    drawI2c(); drawSpi();
+  }
+  document.querySelectorAll('.tab').forEach(function(b){
+    b.addEventListener('click', function(){ openTab(b.dataset.tab); });
+  });
+
+  /* ==================== TAB 1: I2C ==================== */
+  var i2cStep = 19, i2cNack = false, i2cTimer = null;
+  function buildI2cFrames(){
+    var addr = parseInt(document.getElementById('i2cAddr').value, 16);
+    var data = parseInt(document.getElementById('i2cData').value, 16);
+    var frames = [];
+    frames.push({k:'START', lbl:'S', sda:0, note:'<b>START 起始信号：</b>SCL 保持高电平时，主机把 SDA 从高拉低——全总线从机立刻竖起耳朵听！'});
+    for(var i=6;i>=0;i--){
+      var b = (addr >> i) & 1;
+      frames.push({k:'ADDR', lbl:'A'+i+'='+b, sda:b, note:'<b>发送 7 位地址 bit'+i+' = '+b+'：</b>主机在 SCL 为低时摆好 SDA，SCL 拉高让从机采样。目标地址 0x'+addr.toString(16).toUpperCase()+'。'});
+    }
+    frames.push({k:'RW', lbl:'W=0', sda:0, note:'<b>读写方向位 R/W = 0：</b>0 表示「我要写数据给你」，1 表示「我要读你的数据」。'});
+    if(i2cNack){
+      frames.push({k:'NACK', lbl:'NACK!', sda:1, note:'<b style="color:var(--bad)">💥 NACK（无应答）！</b>第 9 个时钟主机松开 SDA，但从机掉线/地址错了，没人把它拉低，SDA 被上拉电阻拉高——驱动收到 <code>-ENXIO</code> 报错，立刻发 STOP 终止！'});
+      frames.push({k:'STOP', lbl:'P', sda:1, note:'<b>STOP 终止信号：</b>收到 NACK 后主机提前在 SCL 为高时释放 SDA 回高，结束本次失败传输。'});
+      return frames;
+    }
+    frames.push({k:'ACK', lbl:'ACK', sda:0, note:'<b style="color:var(--ok)">✓ 从机应答 ACK！</b>主机松手，匹配到地址的从机主动把 SDA 拉低（0）说「我在，发数据吧！」。'});
+    for(var j=7;j>=0;j--){
+      var db = (data >> j) & 1;
+      frames.push({k:'DATA', lbl:'D'+j+'='+db, sda:db, note:'<b>发送数据字节 bit'+j+' = '+db+'：</b>高位（MSB）先发。正在传输 0x'+data.toString(16).toUpperCase()+'。'});
+    }
+    frames.push({k:'ACK', lbl:'ACK', sda:0, note:'<b style="color:var(--ok)">✓ 数据 ACK！</b>从机再次拉低 SDA，确认 8 位数据全部收妥。'});
+    frames.push({k:'STOP', lbl:'P', sda:1, note:'<b>STOP 结束信号：</b>SCL 保持高电平时，主机把 SDA 从低放回高——总线空闲，本次通信圆满完成！'});
+    return frames;
+  }
+
+  function drawI2c(){
+    var frames = buildI2cFrames();
+    var range = document.getElementById('i2cRange');
+    range.max = frames.length - 1;
+    if(i2cStep > frames.length - 1) i2cStep = frames.length - 1;
+    range.value = i2cStep;
+
+    var cv = document.getElementById('cvI2c'), ctx = cv.getContext('2d');
+    var W = cv.width, H = cv.height;
+    ctx.clearRect(0,0,W,H);
+    var left = 64, cw = (W - left - 16) / frames.length;
+
+    // Labels
+    ctx.fillStyle = '#8ea0c0'; ctx.font = 'bold 12px monospace';
+    ctx.fillText('SCL', 14, 72);
+    ctx.fillText('SDA', 14, 165);
+
+    var sclHi = 44, sclLo = 94, sdaHi = 136, sdaLo = 188;
+
+    // Draw background bands & headers
+    frames.forEach(function(f, idx){
+      var x = left + idx * cw;
+      if(idx === i2cStep){
+        ctx.fillStyle = 'rgba(61,219,217,.14)';
+        ctx.fillRect(x, 12, cw, H - 24);
+      }
+      ctx.strokeStyle = 'rgba(110,168,254,.1)';
+      ctx.beginPath(); ctx.moveTo(x, 24); ctx.lineTo(x, H - 16); ctx.stroke();
+
+      ctx.fillStyle = f.k==='NACK' ? '#ff6b7a' : (f.k==='ACK' ? '#43d6a8' : (f.k==='START'||f.k==='STOP' ? '#ffb85c' : '#9eb2d4'));
+      ctx.font = 'bold 10.5px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(f.lbl, x + cw/2, 22);
+    });
+    ctx.textAlign = 'left';
+
+    // Draw SCL up to i2cStep
+    ctx.strokeStyle = '#ffb85c'; ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    var prevSclY = sclHi;
+    ctx.moveTo(left - 12, sclHi);
+    for(var i=0; i<=i2cStep; i++){
+      var f = frames[i], x = left + i * cw;
+      if(f.k === 'START'){
+        ctx.lineTo(x + cw*0.75, sclHi);
+        ctx.lineTo(x + cw*0.75, sclLo);
+        ctx.lineTo(x + cw, sclLo);
+        prevSclY = sclLo;
+      }else if(f.k === 'STOP'){
+        ctx.lineTo(x + cw*0.25, sclLo);
+        ctx.lineTo(x + cw*0.25, sclHi);
+        ctx.lineTo(x + cw, sclHi);
+        prevSclY = sclHi;
+      }else{
+        ctx.lineTo(x + cw*0.25, sclLo);
+        ctx.lineTo(x + cw*0.25, sclHi);
+        ctx.lineTo(x + cw*0.75, sclHi);
+        ctx.lineTo(x + cw*0.75, sclLo);
+        ctx.lineTo(x + cw, sclLo);
+        prevSclY = sclLo;
+      }
+    }
+    ctx.stroke();
+
+    // Draw SDA per segment
+    var lastY = sdaHi;
+    ctx.lineWidth = 2.8;
+    for(var j=0; j<=i2cStep; j++){
+      var fr = frames[j], sx = left + j * cw;
+      ctx.beginPath();
+      ctx.strokeStyle = fr.k==='ACK' ? '#43d6a8' : (fr.k==='NACK' ? '#ff6b7a' : '#3ddbd9');
+      if(fr.k === 'START'){
+        ctx.moveTo(sx, sdaHi);
+        ctx.lineTo(sx + cw*0.45, sdaHi);
+        ctx.lineTo(sx + cw*0.45, sdaLo);
+        ctx.lineTo(sx + cw, sdaLo);
+        lastY = sdaLo;
+      }else if(fr.k === 'STOP'){
+        ctx.moveTo(sx, lastY);
+        ctx.lineTo(sx, sdaLo);
+        ctx.lineTo(sx + cw*0.6, sdaLo);
+        ctx.lineTo(sx + cw*0.6, sdaHi);
+        ctx.lineTo(sx + cw, sdaHi);
+        lastY = sdaHi;
+      }else{
+        var y = fr.sda ? sdaHi : sdaLo;
+        ctx.moveTo(sx, lastY);
+        ctx.lineTo(sx + cw*0.08, y);
+        ctx.lineTo(sx + cw, y);
+        lastY = y;
+      }
+      ctx.stroke();
+    }
+
+    document.getElementById('i2cNarr').innerHTML = frames[i2cStep].note;
+  }
+
+  document.getElementById('i2cAddr').onchange = drawI2c;
+  document.getElementById('i2cData').onchange = drawI2c;
+  document.getElementById('i2cRange').oninput = function(){ i2cStep = +this.value; drawI2c(); };
+  document.getElementById('i2cPrev').onclick = function(){ if(i2cStep>0){ i2cStep--; drawI2c(); } };
+  document.getElementById('i2cNext').onclick = function(){ i2cStep++; drawI2c(); };
+  document.getElementById('i2cNack').onclick = function(){
+    i2cNack = !i2cNack;
+    this.classList.toggle('on', i2cNack);
+    this.textContent = i2cNack ? '✓ 恢复正常从机（ACK）' : '⚠ 模拟从机掉线（制造 NACK）';
+    i2cStep = 99;
+    drawI2c();
+  };
+  document.getElementById('i2cPlay').onclick = function(){
+    if(i2cTimer){ clearInterval(i2cTimer); i2cTimer = null; this.textContent = '▶ 逐拍播放'; return; }
+    i2cStep = 0; drawI2c();
+    this.textContent = '⏸ 暂停';
+    i2cTimer = setInterval(function(){
+      var max = buildI2cFrames().length - 1;
+      if(i2cStep < max){ i2cStep++; drawI2c(); }
+      else { clearInterval(i2cTimer); i2cTimer = null; document.getElementById('i2cPlay').textContent = '▶ 逐拍播放'; }
+    }, 450);
+  };
+
+  /* ==================== TAB 2: SPI ==================== */
+  var spiMode = 0, spiStep = 9, spiTimer = null;
+  function drawSpi(){
+    var cpol = (spiMode >> 1) & 1;
+    var cpha = spiMode & 1;
+    var byteVal = parseInt(document.getElementById('spiByte').value, 16);
+    var cv = document.getElementById('cvSpi'), ctx = cv.getContext('2d');
+    var W = cv.width, H = cv.height;
+    ctx.clearRect(0,0,W,H);
+
+    var slots = 10; // 0=CS down, 1..8=bits 7..0, 9=CS up
+    var left = 72, cw = (W - left - 18) / slots;
+    ctx.fillStyle = '#8ea0c0'; ctx.font = 'bold 12px monospace';
+    ctx.fillText('CS#', 14, 54);
+    ctx.fillText('SCLK', 14, 126);
+    ctx.fillText('MOSI', 14, 206);
+
+    // Column highlights & labels
+    for(var s=0; s<slots; s++){
+      var x = left + s*cw;
+      if(s === spiStep){
+        ctx.fillStyle = 'rgba(61,219,217,.12)';
+        ctx.fillRect(x, 12, cw, H-24);
+      }
+      ctx.strokeStyle = 'rgba(110,168,254,.1)';
+      ctx.beginPath(); ctx.moveTo(x, 24); ctx.lineTo(x, H-16); ctx.stroke();
+      ctx.fillStyle = '#9eb2d4'; ctx.font = 'bold 11px monospace'; ctx.textAlign = 'center';
+      var lb = s===0 ? '选中' : (s===9 ? '释放' : ('D'+(8-s)+'='+((byteVal>>(8-s))&1)));
+      ctx.fillText(lb, x + cw/2, 20);
+    }
+    ctx.textAlign = 'left';
+
+    // CS#
+    var csHi = 36, csLo = 68;
+    ctx.strokeStyle = '#b388ff'; ctx.lineWidth = 2.4; ctx.beginPath();
+    ctx.moveTo(left - 12, csHi);
+    for(var i=0; i<=spiStep; i++){
+      var x = left + i*cw;
+      if(i===0){ ctx.lineTo(x+cw*0.4, csHi); ctx.lineTo(x+cw*0.4, csLo); ctx.lineTo(x+cw, csLo); }
+      else if(i===9){ ctx.lineTo(x+cw*0.5, csLo); ctx.lineTo(x+cw*0.5, csHi); ctx.lineTo(x+cw, csHi); }
+      else { ctx.lineTo(x+cw, csLo); }
+    }
+    ctx.stroke();
+
+    // SCLK
+    var clkHi = 100, clkLo = 148;
+    var idleY = cpol ? clkHi : clkLo;
+    var actY  = cpol ? clkLo : clkHi;
+    ctx.strokeStyle = '#ffb85c'; ctx.lineWidth = 2.4; ctx.beginPath();
+    ctx.moveTo(left - 12, idleY);
+    var samplePoints = [];
+    for(var j=0; j<=spiStep; j++){
+      var sx = left + j*cw;
+      if(j===0 || j===9){
+        ctx.lineTo(sx + cw, idleY);
+      }else{
+        var e1 = sx + cw*0.25, e2 = sx + cw*0.75;
+        ctx.lineTo(e1, idleY);
+        ctx.lineTo(e1, actY);
+        ctx.lineTo(e2, actY);
+        ctx.lineTo(e2, idleY);
+        ctx.lineTo(sx + cw, idleY);
+        samplePoints.push({x: cpha ? e2 : e1, y: cpha ? (idleY+actY)/2 : (idleY+actY)/2, bit:(byteVal>>(8-j))&1});
+      }
+    }
+    ctx.stroke();
+
+    // MOSI
+    var mHi = 180, mLo = 228;
+    ctx.strokeStyle = '#3ddbd9'; ctx.lineWidth = 2.6; ctx.beginPath();
+    var lastM = mLo;
+    ctx.moveTo(left - 12, lastM);
+    for(var k=0; k<=spiStep; k++){
+      var mx = left + k*cw;
+      if(k===0 || k===9){
+        ctx.lineTo(mx + cw, mLo); lastM = mLo;
+      }else{
+        var b = (byteVal >> (8-k)) & 1;
+        var my = b ? mHi : mLo;
+        var shiftX = cpha ? (mx + cw*0.25) : mx;
+        ctx.lineTo(shiftX, lastM);
+        ctx.lineTo(shiftX, my);
+        ctx.lineTo(mx + cw, my);
+        lastM = my;
+      }
+    }
+    ctx.stroke();
+
+    // Sample red dots
+    samplePoints.forEach(function(pt){
+      ctx.strokeStyle = 'rgba(255,107,122,.45)'; ctx.lineWidth = 1.2;
+      ctx.setLineDash([3,3]);
+      ctx.beginPath(); ctx.moveTo(pt.x, 96); ctx.lineTo(pt.x, 236); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#ff6b7a';
+      ctx.beginPath(); ctx.arc(pt.x, pt.bit ? mHi : mLo, 5.5, 0, Math.PI*2); ctx.fill();
+    });
+
+    var edgeTxt = (cpol===0 && cpha===0) ? '上升沿采样（最常用 Mode 0）' :
+                  (cpol===0 && cpha===1) ? '下降沿采样（第 2 个边沿）' :
+                  (cpol===1 && cpha===0) ? '下降沿采样（空闲高，第 1 个边沿）' :
+                                           '上升沿采样（空闲高，第 2 个边沿）';
+    document.getElementById('spiNarr').innerHTML =
+      '<b>Mode ' + spiMode + '（CPOL=' + cpol + ', CPHA=' + cpha + '）：</b>SCLK 空闲时保持<b>' + (cpol?'高电平 1':'低电平 0') +
+      '</b>，从机在每个时钟周期的<b>' + edgeTxt + '</b>读取 MOSI 上的红点电平。如果主从机 CPOL/CPHA 没配成一样的，红点就会落到跳变沿上，收到的字节全部乱码！';
+  }
+
+  document.querySelectorAll('[data-mode]').forEach(function(b){
+    b.onclick = function(){
+      spiMode = +b.dataset.mode;
+      document.querySelectorAll('[data-mode]').forEach(function(x){ x.classList.toggle('on', x===b); });
+      drawSpi();
+    };
+  });
+  document.getElementById('spiByte').onchange = drawSpi;
+  document.getElementById('spiRange').oninput = function(){ spiStep = +this.value; drawSpi(); };
+  document.getElementById('spiPrev').onclick = function(){ if(spiStep>0){ spiStep--; document.getElementById('spiRange').value=spiStep; drawSpi(); } };
+  document.getElementById('spiNext').onclick = function(){ if(spiStep<9){ spiStep++; document.getElementById('spiRange').value=spiStep; drawSpi(); } };
+  document.getElementById('spiPlay').onclick = function(){
+    if(spiTimer){ clearInterval(spiTimer); spiTimer = null; this.textContent = '▶ 逐位播放'; return; }
+    spiStep = 0; document.getElementById('spiRange').value = 0; drawSpi();
+    this.textContent = '⏸ 暂停';
+    spiTimer = setInterval(function(){
+      if(spiStep < 9){ spiStep++; document.getElementById('spiRange').value = spiStep; drawSpi(); }
+      else { clearInterval(spiTimer); spiTimer = null; document.getElementById('spiPlay').textContent = '▶ 逐位播放'; }
+    }, 450);
+  };
+
+  drawI2c();
+  drawSpi();
+  if(location.hash && document.getElementById(location.hash.slice(1))) openTab(location.hash.slice(1));
+})();
+</script>
+</body>
+</html>

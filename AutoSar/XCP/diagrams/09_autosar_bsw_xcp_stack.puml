@@ -1,0 +1,45 @@
+@startuml
+!include _style.puml
+top to bottom direction
+skinparam nodesep 16
+skinparam ranksep 24
+title AUTOSAR Classic BSW 中 XCP 协议栈完整拓扑（VZC-1）
+
+package "应用层 / 多核任务与 CDD 适配" {
+  component "多核 OS 控制任务\nCPU1: EV0(5ms)/EV1(10ms)\nCPU0: EV2(20ms)/EV3(50ms)\nCPU0: EV5(1s) | CPU2: EV4" as TASKS
+  component "CalAdapter (CDD @CPU2)\n• 安全门控 (UDS 27+车速==0)\n• TC3xx OVC 切页 & DCache\n• Seed&Key / 内存回调" as CALAD
+}
+
+package "BSW 系统服务与模式仲裁" {
+  component "EcuM / BswM / NvM\n上电初始化与模式仲裁\nSTORE_CAL_REQ 固化" as BSWM
+  component "OS / StbM / Det\nOS Counter / STM 时间戳\nSpinlock / DET (0x02..0x12)" as SYSSVC
+}
+
+package "XCP 协议核心 (Doc 412)" {
+  component "Xcp Module (@CPU1 5ms MainFunction)\nCTO 分发 / 动态 DAQ 池 (6144B) / 过载检测\nConn0: 0x7A0/7A1 · Conn1: 0x7B0/7B1\nConn2 (可选): Ethernet UDP 5555" as XCP
+}
+
+package "底层通信接口（SWS 标准直连 vs PduR 扩展）" {
+  component "CanIf (+ 可选 PduR)\n按 CAN ID 映射 PDU\nRxInd / TxConf / TrigTx" as CANIF
+  component "SoAd + TcpIp + EthIf\nUDP 5555 Socket\nPacket Concatenation" as SOAD
+}
+
+package "MCAL 硬件驱动" {
+  component "Can Driver (MCMCAN)\n经典 8B / CAN-FD 64B" as CAN
+  component "Eth Driver (GETH)\n100/1000M 以太网" as ETH
+}
+
+TASKS -[hidden]-> BSWM
+CALAD -[hidden]-> SYSSVC
+
+TASKS --> XCP : Xcp_Event(EvId)
+CALAD <--> XCP : Xcp_Control /\nSetCalPage
+BSWM --> XCP : Xcp_Init() /\nSetTxMode()
+SYSSVC --> XCP : GetCounter /\nDet_ReportError
+
+XCP <--> CANIF : SWS 直连: CanIf_Transmit\n(扩展可经 PduR)
+XCP <--> SOAD : SWS 直连:\nSoAd_IfTransmit
+
+CANIF <--> CAN : Can_Write / ISR
+SOAD <--> ETH : EthIf_Transmit
+@enduml

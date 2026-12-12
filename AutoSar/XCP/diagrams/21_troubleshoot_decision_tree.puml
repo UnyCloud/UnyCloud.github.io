@@ -1,0 +1,30 @@
+@startuml
+!include _style.puml
+title XCP 现场排障决策树（物理层 → 协议层 → 应用层）
+
+start
+:发现 XCP 异常，抓总线 Trace;
+
+if (总线上有主站 0x7A0 发出吗?) then (否)
+  :物理层/上位机排查\n1. CAN 卡驱动与通道\n2. 120Ω 终端电阻\n3. CAN-FD 波特率与 BRS 采样点;
+  stop
+endif
+
+if (抓到从站回复 0x7A1 吗?) then (否)
+  :ECU 接入与调度排查\n1. Xcp_Control 量产门控是否关闭\n2. CanIf → PduR → Xcp PDU 路由\n3. Xcp_MainFunction 是否被调度;
+  stop
+endif
+
+if (回复 PID == 0xFE 负响应吗?) then (是)
+  :按错误码定位\n0x25 → Seed&Key 未解锁\n0x23 → 未切 RAM 工作页(写保护)\n0x30 → 调大 DYNAMIC_AREA_SIZE\n0x29 → 查命令时序 / MAX_BS;
+  stop
+endif
+
+if (现象为 DAQ 丢帧或波形断崖吗?) then (是)
+  :带宽与过载排查\n查 0xFD 0x06 EV_DAQ_OVERLOAD\n降采样率或升级 CAN-FD 64B;
+  stop
+endif
+
+:标定语义与缓存排查 (回 0xFF 但改数无效/乱码)\n1. 核对 EPK 与当前固件一致\n2. 核对 BYTE_ORDER (小端/大端)\n3. 查 SET_CAL_PAGE(ECU位) + 多核 OVC + D-Cache 失效;
+stop
+@enduml

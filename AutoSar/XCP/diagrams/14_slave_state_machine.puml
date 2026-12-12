@@ -1,0 +1,30 @@
+@startuml
+!include _style.puml
+top to bottom direction
+title XCP Slave 完整协议状态机（含 RESUME 与 PGM 态）
+hide empty description
+
+[*] --> DISCONNECTED : ECU 上电复位
+
+state "DISCONNECTED\n仅响应 CONNECT(0xFF) 与广播" as DISCONNECTED
+state "RESUME\n冷启动自发 NVM 已存 DAQ" as RESUME
+
+state CONNECTED {
+  state "LOCKED\n资源受保护" as LOCKED
+  state "UNLOCKED\n已解锁资源" as UNLOCKED
+  state "DAQ_RUNNING\n周期发送 DTO" as DAQ_RUNNING
+  [*] -down-> LOCKED
+  LOCKED -down-> UNLOCKED : GET_SEED + UNLOCK
+  UNLOCKED -down-> DAQ_RUNNING : START_STOP_SYNCH(Start)
+  DAQ_RUNNING -up-> UNLOCKED : START_STOP_SYNCH(Stop)
+}
+
+state "PGM_ACTIVE\nPROGRAM_START(0xD2) · 暂停 DAQ · Flash 擦写" as PGM_ACTIVE
+
+DISCONNECTED -right-> RESUME : NVM 有 RESUME 配置
+DISCONNECTED -down-> CONNECTED : CONNECT(0xFF, 0x00)
+RESUME -down-> CONNECTED : CONNECT(0xFF)\n回 EV_RESUME_MODE
+CONNECTED -up-> DISCONNECTED : DISCONNECT(0xFE)
+UNLOCKED -down-> PGM_ACTIVE : PROGRAM_START(0xD2)\n(需解锁 PGM)
+PGM_ACTIVE -up-> DISCONNECTED : PROGRAM_RESET(0xCF)\n软复位重启
+@enduml

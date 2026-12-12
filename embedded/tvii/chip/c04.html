@@ -1,0 +1,687 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="从上电到首个任务，练习追踪复位、内核接力和 OS 调度。"><title>c04 复位与启动 | TRAVEO T2G 学习手册</title>
+<link rel="stylesheet" href="../manual/manual.css">
+<link rel="stylesheet" href="deep.css">
+<link rel="stylesheet" href="../shared/v3-stage.css">
+<link rel="stylesheet" href="../shared/v2-labs.css">
+<link rel="stylesheet" href="c04-v3.css">
+<link rel="stylesheet" href="../shared/nav.css">
+<script src="../shared/v3-stage.js" defer></script>
+<script src="c04-v3.js" defer></script>
+<script src="c04-lesson.js" defer></script>
+<script src="../shared/v2-labs.js" defer></script>
+<script src="../shared/nav.js" defer></script>
+</head>
+<body style="--acc:#3ddbd9">
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+  <div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div>
+  <div class="spacer"></div>
+  <label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label>
+  <a class="home hide-sm" href="index.html">☰ 芯片专题</a>
+  <a class="home" href="../index.html">⌂ 总目录</a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+
+<div class="shell">
+<aside id="sidebar" aria-label="芯片与模块原理">
+  <div class="vol-h">芯片与模块原理 · 18 章</div>
+  <ol>
+    <li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li>
+    <li><a href="c01.html"><span class="no">c01</span><span>芯片总览与框图</span></a></li>
+    <li><a href="c02.html"><span class="no">c02</span><span>双核与核间通信</span></a></li>
+    <li><a href="c03.html"><span class="no">c03</span><span>内存和地址空间</span></a></li>
+    <li><a href="c04.html" class="active" aria-current="page"><span class="no">c04</span><span>复位与启动</span></a></li>
+    <li><a href="c05.html"><span class="no">c05</span><span>时钟树</span></a></li>
+    <li><a href="c06.html"><span class="no">c06</span><span>GPIO 和 HSIOM</span></a></li>
+    <li><a href="c07.html"><span class="no">c07</span><span>中断与异常</span></a></li>
+    <li><a href="c08.html"><span class="no">c08</span><span>CAN FD</span></a></li>
+    <li><a href="c09.html"><span class="no">c09</span><span>SCB：UART / SPI / I²C</span></a></li>
+    <li><a href="c10.html"><span class="no">c10</span><span>LIN 与 CXPI</span></a></li>
+    <li><a href="c11.html"><span class="no">c11</span><span>TCPWM</span></a></li>
+    <li><a href="c12.html"><span class="no">c12</span><span>SAR ADC</span></a></li>
+    <li><a href="c13.html"><span class="no">c13</span><span>DMA 与触发</span></a></li>
+    <li><a href="c14.html"><span class="no">c14</span><span>电源和低功耗</span></a></li>
+    <li><a href="c15.html"><span class="no">c15</span><span>看门狗与故障</span></a></li>
+    <li><a href="c16.html"><span class="no">c16</span><span>Flash 编程和 OTA 基础</span></a></li>
+    <li><a href="c17.html"><span class="no">c17</span><span>安全与保护</span></a></li>
+    <li><a href="c18.html"><span class="no">c18</span><span>RTC、Smart I/O、eFuse、其他资源</span></a></li>
+  </ol>
+  <div class="vol-nav"><a href="../index.html">全书总目录</a></div>
+</aside>
+
+<main class="doc v3-doc">
+  <div class="doc-kicker">CYT2BL · 芯片与模块原理 · 04 / 18 · V3 显微镜标杆</div>
+  <h1>c04 复位与启动：从上电 0 µs 到双核与 AUTOSAR 首个周期任务</h1>
+  <p class="lead">很多人以为单片机一通电 <code>main()</code> 就立刻开跑，结果第一次点板子“灯不亮、断点不中、冷上电死热复位好”直接懵圈。本章用大白话、<strong>5 大互动实验室 + 芯片内部显微镜动画 + 高清深色 PlantUML + HB-1 源码审计</strong>，把 CYT2BL 从电源爬升、ROM Boot、Flash Boot、CM0+ 清 ECC 放核到 CM4F 跑起 AUTOSAR OS 的每一微秒彻底扒开！</p>
+
+  <div class="v3-hero-badges">
+    <span class="v3-pill">🔬 芯片显微镜动态 SVG</span>
+    <span class="v3-pill">⚡ 5 套真实故障剧本</span>
+    <span class="v3-pill">📐 5 张高清可放大图解</span>
+    <span class="v3-pill warn">🛡 启动汇编逐行审计</span>
+    <span class="v3-pill danger">⚠ 含 Errata [138]/[229] &amp; 0x05FA 密码门</span>
+  </div>
+
+  <div class="toc-box">
+    <strong>本章直达地图</strong>
+    <a href="#v2-boot-relay">00 零基础拆穿</a>
+    <a href="#boot">01 显微镜①四棒接力</a>
+    <a href="#reset">02 显微镜②冷/热复位冲击波</a>
+    <a href="#vector">03 向量表、TOC2 与 IPC2 解码</a>
+    <a href="#handoff">04 双核交接与 0x05FA 审计器</a>
+    <a href="#first-light">05 虚拟板点灯与 AUTOSAR 门控</a>
+    <a href="#figures">06 高清 PlantUML 图解库</a>
+    <a href="#hb1">07 课堂板 HB-1 硬件实战</a>
+    <a href="#fault-cases">08 排障总表、纸面算例与自测</a>
+  </div>
+
+  
+  <h2 id="v2-boot-relay">00 · 零基础彻底拆穿：上电启动是一场“4×100 米接力赛”，CM4 排在最后一棒！</h2>
+  <p>当你给开发板通上 3.3 V 电源，并不是你的 <code>main()</code> 函数第一时间醒来。CYT2BL 内部有两颗大脑（小核 <strong>CM0+</strong> 和大核 <strong>CM4F</strong>），芯片出厂时就用硬件写死了一条规矩：<strong>上电瞬间只放小核 CM0+ 跑原厂安检，大核 CM4F 被锁在复位态睡觉</strong>，必须严丝合缝跑完下面 4 棒接力！ <span class="ev ds">原厂手册</span></p>
+
+  <div class="v3-analogy-grid">
+    <div class="v3-analogy-card">
+      <h3>第 1 棒 · Boot ROM（出厂安检员）</h3>
+      <p>刻死在硅片 <code>0x0000_0000</code> 里，用户永远改不了。通电后 CM0+ 先跑它：查芯片生命周期、加载出厂修调值、把频率升到 100 MHz，<strong>顺手清空 SRAM 末尾 2 KB</strong>。</p>
+    </div>
+    <div class="v3-analogy-card warn">
+      <h3>第 2 棒 · Flash Boot（门口核验员）</h3>
+      <p>住在 SFlash 里。去 <code>0x1700_7C00</code> 读 <strong>TOC2 户口本</strong>，打开 SWD 调试脚，默认等 <strong>20 ms 调试器监听窗</strong>，再把成绩单写进 <code>IPC_STRUCT[2].DATA0</code>。</p>
+    </div>
+    <div class="v3-analogy-card">
+      <h3>第 3 棒 · CM0+ 用户入口（大管家）</h3>
+      <p>终于轮到你的代码！第一件事：抢救备份 <code>RES_CAUSE</code> 与 <code>IPC2</code> → 用纯汇编 <strong>32 位全字清零 SRAM 建 ECC</strong> → 写密钥 <code>0x05FA</code> 拍醒大哥 CM4F！</p>
+    </div>
+    <div class="v3-analogy-card danger">
+      <h3>第 4 棒 · CM4F main()（主力选手）</h3>
+      <p>CM4F 醒来取自己的向量表、备好 C 环境、打开外部 16 MHz 晶振 + PLL 飙到 <strong>160 MHz</strong>，交接 <code>EcuM_Init → StartOS</code> 点亮第一个周期任务！</p>
+    </div>
+  </div>
+
+  <div class="v3-beginner-grid">
+    <div class="v3-beginner-card">
+      <h3>❓ 小白卡点 1：进不了 main()，是不是 16 MHz 晶振焊坏了？</h3>
+      <p><strong>大错特错！</strong>上电前 3 棒（ROM Boot、Flash Boot、CM0+ 入口）全程使用芯片内部自带的 <strong>IMO 8 MHz 振荡器</strong>，压根不需要外部晶振！哪怕把外部 16 MHz 晶振整个拆掉，芯片照样能跑进你的用户代码，只会在软件主动开 ECO 等待稳定时才卡住。</p>
+    </div>
+    <div class="v3-beginner-card">
+      <h3>❓ 小白卡点 2：为什么向量表第 2 个字永远是“奇数”（比如 <code>0x10000181</code>）？</h3>
+      <p>Cortex-M 处理器只支持 <strong>Thumb 指令集</strong>，硬件规定跳转目标地址的最低位（bit0）必须为 <code>1</code> 来声明“我是 Thumb 代码”。你的 <code>Reset_Handler</code> 实际指令在偶数地址 <code>0x10000180</code>，但向量表里必须存 <code>0x10000181</code>——写成偶数一上电立刻触发 <code>INVSTATE HardFault</code>！</p>
+    </div>
+    <div class="v3-beginner-card">
+      <h3>❓ 小白卡点 3：为什么按复位键好好的，一拔电源重新上电就死机？</h3>
+      <p><strong>99% 是冷上电 SRAM ECC 雷！</strong>热复位时 SRAM 供电不断、旧 ECC 校验位还在；但拔电冷上电（POR）后 SRAM 是一堆随机雪花，启动代码如果没先用汇编 <strong>32 位整字写</strong>清零 SRAM 就直接压栈或 8 位写，硬件 RMW 读旧值瞬间触发 2-bit ECC HardFault！</p>
+    </div>
+  </div>
+
+  
+  <h2 id="boot">01 · 芯片显微镜 ①：上电四棒接力动态 SVG 剧场（含 5 套真实炸机剧本）</h2>
+  <p>先别死背寄存器，直接操作下面这台 <strong>CYT2BL 芯片内部启动显微镜</strong>：点击<strong>「▶ 自动慢放四棒接力」</strong>看接力棒从电源一路飞到 CM4F，再切换右上角 5 套经典故障剧本，亲眼看每一种死机到底卡在哪一棒、该读哪个寄存器破案！</p>
+
+  <div id="c04-boot-microscope" class="v3-lab-box lab">
+    <div class="v3-lab-hd">
+      <h3>🔬 实验 ① · CYT2BL 上电四棒接力芯片显微镜</h3>
+      <strong id="c04-stage-txt" style="color:#8fe3c5;font-size:.9rem">当前进度：第 0 / 5 步</strong>
+    </div>
+    <div class="v3-controls">
+      <label for="c04-sc" style="color:#9cb8d4;font-size:.88rem">故障剧本：</label>
+      <select id="c04-sc">
+        <option value="normal">✅ 正常剧本：完整跑通 4 棒点亮双核 &amp; OS</option>
+        <option value="bad_sign">💥 故障 1：SECURE 验签失败（IPC2=0xF100_0100 卡死第 2 棒）</option>
+        <option value="no_ecc">💥 故障 2：冷上电漏做 32 位清 SRAM ECC（第 3 棒炸机）</option>
+        <option value="no_key">⚠ 故障 3：CM4_PWR_CTL 漏写 0x05FA 密钥（CM4 睡死）</option>
+        <option value="no_xtal">⚠ 故障 4：外部 16 MHz 晶振完全没焊（前 4 棒照样通!）</option>
+      </select>
+      <button type="button" id="c04-auto" class="v3-btn primary">▶ 自动慢放四棒接力</button>
+      <button type="button" id="c04-next" class="v3-btn">下一棒 →</button>
+      <button type="button" id="c04-reset" class="v3-btn">重置断电</button>
+    </div>
+
+    <div class="v3-svg-stage" aria-label="CYT2BL 上电四棒接力芯片显微镜 SVG 动画">
+      <svg viewBox="0 -8 680 193" width="680" height="193" role="img" aria-label="上电四棒接力实时电流与粒子动画">
+        <defs>
+          <marker id="c04m-cy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#3DDBD9"/></marker>
+          <marker id="c04m-ok" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#34D399"/></marker>
+        </defs>
+
+        
+        <path id="w-hw-rom" d="M 118 82 L 146 82" fill="none" stroke="#3DDBD9" stroke-width="3" class="v3-wire idle" marker-end="url(#c04m-cy)"/>
+        <path id="w-rom-fb" d="M 248 82 L 284 82" fill="none" stroke="#F2C18B" stroke-width="3" class="v3-wire idle" marker-end="url(#c04m-cy)"/>
+        <path id="w-fb-m0"  d="M 388 82 L 424 82" fill="none" stroke="#3DDBD9" stroke-width="3" class="v3-wire idle" marker-end="url(#c04m-cy)"/>
+        <path id="w-m0-m4"  d="M 528 82 L 560 82" fill="none" stroke="#A78BFA" stroke-width="3" class="v3-wire idle" marker-end="url(#c04m-cy)"/>
+        <path id="w-m4-ok"  d="M 614 128 L 614 156 L 64 156" fill="none" stroke="#34D399" stroke-width="2.6" class="v3-wire idle" marker-end="url(#c04m-ok)"/>
+
+        
+        <g id="b-hw">
+          <rect x="12" y="36" width="106" height="90" rx="9" fill="#13253A" stroke="#3E5D7C" stroke-width="1.6"/>
+          <text x="65" y="58" text-anchor="middle" font-size="11" font-weight="700" fill="#93C5FD">起跑枪</text>
+          <text x="65" y="79" text-anchor="middle" font-size="12.5" font-weight="700" fill="#EDF6FF">POR/XRES</text>
+          <text x="65" y="99" text-anchor="middle" font-size="10" fill="#9CB4CC">3.3V+265µs</text>
+          <text x="65" y="114" text-anchor="middle" font-size="10" fill="#8FE3C5">IMO 8 MHz</text>
+        </g>
+
+        <g id="b-rom">
+          <rect x="148" y="36" width="100" height="90" rx="9" fill="#102C32" stroke="#3E5D7C" stroke-width="1.6"/>
+          <text x="198" y="58" text-anchor="middle" font-size="11" font-weight="700" fill="#8FE3C5">第 1 棒</text>
+          <text x="198" y="79" text-anchor="middle" font-size="12.5" font-weight="700" fill="#EDF6FF">ROM Boot</text>
+          <text x="198" y="99" text-anchor="middle" font-size="10" fill="#9CB4CC">0x0000_0000</text>
+          <text x="198" y="114" text-anchor="middle" font-size="9.5" fill="#FF9F9F">清末尾 2KB</text>
+        </g>
+
+        <g id="b-fb">
+          <rect x="286" y="36" width="102" height="90" rx="9" fill="#251E15" stroke="#3E5D7C" stroke-width="1.6"/>
+          <text x="337" y="58" text-anchor="middle" font-size="11" font-weight="700" fill="#F2C18B">第 2 棒</text>
+          <text x="337" y="79" text-anchor="middle" font-size="12.5" font-weight="700" fill="#EDF6FF">Flash Boot</text>
+          <text x="337" y="99" text-anchor="middle" font-size="10" fill="#E3D0B8">TOC2+20ms</text>
+          <text x="337" y="114" text-anchor="middle" font-size="9.5" fill="#8FE3C5">写 IPC2</text>
+        </g>
+
+        <g id="b-m0">
+          <rect x="426" y="36" width="102" height="90" rx="9" fill="#12273B" stroke="#3E5D7C" stroke-width="1.6"/>
+          <text x="477" y="58" text-anchor="middle" font-size="11" font-weight="700" fill="#6EE7B7">第 3 棒</text>
+          <text x="477" y="79" text-anchor="middle" font-size="12.5" font-weight="700" fill="#EDF6FF">CM0+ 用户</text>
+          <text x="477" y="99" text-anchor="middle" font-size="10" fill="#B9D4EE">清 SRAM ECC</text>
+          <text x="477" y="114" text-anchor="middle" font-size="9.5" fill="#F2C18B">密钥 0x05FA</text>
+        </g>
+
+        <g id="b-m4">
+          <rect x="562" y="36" width="106" height="90" rx="9" fill="#1E1736" stroke="#3E5D7C" stroke-width="1.6"/>
+          <text x="615" y="58" text-anchor="middle" font-size="11" font-weight="700" fill="#C4B5FD">第 4 棒</text>
+          <text x="615" y="79" text-anchor="middle" font-size="12.5" font-weight="700" fill="#EDF6FF">CM4F main</text>
+          <text x="615" y="99" text-anchor="middle" font-size="10" fill="#DDD6FE">ECO+PLL160M</text>
+          <text x="615" y="114" text-anchor="middle" font-size="9.5" fill="#8FE3C5">AUTOSAR OS</text>
+        </g>
+
+        
+        <g id="c04-orb" class="v3-orb" style="opacity:0">
+          <rect x="-50" y="-13" width="100" height="26" rx="13" fill="#156B70" stroke="#8FE3C5" stroke-width="2"/>
+          <text id="c04-orb-txt" x="0" y="4" text-anchor="middle" font-size="10.5" font-weight="700" font-family="Consolas, monospace" fill="#FFFFFF">待命</text>
+        </g>
+        <text x="340" y="174" text-anchor="middle" font-size="11" fill="#89A4BE">底部绿线代表双核启动成功并经共享内存完成代次握手</text>
+      </svg>
+      <small id="c04-svg-cap" class="v3-svg-caption">待命</small>
+    </div>
+
+    <div class="v3-telemetry">
+      <div class="v3-metric" id="c04-m-clk"><small>当前主时钟源</small><strong>0 MHz</strong></div>
+      <div class="v3-metric" id="c04-m-ipc"><small>IPC_STRUCT[2].DATA0</small><strong>0x0000_0000</strong></div>
+      <div class="v3-metric" id="c04-m-cm4"><small>CM4F 核状态</small><strong>OFF</strong></div>
+      <div class="v3-metric" id="c04-m-swd"><small>SWD 调试口状态</small><strong>未供电</strong></div>
+    </div>
+    <div id="c04-boot-verdict" class="v3-verdict"></div>
+  </div>
+
+  
+  <h3>原厂引导的 3 条铁边界（不再混淆 ROM Boot / Flash Boot / 应用 Bootloader）</h3>
+  <p>根据 CYT2BL Datasheet §8（第 26 页）与 Architecture TRM §11 / §34 <span class="ev ds">原厂手册</span>，日常口语里的“启动代码”实际上包含 3 段责任完全不同的程序：</p>
+  <div class="table-wrap"><table class="regtbl">
+    <thead><tr><th>阶段</th><th>物理位置</th><th>谁执行</th><th>核心动作与用户可控性</th><th>可观测取证方式</th></tr></thead>
+    <tbody>
+      <tr><td><strong>ROM Boot</strong></td><td>片内 Boot ROM<br><code>0x0000_0000</code></td><td>CM0+</td><td>出厂固化不可修改；加载校准修调与生命周期保护；<strong>清零 SRAM 末尾 2 KB（Errata [138]）</strong>；默认升至 100 MHz 后交接 SFlash。</td><td>不可直接单步；若此阶段前失败，连 SWD 都打不开。</td></tr>
+      <tr><td><strong>Flash Boot</strong></td><td>Supervisory Flash<br>(SFlash)</td><td>CM0+</td><td>原厂固化引导（<strong>不是</strong>整车 UDS OTA Bootloader！）；读 <code>TOC2 (0x1700_7C00)</code>、配置 SWD 调试引脚、等待调试器监听窗口（默认 20 ms）、按生命周期验签并写状态码至 <code>IPC_STRUCT[2].DATA0</code>。</td><td>读 <code>IPC_STRUCT[2].DATA0</code>（<code>0xA100_0100</code>=成功，<code>0xF100_0100</code>=验签错）。</td></tr>
+      <tr><td><strong>用户 Reset_Handler</strong></td><td>Code Flash<br><code>0x1000_0000</code></td><td>先 CM0+<br>后 CM4F</td><td>用户完全可控！备份 <code>RES_CAUSE</code>/<code>IPC2</code> → 汇编 32 位清 SRAM ECC → CopyTable/ClearTable → 写 <code>CM4_VECTOR_TABLE_BASE</code> &amp; <code>0x05FA</code> 放行 CM4。</td><td>链接 <code>.map</code>、镜像前两字、SWD 硬件断点。</td></tr>
+    </tbody>
+  </table></div>
+
+  
+  <details style="margin:1rem 0 1.4rem">
+    <summary style="cursor:pointer;color:#8fe3c5;font-weight:600">展开补充互动：经典 V2 四棒步进卡片对比视图（点击体验）</summary>
+    <div id="lab-c04-boot" class="lab v2-lab" style="margin-top:.7rem"></div>
+  </details>
+
+  <h3 id="rom-flash-boot-detail">1.1 显微镜拆解：Boot ROM 与 Flash Boot 上电前 20 ms 悄悄做了哪 11 件“隐形脏活”？</h3>
+  <p>很多工程师调试器连不上、或者程序根本进不了 <code>main()</code>，第一反应就是怀疑自己的 C 代码写错了。其实在你的第一行汇编执行之前，芯片原厂固化的两段隐藏程序已经替你跑了整整 11 道严格安检（依据 Infineon TRAVEO™ T2G Architecture TRM §34 与 AN220118 <span class="ev ds">原厂手册</span>）：</p>
+  <div class="table-wrap"><table class="regtbl">
+    <thead><tr><th>阶段</th><th>序号与动作</th><th>硬件/内存副作用（小白最容易踩雷的地方）</th></tr></thead>
+    <tbody>
+      <tr><td rowspan="6"><strong>第 1 棒<br>Boot ROM</strong><br><code>0x0000_0000</code><br>硅片掩膜固化<br>用户永不可改</td><td>① 锁定只跑 CM0+</td><td>硬件强制保持 CM4F 处于 <code>OFF/RESET</code> 状态，任何外部中断此时都未开放。</td></tr>
+      <tr><td>② 读取芯片生命周期（eFuse）</td><td>区分 <code>VIRGIN / NORMAL / NORMAL_PROVISIONED / SECURE / RMA</code>，决定允许哪些调试访问权限（DAP 策略）。</td></tr>
+      <tr><td>③ 装载模拟/时钟出厂修调值</td><td>把片内 IMO、带隙基准、LDO 电压校准参数写入修调寄存器，让芯片告别“出厂离散偏差”。</td></tr>
+      <tr><td>④ 临时提升内部时钟至 100 MHz</td><td>加速后续密码学哈希验签，避免冷启动耗掉上百毫秒。</td></tr>
+      <tr><td>⑤ <strong>清空 SRAM 末尾 2 KB</strong></td><td>作为 ROM Boot 临时堆栈与工作缓冲——<strong>这就是你绝不能把断电保持区放在 SRAM 最高地址的物理原因！</strong></td></tr>
+      <tr><td>⑥ 校验 Flash Boot 完整性并移交</td><td>验签通过后跳转到 SFlash 中的 Flash Boot；若此处失败，SWD 引脚尚未开启，仿真器完全无法附着。</td></tr>
+      <tr><td rowspan="5"><strong>第 2 棒<br>Flash Boot</strong><br>SFlash 受保护区<br>读 TOC2 指挥</td><td>⑦ 读取 <code>0x1700_7C00</code> TOC2</td><td>核查 TOC2 魔数、长度与 CRC；若破坏则写入错误码 <code>0xF100_0102</code> 到 <code>IPC_STRUCT[2].DATA0</code> 并停机。</td></tr>
+      <tr><td>⑧ 按 <code>SWJ_PINS_CTL</code> 开启调试脚</td><td><strong>此时 P23.5/6/7 才从默认普通 GPIO 切换为 SWCLK/SWDIO/SWDOE！</strong>这也是连接调试器的最早合法窗口。</td></tr>
+      <tr><td>⑨ 等待 <code>LISTEN_WINDOW</code>（默认 20 ms）</td><td>原地监听仿真器发来的 Acquire 握手信号；若 <code>SWJ_PINS_CTL</code> 禁用了调试脚，此窗口直接跳过。</td></tr>
+      <tr><td>⑩ 校验用户 CM0+ 应用并写成绩单</td><td>若 <code>APP_AUTH_CTL</code> 使能则执行 RSASSA-PKCS1-v1.5 验签；无论成败都把结果码写入 <code>IPC_STRUCT[2].DATA0</code>（正常为 <code>0xA100_0100</code>），并占用 SRAM 末尾至多 6 KB（注意 Errata 边界）。</td></tr>
+      <tr><td>⑪ 跳转至 CM0+ 用户向量表</td><td>从 TOC2 指定的用户应用首地址（常规 <code>0x1000_0000</code>）取初始 <code>MSP</code> 与 <code>Reset_Handler</code>，正式交棒给你的第一行代码！</td></tr>
+    </tbody>
+  </table></div>
+  <div class="tipbox">
+    <strong>一句话看懂“为什么板子变砖了”：</strong>只要你能用仿真器连上 CM0+ 并读到 <code>IPC_STRUCT[2].DATA0</code>，就说明 Boot ROM 与 Flash Boot 至少已经跑到第 ⑧ 步，芯片绝对没坏，99% 是 TOC2 配置或应用签名/首地址写错；反之如果连 <code>Connect-Under-Reset</code> 都连不上，先别改代码——拿示波器直接测 3.3 V 电源与 <code>XRES_L</code> 脚电平！
+  </div>
+
+  
+  <h2 id="reset">02 · 芯片显微镜 ②：7 大复位源分层冲击波（彻底分清冷复位 vs 热复位！）</h2>
+  <p>同样是“重启了一次”，拔电源（POR）、按复位键（XRES_L）和看门狗超时（WDT）在硬件里砸毁的范围完全不同！点击下方 <strong>7 种复位源按钮</strong>，观察芯片 5 大硬件域谁被瞬间洗白、谁被保留：</p>
+
+  <div id="c04-reset-lab" class="v3-lab-box lab">
+    <div class="v3-lab-hd">
+      <h3>🔬 实验 ② · 7 大复位源硬件影响域冲击波显微镜</h3>
+      <span class="ev ds">Architecture TRM §19</span>
+    </div>
+    <div class="v3-chip-row">
+      <button type="button" class="v3-chip danger active" data-rst="por">❄ POR 上电冷复位</button>
+      <button type="button" class="v3-chip danger" data-rst="bod">💥 BOD 欠压复位</button>
+      <button type="button" class="v3-chip" data-rst="xres">🔌 XRES_L 外部引脚复位</button>
+      <button type="button" class="v3-chip" data-rst="wdt">🐕 WDT 看门狗复位</button>
+      <button type="button" class="v3-chip" data-rst="mcwdt">⏱ MCWDT 复位</button>
+      <button type="button" class="v3-chip" data-rst="sw">💻 SW 软件复位 ($11 01)</button>
+      <button type="button" class="v3-chip" data-rst="csv">📉 CSV 时钟丢失复位</button>
+    </div>
+
+    <div class="v3-svg-stage" aria-label="复位源冲击波扫过芯片五大域动画">
+      <svg viewBox="0 0 680 96" width="680" height="96" role="img" aria-label="复位信号触发冲击波路径">
+        <rect x="12" y="16" width="212" height="64" rx="10" fill="#13253A" stroke="#3DDBD9" stroke-width="1.6"/>
+        <text id="rst-svg-src" x="118" y="42" text-anchor="middle" font-size="13" font-weight="700" fill="#EDF6FF">POR 上电冷复位</text>
+        <text id="rst-svg-kind" x="118" y="64" text-anchor="middle" font-size="11" fill="#F2C18B">高压冷复位域</text>
+
+        <path id="rst-wave-wire" d="M 224 48 L 430 48" fill="none" stroke="#FF8585" stroke-width="4" class="v3-wire fast"/>
+
+        <rect x="434" y="16" width="234" height="64" rx="10" fill="#102535" stroke="#5B86AE" stroke-width="1.6"/>
+        <text x="551" y="42" text-anchor="middle" font-size="12.5" font-weight="700" fill="#8FE3C5">SRSS 复位控制器 &amp; 五大硬件域</text>
+        <text x="551" y="64" text-anchor="middle" font-size="10.5" fill="#B9D4EE">实时查看下方 5 块域状态变化 ↓</text>
+      </svg>
+    </div>
+
+    <div class="rst-domain-grid">
+      <div class="rst-domain-card" id="rst-d-sram"><small>① 片内 SRAM &amp; ECC</small><strong>—</strong></div>
+      <div class="rst-domain-card" id="rst-d-res"><small>② SRSS_RES_CAUSE 标志</small><strong>—</strong></div>
+      <div class="rst-domain-card" id="rst-d-swd"><small>③ SWD 调试引脚</small><strong>—</strong></div>
+      <div class="rst-domain-card" id="rst-d-clk"><small>④ 主时钟与 PLL</small><strong>—</strong></div>
+      <div class="rst-domain-card" id="rst-d-io"><small>⑤ 外设与 GPIO 状态</small><strong>—</strong></div>
+    </div>
+    <div id="rst-verdict" class="v3-verdict"></div>
+  </div>
+
+  <p><strong>工程取证铁律：</strong>做测试记录时必须把<strong>冷启动（断电放完电再上电）</strong>、<strong>外部复位（XRES_L 拉低）</strong>、<strong>内部热复位（WDT / SW）</strong>拆成三条独立测试用例——绝不能把“按复位键能起来”等同于“冷上电没问题”！且读完 <code>SRSS_RES_CAUSE</code> 后必须<strong>写 1 清除（RW1C）</strong>，否则旧看门狗标志会永久残留污染下一次复位分析。</p>
+
+  <h3 id="res-cause-bits">2.1 寄存器级解码：SRSS.RES_CAUSE（0x4026_1800）与 RES_CAUSE2（0x4026_1804）</h3>
+  <p>在真实工位排查“板子为什么每隔几秒重启一次”时，光靠猜绝对破不了案。依据 Infineon TRAVEO™ T2G 寄存器手册与官方知识库 <strong>KBA236265</strong> <span class="ev ds">原厂手册</span>，系统资源子系统（SRSS）把所有复位原因记录在两个紧挨着的 32 位寄存器里——它们在热复位（LV 类）后保持原值，唯独在冷上电（POR）、欠压（BOD）或外部复位脚（XRES）拉低时才恢复出厂默认值。</p>
+  <div class="table-wrap"><table class="regtbl">
+    <thead><tr><th>寄存器与物理地址</th><th>位域与掩码</th><th>字段名</th><th>触发原因与复位域</th><th>工位第一眼怎么判断</th></tr></thead>
+    <tbody>
+      <tr><td rowspan="6"><code>SRSS.RES_CAUSE</code><br><code>0x4026_1800</code><br>POR 默认：<code>0x4000_0000</code><br>访问属性：<strong>RW1C</strong></td><td><code>bit [0]</code> (<code>0x01</code>)</td><td><code>RESET_WDT</code></td><td>片内基本看门狗（Basic WDT）下窗抢喂或上窗超时复位（HV 类）</td><td>检查是否在漫长擦写 Flash / 关中断期间饿死喂狗，或把窗口狗喂太早触发下限</td></tr>
+      <tr><td><code>bit [1]</code> (<code>0x02</code>)</td><td><code>RESET_ACT_FAULT</code></td><td>故障报告子系统（Fault Subsystem）配置的严重硬件错误触发复位（LV 类）</td><td>立刻去读 <code>FAULT_STRUCTx.STATUS</code> 与 <code>DATA0..3</code> 抓取精确 ECC / 保护违例地址</td></tr>
+      <tr><td><code>bit [4]</code> (<code>0x10</code>)</td><td><code>RESET_SOFT</code></td><td>软件主动复位（如写入 <code>AIRCR.SYSRESETREQ</code> 或 MCU 驱动执行软复位，LV 类）</td><td>正常 OTA 激活、诊断 <code>$11 01</code> 或断言失败主动重启；需结合软件保持区复位原因码区分</td></tr>
+      <tr><td><code>bit [5]</code> (<code>0x20</code>)</td><td><code>RESET_MCWDT0</code></td><td>多计数器看门狗 0 超时（LV 类，常分配给 CM0+ 或安全核监控）</td><td>核对 CM0+ 周期任务是否卡死在 SROM / IPC 等待循环</td></tr>
+      <tr><td><code>bit [6..8]</code> (<code>0x40/0x80/0x100</code>)</td><td><code>RESET_MCWDT1..3</code></td><td>多计数器看门狗 1/2/3 超时（LV 类，常分配给 CM4F 主核与 OS 监控）</td><td>核对 CM4 周期任务是否阻塞、WdgM 监督实体是否错过检查点</td></tr>
+      <tr><td><code>bit [30]</code> (<code>0x4000_0000</code>)</td><td><code>RESET_PORVDDD</code></td><td>电源上电复位（POR）基准标志（HV 类，与 XRES/BOD 同属高压冷复位）</td><td>如果每次重启只见冷复位默认值、所有热复位位全 0，说明是外部电源跌落或 XRES 被外部拉低</td></tr>
+      <tr><td rowspan="2"><code>SRSS.RES_CAUSE2</code><br><code>0x4026_1804</code><br>POR 默认：<code>0x0000_0000</code><br>访问属性：<strong>RW1C</strong></td><td><code>bits [15:0]</code></td><td><code>RESET_CSV_HF[15:0]</code></td><td>高频时钟监视器（CSV）检测到某路高频时钟停振或频偏越界（LV 类）</td><td>核查外部 16 MHz 晶体（ECO）是否虚焊、PLL 是否失锁，或睡眠切换时钟前未先关 CSV</td></tr>
+      <tr><td><code>bit [16]</code> (<code>0x1_0000</code>)</td><td><code>RESET_CSV_REF</code></td><td>参考时钟监视器检测到参考时钟异常（LV 类）</td><td>核查 ILO / 参考时钟源使能状态与 CSV 窗口门限配置是否过严</td></tr>
+    </tbody>
+  </table></div>
+  <div class="tipbox">
+    <strong>专家避坑 · 为什么读取 <code>RES_CAUSE</code> 必须“先快照再写原值清零”？</strong><br>
+    ① <strong>RW1C（Write-1-to-Clear）陷阱：</strong>清零时绝对不能写 <code>0</code>（写 0 什么都不会发生！），必须把刚读出来的快照值写回原寄存器（如 <code>SRSS->RES_CAUSE = rawCause;</code>），这样既精准清掉已记录的位，又不会误伤读清间隙刚冒出来的新标志；<br>
+    ② <strong>必须在 <code>Mcu_Init()</code> 之前抢救：</strong>如果启动代码或 MCAL 初始化时顺手把 <code>RES_CAUSE</code> 清掉了却没存进变量，应用层和诊断服务再去读就永远是 <code>0</code>；<br>
+    ③ <strong>千万别在清零前直接清 SRAM：</strong>冷上电先清 SRAM 再把 <code>RES_CAUSE</code> 快照写进全局 <code>.noinit</code> 变量（或者先暂存在 CPU 通用寄存器 <code>R8/R9</code> 里，等 32 位全字清完 SRAM 建好 ECC 后再落盘到 SRAM），两全其美！
+  </div>
+
+  <h3>2.2 深度拆解：冷复位（HV）vs 热复位（LV）硬件冲击差异全览</h3>
+  <p>很多新手以为“按一下复位键”和“断电再上电”是一回事。但在 CYT2BL 的硅片内部，不同复位源接在完全不同的物理复位树上（D3 §19 表 19-1 <span class="ev ds">原厂手册</span>）：</p>
+  <div class="table-wrap"><table class="regtbl">
+    <thead><tr><th>硬件域</th><th>HV 冷复位（POR / BOD / XRES / Basic WDT）</th><th>LV 热复位（SOFT / MCWDT / ACT_FAULT / CSV）</th><th>工程上必须做的防范动作</th></tr></thead>
+    <tbody>
+      <tr><td><strong>片内 SRAM 内容与 ECC</strong></td><td>数据与 7-bit ECC 全部变成不可信的随机雪花</td><td>SRAM 数据与 ECC <strong>保持完好</strong>（仅写缓冲未排空时末字节可能丢失）</td><td>冷上电必须汇编 32 位整字写清零本核 SRAM；热复位保持段必须加魔数+CRC 校验后才敢信</td></tr>
+      <tr><td><strong>SRAM 末尾 2 KB / 6 KB</strong></td><td>Boot ROM 固定占用末尾 2 KB，Flash Boot 可能使用末尾 6 KB</td><td>同样会重新跑 Boot ROM 与 Flash Boot，末尾 6 KB <strong>照样被改写</strong></td><td>链接脚本严禁把任何业务变量、栈或热复位保留区放到 SRAM 末尾 6 KB</td></tr>
+      <tr><td><strong><code>RES_CAUSE</code> / <code>RES_CAUSE2</code></strong></td><td>POR/BOD/XRES 清回默认值；Basic WDT 置位 <code>bit0</code></td><td>对应原因位置 1 并与历史未清零位按位累积</td><td>启动早期快照后立即 RW1C 清零，否则多轮复位标志叠在一起分不清哪次引发</td></tr>
+      <tr><td><strong>时钟树（CLK_HF0 / ECO / PLL）</strong></td><td>全部退回硬件默认 IMO 8 MHz，ECO 与 PLL 关闭</td><td>退回 IMO，随后由 Boot ROM / Flash Boot 按 <code>TOC2_FLAGS</code> 临时提频</td><td>不能假设热复位后 PLL 还锁着，<code>Mcu_InitClock</code> 必须完整重走起振→锁相→等待周期→切换</td></tr>
+      <tr><td><strong>GPIO 与外部总线引脚</strong></td><td>所有引脚退回高阻态（High-Z），SWD 引脚也先退回 GPIO 直到 Flash Boot 重开</td><td>外设复位，驱动模式退回安全态；仅 Hibernate 唤醒才涉及 I/O 冻结解锁</td><td>关键执行器（MOSFET 栅极、SBC 唤醒脚、片选 CS）必须在板级配硬件上下拉电阻防浮空误动作</td></tr>
+    </tbody>
+  </table></div>
+
+  
+  <h2 id="vector">03 · 向量表前两字解码 + 互动实验 ③：TOC2 &amp; IPC[2] 启动状态解码仪</h2>
+  <p>Cortex-M 处理器启动时不会凭空猜函数地址，而是死死盯着<strong>向量表开头 8 个字节（两个 32 位小端字）</strong>：</p>
+  <ul>
+    <li><strong>第 1 字（偏移 <code>+0x00</code>）= 初始主栈指针 <code>MSP</code></strong>：必须落在有效专属 SRAM 栈区的上界（满递减栈向下生长），且必须 8 字节对齐；</li>
+    <li><strong>第 2 字（偏移 <code>+0x04</code>）= <code>Reset_Handler</code> 复位入口</strong>：最低位 <code>bit0</code> 必须为 <strong>1（奇数）</strong>表示 Thumb 状态！去掉最低位（<code>val &amp; ~1</code>）才等于链接 <code>.map</code> 中的函数真实地址。</li>
+  </ul>
+
+  <div class="worked-example">
+    <h3>纸面算例：把镜像开头 8 字节 <code>00 10 00 02 81 01 00 01</code> 彻底解码 <span class="ev hyp">假想示例</span></h3>
+    <p>设假想镜像向量表位于 <code>0x0100_0000</code>，代码区 <code>[0x0100_0100, 0x0100_0400)</code>，专属栈区 <code>[0x0200_0800, 0x0200_1000)</code>，链接 <code>.map</code> 显示入口符号 <code>Reset_Handler = 0x0100_0180</code>：</p>
+    <div class="calc">小端拆解前 4 字节 00 10 00 02  →  初始 SP   = 0x0200_1000  (正好等于栈区上界 ✓)
+小端拆解后 4 字节 81 01 00 01  →  向量原值  = 0x0100_0181  (最低位 bit0 = 1，奇数 Thumb 位 ✓)
+去掉 Thumb 位：0x0100_0181 &amp; ~1 = 0x0100_0180  (与 .map 入口符号完全一致 ✓)
+
+复算一行 Python：
+python -c "import struct; s,v=struct.unpack('&lt;II', bytes.fromhex('00 10 00 02 81 01 00 01')); print(hex(s), hex(v), hex(v&amp;~1), v&amp;1)"
+输出：0x2001000 0x1000181 0x1000180 1</div>
+    <p><strong>反例对照：</strong>若把后 4 字节改成 <code>80 01 00 01</code>（偶数），指令地址看着没变，但 <code>bit0 = 0</code>，CPU 一跳过去立刻触发 <code>UsageFault / HardFault (INVSTATE)</code>！</p>
+  </div>
+
+  
+  <div id="c04-toc2-lab" class="v3-lab-box lab">
+    <div class="v3-lab-hd">
+      <h3>🔬 实验 ③ · TOC2_FLAGS.CLOCK_CONFIG &amp; IPC_STRUCT[2].DATA0 实时解码仪</h3>
+      <span class="ev ds">AN229058 / TRM 表 34-8</span>
+    </div>
+    <div class="toc2-bits-row">
+      <div class="toc2-bit-card">
+        <label for="toc2-clk-sel" style="display:block;font-size:.82rem;color:#9cb8d4;margin-bottom:.35rem">选择 <code>TOC2_FLAGS[1:0] (CLOCK_CONFIG)</code></label>
+        <select id="toc2-clk-sel" style="width:100%;padding:.42rem;border-radius:7px;background:#0b1523;color:#edf6ff;border:1px solid #486b8e">
+          <option value="0">0b00 · IMO 8 MHz</option>
+          <option value="1">0b01 · 25 MHz (IMO+FLL)</option>
+          <option value="2">0b10 · 50 MHz (IMO+FLL)</option>
+          <option value="3" selected>0b11 · 100 MHz (ROM Boot 出厂默认)</option>
+        </select>
+        <p id="toc2-clk-out"></p>
+      </div>
+      <div class="toc2-bit-card">
+        <label for="toc2-ipc-sel" style="display:block;font-size:.82rem;color:#9cb8d4;margin-bottom:.35rem">选择调试器读到的 <code>IPC_STRUCT[2].DATA0</code></label>
+        <select id="toc2-ipc-sel" style="width:100%;padding:.42rem;border-radius:7px;background:#0b1523;color:#edf6ff;border:1px solid #486b8e">
+          <option value="0xA1000100" selected>0xA100_0100 · CY_FB_BOOT_OK</option>
+          <option value="0xF1000100">0xF100_0100 · CY_FB_ERROR_INVALID_APP_SIGN</option>
+          <option value="0xF1000102">0xF100_0102 · CY_FB_ERROR_TOC_INVALID</option>
+          <option value="0xF1000105">0xF100_0105 · CY_FB_ERROR_APP_OUT_OF_RANGE</option>
+          <option value="0x00000000">0x0000_0000 · 全零（已被覆写/未运行）</option>
+        </select>
+        <div id="toc2-ipc-out" class="v3-verdict" style="margin-top:.5rem"></div>
+      </div>
+    </div>
+  </div>
+
+  <h3 id="toc2-flags">3.1 SFlash TOC2（0x1700_7C00）与 TOC2_FLAGS（+0x1F8）逐位硬核拆解</h3>
+  <p>在 TRAVEO™ T2G 架构里，Flash Boot 相当于小区的“智能门禁”，而存放在受保护监控闪存（Supervisory Flash, SFlash）<code>0x1700_7C00</code> 处的 <strong>TOC2（Table of Contents 2）</strong> 就是门禁读取的配置档案袋（依据 Infineon <strong>AN228680</strong> 与 Architecture TRM §34 <span class="ev ds">原厂手册</span>）。其中偏移 <code>+0x1F8</code> 的 32 位 <strong><code>TOC2_FLAGS</code></strong> 直接左右着芯片启动速度、安全验签与调试器生死：</p>
+  <div class="table-wrap"><table class="regtbl">
+    <thead><tr><th>位域</th><th>字段名</th><th>合法编码与含义（原厂公开定义）</th><th>量产调优与避坑要点</th></tr></thead>
+    <tbody>
+      <tr><td><code>bits [1:0]</code></td><td><code>CLOCK_CONFIG</code></td><td><code>0x0</code>：IMO 8 MHz（关 FLL）；<code>0x1</code>：25 MHz（IMO+FLL）；<code>0x2</code>：50 MHz（默认）；<code>0x3</code>：沿用 ROM Boot 100 MHz</td><td>如果用户启动代码（清 SRAM + 拷 .data）耗时较长，保持 50/100 MHz 可把 C 环境初始化压缩到 1 ms 以内，但要同步注意启动期峰值电流与等待周期</td></tr>
+      <tr><td><code>bits [4:2]</code></td><td><code>LISTEN_WINDOW</code></td><td><code>0x0</code>：20 ms（默认）；<code>0x1</code>：10 ms；<code>0x2</code>：1 ms；<code>0x3</code>：<strong>0 ms（跳过）</strong>；<code>0x4</code>：100 ms</td><td><strong>极速冷启动杀手锏！</strong>车厂常要求上电到首帧 CAN 发出 &lt; 100 ms，把默认 20 ms 缩到 1 ms 或 0 ms 立省近 20 ms；但设为 0 ms 时调试器必须支持硬件 <code>Connect-Under-Reset</code> 才能抢连！</td></tr>
+      <tr><td><code>bits [6:5]</code></td><td><code>SWJ_PINS_CTL</code></td><td><code>0x2</code>：Flash Boot 使能 SWD/JTAG 引脚（默认）；<code>0x0 / 0x1 / 0x3</code>：<strong>启动期不使能 SWJ 引脚</strong></td><td><strong>联动暗规则：</strong>一旦禁用 SWJ 引脚，Flash Boot 会<strong>自动跳过 <code>LISTEN_WINDOW</code></strong> 不再白等！量产封口时务必提前确认调试恢复路径，切忌开发板误刷死锁</td></tr>
+      <tr><td><code>bits [8:7]</code></td><td><code>APP_AUTH_CTL</code></td><td><code>0x0</code>：开启应用数字签名校验（如 RSASSA-PKCS1-v1.5，默认安全态）；<code>0x1</code>：跳过验签直接跳入应用</td><td>开启安全启动时，签名验证耗时会占去数毫秒至数十毫秒，务必计入冷启动预算与 SBC 首喂看门狗超时预算；签错名时 <code>IPC2.DATA0 = 0xF100_0100</code></td></tr>
+      <tr><td><code>bits [10:9]</code></td><td><code>FB_BOOTLOADER_CTL</code></td><td>控制当用户主 Flash 为空（全 <code>0xFF</code>）时是否自动转入原厂内建 CAN/LIN 产线引导程序（EOL Bootloader）</td><td>新贴片空芯片产线免仿真器直接通过 CAN/LIN 灌装的首要依赖；量产已有应用时如误擦空主 Flash 会落入该环等待刷写</td></tr>
+    </tbody>
+  </table></div>
+  <div class="worked-example">
+    <h3>纸面算例：上电 100 ms 内发出首帧 CAN 的启动时间预算表 <span class="ev hyp">假想示例</span></h3>
+    <div class="calc">总目标：12 V 上电 → 发出第一帧应用 CAN 报文 ≤ 100 ms（同时必须在 SBC 首喂狗窗口内喂狗）
+  1) SBC Buck 上电稳压 + 释放 XRES_L 延迟               ≈  10.0 ms（需以实板示波器为准）
+  2) XRES_L RC 爬升 + SID70 硬件唤醒到 Active           ≈   0.3 ms
+  3) Boot ROM 修调 + 校验 Flash Boot                    ≈   2.5 ms
+  4) Flash Boot 监听窗（若沿用默认 20 ms vs 缩至 1 ms）  =  20.0 ms  (改 0x2 后仅 1.0 ms，立省 19 ms!)
+  5) CM0+ 清 SRAM 建 ECC + 写 0x05FA 放行 CM4F          ≈   1.8 ms
+  6) CM4F 拷 .data / 清 .bss + ECO 起振(约 2 ms) + PLL  ≈   4.5 ms
+  7) EcuM_Init → Mcu/Port/Can/CanTrcv → StartOS → 首帧  ≈  12.0 ms
+  ---------------------------------------------------------------------------
+  合计（默认 20 ms 窗）：≈ 51.1 ms ✓  |  合计（优化 1 ms 窗）：≈ 32.1 ms ✓（裕量翻倍！）</div>
+    <p><strong>实战教训：</strong>如果把 <code>LISTEN_WINDOW</code> 错配成 <code>100 ms</code>（<code>0x4</code>），光门禁傻等就已经用掉 100 ms——如果此时外部 SBC 的首次看门狗超时窗口恰好是 80 ms，MCU 还没进 <code>main()</code> 就会被 SBC 无限循环拍死复位！</p>
+  </div>
+
+  
+  <h2 id="handoff">04 · 双核接力与 AUTOSAR 交接 + 互动实验 ④：启动汇编逐行审计器</h2>
+  <p>把 CM0+ 放行 CM4F 想象成“打开第二间办公室的门”：<strong>门开了（<code>CM4_PWR_CTL = ENABLED</code>）不代表对方已经坐下办公，更不代表桌上共享资料已经对齐！</strong>双核启动必须死守 3 条工程铁律：</p>
+  <ol>
+    <li><strong>CM4 向量表必须 1024 B 对齐 + 写密码 <code>0x05FA</code>：</strong>先写 <code>CPUSS_CM4_VECTOR_TABLE_BASE</code>（低 10 位全 0），再写 <code>CPUSS_CM4_PWR_CTL = (0x05FAu &lt;&lt; 16) | 3u</code>。漏写 <code>0x05FA</code> 硬件静默丢弃，CM4 永远起不来！</li>
+    <li><strong>共享内存只能有唯一初始化者：</strong>HB-1 约定由 CM0+ 唯一清零 <code>SHARED_RAM</code>；CM4 绝不能把共享区放进自己的 <code>.bss</code> 清零表，否则一启动就把 CM0+ 刚写的握手标志冲没！</li>
+    <li><strong>热复位必须防“旧 Ready 幽灵”：</strong>热复位后共享 RAM 上次留下的 <code>ready = 1</code> 可能还在，必须附加<strong>单调启动代次（generation）</strong>，确认本次代次匹配才算真正就绪！</li>
+  </ol>
+
+  
+  <div id="c04-asm-audit" class="v3-lab-box lab">
+    <div class="v3-lab-hd">
+      <h3>🔬 实验 ④ · HB-1 启动汇编与放行 CM4 源码逐行审计器</h3>
+      <div class="v3-chip-row" style="margin:0">
+        <button type="button" class="v3-chip danger active" data-audit-mode="broken">❌ 问题原稿（含 5 大启动天坑）</button>
+        <button type="button" class="v3-chip" data-audit-mode="fixed">✅ 合规修复版（全部通关）</button>
+      </div>
+    </div>
+    <p class="v3-lab-sub">点击下方任意一行启动代码，查看它为什么会让板子冷启动死机、CM4 睡死或双核死锁：</p>
+    <div data-audit-list class="v3-audit-list"></div>
+    <div data-audit-detail class="v3-verdict"></div>
+  </div>
+
+  <h3 id="cm4-pwr-detail">4.1 硬件密码门全解剖：CM4_VECTOR_TABLE_BASE 与 CM4_PWR_CTL（写 0x05FA / 读 0xFA05）</h3>
+  <p>为什么 Infineon 要给放行 CM4F 专门设计一把 16 位密码锁？设想一下：万一程序跑飞出现野指针误踩总线寄存器，不小心把正在运行的 CM4F 核直接断电关停，整个车身控制与刹车辅助通信就瞬间瘫痪！依据 TRAVEO™ T2G Registers TRM 与 <strong>AN220118</strong> <span class="ev ds">原厂手册</span>，放行大核必须严格按以下 4 步硬件协议执行：</p>
+  <div class="table-wrap"><table class="regtbl">
+    <thead><tr><th>步骤</th><th>目标寄存器（CPUSS 子系统）</th><th>关键位域与硬性约束</th><th>写错会发生什么灾难</th></tr></thead>
+    <tbody>
+      <tr><td><strong>第 1 步</strong></td><td><code>CPUSS.CM4_VECTOR_TABLE_BASE</code></td><td><code>ADDR22 [31:10]</code>：填入 CM4F 向量表基址，<strong>必须 1024 字节对齐（低 10 位恒为 0）</strong>，例如 <code>0x1008_0000</code></td><td>若填 <code>0x1008_0200</code>，硬件静默截断低 10 位变成 <code>0x1008_0000</code>，CM4 取错 SP 与入口当场 HardFault！</td></tr>
+      <tr><td><strong>第 2 步</strong></td><td>数据同步屏障指令 <code>__DSB()</code></td><td>确保向量表基址已经真真正正落盘到 CPUSS 寄存器，不被总线写缓冲乱序重排到放核之后</td><td>偶发极难复现的竞态：CM4 先被释放，读到旧的 <code>0x0000_0000</code> 向量表跑飞</td></tr>
+      <tr><td><strong>第 3 步</strong></td><td><code>CPUSS.CM4_PWR_CTL</code></td><td><code>VECTKEYSTAT [31:16]</code> 写入必须为 <strong><code>0x05FA</code></strong>（注意：<strong>读回来永远是字节反转的 <code>0xFA05</code>！</strong>）；<br><code>PWR_MODE [1:0]</code>：<code>0=OFF</code>、<code>1=RESET</code>、<code>2=RETAINED</code>、<strong><code>3=ENABLED</code></strong>；完整写值 <code>0x05FA_0003</code></td><td>① 漏写高 16 位直接写 <code>3</code> → 硬件静默忽略，CM4 纹丝不动；<br>② 做了读-改-写（<code>reg |= 3</code>）→ 读回来的是 <code>0xFA05</code> 而非 <code>0x05FA</code>，写回去依然被硬件拒绝！</td></tr>
+      <tr><td><strong>第 4 步</strong></td><td><code>CPUSS.CM4_STATUS</code>（可选回读）</td><td>回读 <code>PWR_DONE</code> 与睡眠态位，确认 CM4 电源域已完成上电释放，再通过共享内存代次握手</td><td>盲目假设写完寄存器后 CM4 已经跑完 C 初始化，提前往共享区发业务消息会被 CM4 启动清零覆盖</td></tr>
+    </tbody>
+  </table></div>
+  <div class="warnbox">
+    <strong>双核新手最高发惨案 · 千万不要对 <code>CM4_PWR_CTL</code> 做 <code>|=</code> 读-改-写！</strong><br>
+    因为 <code>CM4_PWR_CTL[31:16]</code> <strong>读回值固定是 <code>0xFA05</code></strong>，而<strong>合法写入密钥是 <code>0x05FA</code></strong>！如果你写了看似老练的 <code>CPUSS->CM4_PWR_CTL |= 3u;</code>，CPU 会把 <code>0xFA05_0000</code> 读出来或上 <code>3</code> 再写回去，高 16 位是错误的 <code>0xFA05</code>，硬件立刻当场丢弃这次写操作！正确写法永远是整字直写：<code>CPUSS->CM4_PWR_CTL = (0x05FAu &lt;&lt; 16) | 3u;</code>。
+  </div>
+
+  <h3 id="dualcore-protocol">4.2 工业级双核握手协议：为什么 <code>volatile int ready = 1;</code> 在双核上会翻车？</h3>
+  <p>很多工程师在单核上写习惯了 <code>volatile uint32_t g_cm4Ready = 0;</code>，到了双核 CYT2BL 上照搬，结果 100 次上电里有 1 次死锁或热复位误判。原因有三条底层物理真相：</p>
+  <ol>
+    <li><strong><code>volatile</code> 只管编译器，不管硬件乱序与总线写缓冲：</strong>它仅阻止编译器把读写优化进寄存器，但 Cortex-M4F 带有总线写缓冲（Write Buffer）与乱序发射特性；若在写共享结构体载荷后不插 <code>__DMB()</code>（数据内存屏障），CM0+ 可能先看到 <code>ready == 1</code>、后看到载荷更新，读到半新半旧的撕裂数据！</li>
+    <li><strong>热复位残留“僵尸就绪态”：</strong>LV 热复位不会擦空 SRAM，上次运行留下的 <code>ready == 1</code> 依然躺在共享内存里。若 CM0+ 放核后立刻轮询 <code>while (!ready)</code>，它一微秒都不等就误以为新一轮 CM4 已经启动完毕，直接冲进业务！</li>
+    <li><strong>权威合规结构（代次 + 魔数 + 屏障）：</strong>由唯一初始化者（CM0+）在放核前先写 <code>magic = 0x54563247u</code>、递增 <code>bootGen++</code>、清零 <code>cm4AckGen = 0</code>、执行 <code>__DMB()</code> 再放核；CM4 备好自身全部驱动后再回写 <code>cm4AckGen = bootGen</code> 并执行 <code>__DSB()</code>；CM0+ 只有等到 <code>cm4AckGen == bootGen</code> 才宣布双核握手成功！</li>
+  </ol>
+
+  
+  <h3 id="config">启动配置工作单（手册、生成物与运行证据三方对账）</h3>
+  <div class="table-wrap"><table class="regtbl">
+    <thead><tr><th>配置项</th><th>设置依据与前置依赖</th><th>生成/烧录后必须核对什么</th></tr></thead>
+    <tbody>
+      <tr><td>复位来源与启动场景</td><td>拆分冷启动、外部 XRES_L、WDT/SW 热复位三种场景分别验收。</td><td>记录供电与 XRES_L 同步示波器波形 + 最早读取并清除的 <code>RES_CAUSE</code>。</td></tr>
+      <tr><td>两核向量表与栈</td><td>CM0+ 在 <code>0x1000_0000</code>；CM4 向量基址 1024 B 对齐；两核栈独立隔离。</td><td>核对镜像前两字（SP + 奇数入口）、<code>.map</code> 符号与硬件 <code>VTOR</code>。</td></tr>
+      <tr><td>共享内存与放核协议</td><td>明确唯一初始化者、启动代次、原子可见性（<code>volatile</code> 不等于同步屏障）。</td><td>核对两核 ClearTable 无重叠，热复位不误读旧 Ready。</td></tr>
+      <tr><td>AUTOSAR 启动交接</td><td><code>EcuM_Init</code> 前必须已具备有效栈和已初始化的 C 变量（R22-11 §7.3.1）。</td><td>确认 <code>EcuM_StartupTwo</code> 在自动启动任务首位，周期 Alarm 相位不抢跑。</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3 id="autosar">AUTOSAR 交接：EcuM → StartOS → EcuM_StartupTwo → 首个周期任务</h3>
+  <p>按照 AUTOSAR CP R22-11《Specification of ECU State Manager》§7.3 <span class="ev ds">AUTOSAR 规范</span>，软件交接严格分为 <strong>OS 之前（StartPreOS，尽量短、原则上不开中断或仅允许 Cat1）</strong> 和 <strong>OS 之后（<code>StartOS</code> 激活自动启动任务，首个动作调用 <code>EcuM_StartupTwo</code>）</strong>。工程最常踩的坑是：把周期业务 Alarm 配成“随应用模式自动启动”，结果第 8 ms 就触发了周期任务，而 <code>EcuM_StartupTwo</code> 第 12 ms 才完成初始化——哪怕加了门控跳过第 8 ms，下一次也会在第 18 ms 跑（距就绪只有 6 ms 而非需求规定的 10 ms）！正确做法是取消自动启动，在初始化成功发布就绪后用 <code>SetRelAlarm(AlarmId, 10, 10)</code> 动态起跑！</p>
+
+  <h4 id="autosar-7gates">4.3 工程落地对照表：CM4F 从 Reset_Handler 到首个应用任务的 7 道安检闸门</h4>
+  <p>在实际 AUTOSAR 车规项目里，最常见的“启动偶发 HardFault”不是硬件坏了，而是有人把依赖 OS 或依赖时钟的模块塞进了错误的初始化阶段。把下面 7 道闸门的<strong>允许/禁止清单</strong>贴在工位上，审代码一眼就能揪出越界调用：</p>
+  <div class="table-wrap"><table class="regtbl">
+    <thead><tr><th>闸门顺序</th><th>典型入口函数</th><th>此刻系统处于什么状态</th><th>允许做的事</th><th>严禁做的事（踩中必炸）</th></tr></thead>
+    <tbody>
+      <tr><td><strong>1 · 汇编建地基</strong></td><td><code>Reset_Handler</code></td><td>仅本核复位释放；SRAM ECC 未建、<code>.data/.bss</code> 未初始化</td><td>暂存 <code>RES_CAUSE</code>、32 位全字清本核 SRAM、设置初始 <code>MSP</code></td><td>严禁调用任何 C 函数、压栈、读写全局/静态变量或字节写 SRAM</td></tr>
+      <tr><td><strong>2 · C 环境就绪</strong></td><td><code>SystemInit</code> / 启动拷清</td><td>SRAM ECC 已建立；Flash 拷 <code>.data</code>、清 <code>.bss</code>、开 FPU <code>CPACR</code></td><td>配置本核 <code>VTOR</code>、使能指令/数据缓存与 FPU、校验共享区代次</td><td>严禁重复清零已被 CM0+ 写入的共享内存（须标 <code>NOLOAD</code>）</td></tr>
+      <tr><td><strong>3 · StartPreOS 零期</strong></td><td><code>EcuM_AL_DriverInitZero</code></td><td><code>EcuM_Init()</code> 首步；中断关闭、OS 未启动、时钟可能仍在 IMO</td><td>初始化 <code>Det</code>、<code>Dem_PreInit</code> 等不依赖后置配置的轻量模块</td><td>严禁依赖 OsCounter 延时、发 CAN 报文或触发异步 Flash 回调</td></tr>
+      <tr><td><strong>4 · StartPreOS 一期</strong></td><td><code>EcuM_AL_DriverInitOne</code></td><td>仍处关中断单线程，依次点亮底层时钟、引脚与基础外设</td><td>按严格顺序调 <code>Mcu_Init → Mcu_InitClock → Mcu_DistributePllClock → Port_Init → Gpt/Spi/Can/Wdg_Init</code></td><td>严禁在 PLL 未锁前先切高主频，严禁在 <code>Port_Init</code> 前操作外设总线引脚</td></tr>
+      <tr><td><strong>5 · 启动内核调度</strong></td><td><code>StartOS(AppMode)</code></td><td>切换至 OS 调度器接管；开启系统滴答（SysTick/TCPWM）与 Cat2 中断</td><td>按配置仅自动激活唯一的启动初始化任务（<code>InitTask</code>，高优先级）</td><td>严禁同时把业务周期 Alarm 设为自动启动（会导致抢跑与相位漂移！）</td></tr>
+      <tr><td><strong>6 · StartPostOS 二期</strong></td><td><code>EcuM_StartupTwo</code></td><td>OS 多任务、Alarm、资源锁与中断全线就绪</td><td>依次调用 <code>SchM_Init → BswM_Init → NvM_ReadAll → ComM/CanSM/Dcm_Init</code>，等待关键服务就绪</td><td>严禁在 <code>InitTask</code> 里死等长耗时阻塞操作而饿死看门狗或低优先级存储服务</td></tr>
+      <tr><td><strong>7 · 发布就绪并起跑</strong></td><td><code>SetRelAlarm(...)</code></td><td>全部 BSW 模块与双核握手均已通过校验</td><td>发布本次启动代次就绪标志，动态启动 10 ms 周期 Alarm，<code>TerminateTask()</code> 退场</td><td>严禁裸写 <code>while(1)</code> 霸占高优先级启动任务不退出，否则低优先级应用永远饿死</td></tr>
+    </tbody>
+  </table></div>
+
+  
+  <h2 id="first-light">05 · 互动实验 ⑤：点亮第一盏灯（虚拟板 &amp; AUTOSAR 10 ms 起跑相位验证）</h2>
+  <p>把上面讲的“复位线一直有效 / Alarm 自动启动抢跑 / 正确等就绪后再开 10 ms 周期”放到虚拟课堂板上亲自上电跑一遍！目标：<strong>初始化就绪后再满 10 ms（第 22 ms）灯首次亮</strong>。</p>
+
+  <div id="first-light-lab" class="v3-lab-box lab" hidden>
+    <div class="v3-lab-hd">
+      <h3>🔬 实验 ⑤ · 虚拟课堂板上电时序与 10 ms 周期门控模拟器</h3>
+      <span class="ev hyp">假想时序教学模型</span>
+    </div>
+    <form class="v3-controls">
+      <label for="startup-scenario" style="color:#9cb8d4;font-size:.88rem">课堂板设置：</label>
+      <select id="startup-scenario">
+        <option value="normal">✅ 正常：就绪(12ms)后再启动 10ms 周期 → 22ms 首亮</option>
+        <option value="reset-held">❌ 对照一：电源有了，但复位线 XRES_L 一直被拉低</option>
+        <option value="early-alarm">⚠ 对照二：Alarm 自动启动太早（8ms 被拦、18ms 早亮 4ms!）</option>
+      </select>
+      <button type="button" id="startup-run" class="v3-btn primary">上电看结果</button>
+      <button type="button" id="startup-step" class="v3-btn">下一事件 →</button>
+      <button type="button" id="startup-restart" class="v3-btn">从头再来</button>
+    </form>
+    <div class="c04-led-board" aria-live="polite" aria-atomic="true">
+      <span id="startup-led" class="startup-led">灯灭</span>
+      <strong id="startup-status">等待上电</strong>
+      <span id="startup-context">还没有启动记录。</span>
+    </div>
+    <div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">模拟时间</th><th scope="col">刚发生什么</th><th scope="col">灯的状态</th></tr></thead><tbody id="startup-timeline"><tr><td>—</td><td>还没有启动记录</td><td>灭</td></tr></tbody></table></div>
+  </div>
+  <noscript><p>脚本已关闭：正常例第 12 ms 就绪、第 22 ms 首亮；复位持续有效时无用户入口；早启动 Alarm 第 8 ms 被拦、第 18 ms 亮灯（提前 4 ms）。</p></noscript>
+
+  <h3 id="lab">五步日志追查工坊（从假想启动日志定位唯一配置错因）</h3>
+  <pre><code> 0 ms  外部复位线解除；台架已核对供电条件
+ 2 ms  CM0+ 到达用户复位入口
+ 3 ms  CM0+ 发出本次放核请求      代次 7
+ 4 ms  CM4F 到达用户复位入口
+ 6 ms  CM4F 的 C 环境已准备
+ 7 ms  OS 启动后的初始化任务开始 (EcuM_StartupTwo)
+ 8 ms  周期任务被激活             ← 抓现行！就绪还没发布就被自动 Alarm 叫醒了！
+12 ms  后续初始化成功；发布本次就绪 代次 7</code></pre>
+  <p><strong>五步排案结论：</strong>① 2/4/6 ms 证明双核启动与 C 环境全部正常，绝不查晶振或向量表；② 8 ms 已被激活证明 OS 调度已跑；③ 错因锁死在 OS 配置中该周期 Alarm 被配成了随模式自动启动，正确改法是取消自动启动并在 12 ms 成功分支调用 <code>SetRelAlarm(10, 10)</code>，使首拍落在 <code>22 ms</code>、次拍落在 <code>32 ms</code>！</p>
+
+  
+  <h2 id="figures">06 · 高清深色 PlantUML &amp; 架构图解库（点击任意图 180% 放大查看）</h2>
+  <div class="v3-diagram-grid">
+    <article class="v3-diagram-card">
+      <header><strong>图 1 · 上电四棒接力与双核唤醒 UML 时序图</strong><small>PlantUML 原生深色高清 · 含 Errata 138 &amp; 0x05FA</small></header>
+      <button type="button" class="v3-diagram-preview" data-v3-zoom-src="diagrams/c04-four-baton-seq.svg" data-v3-zoom-title="图 1 · 上电四棒接力与双核唤醒 UML 时序图">
+        <img src="diagrams/c04-four-baton-seq.svg" width="980" height="540" alt="CYT2BL 上电四棒接力与双核唤醒 UML 时序图">
+        <span class="v3-zoom-hint">🔍 点击 180% 放大预览</span>
+      </button>
+      <div class="v3-diagram-foot">串联电源、ROM Boot、Flash Boot、CM0+ 与 CM4F 五条生命线。<a href="diagrams/c04-four-baton-seq.puml">下载 .puml 源码</a></div>
+    </article>
+
+    <article class="v3-diagram-card">
+      <header><strong>图 2 · 冷复位 vs 热复位硬件影响域决策图</strong><small>PlantUML 活动图 · 一图看懂“按复位好、拔电死”</small></header>
+      <button type="button" class="v3-diagram-preview" data-v3-zoom-src="diagrams/c04-reset-domain-flow.svg" data-v3-zoom-title="图 2 · 冷复位 vs 热复位硬件影响域决策图">
+        <img src="diagrams/c04-reset-domain-flow.svg" width="920" height="430" alt="CYT2BL 冷复位 vs 热复位硬件影响域决策图">
+        <span class="v3-zoom-hint">🔍 点击 180% 放大预览</span>
+      </button>
+      <div class="v3-diagram-foot">对比高压冷复位域与低压热复位域对 RES_CAUSE、SRAM ECC 与调试口的影响。<a href="diagrams/c04-reset-domain-flow.puml">下载 .puml 源码</a></div>
+    </article>
+
+    <article class="v3-diagram-card">
+      <header><strong>图 3 · CM0+ 放行 CM4 密码门控（0x05FA）状态机</strong><small>PlantUML 状态机 · 标出 3 大放核死胡同</small></header>
+      <button type="button" class="v3-diagram-preview" data-v3-zoom-src="diagrams/c04-cm4-release-state.svg" data-v3-zoom-title="图 3 · CM0+ 放行 CM4 密码门控状态机">
+        <img src="diagrams/c04-cm4-release-state.svg" width="920" height="350" alt="CM0+ 放行 CM4 密码门控与故障取证 UML 状态机">
+        <span class="v3-zoom-hint">🔍 点击 180% 放大预览</span>
+      </button>
+      <div class="v3-diagram-foot">直指 1024 B 对齐、0x05FA 密钥、共享区重复清零三大高发坑。<a href="diagrams/c04-cm4-release-state.puml">下载 .puml 源码</a></div>
+    </article>
+
+    <article class="v3-diagram-card">
+      <header><strong>图 4 · 从复位到两核用户入口的责任交接（draw.io）</strong><small>工程责任边界总览图</small></header>
+      <button type="button" class="v3-diagram-preview" data-v3-zoom-src="../minimum/diagrams/boot-handoff.svg" data-v3-zoom-title="图 4 · 启动交接责任边界">
+        <img src="../minimum/diagrams/boot-handoff.svg" width="1166" height="661" alt="复位到 ROM Boot、Flash Boot 和两个核的启动交接">
+        <span class="v3-zoom-hint">🔍 点击 180% 放大预览</span>
+      </button>
+      <div class="v3-diagram-foot">清晰划分芯片固化阶段与用户镜像阶段。<a href="../minimum/diagrams/boot-handoff.drawio">下载 .drawio 源图</a></div>
+    </article>
+
+    <article class="v3-diagram-card">
+      <header><strong>图 5 · AUTOSAR 就绪门控与周期任务调度（PlantUML）</strong><small>启动任务与周期任务并发交错示意</small></header>
+      <button type="button" class="v3-diagram-preview" data-v3-zoom-src="diagrams/boot-os-gate.svg" data-v3-zoom-title="图 5 · AUTOSAR 就绪门控判断">
+        <img src="diagrams/boot-os-gate.svg" width="804" height="554" alt="OS 启动后后续初始化与周期任务的就绪门槛判断">
+        <span class="v3-zoom-hint">🔍 点击 180% 放大预览</span>
+      </button>
+      <div class="v3-diagram-foot">对比“加门控跳过早拍”与“就绪后动态 SetRelAlarm”的相位差异。<a href="diagrams/boot-os-gate.puml">下载 .puml 源图</a></div>
+    </article>
+  </div>
+
+  
+  <h2 id="hb1">07 · 课堂板 HB-1 硬件实战：XRES_L 复位脚、16 MHz 晶体与 8 针调试口</h2>
+  <div class="board-card"><p><span class="ev board">假想板卡</span> 课堂板 HB-1（CYT2BL3CAS，64-LQFP）上和启动直接相关的三处外围电路：<strong>XRES_L（脚 54）</strong>、<strong>16 MHz 晶体（脚 52/53）</strong>、<strong>8 针 SWD 调试口（脚 5、61–64）</strong>。</p></div>
+
+  <h3>7.1 XRES_L（脚 54）：SBC 与调试器“双驱动者”及释放沿 RC 计算</h3>
+  <p>HB-1 的 <code>XRES_L</code> 同时接了三路器件：<strong>SBC 复位输出</strong>直连、<strong>47 kΩ 上拉到 3.3 V + 1 nF 对地电容</strong>、<strong>调试连接器复位脚经 1 kΩ 串联</strong>接入。也就是说 SBC 和调试器任何一方拉低都会复位整颗 MCU，而 MCU 侧只能统一记录为 <code>RESET_XRES</code>！</p>
+  <div class="table-wrap"><table class="regtbl">
+    <thead><tr><th>参数（D1 Table 31，p148）</th><th>手册数值</th><th>对 HB-1 的工程意义</th></tr></thead>
+    <tbody>
+      <tr><td>SID76 内部上拉 R<sub>PULLUP</sub></td><td>7–20 kΩ</td><td>与板上 47 kΩ 上拉并联 → 等效 6.1–14.0 kΩ</td></tr>
+      <tr><td>SID74 V<sub>IH</sub> / SID75 V<sub>IL</sub></td><td>≥ 0.7×VDDD / ≤ 0.3×VDDD</td><td>3.3 V 下 ≥ 2.31 V 才算释放，≤ 0.99 V 才算有效复位</td></tr>
+      <tr><td>SID71 最小有效脉宽 / SID72 毛刺滤除</td><td>≥ 5 µs / &lt; 100 ns</td><td>短于 100 ns 毛刺自动滤除，拉低不足 5 µs 不保证复位</td></tr>
+      <tr><td>SID70 释放到进入 Active</td><td>265 µs（不含启动代码）</td><td>此后才开始跑 ROM Boot 与 Flash Boot</td></tr>
+    </tbody>
+  </table></div>
+  <div class="worked-example">
+    <h3>纸面算例：XRES_L 释放沿爬升耗时与调试器拉低分压 <span class="ev hyp">假想示例</span></h3>
+    <div class="calc">等效上拉电阻：47 kΩ ∥ 7 kΩ ≈ 6.1 kΩ（最快）  ~  47 kΩ ∥ 20 kΩ ≈ 14.0 kΩ（最慢）
+RC 时间常数 τ：6.1 µs ~ 14.0 µs（乘 1 nF 电容）
+升至 0.7×VDDD 释放门限：t = τ × ln(1/0.3) ≈ 1.2 τ → 约 7.3 µs ~ 16.9 µs
+调试器经 1 kΩ 下拉分压：3.3 V × 1 / (1 + 6.1) ≈ 0.46 V &lt; 0.99 V (V_IL) → 可靠复位 ✓</div>
+    <p><strong>原厂参考与实板边界：</strong>以公开车规 CAN-FD SIC SBC（TI TCAN2451-Q1，SLLSFO8C）为例，其 <code>nRST</code> 为<strong>双向开漏输出</strong> <span class="ev ds">原厂手册</span>，与调试器 1 kΩ 下拉线与配合不会产生推挽对抗；若实板选用其他型号 SBC，上板首测仍须用示波器确认无中间电压台阶。</p>
+  </div>
+
+  <h3>7.2 16 MHz 晶体（ECO，脚 52/53）与 8 针调试口（脚 5、61–64）</h3>
+  <ul>
+    <li><strong>ECO 脚 52 (P21.2) / 53 (P21.3)：</strong>接 16 MHz 晶体（在 3.988–33.34 MHz 允许范围内 <span class="ev ds">原厂手册</span>）配双 10 pF 电容到单点地 VSSQ；振荡器使能时对应 GPIO 必须配高阻。WCO 脚 50/51 悬空，低频只用 ILO。</li>
+    <li><strong>调试口（P2.0 TRSTN、P23.4 SWO、P23.5 SWCLK、P23.6 SWDIO、P23.7 SWDOE）：</strong>D1 p26 脚注 14 明确——<strong>这些脚复位瞬间默认是普通 GPIO，由 Flash Boot 才切换成 SWD 功能！</strong>因此：① ROM Boot 阶段挂掉时调试器根本连不上；② 若应用误把 P23.6/P23.7 复用为 LIN9，程序一跑调试器立刻断连！</li>
+  </ul>
+
+  <h3 id="sbc-coord">7.3 板级协同：典型车规 CAN-FD SBC（以 TCAN2451-Q1 公开架构为例）如何牵制 MCU 启动</h3>
+  <p>在真实汽车控制器上，CYT2BL 几乎从不孤军奋战，而是和一颗<strong>车规系统基础芯片（SBC，集成了降压稳压器、CAN-FD 收发器、复位监控与独立窗口看门狗）</strong>绑定工作。以公开车规 SBC 架构（如 TI TCAN2451-Q1）为例，上电启动期有 3 条必须与 MCU 严密对账的物理硬约束：</p>
+  <ol>
+    <li><strong>复位释放沿与开漏输出协同：</strong>车规 SBC 的复位输出（<code>RSTN</code>）通常设计为<strong>开漏（Open-Drain）</strong>配外部上拉，这样才能安全地与调试器复位脚线与（Wired-AND）共用 <code>XRES_L</code> 而不会发生推挽高/低电平短兵相接；上板首测仍需用示波器确认调试器下拉时无中间电压台阶。</li>
+    <li><strong>上电“初始长窗口（Long Open Window）”对账：</strong>SBC 释放 <code>XRES_L</code> 后，会先给 MCU 一个较宽的首次喂狗窗口（典型几十至数百毫秒），等待 MCU 跑完 ROM Boot + Flash Boot + <code>LISTEN_WINDOW</code> + SPI 驱动初始化并送出第一条 SPI 喂狗/配置命令；一旦超过这个窗口还没喂狗，SBC 立刻拉低 <code>XRES_L</code> 触发重启循环！</li>
+    <li><strong>切入正常窗口看门狗（Closed + Open Window）：</strong>首次配置完成后，SBC 进入严苛的窗口模式——<strong>喂早了（落在闭窗 Closed Window）和喂晚了（超出开窗 Open Window）一样都会被拉低 <code>XRES_L</code> 拍死复位</strong>。这也是为什么在 CYT2BL 上必须优先用 <code>TOC2_FLAGS</code> 压缩冗余监听窗，并把长耗时操作（如 Flash 擦除、验签）彻底非阻塞化。</li>
+  </ol>
+
+  
+  <h2 id="fault-cases">08 · 专家级 10 大启动卡死量产排障总表、寄存器速查卡与自测</h2>
+  <div class="table-wrap"><table class="regtbl">
+    <thead><tr><th>#</th><th>现场典型症状</th><th>第一嫌疑根因</th><th>第一步最省时取证动作</th></tr></thead>
+    <tbody>
+      <tr><td>1</td><td>冷上电必死、按复位键却正常</td><td>未先汇编 32 位全字清 SRAM 建 ECC 就压栈/8 位写</td><td>查 <code>Reset_Handler</code> 前 20 行是否有 C 函数调用、局部变量压栈或字节写</td></tr>
+      <tr><td>2</td><td>完全连不上 SWD，且供电正常</td><td>XRES_L 被卡低、ROM Boot 阶段失败、<code>SWJ_PINS_CTL</code> 禁用或应用改复用了 P23.6/P23.7</td><td>示波器同采 3.3 V 与 XRES_L；用仿真器拉住复位脚执行 <code>Connect-Under-Reset</code></td></tr>
+      <tr><td>3</td><td>能连 CM0+ 但用户代码一行不走</td><td>Flash Boot 校验 TOC2 头部/CRC 或应用数字签名失败</td><td>第一时间读 <code>IPC_STRUCT[2].DATA0</code>（如 <code>0xF100_0100</code> 验签失败 / <code>0xF100_0102</code> TOC2 错）</td></tr>
+      <tr><td>4</td><td>CM0+ 正常跑，CM4 断点永远不中</td><td>对 <code>CM4_PWR_CTL</code> 做了 <code>|=</code> 导致高 16 位变成 <code>0xFA05</code>，或漏写 <code>0x05FA</code> / 向量表未 1024 B 对齐</td><td>调试器直读 <code>CPUSS_CM4_PWR_CTL</code> 低 2 位是否为 <code>0b11</code>、<code>CM4_VECTOR_TABLE_BASE</code> 低 10 位是否为 0</td></tr>
+      <tr><td>5</td><td>一进 CM4 第一条指令就 HardFault</td><td>向量表第 2 字是偶数（缺 Thumb <code>bit0=1</code>）或第 1 字栈顶指向越界/未清 ECC 区</td><td>解包 CM4 镜像开头 8 字节核对 SP 范围与奇数入口，并查 <code>CFSR.INVSTATE</code></td></tr>
+      <tr><td>6</td><td>周期性规律重启，像“开不了机”</td><td>默认 20 ms 监听窗 + 慢初始化撑爆了外部 SBC 首次看门狗窗口，或基本 WDT 未关/未喂</td><td>读 <code>RES_CAUSE</code>：若为 <code>bit0</code> 查片内 WDT；若为冷复位/XRES 再经 SPI 读 SBC 内部复位原因寄存器</td></tr>
+      <tr><td>7</td><td>热复位后双核立刻误判已就绪</td><td>共享区旧 <code>ready=1</code> 残留，或 CM4 启动清零表误把共享区再次清空</td><td>核对两核 <code>.ld</code> 链接脚本共享区 <code>NOLOAD</code>，引入唯一初始化者 + 单调递增 <code>bootGen</code> 代次</td></tr>
+      <tr><td>8</td><td>能跑进 <code>main()</code> 但时钟切换后卡死</td><td>外部 16 MHz 晶体没起振，或升到 &gt;100 MHz 前忘加 Flash <code>MAIN_WS</code> 等待周期</td><td>暂停看 PC 是否停在 <code>ECO_READY</code> 循环；若进了 BusFault 立刻查 <code>FLASHC.FLASH_CTL.MAIN_WS</code></td></tr>
+      <tr><td>9</td><td>热复位后某几个全局变量莫名被改写</td><td>变量被链接到了 SRAM 末尾 6 KB（被 Boot ROM / Flash Boot 启动时覆写）</td><td>打开 <code>.map</code> 文件核对所有 <code>.noinit</code> 与堆栈末尾地址，确保与 SRAM 物理上界留足 ≥ 6 KB 禁区</td></tr>
+      <tr><td>10</td><td>首个周期任务比需求早亮/抢跑</td><td>OS 配置里把业务 Alarm 配成了随应用模式自动启动，在 <code>EcuM_StartupTwo</code> 完成前提前触发</td><td>抓启动时间轴日志，取消自动启动改为在就绪发布成功后调用 <code>SetRelAlarm(Id, 10, 10)</code></td></tr>
+    </tbody>
+  </table></div>
+
+  <h3 id="c04-reg-card">8.1 工位高频排障寄存器速查卡（CYT2BL 启动 5 大必查寄存器）</h3>
+  <div class="table-wrap"><table class="regtbl">
+    <thead><tr><th>寄存器名称</th><th>物理地址</th><th>关键位域</th><th>正常启动后读回预期</th><th>异常时的核心含义</th></tr></thead>
+    <tbody>
+      <tr><td><code>SRSS.RES_CAUSE</code></td><td><code>0x4026_1800</code></td><td><code>[0]WDT [1]ACT_FAULT [4]SOFT [8:5]MCWDT0..3</code></td><td>冷上电默认 <code>0x4000_0000</code>；热复位见对应位</td><td>多位置 1 说明上次未执行 RW1C 清零，或连续触发多种故障</td></tr>
+      <tr><td><code>SRSS.RES_CAUSE2</code></td><td><code>0x4026_1804</code></td><td><code>[15:0]CSV_HF [16]CSV_REF</code></td><td><code>0x0000_0000</code></td><td>非零必是时钟监视器触发复位（ECO 停振 / PLL 失锁 / 睡前未关 CSV）</td></tr>
+      <tr><td><code>IPC_STRUCT[2].DATA0</code></td><td><code>0x4022_004C</code></td><td>32 位 Flash Boot 状态字</td><td><code>0xA100_0100</code> (<code>CY_FB_BOOT_OK</code>)</td><td><code>0xF1xx_xxxx</code> 为 Flash Boot 失败码；<code>0x0000_0000</code> 说明已被覆写</td></tr>
+      <tr><td><code>CPUSS.CM4_VECTOR_TABLE_BASE</code></td><td><code>0x4020_0200</code></td><td><code>[31:10] ADDR22</code>（1024 B 对齐）</td><td>CM4 镜像向量表基址（如 <code>0x1008_0000</code>）</td><td>为 <code>0</code> 或指向旧地址说明放核前未配置或地址未对齐被截断</td></tr>
+      <tr><td><code>CPUSS.CM4_PWR_CTL</code></td><td><code>0x4020_1200</code></td><td><code>[31:16]</code> 写 <code>0x05FA</code>/读 <code>0xFA05</code>；<code>[1:0] PWR_MODE</code></td><td><code>0xFA05_0003</code>（已使能运行）</td><td>低 2 位为 <code>0/1</code> 说明放核写入被拒（多半忘了 <code>0x05FA</code> 或误用 <code>|=</code>）</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="quiz">
+    <h3>零基础 → 专家自测（8 题通关）</h3>
+    <details><summary>1. 上电后哪个核先跑原厂引导？外部 16 MHz 晶体焊坏了能跑进用户入口吗？</summary><p><strong>CM0+</strong> 先跑 ROM Boot 与 Flash Boot；能跑进用户入口！前 3 棒全靠片内 IMO，晶体坏了只会卡在软件主动使能 ECO 等待稳定那一步。</p></details>
+    <details><summary>2. 为什么调试器看到 <code>Reset_Handler = 0x10000180</code>，向量表里却存着 <code>0x10000181</code>？</summary><p>Cortex-M 仅支持 Thumb 状态，向量表入口最低位 bit0 必须为 1（奇数）；写成偶数会立刻触发 <code>INVSTATE HardFault</code>。</p></details>
+    <details><summary>3. 为什么冷上电必死、热复位却正常？怎么彻底修好？</summary><p>冷上电后 SRAM 是随机雪花且 ECC 失配，压栈或 8 位写 RMW 立刻触发 2-bit ECC HardFault。必须在任何压栈前用纯汇编寄存器循环执行 <strong>32 位全字写（STR）</strong>刷清可用 SRAM（避开前 2 KB 与末尾 6 KB）。</p></details>
+    <details><summary>4. 为什么代码里写了 <code>CPUSS->CM4_PWR_CTL |= 3u;</code>，CM4 却纹丝不动？</summary><p>因为 <code>CM4_PWR_CTL</code> 高 16 位<strong>读回值恒为 <code>0xFA05</code></strong>，而硬件要求的<strong>写入解锁密钥是 <code>0x05FA</code></strong>！做 <code>|=</code> 会把错误的 <code>0xFA05</code> 写回去导致被硬件静默丢弃；必须整字直写 <code>0x05FA_0003</code>！</p></details>
+    <details><summary>5. 为什么在 HB-1 上读 <code>RES_CAUSE</code> 看到冷复位/XRES，还不能断定是谁拉的复位？</summary><p>HB-1 的 XRES_L 同时连接了 SBC 复位输出和调试器，且 XRES 会清空之前的低压原因位；必须在 SPI 就绪后继续读 SBC 内部复位原因寄存器才能区分“SBC 看门狗 vs 欠压 vs 调试器”。</p></details>
+    <details><summary>6. <code>IPC_STRUCT[2].DATA0</code> 什么时候读最可靠？读到 <code>0xF100_0100</code> 说明什么？</summary><p>必须在 CM0+ <code>Reset_Handler</code> 早期（任何 SROM/IPC 调用之前）第一时间备份；<code>0xF100_0100</code> 表示 Flash Boot 阶段应用镜像签名无效，用户代码根本未被执行。</p></details>
+    <details><summary>7. 为什么 <code>SRSS.RES_CAUSE</code> 清零不能写 <code>0</code>，也不能等进应用层再读？</summary><p>它是 <strong>RW1C（写 1 清零）</strong>寄存器，写 0 毫无效果，必须把刚读到的非零快照值写回原寄存器清零；且若驱动初始化提前清零却未备份，上层就永远丢失此次复位证据。</p></details>
+    <details><summary>8. 把 <code>TOC2_FLAGS.SWJ_PINS_CTL</code> 设为禁用 SWJ 后，<code>LISTEN_WINDOW</code> 还会等 20 ms 吗？</summary><p>不会！按 Infineon AN228680 与 TRM 规定，禁用 SWJ 引脚时 Flash Boot 会自动跳过 <code>LISTEN_WINDOW</code> 以加快启动，但此后调试器无法常规附着，开发阶段务必慎改。</p></details>
+  </div>
+
+  <div class="warnbox" style="margin-top:1.2rem">
+    <strong>参考资料与适用边界：</strong>器件事实依据 Infineon CYT2BL Datasheet 002-28876 Rev.*J（§3.2.4、§8、Table 14、Table 31）、TRAVEO™ T2G Body Entry Architecture TRM 002-19314 Rev.*J（§11、§19、§34）、Registers TRM 002-29852、官方应用笔记 AN220118 / AN228680 / AN220242、官方知识库 KBA236265、Silicon Errata [138]/[229] 及 AUTOSAR CP R22-11《SWS_ECUStateManager》§7.3；课堂板 HB-1 数值、日志和时序为脱敏教学算例，不替代实板与供应商配置验证。
+  </div>
+
+  <div class="pager"><a href="c03.html">← 内存和地址空间</a><a class="nx" href="c05.html">时钟树 →</a></div>
+
+<section class="v4-reg-card" id="v4-reg-c04">
+  <h3><span class="v4-badge">工位速查卡</span> 上电、复位与启动链高频寄存器 <span class="ev ds">原厂手册</span></h3>
+  <p class="v4-lead">上板排障时无需临时翻千页 Registers TRM：先按这张速查卡核对 4 个核心寄存器与第一取证动作。</p>
+  <div class="table-wrap"><table class="regtbl">
+    <thead><tr><th>寄存器</th><th>基址 / 偏移</th><th>关键位域</th><th>正常预期与含义</th><th>异常排障第一动作</th></tr></thead>
+    <tbody>
+<tr><td><code>SRSS_RES_CAUSE</code></td><td><code>0x4026_1800</code></td><td>RESET_WDT[0] / ACT_FAULT[1] / MCWDT0..1 / SW[4]</td><td>写 1 清除（W1C）；记录所有温复位元凶</td><td>启动即读回并缓存到未初始化 RAM，再清零</td></tr>
+<tr><td><code>SRSS_RES_CAUSE2</code></td><td><code>0x4026_1804</code></td><td>RESET_CSV_HF[15:0] / RESET_CSV_REF[16]</td><td>记录时钟监控 CSV 触发的系统复位</td><td>晶振停振或提频失败必查此寄存器</td></tr>
+<tr><td><code>SRSS_PWR_CTL2</code></td><td><code>0x4026_0004</code></td><td>HIBERNATE_DISABLE / REFV_OK</td><td>核对芯片是否从 Hibernate 冷唤醒</td><td>结合 PWR_HIBERNATE.TOKEN 判断唤醒来源</td></tr>
+<tr><td><code>CPUSS_CM4_VECTOR_TABLE_BASE</code></td><td><code>0x4020_0200</code></td><td>ADDR22[31:10]</td><td>CM4 复位释放时加载的 1 KB 对齐向量表基址</td><td>向量表未对齐或填错 Bank 地址会立刻跑飞</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+</main>
+</div>
+</body>
+</html>

@@ -1,0 +1,216 @@
+<!doctype html><html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>一个字节能装什么 · 卷 01 | i.MX6ULL 学习手册</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/viz.css">
+<link rel="stylesheet" href="../assets/iviz.css">
+<link rel="stylesheet" href="../assets/anim2.css">
+<link rel="stylesheet" href="../assets/anim.css">
+<link rel="stylesheet" href="../assets/cpu3.css">
+<link rel="stylesheet" href="../assets/ikit.css">
+<link rel="stylesheet" href="../assets/doc-compat.css">
+<link rel="stylesheet" href="../assets/mobile.css">
+<script src="../assets/readmode.js"></script>
+<script src="../assets/ikit.js" defer></script>
+<script src="../assets/anime.iife.min.js" defer></script>
+<script src="../assets/viz.js" defer></script>
+<script src="../assets/iviz.js" defer></script>
+<script src="../assets/anim2.js" defer></script>
+<script src="../assets/cpu3.js" defer></script>
+<script src="../assets/cpu-cycle.js" defer></script>
+<script src="../assets/catalog.js" defer></script>
+<script src="../assets/sidebar.js" defer></script>
+</head><body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+    <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+    <div class="spacer"></div>
+    <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home hide-sm" href="../juan/j01.html">☰ 本卷目录</a>
+  <a class="home" href="../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+<aside id="sidebar" data-root="../" data-page="docs/course-02.html"></aside>
+<main class="doc">
+  <div class="doc-kicker">卷 01<span>·</span>机器与指令<span>·</span>01.03</div>
+  <h1>一个字节能装什么</h1>
+  <p class="lede">一个字节 8 个比特，只有 256 种组合。可就是这么点空间，能装下 0 到 255、−128 到 127、一个 ASCII 字符、半条地址、甚至一小段指令。同一个 0xFF，在不同上下文里能是 255、−1、空白字符或者「全部位为 1 的掩码」。这一课把这件事彻底拆开，你会得到一把万能钥匙：字节没</p>
+  <div class="doc-chips">
+    <span class="hot">★ 一读</span>
+    <span>纯读约 1 小时</span>
+    <span>左侧是本卷目录</span>
+    <span>理论为主 · 实作可跳</span>
+  </div>
+
+
+
+    
+    
+
+    <div class="viz" data-kind="bits" data-title="8 个比特，权值从 128 到 1" data-sub="这就是「解释」的物理基础：每一位代表 2 的某次方" data-json='{"w":8,"fields":[{"n":"b7","lo":7,"hi":7,"c":"rd","t":"权值 128，也是补码的符号位"},{"n":"b6","lo":6,"hi":6,"c":"or","t":"权值 64"},{"n":"b5","lo":5,"hi":5,"c":"or","t":"权值 32"},{"n":"b4","lo":4,"hi":4,"c":"or","t":"权值 16"},{"n":"b3","lo":3,"hi":3,"c":"vi","t":"权值 8"},{"n":"b2","lo":2,"hi":2,"c":"vi","t":"权值 4"},{"n":"b1","lo":1,"hi":1,"c":"cy","t":"权值 2"},{"n":"b0","lo":0,"hi":0,"c":"cy","t":"权值 1"}],"note":"无符号：把 8 位权值全加起来，0~255。有符号（补码）：b7 的权值变成 −128，于是范围 −128~127。注意：硬件上完全一样，只有解释不同。"}'></div>
+
+    <div class="card">
+      <h4>这一课要回答的问题</h4>
+      <p>① 位、字节、字、半字、双字分别多大？② <code>0xFF</code> 到底是 255 还是 −1？③ 为什么 −1 的全 1 表示让减法可以用加法器做？④ 一个 <code>int</code> 存进内存，四个字节是按什么顺序放的？⑤ 溢出发生在哪一位？</p>
+    </div>
+
+    <h2 id="s1">1. 直觉：一把尺子，四种刻度</h2>
+
+    <p>拿一根 8 厘米的尺子，同样一根尺子可以标成：</p>
+
+    <ul>
+      <li><b>绝对长度</b>：0 到 8（对应无符号 0–255）；</li>
+      <li><b>相对于中点的位置</b>：−4 到 +4（对应补码 −128~127）；</li>
+      <li><b>温度计的刻度</b>（对应 ASCII 里某个字符编码）；</li>
+      <li><b>一排开关的图案</b>（对应位掩码）。</li>
+    </ul>
+
+    <p>尺子没变，只是你换了一种读法。<b>类比的失效处</b>：尺子的刻度是连续的，而字节只有 256 个离散取值；所以「解释」之间会互相冲突——同一个字节不可能同时是 255 和 −1，必须由代码（类型）决定用哪种。</p>
+
+    <h2 id="s2">2. 硬件上：一个字节就是 8 根线</h2>
+
+    <p>从内存读一个字节，硬件上就是同时读 8 条数据线的高低电平，把它们锁存进 8 个触发器。没有「正负」「字符」的概念，只有 8 个电平。</p>
+
+    <p>算术单元（ALU）也不区分符号：它只做 8 位二进制加法，然后把结果的高位进位、是否为零、符号位这些「副作用」暴露出来。所以：</p>
+
+    <table>
+      <thead><tr><th>你以为是</th><th>硬件实际做的</th></tr></thead>
+      <tbody>
+        <tr><td>255 + 1 = 256</td><td>0xFF + 1 = 0x00，进位位 C=1（结果被截断到 8 位）</td></tr>
+        <tr><td>−1 + 1 = 0</td><td>0xFF + 0x01 = 0x00，和「255+1」是<b>同一次加法</b></td></tr>
+        <tr><td>−128 − 1 = −129</td><td>0x80 + 0xFF = 0x7F，符号位从 1 变 0，即「溢出」</td></tr>
+      </tbody>
+    </table>
+
+    <p>第二行是关键洞察：<b>补码让减法和加法共用同一个电路</b>。−1 存成 0xFF，加 1 自然变 0。如果当年选了「符号位 + 绝对值」的表示（原码），减 1 加 1 就得单独设计减法电路，还要处理「+0 和 −0」两个零。</p>
+
+    <div class="viz" data-kind="matrix" data-title="同一个字节的四种读法" data-sub="字节本身不变，解释方式决定它是什么" data-json='{"corner":"字节值","cols":["无符号整数","有符号（补码）","ASCII / 字符","位掩码用途"],"rows":[{"n":"0x00","c":"cy","cells":["0","0","NUL（字符串结束符）","全关"]},{"n":"0x41","c":"gr","cells":["65","65","字符 A（0x41）","bit6 与 bit0 置位"]},{"n":"0x7F","c":"vi","cells":["127","127","DEL（删除键）","低 7 位全 1"]},{"n":"0x80","c":"or","cells":["128","−128（最小负数）","非 ASCII，UTF-8 续字节标志","bit7 置位"]},{"n":"0xFF","c":"rd","cells":["255","−1","非 UTF-8 合法起始字节","全 1，常用作掩码"]}],"note":"这就是为什么 C 里到处是 uint8_t / int8_t / char：类型不是「限制」，是「告诉编译器按哪种读法生成指令」。"}'></div>
+
+    <h2 id="s3">3. 补码是怎么算出来的</h2>
+
+    <p>规则简单到可以直接背：<b>取反加一</b>。</p>
+
+    <pre><code> 5  = 0b0000_0101
+~5  = 0b1111_1010   （按位取反）
++1  = 0b1111_1011   （0xFB = −5）
+
+验证：0x05 + 0xFB = 0x100 → 8 位截断为 0x00 ✅</code></pre>
+
+    <p>为什么这样就能成立？因为 8 位加法天然是「模 256」的运算：<code>a + (256 − a) = 256 ≡ 0 (mod 256)</code>。补码做的事，就是给每个负数找一个<b>模 256 下的加法逆元</b>。这不是技巧，是数学。</p>
+
+    <p>由此推出三个必知的结论：</p>
+
+    <ol>
+      <li>范围不对称：8 位补码是 −128 ~ 127，负数比正数多一个（因为 0 占了一个位置）。</li>
+      <li>最小负数 <code>−128</code> 没有对应的正数，所以 <code>abs(-128)</code> 会溢出。</li>
+      <li>比较大小要看符号位：这就是为什么汇编里有「有符号比较」和「无符号比较」两套指令。</li>
+    </ol>
+
+    <h2 id="s4">4. 字节序：四个字节进内存的顺序</h2>
+
+    <p>一个 32 位整数 <code>0x12345678</code>，存进内存要占 4 个字节。哪个字节放低地址？</p>
+
+    <div class="viz" data-kind="map" data-title="大端与小端：同一份数据的两种摆放" data-sub="ARM 默认小端（LE），网络协议常用大端（BE）" data-json='{"rows":[{"segs":[{"n":"0x78","d":"最低字节","c":"cy","size":1},{"n":"0x56","d":"","c":"gr","size":1},{"n":"0x34","d":"","c":"vi","size":1},{"n":"0x12","d":"最高字节","c":"or","size":1}],"from":"小端：低地址放低位","to":"地址 +3"},{"segs":[{"n":"0x12","d":"最高字节","c":"or","size":1},{"n":"0x34","d":"","c":"vi","size":1},{"n":"0x56","d":"","c":"gr","size":1},{"n":"0x78","d":"最低字节","c":"cy","size":1}],"from":"大端：低地址放高位","to":"地址 +3"}],"note":"这也是为什么抓网络包时同一个端口号看起来是「反的」：网络字节序规定大端，而 x86/ARM 是小端，收发时要 htonl/ntohl 转换。"}'></div>
+
+    <p>i.MX6ULL 的 Cortex-A7 支持两种字节序，但 Linux 运行在小端模式。判断自己机器：读一个 <code>int x = 1</code> 的第一个字节，是 0x01 就是小端。</p>
+
+    <h2 id="s5">5. 除了整数，字节还能装字符</h2>
+
+    <p>ASCII 把 128 个字符映射到 0–127：<code>'A'=65</code>、<code>'a'=97</code>、<code>'0'=48</code>、换行=10。<b>这个映射是人为约定</b>，不是硬件规定——所以才有 GBK、UTF-8 这些编码。</p>
+
+    <p>UTF-8 的聪明之处：它用变长字节表示 Unicode，但保证 ASCII 部分（0–127）与老 ASCII 完全一致，且多字节字符的每个字节都有特征位（首字节 <code>110xxxxx</code>，续字节 <code>10xxxxxx</code>），所以能安全地和 ASCII 混排。</p>
+
+    <pre><code># 看一个中文字符到底占几个字节
+echo -n "中" | xxd
+# 输出 e4 b8 ad —— 3 个字节，每字节最高位都是 1
+python3 -c "print(len('中'.encode('utf-8')))"   # 3
+python3 -c "print(len('中'))"                    # 1（Python 的 str 是码点）</code></pre>
+
+    <p>这条命令解释了一个经典困惑：「为什么 C 的 <code>strlen</code> 算出来是 3，而屏幕上只有一个字？」因为 <code>strlen</code> 数的是字节，不是字符。</p>
+
+    <h2 id="s6">6. 实验：把「解释」动手验证一遍</h2>
+
+    <pre><code># ① 同一个字节，四种读法
+python3 - &lt;&lt;'EOF'
+b = 0xFF
+print("无符号:", b)
+print("有符号:", b - 256)                 # 255 - 256 = -1
+print("十六进制:", hex(b), "二进制:", bin(b))
+print("取反加一验证:", hex((~0x05 + 1) &amp; 0xFF))
+EOF
+
+# ② 溢出的两个面
+python3 -c "print((127+1))"                    # 128，Python 会扩展精度，不溢出
+python3 -c "import ctypes; print(ctypes.c_int8(127).value + 1)"   # 仍会溢出成 -128
+
+# ③ 字节序
+python3 -c "import struct; print(struct.pack('&lt;I', 0x12345678).hex()); print(struct.pack('&gt;I', 0x12345678).hex())"</code></pre>
+
+    <p>第三条输出 <code>78563412</code> 与 <code>12345678</code>：前者是小端在内存里的样子，后者是大端。<b>以后看到 xxd 输出「反着」的整数，就知道不是 bug。</b></p>
+
+    <p>在板子上再看一眼内核实际使用的大小：</p>
+
+    <pre><code>[board] getconf LONG_BIT          # 32，说明指针 4 字节
+[board] python3 -c "import sys;print(sys.byteorder)"   # little
+[board] cat /proc/cpuinfo | grep -i features</code></pre>
+
+    <h2 id="s7">7. 三条常见误解</h2>
+
+    <div class="viz" data-kind="compare" data-title="关于字节的三个误解" data-sub="左边是想当然，右边是硬件的实际" data-json='{"bad":{"t":"想当然","items":["0xFF 就是 255，不可能有别的意思","补码是计算机为了省事发明的取巧办法","char 就是一个字节，存一个字符天经地义"]},"good":{"t":"实际","items":["0xFF 的值是「8 位全 1」，是 255 还是 −1 由类型决定","补码是模运算的必然结果，让加减共用一个电路，省的是晶体管与复杂度","char 是「一个字节的整数」，UTF-8 下一个中文字符占 3 字节；字符数 ≠ 字节数"]},"note":"三条都有一个共同点：把「表示方式」当成了「数据本身」。硬件只认位模式，所有含义都在解释层。"}'></div>
+
+    <h2 id="s8">8. 自测与动手</h2>
+
+    <div class="q"><span class="n">1</span><p>写出 −3 的 8 位补码，并验证 <code>5 + (−3) = 2</code>。</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>3 = 0b00000011，取反 0b11111100，加一 0b11111101（0xFD）。0x05 + 0xFD = 0x102，截断 8 位得 0x02 ✅</p>
+    </div></details>
+
+    <div class="q"><span class="n">2</span><p>为什么 8 位补码的范围是 −128~127 而不是 −127~127？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>0 占掉一个编码（0x00），256 个编码里正数用 1–127（127 个），负数用 128 个编码（0x80–0xFF），对应 −128~−1。</p>
+    </div></details>
+
+    <div class="q"><span class="n">3</span><p>如何用一条命令判断你的机器是小端还是大端？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p><code>python3 -c "import sys;print(sys.byteorder)"</code>，或 <code>lscpu | grep -i byte</code>。</p>
+    </div></details>
+
+    <div class="q"><span class="n">4</span><p><code>printf("%d", 0xFF)</code> 与 <code>printf("%d", (char)0xFF)</code> 结果为何不同？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>前者按 int 解释得 255；后者先截成 8 位有符号 char（−1），再提升为 int 时做符号扩展，仍是 −1。</p>
+    </div></details>
+
+    <div class="q"><span class="n">5</span><p>一个 32 位地址最多能寻址多少内存？为什么？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>2^32 字节 = 4GB。地址是 32 位无符号整数，每个地址指向一个字节。</p>
+    </div></details>
+
+    <div class="steps">
+      <ol>
+        <li>跑完上面三段 Python，把输出抄进笔记。</li>
+        <li>把 −3 的补码在纸上算一遍，再用 <code>hex((~3 + 1) &amp; 0xFF)</code> 验证。</li>
+        <li><code>echo -n "中" | xxd</code>，数清字节数，与 <code>strlen</code> 的结果对照。</li>
+        <li>用 <code>struct.pack</code> 打印 0x12345678 的两种字节序，画成两行地址图。</li>
+      </ol>
+    </div>
+
+    <div class="note">
+      <b>下一课预告</b>
+      第 03 课把镜头拉远：从你按下键盘一个键，到屏幕上出现一个字，中间经过了几层硬件、几次内存拷贝、几次态切换。这一课建立「端到端」的直觉，后面所有章节都在往这条链路上挂细节。
+    </div>
+
+  
+    <div class="iviz" data-kind="slider" data-iviz="1" data-json='{"title":"一个字节，从不同角度看","hint":"同一个值四种解释","label":"字节里的值","unit":"","min":0,"max":255,"step":1,"value":200,"presets":[{"t":"0x00","v":0},{"t":"0x7F","v":127},{"t":"0x80","v":128},{"t":"0xFF","v":255}],"note":"同一个 8 位模式，无符号读成 200，有符号读成 -56，差整整 256。C 里 char 到底有没有符号，取决于编译器和平台。","out":[{"k":"二进制","expr":"bin(v, 8)"},{"k":"十六进制","expr":"hex(v, 2)"},{"k":"有符号解释","expr":"v >= 128 ? v - 256 : v"},{"k":"右移一位","expr":"Math.floor(v / 2)"}]}'></div>
+  
+
+<nav class="pager">
+  <a href="course-01.html"><span>← 上一篇</span><b>为什么偏偏是二进制</b></a>
+  <a class="nx" href="course-03.html"><span>下一篇 →</span><b>从按键到屏幕</b></a>
+</nav>
+<footer class="doc-foot">本篇属于《i.MX6ULL · 从比特到产品》十四卷主线，共 113 篇。左侧是本卷篇目；「动手 / 实作」段落默认折叠，右下角可一键展开。</footer>
+</main>
+</div>
+</body></html>

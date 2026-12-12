@@ -1,0 +1,635 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="中断源、路由、NVIC、优先级、两个核的区别"><title>c07 中断与异常 | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="deep.css"><link rel="stylesheet" href="../shared/v3-stage.css"><link rel="stylesheet" href="../shared/v2-labs.css"><script src="../shared/v3-stage.js" defer></script><script src="c07-v3.js" defer></script><script src="c07.js" defer></script><script src="../shared/v2-labs.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script></head>
+<body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录"><header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ 芯片专题</a><a class="home" href="../index.html">⌂ 总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell"><aside id="sidebar" aria-label="芯片与模块原理"><div class="vol-h">芯片与模块原理 · 18 章</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li>
+<li><a href="c01.html"><span class="no">c01</span><span>芯片总览与框图</span></a></li>
+<li><a href="c02.html"><span class="no">c02</span><span>双核与核间通信</span></a></li>
+<li><a href="c03.html"><span class="no">c03</span><span>内存和地址空间</span></a></li>
+<li><a href="c04.html"><span class="no">c04</span><span>复位与启动</span></a></li>
+<li><a href="c05.html"><span class="no">c05</span><span>时钟树</span></a></li>
+<li><a href="c06.html"><span class="no">c06</span><span>GPIO 和 HSIOM</span></a></li>
+<li><a href="c07.html" class="active" aria-current="page"><span class="no">c07</span><span>中断与异常</span></a></li>
+<li><a href="c08.html"><span class="no">c08</span><span>CAN FD</span></a></li>
+<li><a href="c09.html"><span class="no">c09</span><span>SCB：UART / SPI / I²C</span></a></li>
+<li><a href="c10.html"><span class="no">c10</span><span>LIN 与 CXPI</span></a></li>
+<li><a href="c11.html"><span class="no">c11</span><span>TCPWM</span></a></li>
+<li><a href="c12.html"><span class="no">c12</span><span>SAR ADC</span></a></li>
+<li><a href="c13.html"><span class="no">c13</span><span>DMA 与触发</span></a></li>
+<li><a href="c14.html"><span class="no">c14</span><span>电源和低功耗</span></a></li>
+<li><a href="c15.html"><span class="no">c15</span><span>看门狗与故障</span></a></li>
+<li><a href="c16.html"><span class="no">c16</span><span>Flash 编程和 OTA 基础</span></a></li>
+<li><a href="c17.html"><span class="no">c17</span><span>安全与保护</span></a></li>
+<li><a href="c18.html"><span class="no">c18</span><span>RTC、Smart I/O、eFuse、其他资源</span></a></li>
+</ol><div class="vol-nav"><a href="../index.html">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">芯片与模块原理 · c07</div>
+<h1>c07 · 中断与异常：一根引脚拉低之后，CPU 里到底发生了什么</h1>
+<p class="lede">从外设事件到系统中断编号，再到 CM0+ 和 CM4 各自的 8 个外部中断线、NVIC、向量表与两级分发。本篇以课堂板上 SBC 的中断引脚为主线，同时讲清故障异常和排错方法。</p>
+<div class="notice"><strong>证据范围：</strong>芯片事实摘自 Infineon 公开资料：Datasheet 002-28876 Rev. *J、寄存器 TRM 002-29852 Rev. *E、架构 TRM 002-19314 Rev. *J。Arm 内核的通用行为以 Arm 公开架构为准。课堂板 HB-1 是由一份真实原理图改写的<span class="ev board">假想板卡</span>，只用于说明查找方法，不代表任何产品。文中的 ISR 优先级、中断线分配和时间数字都是<span class="ev hyp">假想示例</span>。本文没有做过工具生成、编译或实板验证。</div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#v2-nvic-tour">⚡ 1 分钟大白话 + NVIC 抢占 UML + 排障互动动画（V2）</a></li>
+<li><a href="#why">本篇解决什么问题</a></li>
+<li><a href="#concept">一句话概念与资料</a></li>
+<li><a href="#arch">硬件原理：三层编号、两颗内核</a></li>
+<li><a href="#level">电平、边沿与“清不掉”的中断</a></li>
+<li><a href="#numbers">关键参数与查表</a></li>
+<li><a href="#exceptions">异常与故障：不是外设送来的那些</a></li>
+<li><a href="#regs">寄存器入口</a></li>
+<li><a href="#hb1">课堂板实例：SBC_INT_N 下降沿</a></li>
+<li><a href="#autosar">AUTOSAR 关联</a></li>
+<li><a href="#calc">纸面算例与交互练习</a></li>
+<li><a href="#debug">排障：症状 → 证据 → 下一步</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#sources">来源与边界</a></li>
+</ol></nav>
+
+<h2 id="v2-nvic-tour">零、芯片显微镜：三级中断阀门、NVIC 抢占咬尾与 ACTLR 破案剧场</h2>
+<div class="v3-hero-badges">
+  <span class="v3-pill">🔬 外设→CPUSS→NVIC 显微镜 SVG</span>
+  <span class="v3-pill">⚡ 5 套抢占/风暴/写缓冲/BusFault 剧本</span>
+  <span class="v3-pill">📐 2 张UML 图解（可放大）</span>
+  <span class="v3-pill warn">🛡 ISR 与 NVIC 优先级逐行审计器</span>
+</div>
+
+<div id="c07-nvic-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ① · 外设 → CPUSS 接线总机 → NVIC 抢占压栈显微镜</h3>
+    <span class="ev ds">Datasheet Table 18 · TRM §12</span>
+  </div>
+  <div class="v3-controls">
+    <label for="c07-sc" style="color:#9cb8d4;font-size:.88rem">中断/故障剧本：</label>
+    <select id="c07-sc">
+      <option value="normal">✅ 正常全通：SBC_INT_N 下降沿 → SysInt #23 → CM4 IRQ3 → 清标志回读</option>
+      <option value="preempt">⚡ 抢占与咬尾：Prio=1 打断 Prio=5 二次压栈 → 同级咬尾 6 拍秒切！</option>
+      <option value="storm">💥 惨案 1：ISR 忘清外设 RW1C 标志 → 电平中断风暴饿死主循环！</option>
+      <option value="wbuf_bounce">💥 惨案 2：清完 INTR 立刻 BX LR 无回读 → 写缓冲延迟引发幽灵假重入！</option>
+      <option value="actlr_fault">🎯 绝招 3：偶发非精确 BusFault → 置位 ACTLR.DISDEFWBUF 精准抓获 BFAR！</option>
+    </select>
+    <button type="button" id="c07-auto" class="v3-btn primary">▶ 自动慢放中断流</button>
+    <button type="button" id="c07-next" class="v3-btn">下一拍 →</button>
+    <button type="button" id="c07-reset" class="v3-btn">重置</button>
+  </div>
+  <div class="v3-svg-stage" aria-label="外设到 CPUSS 总机到 NVIC 抢占压栈动画">
+    <svg viewBox="0 -6 680 186" width="680" height="186" role="img" aria-label="CYT2BL 三级中断阀门与 NVIC 压栈流动显微镜">
+      <defs>
+        <marker id="c07m-cy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#3DDBD9"/></marker>
+        <marker id="c07m-ok" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#34D399"/></marker>
+      </defs>
+      <path id="w-per-mux"  d="M 152 84 L 186 84" fill="none" stroke="#3DDBD9" stroke-width="3" class="v3-wire idle" marker-end="url(#c07m-cy)"/>
+      <path id="w-mux-nvic" d="M 326 84 L 360 84" fill="none" stroke="#F2C18B" stroke-width="3" class="v3-wire idle" marker-end="url(#c07m-cy)"/>
+      <path id="w-nvic-isr" d="M 500 84 L 534 84" fill="none" stroke="#A78BFA" stroke-width="3" class="v3-wire idle" marker-end="url(#c07m-cy)"/>
+      <path id="w-isr-ret"  d="M 600 132 L 600 158 L 82 158 L 82 132" fill="none" stroke="#34D399" stroke-width="2.5" class="v3-wire idle" marker-end="url(#c07m-ok)"/>
+
+      <rect x="14" y="38" width="138" height="92" rx="9" fill="#102C32" stroke="#34D399" stroke-width="1.6"/>
+      <text x="83" y="64" text-anchor="middle" font-size="12.5" font-weight="700" fill="#8FE3C5">① 外设源</text>
+      <text x="83" y="86" text-anchor="middle" font-size="11" fill="#EDF6FF">GPIO2 / CAN / SPI</text>
+      <text x="83" y="106" text-anchor="middle" font-size="10" fill="#F2C18B">INTR_MASK + RW1C</text>
+
+      <rect x="188" y="38" width="138" height="92" rx="9" fill="#251E15" stroke="#F2C18B" stroke-width="1.6"/>
+      <text x="257" y="64" text-anchor="middle" font-size="12.5" font-weight="700" fill="#F2C18B">② CPUSS 总机</text>
+      <text x="257" y="86" text-anchor="middle" font-size="11" fill="#EDF6FF">240+ → 8 IRQ 线</text>
+      <text x="257" y="106" text-anchor="middle" font-size="10" fill="#8FE3C5">INT_VALID + IDX</text>
+
+      <rect x="362" y="38" width="138" height="92" rx="9" fill="#1E1736" stroke="#A78BFA" stroke-width="1.6"/>
+      <text x="431" y="64" text-anchor="middle" font-size="12.5" font-weight="700" fill="#C4B5FD">③ NVIC 裁判</text>
+      <text x="431" y="86" text-anchor="middle" font-size="11" fill="#EDF6FF">0最高 · 压 8 寄存器</text>
+      <text x="431" y="106" text-anchor="middle" font-size="10" fill="#93C5FD">抢占 + 咬尾 6 拍</text>
+
+      <g id="b-isr"><rect x="536" y="38" width="130" height="92" rx="9" fill="#13253A" stroke="#3DDBD9" stroke-width="1.6"/>
+        <text x="601" y="64" text-anchor="middle" font-size="12.5" font-weight="700" fill="#EDF6FF">ISR / Fault</text>
+        <text x="601" y="86" text-anchor="middle" font-size="11" fill="#8FE3C5">查 STATUS + 清标志</text>
+        <text x="601" y="106" text-anchor="middle" font-size="10" fill="#FF9F9F">Dummy Read / DSB</text></g>
+
+      <g id="c07-orb" class="v3-orb" style="opacity:0">
+        <rect x="-52" y="-13" width="104" height="26" rx="13" fill="#156B70" stroke="#8FE3C5" stroke-width="2"/>
+        <text id="c07-orb-txt" x="0" y="4" text-anchor="middle" font-size="10.5" font-weight="700" font-family="Consolas,monospace" fill="#FFFFFF">待命</text>
+      </g>
+    </svg>
+    <small id="c07-svg-cap" class="v3-svg-caption">待命</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="c07-m-val"><small>三级阀门 / 优先级</small><strong>—</strong></div>
+    <div class="v3-metric" id="c07-m-stk"><small>硬件压栈 / 嵌套</small><strong>—</strong></div>
+    <div class="v3-metric" id="c07-m-cfsr"><small>CFSR / 故障态</small><strong>—</strong></div>
+    <div class="v3-metric" id="c07-m-st"><small>诊断结论</small><strong>—</strong></div>
+  </div>
+  <div id="c07-verdict" class="v3-verdict"></div>
+</div>
+
+<div id="c07-isr-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ② · ISR 清除标志、优先级方向与二级分发逐行审计器</h3>
+    <div class="v3-chip-row" style="margin:0">
+      <button type="button" class="v3-chip danger active" data-audit-mode="broken">❌ 问题 ISR 原稿（4 大风暴/假重入坑）</button>
+      <button type="button" class="v3-chip" data-audit-mode="fixed">✅ 合规修复版</button>
+    </div>
+  </div>
+  <div data-audit-list class="v3-audit-list"></div>
+  <div data-audit-detail class="v3-verdict"></div>
+</div>
+
+<div class="v3-diagram-grid">
+  <article class="v3-diagram-card">
+    <header><strong>PlantUML 架构图 · 三级中断阀门与双核 8 线总机</strong><small>点击 180% 高清放大</small></header>
+    <button type="button" class="v3-diagram-preview" data-v3-zoom-src="diagrams/c07-int-routing-arch.svg" data-v3-zoom-title="CYT2BL 三级中断阀门与双核 8 线路由架构图">
+      <img src="diagrams/c07-int-routing-arch.svg" width="960" height="360" alt="CYT2BL 三级中断阀门与双核 8 线路由架构图">
+      <span class="v3-zoom-hint">🔍 点击 180% 放大预览</span>
+    </button>
+    <div class="v3-diagram-foot">一图串联外设 MASK、CPUSS 路由与双核 NVIC。<a href="diagrams/c07-int-routing-arch.puml">下载 .puml 源码</a></div>
+  </article>
+  <article class="v3-diagram-card">
+    <header><strong>PlantUML 时序图 · 抢占嵌套、咬尾与写缓冲防范</strong><small>点击 180% 高清放大</small></header>
+    <button type="button" class="v3-diagram-preview" data-v3-zoom-src="diagrams/c07-preempt-tailchain-seq.svg" data-v3-zoom-title="NVIC 抢占嵌套、咬尾切换与写缓冲防范时序图">
+      <img src="diagrams/c07-preempt-tailchain-seq.svg" width="960" height="400" alt="NVIC 抢占嵌套、咬尾与写缓冲防范时序图">
+      <span class="v3-zoom-hint">🔍 点击 180% 放大预览</span>
+    </button>
+    <div class="v3-diagram-foot">演示 12 拍压栈、6 拍咬尾与清标志 Dummy Read。<a href="diagrams/c07-preempt-tailchain-seq.puml">下载 .puml 源码</a></div>
+  </article>
+</div>
+
+<div class="v2-analogy">
+  <div class="v2-analogy-hd"><span class="v2-badge">零基础秒懂</span>把 CYT2BL 中断系统看成“写字楼总机转分机 + 硬件自动夹书签”</div>
+  <p>芯片里挂着 <strong>240+ 个外设中断源</strong>（GPIO、CAN、SPI、Timer……），但 CM0+ 与 CM4 各自只给外设留了 <strong>8 根外部 IRQ 线</strong>！所以芯片中间加了一台“接线总机（CPUSS 路由矩阵）”：先决定哪个外设转接到哪条核内 IRQ，再交给内核裁判 <strong>NVIC</strong> 按优先级放行——<strong>记住铁律：优先级数字越小，插队权力越大！</strong></p>
+  <div class="v2-map-grid">
+    <div class="v2-map-card"><strong>1. 三级阀门都要开</strong><span>外设 MASK + CPUSS 路由 ENABLE + NVIC ISER，少开一个就永不触发</span></div>
+    <div class="v2-map-card"><strong>2. 硬件自动压 8 寄存器</strong><span>进 ISR 瞬间自动把 R0-R3/R12/LR/PC/xPSR 压栈，零软件开销</span></div>
+    <div class="v2-map-card"><strong>3. 高优先抢占 &amp; 尾链</strong><span>1 号能插队打断 5 号；连发两中断时直接尾链切换省一半时间</span></div>
+    <div class="v2-map-card"><strong>4. <code>ACTLR</code> 破案神器</strong><span>遇到偶发非精确 BusFault，关写缓冲立刻精准抓获 <code>BFAR</code> 凶手</span></div>
+  </div>
+</div>
+
+<figure class="v2-uml" role="img" aria-label="UML 时序图：中断从外设源经 CPUSS MUX、CM4 NVIC 触发抢占嵌套、压栈 8 寄存器与异常返回">
+<svg viewBox="0 0 880 250" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="c07a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#3ddbd9"/></marker>
+    <marker id="c07b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#f87171"/></marker>
+    <marker id="c07c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#34d399"/></marker>
+  </defs>
+  <rect width="880" height="250" rx="10" fill="#0b1320"/>
+  <g font-family="system-ui,sans-serif" font-size="12.5" fill="#e2e8f0" text-anchor="middle">
+    <rect x="24" y="14" width="150" height="32" rx="7" fill="#162844" stroke="#60a5fa"/><text x="99" y="35" font-weight="700">main() / 普通任务</text>
+    <rect x="240" y="14" width="165" height="32" rx="7" fill="#162844" stroke="#fbbf24"/><text x="322" y="35" font-weight="700">CPUSS MUX + NVIC</text>
+    <rect x="470" y="14" width="165" height="32" rx="7" fill="#162844" stroke="#3ddbd9"/><text x="552" y="35" font-weight="700">CAN_ISR (Prio=5)</text>
+    <rect x="695" y="14" width="165" height="32" rx="7" fill="#162844" stroke="#f87171"/><text x="777" y="35" font-weight="700">FAULT_ISR (Prio=1)</text>
+  </g>
+  <g stroke="#334155" stroke-dasharray="4 4">
+    <line x1="99" y1="46" x2="99" y2="236"/><line x1="322" y1="46" x2="322" y2="236"/>
+    <line x1="552" y1="46" x2="552" y2="236"/><line x1="777" y1="46" x2="777" y2="236"/>
+  </g>
+  <g font-family="system-ui,sans-serif" font-size="12" fill="#cbd5e1">
+    <line x1="99" y1="74" x2="316" y2="74" stroke="#3ddbd9" stroke-width="2" marker-end="url(#c07a)"/>
+    <text x="112" y="68">1. CAN RX 拉起系统源 → 硬件压栈 8 字</text>
+    <line x1="322" y1="98" x2="546" y2="98" stroke="#3ddbd9" stroke-width="2" marker-end="url(#c07a)"/>
+    <text x="336" y="92" fill="#7de8e6">2. 跳转向量表 → 执行 CAN_ISR</text>
+    <line x1="552" y1="132" x2="771" y2="132" stroke="#f87171" stroke-width="2" marker-end="url(#c07b)"/>
+    <text x="562" y="126" fill="#fca5a5">3. Prio 1 &lt; 5 抢占! 二次压栈 8 字</text>
+    <rect x="767" y="136" width="20" height="34" rx="4" fill="#f87171" opacity=".35"/>
+    <line x1="777" y1="180" x2="558" y2="180" stroke="#34d399" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#c07c)"/>
+    <text x="580" y="174" fill="#6ee7b7">4. 弹第 2 帧，回到 CAN_ISR 续跑</text>
+    <line x1="552" y1="214" x2="105" y2="214" stroke="#34d399" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#c07c)"/>
+    <text x="210" y="208" fill="#6ee7b7">5. 清外设标志 + BX LR → 弹第 1 帧完美恢复 main()</text>
+  </g>
+</svg>
+<figcaption>UML 顺序图：Cortex-M4 NVIC 优先级抢占嵌套与硬件自动压/弹栈流程（<span class="ev ds">公开标准</span>）。</figcaption>
+</figure>
+
+<div id="lab-c07-nvic" class="lab v2-lab"></div>
+
+<div class="v2-pitfall">
+  <strong class="pf-hd">⚠ 专家级避坑清单（中断调试最折磨人的 4 大血泪教训）</strong>
+  <ul>
+    <li><strong>清了标志还是立刻二次进中断（写缓冲回弹）：</strong>在 ISR 末尾向外设 <code>INTR</code> 写 1 清中断后立刻 <code>BX LR</code>，由于总线写缓冲延迟，退出瞬间中断线还没拉低导致假重入——<strong>清完外设标志后务必紧跟一次读回（Dummy Read）或 <code>__DSB()</code></strong>！</li>
+    <li><strong>单步正常、全速偶发 HardFault：</strong>先读 <code>CFSR (0xE000_ED28)</code>；若 <code>IMPRECISERR=1</code>，临时置位 <strong><code>ACTLR.DISDEFWBUF (0xE000_E008 bit1)=1</code></strong><span class="ev ds">公开标准</span>，立刻把隐身凶手逼成精确 <code>PRECISERR</code> 并从 <code>BFAR (0xE000_ED38)</code> 读出准确肇事地址。</li>
+    <li><strong>把优先级数值越大当越优先：</strong>Arm NVIC 里 <strong>0 是最高优先级</strong>，且只用高 3 位（CYT2BL 支持 8 级：0–7），写进寄存器低位会被硬件直接忽略！</li>
+    <li><strong>两个高频源塞在同一根 NVIC 线上还忘了二级查表：</strong>多路系统源共享同一条 IRQ 线时，ISR 必须先读 <code>CPUSS_CM4_INTx_STATUS.SYSTEM_INT_IDX</code> 找出真正响铃的源并清干净，否则会陷入中断风暴把主循环彻底饿死。</li>
+  </ul>
+</div>
+
+<h2 id="why">一、本篇解决什么问题</h2>
+<p>课堂板 HB-1 上，系统基础芯片 SBC 有一根中断输出，连到 MCU 的 64 脚封装第 6 脚，也就是 P2.1。板上用 47 kΩ 电阻把它上拉到 3.3 V，信号名记作 <code>SBC_INT_N</code>。SBC 发现欠压、总线唤醒或看门狗预警时，会把这根线拉低，提醒 MCU 通过 SPI 读它的状态寄存器。<span class="ev board">假想板卡</span></p>
+<p>新手在这里常碰到四种现象：</p>
+<ol>
+<li>示波器上明明看到下降沿，断点却从来没有停在处理函数里。</li>
+<li>处理函数进去一次以后就停不下来，主循环几乎不再运行。</li>
+<li>CM0+ 上能进中断，同样的配置搬到 CM4 上就不行，或者反过来。</li>
+<li>偶尔在中断里读 SPI 时进入 HardFault，但单步调试时又复现不出来。</li>
+</ol>
+<p>这四种现象分别卡在中断链路的不同环节。只盯着“中断使能”这一个开关，是找不到原因的。本篇的目标是把这条链路一节一节拆开：每一节存在哪个寄存器、谁负责清除、错了会表现成什么样。读完后，你应该能拿着 Datasheet 的中断表和寄存器 TRM，给任意一个外设事件写出“系统中断号 → CPU 中断线 → 优先级 → 处理函数 → 清除动作”的完整对账表。</p>
+<p>中断链路的“最小系统”视角、OS 集成和分步动画，在<a href="../minimum/s04.html">最小系统专题 s04</a> 里已经讲过。本篇更偏芯片本身：中断表、编号、电平语义、故障异常、寄存器入口，以及板级信号怎样一步步落到这些寄存器上。</p>
+
+<h2 id="concept">二、一句话概念与资料</h2>
+<div class="tipbox"><strong>一句话：</strong>CYT2BL 先把几百个外设中断编成“系统中断号”，再由每颗 CPU 各自选择把哪些系统中断接到自己的 8 根外部中断线 IRQ0–IRQ7 上。NVIC 只能看见这 8 根线（外加 8 个软件中断）。所以处理函数必须再查一次“到底是哪一个系统中断”。</div>
+<p>先修知识：</p>
+<ul>
+<li>知道寄存器的 RW、RW1C 含义（见<a href="../manual/m04.html">m04 读写陷阱</a>）。</li>
+<li>知道 GPIO 端口和 HSIOM 的基本概念（见 <a href="c06.html">c06</a>）。</li>
+<li>知道 CM0+ 先启动、CM4 由 CM0+ 释放（见 <a href="c04.html">c04</a>、<a href="c02.html">c02</a>）。</li>
+</ul>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>要查什么</th><th>去哪查</th><th>页码（PDF）</th></tr></thead><tbody>
+<tr><td>CYT2BL 有哪些系统中断，各自编号，能否从 DeepSleep 唤醒</td><td>Datasheet 第 15 章 Table 18 “Peripheral interrupt assignments and wake-up sources”</td><td>D1 第 70–82 页</td></tr>
+<tr><td>每颗 CPU 的 16 个内核中断类型，以及 CM0+ 的保留限制</td><td>Datasheet 第 16 章 Table 19 “Core interrupt types”</td><td>D1 第 83 页</td></tr>
+<tr><td>中断架构、电平中断、向量表、异常、优先级、使能和挂起</td><td>架构 TRM 第 12 章 Interrupts</td><td>D3 第 177–193 页</td></tr>
+<tr><td>GPIO 边沿检测与端口中断</td><td>架构 TRM §22.10 Interrupt</td><td>D3 第 298 页起</td></tr>
+<tr><td>系统中断控制、中断状态寄存器</td><td>寄存器 TRM §5.1 CPUSS</td><td>D2 第 689–760 页</td></tr>
+<tr><td>GPIO_PRT_INTR / INTR_MASK / INTR_CFG 位域</td><td>寄存器 TRM §15.25.7</td><td>D2 第 1002–1006 页</td></tr>
+<tr><td>OS 中的 ISR 对象与相关接口</td><td>AUTOSAR CP R22-11 SWS OS §10.2.17 OsIsr，以及 SWS_Os_00808</td><td>规范第 238 页起</td></tr>
+</tbody></table></div>
+
+<h2 id="arch">三、硬件原理：三层编号、两颗内核</h2>
+<h3>3.1 为什么要“降维”：几百个源，8 根线</h3>
+<p>Cortex-M4 内核本身最多支持 240 个外部中断，Cortex-M0+ 最多 32 个。TRAVEO T2G 家族的外设中断源最多可达 1023 个，CYT2BL 实际实现了编号 0–382 的 383 个系统中断。<span class="ev ds">原厂手册</span>如果每个源都直接占用一根 NVIC 输入，M0+ 根本接不下。所以芯片在 CPU 外面加了一层“中断归约”（interrupt reduction）：</p>
+<ol>
+<li><strong>系统中断（system interrupt）</strong>：外设送出的中断信号，按 Datasheet Table 18 编号。例如 23 号是 <code>ioss_interrupts_gpio_2</code>，也就是 GPIO 端口 2 的合并中断；57 号是 CAN0 通道 0 的中断线 0；92 号是 SCB4。</li>
+<li><strong>CPU 外部中断（IRQ0–IRQ7）</strong>：每颗 CPU 有 8 根外部中断线。每个系统中断在 CM0+ 和 CM4 上各有一个独立的控制寄存器 <code>CPUSS_CMx_SYSTEM_INT_CTLn</code>。寄存器里的 <code>CPU_INT_VALID</code> 决定是否接入，<code>CPU_INT_IDX[2:0]</code> 决定接到 IRQ0–7 中的哪一根。</li>
+<li><strong>异常号与向量</strong>：对 CPU 来说，IRQ0–IRQ7 就是异常号 16–23；IRQ8–IRQ15 对应异常号 24–31，它们是“内部中断”，没有接任何外设，只能由软件触发。</li>
+</ol>
+<p>多个系统中断可以接到同一根 IRQ 上。同一个系统中断也可以在两颗 CPU 上同时启用，但手册明确说典型做法是只在一颗 CPU 上启用。<span class="ev ds">原厂手册</span></p>
+
+<figure class="diagram inline-svg" role="img" aria-label="系统中断到两颗 CPU 的路由简化图：外设产生系统中断，经 CM0 和 CM4 各自的 SYSTEM_INT_CTL 选择接到 IRQ0 到 7，再进入 NVIC 和向量表，CPU 中断处理函数读 INT_STATUS 查表分发">
+<svg viewBox="0 0 920 360" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="a7" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#70d5d0"/></marker></defs>
+<g font-size="13" fill="#e2eaf2">
+<rect x="10" y="40" width="150" height="270" rx="8" fill="#13243a" stroke="#4d6a8a"/>
+<text x="85" y="62" text-anchor="middle" font-weight="bold">外设</text>
+<text x="85" y="95" text-anchor="middle">GPIO 端口 2 → #23</text>
+<text x="85" y="125" text-anchor="middle">SCB4 → #92</text>
+<text x="85" y="155" text-anchor="middle">CAN0 通道0 → #57</text>
+<text x="85" y="185" text-anchor="middle">MCWDT0 → #13</text>
+<text x="85" y="215" text-anchor="middle">……共 0–382</text>
+<text x="85" y="290" text-anchor="middle" fill="#aabbd0" font-size="12">电平信号，标志在外设里</text>
+<rect x="205" y="40" width="190" height="120" rx="8" fill="#16304a" stroke="#70d5d0"/>
+<text x="300" y="62" text-anchor="middle" font-weight="bold">CM0+ 路由</text>
+<text x="300" y="88" text-anchor="middle" font-size="12">CPUSS_CM0_SYSTEM_INT_CTLn</text>
+<text x="300" y="112" text-anchor="middle" font-size="12">VALID=1，IDX=0…7</text>
+<text x="300" y="138" text-anchor="middle" font-size="12" fill="#f2c18b">IRQ0/1 留给系统调用</text>
+<rect x="205" y="190" width="190" height="120" rx="8" fill="#16304a" stroke="#70d5d0"/>
+<text x="300" y="212" text-anchor="middle" font-weight="bold">CM4 路由</text>
+<text x="300" y="238" text-anchor="middle" font-size="12">CPUSS_CM4_SYSTEM_INT_CTLn</text>
+<text x="300" y="262" text-anchor="middle" font-size="12">VALID=1，IDX=0…7</text>
+<text x="300" y="288" text-anchor="middle" font-size="12" fill="#aabbd0">两核独立，一般只开一侧</text>
+<rect x="440" y="40" width="160" height="120" rx="8" fill="#1a2d45" stroke="#b5c5ea"/>
+<text x="520" y="62" text-anchor="middle" font-weight="bold">CM0+ NVIC</text>
+<text x="520" y="88" text-anchor="middle" font-size="12">IRQ0–7 外部</text>
+<text x="520" y="110" text-anchor="middle" font-size="12">IRQ8–15 仅软件</text>
+<text x="520" y="134" text-anchor="middle" font-size="12">优先级 0–3（2 位）</text>
+<rect x="440" y="190" width="160" height="120" rx="8" fill="#1a2d45" stroke="#b5c5ea"/>
+<text x="520" y="212" text-anchor="middle" font-weight="bold">CM4 NVIC</text>
+<text x="520" y="238" text-anchor="middle" font-size="12">IRQ0–7 外部</text>
+<text x="520" y="260" text-anchor="middle" font-size="12">IRQ8–15 仅软件</text>
+<text x="520" y="284" text-anchor="middle" font-size="12">优先级 0–7（3 位）</text>
+<rect x="645" y="40" width="265" height="270" rx="8" fill="#13243a" stroke="#4d6a8a"/>
+<text x="777" y="62" text-anchor="middle" font-weight="bold">软件两级分发</text>
+<text x="777" y="92" text-anchor="middle" font-size="12">① 向量表[16+k] → CPU 中断处理函数 k</text>
+<text x="777" y="120" text-anchor="middle" font-size="12">② 读 CMx_INTk_STATUS</text>
+<text x="777" y="144" text-anchor="middle" font-size="12">VALID? → SYSTEM_INT_IDX</text>
+<text x="777" y="172" text-anchor="middle" font-size="12">③ 查表 → 系统中断处理函数</text>
+<text x="777" y="200" text-anchor="middle" font-size="12">④ 在外设里清标志并回读</text>
+<text x="777" y="236" text-anchor="middle" font-size="12" fill="#f2c18b">同一 IRQ 上多个源时，</text>
+<text x="777" y="256" text-anchor="middle" font-size="12" fill="#f2c18b">STATUS 只给编号最小的那个</text>
+</g>
+<g stroke="#70d5d0" stroke-width="1.6" fill="none" marker-end="url(#a7)">
+<path d="M160,120 L205,100"/><path d="M160,200 L205,250"/>
+<path d="M395,100 L440,100"/><path d="M395,250 L440,250"/>
+<path d="M600,100 L645,120"/><path d="M600,250 L645,220"/>
+</g>
+</svg>
+<figcaption>图 1：系统中断到两颗 CPU 的路由（简化图）。依据 D3 图 12-1、§12.5，D1 Table 18/19。外设编号取自 D1 Table 18。</figcaption>
+</figure>
+
+<h3>3.2 两颗内核看到的是两套互不相干的路由</h3>
+<p>每个系统中断有两个控制寄存器：CM0+ 一个，CM4 一个。地址分别从 <code>0x40208000</code> 和 <code>0x4020A000</code> 起，每个系统中断占 4 字节。<span class="ev ds">原厂手册</span>举个例子：把 23 号同时在两侧置 <code>CPU_INT_VALID=1</code>，两颗 CPU 都会被叫醒去处理同一个 GPIO 事件。两边的处理函数会抢着读、抢着清端口中断标志，结果可能是一侧读到零、另一侧漏处理。这种问题不会报错，只会表现成“偶尔丢事件”，非常难查。</p>
+<p>所以双核项目要先列一张“系统中断归属表”：每个用到的系统中断写明归哪颗 CPU、接到哪根 IRQ。另一侧的 VALID 必须保持 0。复位后 <code>CPU_INT_VALID</code> 的默认值是 0（D2 第 759 页），即“谁也不接”。这张表的完整性要靠人来保证，芯片不会替你检查冲突。</p>
+
+<h3>3.3 CM0+ 的 IRQ0、IRQ1 不能给应用用</h3>
+<p>Datasheet Table 19 的脚注写得很直接：CPU 用户中断 #0 和 #1 不能用于 CM0+ 应用，因为它们被系统调用（system call）内部使用；这个限制不影响 CM4。<span class="ev ds">原厂手册</span>系统调用是 CM0+ 通过 IPC 请求 ROM/Flash 服务（例如 Flash 擦写）的机制。如果应用把自己的系统中断也挂到 CM0+ 的 IRQ0 或 IRQ1 上，Flash 驱动调用系统服务时就会出现难以解释的现象。真实项目里，Flash 驱动的 IPC 中断往往就挂在 CM0+ 或 CM4 的某根 IRQ 上，规划中断线时要把它算进去。</p>
+
+<h3>3.4 两级分发：CPU 中断处理函数只知道“有人敲门”</h3>
+<p>多个系统中断共用一根 IRQ，CPU 进入的向量只能告诉你“IRQk 有请求”。架构 TRM §12.5 给出的标准做法是：</p>
+<ol>
+<li>读 <code>CPUSS_CMx_INTk_STATUS</code>。<code>SYSTEM_INT_VALID</code>（bit31）表示当前有没有已激活的系统中断，<code>SYSTEM_INT_IDX[9:0]</code> 给出挂在 IRQk 上、处于激活状态、且编号最小的那个系统中断。</li>
+<li>用这个编号查一张函数表，跳到真正的系统中断处理函数。</li>
+<li>系统中断处理函数在外设里清除请求标志，然后回读一次，确认写操作已经完成。</li>
+</ol>
+<p>如果 VALID 为 0，TRM 的示例代码注释给了两种可能：中断是软件触发的；或者软件已经清了外设标志，但没有清 NVIC 的挂起位。<span class="ev ds">原厂手册</span>这两种情况都要容忍，不能当成错误。</p>
+<p>“编号最小优先”意味着同一根 IRQ 上，低编号的源总会先被服务。如果一个低编号的源一直有效（例如标志没清掉），高编号的源就会一直排不上，产生“饥饿”。这也是为什么手册建议：给不同的 CPU 中断线设置不同优先级，再按紧急程度把系统中断分配上去（D2 第 759 页的注释）。</p>
+
+<h3>3.5 从事件到第一条业务代码：时延由哪几段组成</h3>
+<p>“中断响应快不快”不是一个数字，而是几段时间相加。按链路顺序依次是：</p>
+<ol>
+<li><strong>外设内部</strong>：事件发生到外设置位标志。例如 GPIO 走 50 ns 滤波通道时，至少要多等滤波时间。</li>
+<li><strong>同步</strong>：外设中断常与 CPU 时钟异步，中断同步器要把它同步到 CPU 时钟域（D3 §12.2），会花几个时钟周期。</li>
+<li><strong>NVIC 仲裁与压栈</strong>：CPU 正在执行同级或更高优先级的 ISR 时，新请求只能等；否则压栈 8 个寄存器，取向量。具体周期数是 Arm 内核的特性，还受 Flash 等待周期影响。</li>
+<li><strong>第一级分发</strong>：读 <code>INTk_STATUS</code>、查表、跳转，十几条指令量级。如果 OS 还要包装 Category 2 入口，会再加一段。</li>
+<li><strong>排队</strong>：同一根 IRQ 上编号更小的源正在被处理时，当前源要等它处理完（见第十节算例 3）。</li>
+</ol>
+<p>前三段由硬件和时钟决定，后两段由软件设计决定。实际项目里，最容易失控的是第 5 段，其次是“关中断太久”（临界区过长）。在实板上测时延的通用做法是：在 ISR 第一条语句翻转一个空闲 GPIO，用示波器同时看事件信号和这根 GPIO。HB-1 上没有专门的测试引脚，可以临时借用调试串口的 TX 脚（P7.1）。这需要在实验台上、经过授权后进行。<span class="ev todo">待核实</span></p>
+
+<h2 id="level">四、电平、边沿与“清不掉”的中断</h2>
+<h3>4.1 NVIC 这一侧只有电平</h3>
+<p>架构 TRM §12.3.2 明确写着：CM0+ 和 CM4 的 NVIC 只支持电平信号，不支持脉冲中断。<span class="ev ds">原厂手册</span>具体流程是：中断线从低变高时，NVIC 把它记为挂起（pending）；CPU 开始执行 ISR 时清除挂起状态；ISR 结束时如果线仍然为高，它会再次挂起，ISR 被再次执行。</p>
+<p>这句话解释了第二种现象“进去一次就停不下来”。外设的请求是一个状态位，只要这个位还是 1，送到 CPU 的线就一直为高。ISR 里如果只做了业务处理、没有在外设里清标志，退出后会立刻再次进入，主循环看起来就“死了”。架构 TRM §12.5 也提醒：外设中断状态寄存器需要在 ISR 中读取（并按各外设规定清除），否则中断会一直保持有效，ISR 会被连续执行。</p>
+
+<h3>4.2 边沿在 GPIO 里被“锁存”成电平</h3>
+<p>那 GPIO 的“下降沿中断”是怎么回事？边沿检测发生在 GPIO 端口内部，不在 NVIC。§22.10 和 D2 第 1002–1006 页给出的结构是：</p>
+<ul>
+<li><code>GPIO_PRTx_INTR_CFG.EDGEy_SEL</code>：为端口内每个引脚选择触发方式。0 为关闭，1 为上升沿，2 为下降沿，3 为双边沿。</li>
+<li><code>GPIO_PRTx_INTR.EDGEy</code>：检测到边沿后置 1。这是 <strong>RW1C</strong> 位，写 1 清零。</li>
+<li><code>GPIO_PRTx_INTR_MASK</code>：决定哪些引脚的标志能传到端口中断输出 <code>interrupts_gpio[x]</code>。</li>
+<li>端口里每个引脚的已屏蔽标志相“或”，形成这个端口的一个系统中断。端口 2 对应 23 号。</li>
+<li>另外，每个端口可以挑一根引脚（<code>FLT_SEL</code>）先经过 50 ns 毛刺滤波器，再用独立的 <code>FLT_EDGE_SEL</code> 和 <code>FLT_EDGE</code> 检测。</li>
+</ul>
+<p>所以对 NVIC 来说，“下降沿”其实变成了“<code>EDGE1</code> 这一位为 1”这样一个电平。ISR 里写 1 清掉它，送往 CPU 的线才会回到低。</p>
+<p>D2 对 <code>GPIO_PRT_INTR</code> 有一条专门提醒：不建议直接写 0xFF 把所有原因一起清掉，因为在“读”和“清”之间可能已经出现了新的原因。<span class="ev ds">原厂手册</span>正确做法是：读到哪些位，就只写这些位的 1。</p>
+
+<figure class="diagram inline-svg" role="img" aria-label="时序图：SBC_INT_N 下降沿使 GPIO 端口 EDGE1 标志置位，系统中断 23 和 CPU IRQ 线变高，ISR 运行中写 1 清标志后线回落；如果漏清，ISR 会重复进入">
+<svg viewBox="0 0 920 300" xmlns="http://www.w3.org/2000/svg">
+<g font-size="13" fill="#e2eaf2">
+<text x="10" y="45">SBC_INT_N（引脚）</text>
+<text x="10" y="105">PRT2_INTR.EDGE1</text>
+<text x="10" y="165">系统中断 #23 / IRQk</text>
+<text x="10" y="225">CPU 执行状态</text>
+<text x="10" y="285" fill="#aabbd0" font-size="12">（时间轴未按比例）</text>
+</g>
+<g stroke="#b5c5ea" stroke-width="2" fill="none">
+<path d="M200,30 L330,30 L335,55 L640,55 L645,30 L900,30"/>
+<path d="M200,115 L335,115 L338,90 L560,90 L563,115 L900,115"/>
+<path d="M200,175 L340,175 L343,150 L562,150 L565,175 L900,175"/>
+</g>
+<g font-size="12">
+<rect x="200" y="210" width="150" height="26" fill="#1a2d45" stroke="#4d6a8a"/><text x="275" y="228" text-anchor="middle" fill="#e2eaf2">主循环</text>
+<rect x="350" y="210" width="230" height="26" fill="#16304a" stroke="#70d5d0"/><text x="465" y="228" text-anchor="middle" fill="#e2eaf2">ISR：查编号 → 写 1 清 EDGE1 → 回读</text>
+<rect x="580" y="210" width="320" height="26" fill="#1a2d45" stroke="#4d6a8a"/><text x="740" y="228" text-anchor="middle" fill="#e2eaf2">主循环（SPI 读 SBC 状态后，线才释放）</text>
+</g>
+<g font-size="12" fill="#f2c18b">
+<text x="338" y="75">下降沿</text>
+<text x="560" y="138">清除后回落</text>
+<text x="650" y="75">SBC 释放（上拉回高）</text>
+</g>
+</svg>
+<figcaption>图 2：边沿在 GPIO 中锁存成电平标志，再由软件清除（简化示意）。依据 D3 §12.3.2、§22.10，D2 §15.25.7。课堂板信号为<span class="ev board">假想板卡</span>。</figcaption>
+</figure>
+
+<h3>4.3 “边沿”与“仍然为低”是两件事</h3>
+<p>SBC 一类芯片的中断输出，常见的行为是“低有效，直到主机读走状态才释放”。如果 MCU 只配置了下降沿，又在 SBC 释放之前已经清了 <code>EDGE1</code>，那么 SBC 在仍然为低时又产生第二个事件，引脚上不会出现新的下降沿，第二个事件就丢了。</p>
+<p>稳妥的写法有三步：ISR 里先清 <code>EDGE1</code>，再把读 SBC 状态的请求交给任务去做；任务读完状态后，再读一次 <code>GPIO_PRT2_IN</code>（或 <code>GPIO_PRT2_INTR</code> 的 <code>IN_IN1</code> 镜像位）。如果引脚仍为低，说明还有未处理的原因，需要继续读。这类逻辑属于“板级协议”，芯片手册不会替你写，要对照外围芯片手册确认它的中断输出到底是脉冲还是保持电平。<span class="ev todo">待核实</span>（以所用 SBC 手册为准）</p>
+
+<h2 id="numbers">五、关键参数与查表</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>项目</th><th>CM0+</th><th>CM4</th><th>来源</th></tr></thead><tbody>
+<tr><td>可接外设的 CPU 中断线</td><td>IRQ0–IRQ7（其中 IRQ0、IRQ1 留给系统调用，应用不可用）</td><td>IRQ0–IRQ7</td><td>D3 §12.1；D1 Table 19 脚注</td></tr>
+<tr><td>仅软件中断</td><td>IRQ8–IRQ15</td><td>IRQ8–IRQ15</td><td>D3 Table 12-1/12-2</td></tr>
+<tr><td>可配置优先级级数</td><td>4 级（0–3），IPR 每字节只实现 [7:6]</td><td>8 级（0–7），IPR 每字节只实现 [7:5]</td><td>D3 §12.6，Table 12-3/12-4</td></tr>
+<tr><td>固定优先级异常</td><td colspan="2">Reset、NMI、HardFault 依次为 −3、−2、−1，高于所有可配置优先级</td><td>D3 §12.4、§12.6</td></tr>
+<tr><td>可接到 NMI 的系统中断数</td><td>4 个（CM0_NMI_CTL0–3，相或）</td><td>4 个（CM4_NMI_CTL0–3）</td><td>D3 §12.4.2</td></tr>
+<tr><td>嵌套深度</td><td>最多 4 层</td><td>最多 8 层</td><td>D3 §12.6</td></tr>
+<tr><td>额外故障异常</td><td>无（只有 HardFault）</td><td>MemManage、BusFault、UsageFault，优先级可配</td><td>D3 §12.4.4–12.4.6</td></tr>
+<tr><td>DeepSleep 唤醒</td><td colspan="2">8 根外部 IRQ 都支持 WIC；只有 Table 18 中标为 DeepSleep 的系统中断能唤醒</td><td>D3 §12.1、§12.2；D1 Table 18</td></tr>
+<tr><td>向量表位置</td><td colspan="2">复位后在 Flash 中；可通过 VTOR（特权模式）改到 SRAM</td><td>D3 §12.3.3</td></tr>
+</tbody></table></div>
+<p>上表中的“−3/−2/−1”是 Arm 架构对 Reset、NMI 和 HardFault 的固定优先级。D3 的文本抽取丢掉了负号，看原 PDF 时要注意这一点。</p>
+
+<h3>5.1 CYT2BL 系统中断表中常用的几段</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>编号</th><th>源</th><th>可唤醒的最低模式</th><th>备注</th></tr></thead><tbody>
+<tr><td>0–7</td><td>CPUSS IPC 中断 #0–#7</td><td>DeepSleep</td><td>核间通信、系统调用</td></tr>
+<tr><td>8–11</td><td>CPUSS 故障结构 #0–#3</td><td>DeepSleep</td><td>ECC、总线错误等集中上报（见第六节）</td></tr>
+<tr><td>12</td><td>备份域</td><td>DeepSleep</td><td>RTC 等</td></tr>
+<tr><td>13、14、15</td><td>MCWDT0、MCWDT1、WDT</td><td>DeepSleep</td><td>看门狗预警类中断</td></tr>
+<tr><td>16</td><td>SRSS 合并中断（LVD、CLK_CAL）</td><td>DeepSleep</td><td>电压检测等</td></tr>
+<tr><td>17</td><td>SCB0（DeepSleep 可用）</td><td>DeepSleep</td><td>只有 SCB0 具备 DeepSleep 能力</td></tr>
+<tr><td>20</td><td>所有端口的 GPIO 合并中断</td><td>DeepSleep</td><td>与 21–44 的逐端口中断二选一使用</td></tr>
+<tr><td>21–44</td><td>GPIO 端口 0–23 各自的中断</td><td>DeepSleep</td><td>端口 x 对应 21+x，端口 2 即 23</td></tr>
+<tr><td>45、46、47</td><td>Crypto、Flash 宏、CM4 浮点异常</td><td>Active</td><td>浮点异常是“外设中断”而非内核故障</td></tr>
+<tr><td>53–56</td><td>CAN0/CAN1 合并中断 0/1</td><td>Active</td><td>见 c08</td></tr>
+<tr><td>57–72</td><td>CAN0/CAN1 各通道中断线 0/1</td><td>Active</td><td>CANm 通道 c 线 l：57 + 8m + 4l + c</td></tr>
+<tr><td>89–95</td><td>SCB1–SCB7</td><td>Active</td><td>SCB4 为 92，SCB5 为 93，SCB3 为 91</td></tr>
+<tr><td>96 起</td><td>SAR ADC 逻辑通道</td><td>Active</td><td>每个逻辑通道一个</td></tr>
+<tr><td>…–382</td><td>DMA 通道、TCPWM 计数器等</td><td>Active</td><td>最后一个为 382</td></tr>
+</tbody></table></div>
+<p class="source">编号逐项取自 D1 Table 18（第 70–82 页）。CAN 编号公式是根据表中的排列归纳出来的；用之前请逐项回表核对。</p>
+
+<h2 id="exceptions">六、异常与故障：不是外设送来的那些</h2>
+<h3>6.1 内核异常一览</h3>
+<p>异常号 1–15 是 CPU 内部产生的事件，它们不经过 CPUSS 的系统中断路由。<span class="ev ds">原厂手册</span></p>
+<ul>
+<li><strong>Reset（1）</strong>：两颗 CPU 都有，固定最高优先级。上电后只有 CM0+ 运行：它先执行 ROM 启动代码，然后从 Flash 向量表中取复位入口。CM4 的复位异常要等 CM0+ 释放 CM4 复位后才会发生。CM4 的初始向量表地址由 CM0+ 写入 <code>CPUSS_CM4_VECTOR_TABLE_BASE</code>，CM4 的启动代码再据此设置自己的 VTOR（D3 Table 12-8）。</li>
+<li><strong>NMI（2）</strong>：有两种来源。一是每颗 CPU 可以把最多 4 个系统中断接到 NMI 上；二是软件置位 <code>ICSR.NMIPENDSET</code>。NMI 不能被 PRIMASK 屏蔽，适合真正“不能等”的故障通知。</li>
+<li><strong>HardFault（3）</strong>：兜底异常。例如执行了未定义指令、访问了无效地址，或者可配置的故障异常未使能而升级上来。CM0+ 只有这一种故障异常。</li>
+<li><strong>MemManage（4）、BusFault（5）、UsageFault（6）</strong>：只有 CM4 有，优先级可在 0–7 之间配置。MemManage 来自 MPU 规则和 XN 区域；BusFault 来自总线错误；UsageFault 包括未定义指令、非法非对齐访问、异常返回错误，以及（开启后）除零。</li>
+<li><strong>SVCall（11）、PendSV（14）、SysTick（15）</strong>：常被 OS 用作系统调用、上下文切换和节拍。SysTick 的时钟源由 CPUSS 的 <code>SYSTICK_CTL</code> 选择（D3 §12.4.9 注释）。</li>
+</ul>
+
+<h3>6.2 “故障结构”是另一条路</h3>
+<p>系统中断表里的 8–11 号叫 CPUSS 故障结构中断。它们收集的是芯片级故障：例如 SRAM 或 CAN 消息 RAM 的 ECC 错误、外设保护违规等。这些故障先写进故障结构的记录寄存器，再以普通系统中断的形式通知 CPU，必要时也可以接到 NMI。</p>
+<p>以 CAN 为例，架构 TRM §23.4.8 写到：消息 RAM 出现不可纠正的 ECC 错误时，如果读取方是 CPU（AHB 主机），会产生总线错误；如果读取方是 CAN 通道，该通道会立即进入 INIT 状态。同时，错误会以“不可纠正”类型报给故障结构，记录中包含违规地址和主机编号。<span class="ev ds">原厂手册</span>所以，在 CM4 上看到一个 BusFault，又同时在故障结构里看到 CAN 消息 RAM 的地址，就能把“CPU 读了一块坏数据”这件事串起来。</p>
+<p>故障结构的完整用法在 <a href="c15.html">c15 看门狗与故障</a> 和 <a href="c17.html">c17 安全与保护</a> 里展开。本篇只需记住：<strong>内核异常</strong>回答“CPU 刚才执行的这条指令出了什么事”，<strong>故障结构</strong>回答“芯片里哪个部件检测到了什么错”。两者需要对照看。</p>
+
+<h3>6.3 进入异常时栈上有什么</h3>
+<p>进入异常时，CPU 自动把 8 个寄存器压栈：xPSR、返回地址、LR、R12、R3、R2、R1、R0（D3 §12.9）。CM4 如果启用了 FPU 且上下文中有浮点状态，还会多压浮点寄存器，这是 Arm 架构行为。线程模式下用 CONTROL 选中的栈（MSP 或 PSP）；进入处理模式后一律用 MSP。</p>
+<p>这对排查 HardFault 很关键。处理函数先根据 LR（EXC_RETURN）判断当时用的是 MSP 还是 PSP，然后从对应的栈里取出“返回地址”，那就是出错指令附近的 PC。在 CM4 上还可以读 Armv7-M 定义的故障状态与地址寄存器<span class="ev ds">公开标准</span>：<strong><code>CFSR</code>（<code>0xE000_ED28</code>）</strong>由三部分拼成——低 8 位 <code>MMFSR</code>（MemManage，bit7 <code>MMARVALID</code>）、中 8 位 <code>BFSR</code>（BusFault，bit1 <code>PRECISERR</code> 精确总线错 / bit2 <code>IMPRECISERR</code> 非精确写缓冲错 / bit7 <code>BFARVALID</code>）、高 16 位 <code>UFSR</code>（UsageFault，除零/未对齐/非法指令等）；配合 <code>HFSR</code>（<code>0xE000_ED2C</code>）、<code>MMFAR</code>（<code>0xE000_ED34</code>）与 <code>BFAR</code>（<code>0xE000_ED38</code>）即可精准定罪。遇到 <code>IMPRECISERR=1</code> 时，临时置位 <strong><code>ACTLR.DISDEFWBUF</code>（<code>0xE000_E008</code> bit1 = 1）</strong>关闭默认写缓冲，即可把异步总线错强制变为精确的 <code>PRECISERR</code> 并锁存真实故障地址到 <code>BFAR</code>。</p>
+<div class="warnbox"><strong>常见坑：</strong>第四种现象“偶发 HardFault、单步就消失”，经常是非精确总线错误：写操作被缓冲后才报错，压栈的 PC 已经不是出错的那条指令。在 ISR 里访问外设前，先确认这个外设的时钟、复位和保护单元（PPU）权限都已就绪；必要时在关键写操作后回读一次，强制完成。</div>
+
+<h2 id="regs">七、寄存器入口</h2>
+<p>下面只做只读讲解，不提供初始化序列。寄存器地址取自 D2（002-29852 Rev. *E），只适用于 TVII-B-E-4M 家族（包含 CYT2BL3CAS）。所有写操作都需要特权模式；外设寄存器还可能受 PPU 保护。<span class="ev ds">原厂手册</span></p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>寄存器</th><th>地址</th><th>关键位域</th><th>访问</th><th>要点与风险</th></tr></thead><tbody>
+<tr><td>CPUSS_CM0_SYSTEM_INT_CTLn</td><td>0x40208000 + 4n</td><td>CPU_INT_VALID[31]，CPU_INT_IDX[2:0]</td><td>RW，32 位</td><td>复位后 VALID=0。IDX 的合法范围 0–7，CM0+ 应用不要用 0、1。</td></tr>
+<tr><td>CPUSS_CM4_SYSTEM_INT_CTLn</td><td>0x4020A000 + 4n</td><td>同上</td><td>RW</td><td>与 CM0 侧完全独立；同一 n 一般只开一侧。</td></tr>
+<tr><td>CPUSS_CM4_INTk_STATUS</td><td>0x40200100 + 4k</td><td>SYSTEM_INT_VALID[31]，SYSTEM_INT_IDX[9:0]</td><td>R</td><td>给出 IRQk 上编号最小的已激活系统中断；不保留，复位值未定义。</td></tr>
+<tr><td>CPUSS_CM0_INTk_STATUS</td><td>0x40201100 + 4k</td><td>同上</td><td>R</td><td>CM0+ 侧对应寄存器。</td></tr>
+<tr><td>CPUSS_CMx_NMI_CTL0–3</td><td>见 D2 §5.1 列表</td><td>系统中断编号</td><td>RW</td><td>4 个选择相“或”后进 NMI；误接会让普通事件变成不可屏蔽。</td></tr>
+<tr><td>CPUSS_CM4_VECTOR_TABLE_BASE</td><td>见 D2 §5.1 列表</td><td>地址</td><td>RW</td><td>CM0+ 在释放 CM4 前写入，CM4 启动代码据此设置 VTOR。</td></tr>
+<tr><td>NVIC ISER/ICER、ISPR/ICPR、IPR</td><td>Arm SCS 区（0xE000E100 起）</td><td>每 IRQ 一位；IPR 每 IRQ 一字节</td><td>写 1 有效，写 0 无影响</td><td>CM0+ 优先级只用 [7:6]，CM4 只用 [7:5]；ICPR 清的是 NVIC 挂起，不是外设标志。</td></tr>
+<tr><td>GPIO_PRTx_INTR</td><td>0x40310014 + 0x80·x</td><td>EDGE0–7[7:0]，FLT_EDGE[8]，IN_INy 镜像[23:16]</td><td>EDGE 为 RW1C</td><td>只写读到的那些位的 1；不要写 0xFF。</td></tr>
+<tr><td>GPIO_PRTx_INTR_MASK</td><td>0x40310018 + 0x80·x</td><td>EDGE0–7</td><td>RW</td><td>屏蔽只挡住“往外送”，标志本身仍会置位。</td></tr>
+<tr><td>GPIO_PRTx_INTR_CFG</td><td>0x40310040 + 0x80·x</td><td>EDGEy_SEL（每脚 2 位），FLT_EDGE_SEL[17:16]，FLT_SEL[20:18]</td><td>RW</td><td>中断检测与 HSIOM 无关：即使引脚复用给了外设，EDGE_SEL 不为 0 时仍会产生中断（D3 §22.10）。</td></tr>
+</tbody></table></div>
+<p>以端口 2 为例：<code>GPIO_PRT2_INTR</code> = 0x40310114，<code>INTR_MASK</code> = 0x40310118，<code>INTR_CFG</code> = 0x40310140。这三个地址与 D2 第 981 页的端口 2 寄存器列表一致。</p>
+
+<h2 id="hb1">八、课堂板实例：SBC_INT_N 下降沿走完全程</h2>
+<div class="board-card">
+<h3>课堂板 HB-1 的相关连接 <span class="ev board">假想板卡</span></h3>
+<ul>
+<li>第 6 脚 P2.1：<code>SBC_INT_N</code>，47 kΩ 上拉到 3.3 V，SBC 拉低表示有事件。</li>
+<li>第 5 脚 P2.0：调试口的 TRSTN，同属端口 2。</li>
+<li>SBC 的状态通过 SCB4 的 SPI 读取（片选 0）。SCB4 本身的系统中断是 92 号。</li>
+<li>MCU 的 XRES 由 SBC 的复位输出驱动，所以 SBC 能决定 MCU 何时离开复位。</li>
+</ul>
+</div>
+<h3>8.1 从原理图到中断表：六张卡片</h3>
+<ol>
+<li><strong>引脚 → 端口与位：</strong>第 6 脚是 P2.1，即端口 2、位 1。D1 的 64-LQFP 引脚表核对无误。</li>
+<li><strong>引脚复用：</strong>P2.1 当作 GPIO 输入，HSIOM 选择 GPIO，输入缓冲器打开。驱动模式选高阻输入即可，因为板上已有外部上拉；若再开内部上拉也不冲突，但要以 SBC 的输出类型为准。（细节见 <a href="c06.html">c06</a>。）</li>
+<li><strong>边沿检测：</strong><code>GPIO_PRT2_INTR_CFG.EDGE1_SEL</code> 选 2（下降沿）；<code>GPIO_PRT2_INTR_MASK</code> 的 bit1 置 1。如果担心线上毛刺，也可以把 <code>FLT_SEL</code> 选为 1，改用 50 ns 滤波通道和 <code>FLT_EDGE_SEL</code>。</li>
+<li><strong>系统中断号：</strong>端口 2 → <code>ioss_interrupts_gpio_2</code> → 23 号。注意：P2.0 若也开了边沿中断，会共享 23 号，所以处理函数必须看 <code>INTR</code> 的具体位。</li>
+<li><strong>归属与中断线：</strong>假设由 CM4 处理，接到 IRQ3，优先级 5。<span class="ev hyp">假想示例</span>（本章的线号和优先级是独立假想；<a href="../minimum/s04.html">s04</a> 与 <a href="../autosar/a09.html">a09</a> 另用一套，例如接到 IRQ5，两套都合法，只要芯片侧路由、NVIC 使能和 OS 配置三处一致。）那么 <code>CPUSS_CM4_SYSTEM_INT_CTL23</code>（地址 0x4020A05C）应为 VALID=1、IDX=3，而 <code>CPUSS_CM0_SYSTEM_INT_CTL23</code>（0x4020805C）保持 0。</li>
+<li><strong>处理与清除：</strong>CPU 进入异常号 19（16+3）的向量；读 <code>CPUSS_CM4_INT3_STATUS</code>，得到 0x80000017（VALID=1，IDX=23）；查表进入端口 2 处理函数；读 <code>GPIO_PRT2_INTR</code>，看到 bit1=1，就向 bit1 写 1（写入值 0x00000002）并回读；最后通知任务去读 SBC 状态。</li>
+</ol>
+<pre class="calc">示意伪代码（不可直接执行，只表达职责顺序）
+CpuIrq3_Handler:
+    st = READ(CPUSS_CM4_INT3_STATUS)
+    if st.bit31 == 0: return            // 软件触发或已被清除，容忍
+    idx = st & 0x3FF                    // 预期 23
+    call SystemIsr[idx]
+
+SystemIsr[23]  (端口 2):
+    cause = READ(GPIO_PRT2_INTR) & 0xFF & READ(GPIO_PRT2_INTR_MASK)
+    WRITE(GPIO_PRT2_INTR, cause)        // RW1C：只清读到的位
+    (void)READ(GPIO_PRT2_INTR)          // 回读，确保写完成
+    if cause & (1&lt;&lt;1): notify_task(SBC_EVENT)
+    if cause & (1&lt;&lt;0): ...               // P2.0 若也启用了</pre>
+<h3>8.2 为什么不在 ISR 里直接读 SBC</h3>
+<p>读 SBC 要走 SCB4 的 SPI。这条总线上还挂着外部 Flash 和安全元件，它们分别用片选 1、2。如果 GPIO 中断的 ISR 直接发起 SPI 传输，而另一段任务代码正好在用这条总线读 Flash，就会出现总线争用。另外，SPI 传输本身可能也要靠 SCB4 中断（92 号）推进。如果 92 号的优先级不高于 GPIO 处理所在的 IRQ，ISR 里等待 SPI 完成就会死锁。</p>
+<p>工程上常见的做法是：ISR 只清标志、记事件；读 SBC 的工作放到任务里，经 SPI 驱动的队列机制排队执行。这样也正好处理了第 4.3 节说的“仍然为低”问题。</p>
+<h3>8.3 双核时谁来接</h3>
+<p>如果设计上 CM0+ 负责安全或电源相关的监控，也可以把 23 号交给 CM0+。这时 IDX 只能在 2–7 中选（0、1 不可用），优先级只有 4 级。两种方案只能二选一：一旦把 23 号给了 CM0+，CM4 侧的 VALID 就必须为 0。如果 CM4 也需要知道 SBC 事件，应由 CM0+ 通过 IPC 转告（见 <a href="c02.html">c02</a>），而不是两边一起打开。</p>
+<h3>8.4 低功耗唤醒</h3>
+<p>D1 Table 18 把 GPIO 端口中断标为 DeepSleep 可用；§22.9 也说明 DeepSleep 期间所有 I/O 的引脚中断都有效，可以唤醒器件。<span class="ev ds">原厂手册</span>所以 SBC 在总线唤醒时拉低 <code>SBC_INT_N</code>，可以把处于 DeepSleep 的 MCU 叫醒。前提有两个：该系统中断在“负责唤醒的那颗 CPU”上处于启用状态（WIC 依据的是 CPU 侧的设置）；进入低功耗前没有遗留未清的标志。器件只要有一颗 CPU 被唤醒，就会整体退出 DeepSleep（D3 §12.2）。</p>
+<p>Hibernate 模式下只有部分引脚具备唤醒能力，需要查 Datasheet 的 Hibernate 唤醒引脚。HB-1 的 P2.1 不在本文讨论范围内。<span class="ev todo">待核实</span></p>
+<h3>8.5 一个容易忽略的引脚复用细节</h3>
+<p>D1 附录的 ROM 引导加载（第 214 页 Table 65）把 P2.1 列为可选的 CAN 收发器使能脚，把 P0.2/P0.3 列为 CAN0 通道 1 的收发引脚。这一功能只在满足触发条件时才运行。在 HB-1 上，P2.1 是 SBC 的中断输入，P0.2/P0.3 接的是协处理器 A 的 SPI，所以这条引导路径不能直接用。规划产线编程方式时要单独确认。<span class="ev ds">原厂手册</span><span class="ev board">假想板卡</span></p>
+
+<h3>8.6 交付前的核对清单</h3>
+<p>把 SBC_INT_N 这条链交给同事或评审时，下面每一项都应该有一个“在哪里看到”的证据，而不是一句“已配置”：</p>
+<ol>
+<li>原理图：信号在第 6 脚 P2.1，外部上拉，低有效。证据是原理图页和网络名。</li>
+<li>引脚：P2.1 为 GPIO 输入，输入缓冲打开。证据是 Port 生成物或寄存器读数。</li>
+<li>端口中断：EDGE1_SEL=下降沿，MASK bit1=1；P2.0 的 EDGE0_SEL 为 0（除非确有需要）。证据是 <code>GPIO_PRT2_INTR_CFG</code>、<code>INTR_MASK</code> 的读数。</li>
+<li>路由：23 号只在一侧 VALID=1，IDX 与设计表一致；CM0+ 侧不使用 IRQ0/1。证据是两侧 <code>SYSTEM_INT_CTL23</code> 的读数。</li>
+<li>NVIC：对应 IRQ 已使能，IPR 字节与设计优先级一致（注意各核实现的位数）。</li>
+<li>处理函数：只清读到的位，清后回读；SPI 访问推迟到任务中。证据是代码评审记录。</li>
+<li>行为：注入一次下降沿，计数器加 1；连续注入两次而 SBC 线不释放时，第二个事件也能被发现。证据是实验记录，需要授权的板级测试。<span class="ev todo">待核实</span></li>
+</ol>
+
+<h2 id="autosar">九、AUTOSAR 关联</h2>
+<h3>9.1 标准里有什么</h3>
+<p>AUTOSAR CP R22-11 的 OS 规范把中断处理函数建模为 <code>OsIsr</code> 容器（§10.2.17）。它的标准参数包括 <code>OsIsrCategory</code>（CATEGORY_1 或 CATEGORY_2）、<code>OsIsrResourceRef</code>、<code>OsIsrTimingProtection</code> 等。<span class="ev ds">AUTOSAR 规范</span></p>
+<ul>
+<li><strong>Category 1</strong>：不经过 OS 管理，开销小，但不能调用大多数 OS 服务。</li>
+<li><strong>Category 2</strong>：由 OS 包装入口和出口，可以调用 <code>ActivateTask</code>、<code>SetEvent</code> 等服务。</li>
+<li>SWS_Os_00808 要求：OS 为每个 Category 2 中断源提供 <code>DisableInterruptSource</code>、<code>EnableInterruptSource</code> 和 <code>ClearPendingInterrupt</code>。</li>
+</ul>
+<p>值得注意的是：R22-11 的 <code>OsIsr</code> 容器里<strong>没有</strong>“硬件中断源编号”和“硬件优先级”这两个标准参数。这两项由 OS 供应商以扩展参数的形式提供。每家的命名、取值范围和编码方式不同，有的用 0–7 直接表示 NVIC 级别，有的用更大的逻辑数值，再由生成器换算。所以，配置界面里的 ISR 优先级数字，不能直接当作 NVIC 的编码。必须对照生成的代码或映射表，确认它最终写进 IPR 的值。<span class="ev todo">待核实</span>（以所用 OS 的手册为准）</p>
+
+<h3>9.2 芯片“两级分发”与 OS 的关系</h3>
+<p>OS 要管理 Category 2 中断，就得知道真实的中断源。在这颗芯片上，对 OS 来说，“一个中断源”可能有两种建模方式：</p>
+<ol>
+<li><strong>以 CPU 中断线为单位：</strong>一根 IRQ 一个 OsIsr，ISR 内部再用 <code>INTk_STATUS</code> 分发。好处是贴近硬件；坏处是同一线上的源共享一个 OS 对象，不能单独启停。</li>
+<li><strong>以系统中断为单位：</strong>每个系统中断一个 OsIsr，由 OS 或集成代码统一生成第一级分发。<code>DisableInterruptSource</code> 对应的硬件动作，往往是清掉该系统中断的 <code>CPU_INT_VALID</code>，而不是关掉整根 IRQ。</li>
+</ol>
+<p>真实项目里，第二种方式更常见：每个用到的外设中断各对应一个 OsIsr，名字里带着外设或系统中断编号；内核故障异常（HardFault、BusFault 等）也会各自建一个对象，由 OS 的保护钩子统一处理。至于具体用哪种方式，要看供应商 OS 的移植层，不能凭标准推断。</p>
+
+<h3>9.3 谁配置边沿：Icu、Dio 还是自定义代码</h3>
+<p>“引脚边沿 → 通知”在 AUTOSAR MCAL 里通常由 Icu 驱动负责（信号边沿检测、通知、唤醒）。Port 驱动负责复用和方向；Dio 只负责读写电平，不负责中断。本站已对照 R22-11 Icu SWS 原文：边沿由 Icu_SetActivationCondition 设定（ICU_RISING_EDGE / ICU_FALLING_EDGE / ICU_BOTH_EDGES），通知用 Icu_EnableNotification，唤醒用 Icu_EnableWakeup 与 Icu_CheckWakeup（逐条签名见 <a href="../autosar/a04.html#icu">a04 Icu 一节</a>）；Icu 通道能否直接对应 GPIO 端口中断，由供应商实现决定，<span class="ev todo">待核实</span>。在 HB-1 这个例子里，配置层面需要依次核对：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>层</th><th>配什么</th><th>与芯片的对应</th></tr></thead><tbody>
+<tr><td>Port</td><td>P2.1 为 GPIO 输入、初始方向和输入缓冲</td><td>HSIOM、GPIO_PRT2_CFG</td></tr>
+<tr><td>Icu（或供应商的外部中断模块）</td><td>通道、边沿类型、是否用作唤醒源、通知函数</td><td>GPIO_PRT2_INTR_CFG / INTR_MASK，INTR 的清除</td></tr>
+<tr><td>OS</td><td>对应的 OsIsr：类别、供应商扩展的中断源编号与优先级、归属核</td><td>CPUSS_CMx_SYSTEM_INT_CTL23、NVIC 使能与 IPR</td></tr>
+<tr><td>EcuM / BswM</td><td>若作为唤醒源：唤醒源定义、验证流程</td><td>DeepSleep 下 WIC 与 GPIO 中断</td></tr>
+<tr><td>应用 / CDD</td><td>收到通知后排队读 SBC 状态</td><td>SCB4 SPI 与片选 0</td></tr>
+</tbody></table></div>
+<p>更完整的 OS 中断和临界区讨论见 <a href="../autosar/a09.html">a09 OS、中断与临界区</a>。</p>
+
+<h2 id="calc">十、纸面算例与交互练习</h2>
+<div class="worked-example">
+<h3>算例 1：从寄存器值反推路由</h3>
+<p>在调试器里读到 <code>CPUSS_CM4_SYSTEM_INT_CTL92</code> = 0x80000004，<code>CPUSS_CM0_SYSTEM_INT_CTL92</code> = 0x00000000。<span class="ev hyp">假想示例</span></p>
+<ol>
+<li>地址核对：0x4020A000 + 4×92 = 0x4020A170。</li>
+<li>bit31=1：在 CM4 上启用；bit[2:0]=4：接到 CM4 的 IRQ4，即异常号 20。</li>
+<li>92 号查 D1 Table 18：SCB4。结论：SCB4 的中断由 CM4 的 IRQ4 处理，CM0+ 不参与。</li>
+</ol>
+</div>
+<div class="worked-example">
+<h3>算例 2：优先级字节怎样写</h3>
+<p>希望 CM4 的 IRQ3 使用优先级 5，IRQ4 使用优先级 2。CM4 只实现每字节的 [7:5]，所以逻辑优先级 p 对应字节值 p&lt;&lt;5：5 → 0xA0，2 → 0x40。IRQ0–3 在同一个 32 位 IPR 寄存器中，IRQ3 占 [31:24]；IRQ4 在下一个寄存器的 [7:0]。<span class="ev hyp">假想示例</span></p>
+<p>换到 CM0+，只实现 [7:6]。逻辑优先级 2 对应字节值 0x80；如果误写成 0x40，因为 [5:0] 不实现，读回来是 0x40 &amp; 0xC0 = 0x40，也就是优先级 1，比预期更高。这就是“同样的配置搬到另一颗核就不对”的一种来源。</p>
+</div>
+<div class="worked-example">
+<h3>算例 3：共享 IRQ 的最坏等待</h3>
+<p>假设 CM4 的 IRQ2 上挂了三个系统中断：23（GPIO 端口 2）、57（CAN0 通道 0）、92（SCB4）。各自 ISR 的最长执行时间分别为 4 µs、12 µs、6 µs，进出异常开销忽略不计。<span class="ev hyp">假想示例</span></p>
+<ol>
+<li>三个源同时有效时，<code>INT2_STATUS</code> 先报 23，再报 57，最后报 92。</li>
+<li>如果处理函数每次进入只处理一个源，SCB4 最晚要等 4 + 12 = 16 µs 才开始处理，22 µs 后处理完。</li>
+<li>如果 CAN 接收很密集，57 号在 23 号处理完之前又一次有效，92 号就会继续往后排。这就是“编号小者优先”在同一根线上带来的饥饿风险。</li>
+<li>解决办法：把对时延敏感的 SCB4 移到一根优先级更高的 IRQ 上，而不是在同一根线上调整顺序（同一根线上的顺序由编号决定，不能改）。</li>
+</ol>
+</div>
+
+<div class="worked-example">
+<h3>算例 4：从栈上读出“出事的那条指令” <span class="ev hyp">假想示例</span></h3>
+<p>CM4 进入 HardFault 处理函数，此时 LR = 0xFFFFFFFD。按 Arm 架构，EXC_RETURN 的 bit2 为 1，表示异常发生前用的是 PSP。读 PSP 得到 0x08003F40（假想值），从这里开始的 8 个字依次是：</p>
+<pre class="calc">偏移  寄存器   读到的值（假想）
++0x00 R0       0x40600040
++0x04 R1       0x00000001
++0x08 R2       0x00000000
++0x0C R3       0x00000020
++0x10 R12      0x00000000
++0x14 LR       0x100125A9
++0x18 PC       0x10012612   ← 返回地址，出错指令就在它附近
++0x1C xPSR     0x21000000</pre>
+<p>推理步骤：</p>
+<ol>
+<li>PC 落在 Flash 地址范围内（Code Flash 从 0x10000000 起，见 <a href="c03.html">c03</a>），说明不是“跳飞”到无效地址。在链接映射文件里查 0x10012612 属于哪个函数。</li>
+<li>R0 = 0x40600040 落在 SCB 外设区：SCB 基址 0x40600000，每个实例间隔 0x10000（D1 Table 12），所以这是 SCB0 的寄存器。如果出错指令是一条以 R0 为基址的读写，就要查 SCB0 当时有没有时钟、有没有被复位、PPU 是否允许当前的保护上下文访问。</li>
+<li>再读 CFSR：如果是“精确总线错误”且 BFAR 有效，BFAR 会直接给出出错地址；如果是“非精确总线错误”，压栈的 PC 可能已经越过了真正的出错写操作，需要往前找最近的几条外设写指令。</li>
+<li>同时查看故障结构是否也有记录。外设保护违规通常会在故障结构里留下更具体的信息（主机、地址、类型）。</li>
+</ol>
+<p>这个例子的寄存器读数都是构造的。它的价值在于给出一个固定的排查顺序：EXC_RETURN → 选栈 → 取 PC → 查映射 → 看寄存器指向哪块地址 → CFSR/BFAR → 故障结构。</p>
+</div>
+
+<div class="lab" id="irq-lab" hidden>
+<h3 style="margin-top:6px">交互练习：给一个系统中断填路由</h3>
+<div class="lab-row">
+<label for="l7-idx">系统中断号（0–382）</label><input id="l7-idx" type="number" min="0" max="382" value="23" style="width:6em">
+<label for="l7-core">归属内核</label><select id="l7-core"><option value="cm4">CM4</option><option value="cm0">CM0+</option></select>
+</div>
+<div class="lab-row">
+<label for="l7-irq">CPU 中断线</label><select id="l7-irq"><option>0</option><option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option><option>6</option><option>7</option></select>
+<label for="l7-pri">逻辑优先级</label><input id="l7-pri" type="number" min="0" max="7" value="5" style="width:4em">
+<button type="button" id="l7-go">生成对账表</button>
+</div>
+<output id="l7-out" aria-live="polite"></output>
+<p class="source">数值仅按 D2/D3 的位域规则推算，用于练习，不是可执行配置。</p>
+</div>
+<noscript><p>脚本关闭时可用纸面版本：系统中断 n 在 CM4 上的控制寄存器地址为 0x4020A000+4n，写入值为 0x80000000 | IRQ；IPR 字节为优先级左移 5 位；CM0+ 地址基址 0x40208000，优先级左移 6 位，IRQ 不得为 0 或 1。</p></noscript>
+
+<h2 id="debug">十一、排障：症状 → 证据 → 下一步</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>症状</th><th>先看的证据</th><th>下一步</th></tr></thead><tbody>
+<tr><td>引脚有下降沿，从不进中断</td><td><code>GPIO_PRT2_INTR</code> 的 EDGE1 是否置位</td><td>未置位：查 INTR_CFG 的边沿选择和输入缓冲；已置位：继续往下查</td></tr>
+<tr><td>EDGE1=1 仍不进中断</td><td>INTR_MASK 的 bit1；<code>CMx_SYSTEM_INT_CTL23</code></td><td>MASK 为 0 时标志不往外送；VALID=0 时没有接到任何 IRQ；IDX 是否指向预期的线</td></tr>
+<tr><td>路由正确仍不进</td><td>NVIC ISER 对应位、PRIMASK/BASEPRI、ICSR.VECTPENDING</td><td>线未使能，或被全局屏蔽，或有更高优先级的 ISR 一直占着 CPU</td></tr>
+<tr><td>进了 CPU 中断函数，但分发到错误的处理函数</td><td><code>INTk_STATUS.SYSTEM_INT_IDX</code> 与查找表</td><td>表的下标是否等于系统中断编号；同线上是否有另一个低编号源先被报出</td></tr>
+<tr><td>进去后停不下来</td><td>退出 ISR 前外设标志的值</td><td>没有按 RW1C 写 1 清；或者清的是 NVIC 挂起（ICPR）而不是外设标志</td></tr>
+<tr><td>两颗核偶尔各收到一半事件</td><td>同一 n 在 CM0 和 CM4 两侧的 VALID</td><td>只保留一侧，另一侧经 IPC 转告</td></tr>
+<tr><td>CM0+ 上 Flash 擦写偶发异常</td><td>是否有应用中断占用了 CM0+ 的 IRQ0/1</td><td>按 D1 Table 19 脚注腾出这两根线</td></tr>
+<tr><td>偶发 HardFault，单步消失</td><td>栈上返回地址、CFSR 中的非精确总线错误位、故障结构记录</td><td>查外设时钟、PPU 权限、ECC 记录；关键写后回读</td></tr>
+<tr><td>DeepSleep 后不被 SBC 唤醒</td><td>负责唤醒的 CPU 侧 VALID；进入前的遗留标志</td><td>确认该源在 Table 18 中标为 DeepSleep；进入前清空标志</td></tr>
+</tbody></table></div>
+
+<h2 id="quiz">十二、自测</h2>
+<div class="quiz">
+<details><summary>1. CPU 进入 IRQ3 的处理函数后，为什么还要读 INT3_STATUS？</summary><p>IRQ3 上可能挂着多个系统中断。NVIC 只知道 IRQ3 有请求，具体是哪个系统中断要看 <code>SYSTEM_INT_IDX</code>。它给出的是编号最小的已激活源。</p></details>
+<details><summary>2. 写了 ICPR 清 NVIC 挂起位，为什么中断还会再来？</summary><p>NVIC 只接收电平。外设标志仍为 1，线就仍为高，退出后会再次挂起。应该在外设里清标志（GPIO 用 RW1C 写 1），ICPR 只用于清 NVIC 自己记录的挂起状态。</p></details>
+<details><summary>3. 为什么 CM0+ 应用不应把系统中断接到 IRQ0？</summary><p>D1 Table 19 脚注规定，CPU 用户中断 #0 和 #1 在 CM0+ 上供系统调用内部使用，应用不能占用。</p></details>
+<details><summary>4. CM0+ 上把 IPR 字节写成 0x40，得到的是什么优先级？</summary><p>CM0+ 只实现 [7:6]，0x40 的 [7:6] 为 01，即优先级 1。若本意是“2”，应写 0x80。</p></details>
+<details><summary>5. P2.1 已经被 HSIOM 切到某个外设功能，它还会产生 GPIO 中断吗？</summary><p>会。D3 §22.10 说明 GPIO 边沿中断与 HSIOM 配置无关。不需要时应把对应的 EDGE_SEL 设为 0。</p></details>
+<details><summary>6. SBC 中断线一直保持低，只配下降沿会有什么问题？</summary><p>在线释放之前出现的新事件不会产生新的下降沿，可能丢事件。处理完后应再读一次引脚电平，若仍为低则继续处理。</p></details>
+</div>
+
+<h2 id="sources">十三、来源与边界</h2>
+<p class="source"><span class="ev ds">原厂手册</span>Infineon CYT2BL Datasheet 002-28876 Rev. *J：第 15 章 Table 18（第 70–82 页）、第 16 章 Table 19（第 83 页）、第 31 章 Table 65（第 214 页）、引脚表（第 36 页起）。Body Entry Architecture TRM 002-19314 Rev. *J：第 12 章 Interrupts（第 177–193 页）、§22.9–22.10（第 298 页起）、§23.4.8（第 359 页）。TVII-B-E-4M Registers TRM 002-29852 Rev. *E：§5.1.5、5.1.18、5.1.54、5.1.55（第 708、721、759、760 页），§15.25.7.6、15.25.7.10（第 1002、1006 页）。AUTOSAR CP R22-11 SWS OS §10.2.17、SWS_Os_00808。</p>
+<p class="source"><span class="ev board">假想板卡</span>HB-1 的引脚与外围连接据一份原理图改写，已去掉所有身份信息。<span class="ev hyp">假想示例</span>IRQ 分配、优先级、ISR 时长和寄存器读数都是构造的练习值。<span class="ev todo">待核实</span>Arm 故障状态寄存器的位定义、SBC 中断输出的保持行为、Icu 通道与 GPIO 端口中断的对应关系、供应商 OS 的优先级编码、Hibernate 唤醒引脚。本文未做编译、生成或上板验证。</p>
+<div class="pager"><a href="c06.html">← GPIO 和 HSIOM</a><a class="nx" href="c08.html">CAN FD →</a></div>
+<section class="v4-reg-card" id="v4-reg-c07">
+  <h3><span class="v4-badge">工位速查卡</span> NVIC 与中断路由高频寄存器 <span class="ev ds">原厂手册</span></h3>
+  <p class="v4-lead">上板排障时无需临时翻千页 Registers TRM：先按这张速查卡核对 4 个核心寄存器与第一取证动作。</p>
+  <div class="table-wrap"><table class="regtbl">
+    <thead><tr><th>寄存器</th><th>基址 / 偏移</th><th>关键位域</th><th>正常预期与含义</th><th>异常排障第一动作</th></tr></thead>
+    <tbody>
+<tr><td><code>CPUSS_CM4_SYSTEM_INT_CTL[n]</code></td><td><code>0x4020_8000+4*n</code></td><td>CPU_INT_IDX[2:0] / CPU_INT_VALID[31]</td><td>将 1024 路系统中断 n 映射到 CM4 的 0..7 组</td><td>中断进不去先核对 VALID=1 与系统中断号 n</td></tr>
+<tr><td><code>CPUSS_CM4_INTx_STATUS</code></td><td><code>0x4020_0100+4*x</code></td><td>SYSTEM_INT_IDX[9:0] / SYSTEM_INT_VALID[31]</td><td>在共享 ISR 中读出当前真正触发的系统中断号</td><td>多外设共用一条 CM4 IRQ 时必读此寄存器分发</td></tr>
+<tr><td><code>NVIC_ISER / ICPR / IPR</code></td><td><code>0xE000_E100 等</code></td><td>使能 / 挂起清除 / 3-bit 抢占优先级</td><td>数字越小优先级越高（0 最高，7 最低）</td><td>高频中断被拖慢先查 NVIC_IPR 优先级分组</td></tr>
+<tr><td><code>SCB_VTOR / ICSR</code></td><td><code>0xE000_ED08 / ED04</code></td><td>TBLOFF / VECTACTIVE[8:0]</td><td>VECTACTIVE≠0 说明当前正处于某号异常/ISR 中</td><td>定位嵌套死机时看 VECTACTIVE 锁定当前中断</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+</main></div></body></html>

@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>4.2 命令模式 COMMAND · C 与 C++ 双实现</title>
+<meta name="description" content="命令：编辑器的追加与撤销，动作被封装成可排队、可回退的对象。">
+<meta name="theme-color" content="#08090c">
+<link rel="stylesheet" href="../assets/pd.css">
+<script src="../assets/dp-demo.js"></script>
+</head>
+<body>
+<div class="bg" aria-hidden="true"></div>
+
+<header class="topbar">
+  <div class="topbar-in">
+    <label for="navChk" class="nav-toggle">☰ 目录</label>
+    <a class="brand" href="../index.html"><i></i>设计模式<small>C / C++ 双实现</small></a>
+    <span class="tb-sp"></span>
+    <a class="tb" href="../p1/c01.html">导读</a>
+    <a class="tb" href="../../../index.html">知识库</a>
+    <a class="tb" href="../index.html">目录</a>
+  </div>
+</header>
+
+<input type="checkbox" id="navChk" class="nav-chk" hidden>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+
+<div class="shell">
+  <aside id="sidebar">
+    <div class="vol-h" id="sideHead">设计模式全书 · 25 章<label for="navChk" class="nav-x" aria-label="收起目录">✕</label></div>
+    <ol id="sideList"></ol>
+    <div class="vol-nav" id="volNav"></div>
+  </aside>
+
+  <div class="wrap">
+  <div class="ch-meta"><span class="lv">篇四 · 行为型</span><span class="sep">/</span>第 2 章<span class="sep">/</span>约 30 分钟</div>
+  <h1>命令模式<span class="en">COMMAND</span></h1>
+  <p class="lede">编辑器要支持撤销。如果每次输入都直接改字符串，撤销时根本不知道该退到哪。命令模式把“一次编辑”封装成对象：<b>执行和撤销成对出现，历史栈自然可回放</b>。</p>
+  <div class="chips"><span class="chip ok">执行/撤销成对</span><span class="chip">历史栈可回放</span><span class="chip">C 用命令数组 · C++ 用多态命令</span></div>
+
+  <section class="sec" id="s1">
+    <h2><span class="n">01</span>问题：坏代码长什么样</h2>
+    
+    
+      <div class="prose">
+        <p>坏写法是直接改：</p>
+        <pre><code>text[len++] = 'H';
+text[len++] = 'i';     /* 想撤销？已经改完了 */</code></pre>
+        <p>没有记录“改之前是什么”，也没有“反向操作”，撤销只能靠整份快照，代价大且粒度粗。</p>
+        <p>命令把每次编辑变成 <code>{kind, ch}</code>：执行时改文本，撤销时做反向。历史栈里存命令，不存整份文本。</p>
+      </div>
+  </section>
+
+  <section class="sec" id="s2">
+    <h2><span class="n">02</span>结构：调用者、命令、接收者</h2>
+    <p class="subh">左边是调用者，中间是命令历史，右边是编辑器。</p>
+    
+  
+    <div class="fig">
+      <div class="fig-h"><b>调用者不直接改文本，只发命令</b><span>structure</span></div>
+      <div class="diagram">
+<svg viewBox="0 0 880 360" role="img" aria-label="调用者不直接改文本，只发命令">
+  <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5876a4"/></marker></defs>
+  <g class="node" data-role="inv" data-note="调用者只负责执行和回退，不知道命令内部。"><rect x="24" y="140" width="150" height="76" rx="10"/><text class="nm" x="38" y="164">Invoker</text><text class="ty" x="38" y="183">调用者</text><text class="mt" x="38" y="201">run / undo</text></g>
+  <g class="node" data-role="cmd" data-note="每个命令自带正反两个操作。"><rect x="250" y="140" width="190" height="84" rx="10"/><text class="nm" x="264" y="164">Command</text><text class="ty" x="264" y="183">命令</text><text class="mt" x="264" y="201">execute + undo</text></g>
+  <g class="node" data-role="hist" data-note="按顺序压栈，撤销时弹栈。"><rect x="520" y="56" width="190" height="74" rx="10"/><text class="nm" x="534" y="80">History</text><text class="ty" x="534" y="99">历史栈</text><text class="mt" x="534" y="117">Hi! → Hi → H</text></g>
+  <g class="node" data-role="ed" data-note="文本状态只在接收者里，命令通过它改。"><rect x="520" y="212" width="190" height="74" rx="10"/><text class="nm" x="534" y="236">Editor</text><text class="ty" x="534" y="255">接收者</text><text class="mt" x="534" y="273">text/len</text></g>
+  <line x1="174" y1="178" x2="250" y2="178" stroke="#5876a4" stroke-width="1.4" marker-end="url(#ar)"/>
+  <text x="212.0" y="170.0" fill="#8fa3c4" font-size="10.5" text-anchor="middle">run</text>
+  <line x1="440" y1="160" x2="520" y2="100" stroke="#5876a4" stroke-width="1.4" marker-end="url(#ar)"/>
+  <text x="480.0" y="122.0" fill="#8fa3c4" font-size="10.5" text-anchor="middle">压栈</text>
+  <line x1="440" y1="200" x2="520" y2="242" stroke="#5876a4" stroke-width="1.4" marker-end="url(#ar)"/>
+  <text x="480.0" y="213.0" fill="#8fa3c4" font-size="10.5" text-anchor="middle">改文本</text>
+</svg>
+      </div>
+      <div class="rolebar"><span class="rb-h">职责</span><span class="rb-t">命令是“意图的对象化”；接收者才是状态的唯一持有者。</span></div>
+    </div>
+    <div class="fig puml-fig"><div class="fig-h"><b>标准 UML 类图</b><span>GoF 角色命名 · plantuml.com 渲染</span></div><div class="puml-shot"><img src="../assets/puml/cls-4-2.svg" alt="命令模式 的标准 UML 类图" decoding="async"></div></div><details class="puml-box"><summary>PlantUML 源码 · cls-4-2.puml</summary><pre><code>@startuml
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+interface Command {
+  +execute()
+  +undo()
+}
+class ConcreteCommand {
+  -receiver : Receiver
+  +execute()
+  +undo()
+}
+class Receiver {
+  +action()
+}
+class Invoker {
+  -queue : list
+  +submit(cmd)
+  +undoLast()
+}
+class Client
+Command &lt;|.. ConcreteCommand
+ConcreteCommand o--&gt; Receiver
+Invoker o--&gt; Command
+Client ..&gt; ConcreteCommand : 创建并入队
+note right of Invoker : 调用者只管排队与撤销，\n不知道谁真正执行
+@enduml</code></pre></details>
+  </section>
+
+  <section class="sec" id="s3">
+    <h2><span class="n">03</span>两份实现：C 与 C++</h2>
+    
+    <p class='subh'>C 版命令是 <code>{kind, ch}</code> 的小结构，历史用数组；C++ 版每个命令是对象，历史用 <code>vector&lt;unique_ptr&gt;</code>。</p>
+      <div class="codecard">
+        <div class="ch"><span class="lang">C</span><span class="fn">command.c</span><button class="copy">复制</button></div>
+        <pre><code>/* 命令 · 编辑器撤销
+ * gcc -std=c11 -Wall -Wextra command.c -o command
+ */
+#include &lt;stdio.h&gt;
+#include &lt;string.h&gt;
+
+typedef struct { char text[64]; int len; } editor_t;
+
+typedef struct { int kind; char ch; } cmd_t;   /* 0=追加 1=删除 */
+
+static void apply(editor_t *e, cmd_t c)
+{
+    if (c.kind == 0 &amp;&amp; e-&gt;len &lt; 63) e-&gt;text[e-&gt;len++] = c.ch, e-&gt;text[e-&gt;len] = 0;
+    else if (c.kind == 1 &amp;&amp; e-&gt;len &gt; 0) e-&gt;text[--e-&gt;len] = 0;
+}
+
+static void undo(editor_t *e, cmd_t c)
+{
+    if (c.kind == 0) { if (e-&gt;len &gt; 0) e-&gt;text[--e-&gt;len] = 0; }
+    else             { if (e-&gt;len &lt; 63) e-&gt;text[e-&gt;len++] = c.ch, e-&gt;text[e-&gt;len] = 0; }
+}
+
+int main(void)
+{
+    editor_t e = { "", 0 };
+    cmd_t history[16];
+    int n = 0;
+
+    cmd_t a = { 0, 'H' }, b = { 0, 'i' }, c = { 0, '!' };
+    apply(&amp;e, history[n++] = a);
+    apply(&amp;e, history[n++] = b);
+    apply(&amp;e, history[n++] = c);
+    printf("输入三个命令后：\"%s\"（len=%d）\n", e.text, e.len);
+
+    for (int i = 0; i &lt; 2; i++) {
+        undo(&amp;e, history[--n]);
+        printf("撤销一步：\"%s\"\n", e.text);
+    }
+    return 0;
+}</code></pre>
+      </div>
+    <div class="run">
+      <div class="ch"><b>RUN</b><span>./command.exe</span></div>
+      <pre>输入三个命令后："Hi!"（len=3）
+撤销一步："Hi"
+撤销一步："H"</pre>
+    </div>
+      <div class="codecard">
+        <div class="ch"><span class="lang">C++</span><span class="fn">command.cpp</span><button class="copy">复制</button></div>
+        <pre><code>// 命令 · 编辑器撤销
+// g++ -std=c++17 -Wall -Wextra command.cpp -o command_cpp
+#include &lt;cstdio&gt;
+#include &lt;memory&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
+
+class Editor {
+public:
+    std::string text;
+};
+
+class Command {
+public:
+    virtual ~Command() = default;
+    virtual void execute(Editor&amp; e) = 0;
+    virtual void undo(Editor&amp; e) = 0;
+};
+
+class Append final : public Command {
+public:
+    explicit Append(char c) : c_(c) {}
+    void execute(Editor&amp; e) override { e.text.push_back(c_); }
+    void undo(Editor&amp; e) override { if (!e.text.empty()) e.text.pop_back(); }
+private:
+    char c_;
+};
+
+class Delete final : public Command {
+public:
+    void execute(Editor&amp; e) override {
+        if (!e.text.empty()) { last_ = e.text.back(); e.text.pop_back(); }
+    }
+    void undo(Editor&amp; e) override { e.text.push_back(last_); }
+private:
+    char last_ = 0;
+};
+
+class Invoker {
+public:
+    void run(std::unique_ptr&lt;Command&gt; c, Editor&amp; e) {
+        c-&gt;execute(e);
+        history_.push_back(std::move(c));
+    }
+    void undo(Editor&amp; e) {
+        if (history_.empty()) return;
+        history_.back()-&gt;undo(e);
+        history_.pop_back();
+    }
+private:
+    std::vector&lt;std::unique_ptr&lt;Command&gt;&gt; history_;
+};
+
+int main()
+{
+    Editor e;
+    Invoker inv;
+    inv.run(std::make_unique&lt;Append&gt;('H'), e);
+    inv.run(std::make_unique&lt;Append&gt;('i'), e);
+    inv.run(std::make_unique&lt;Append&gt;('!'), e);
+    std::printf("输入三个命令后：\"%s\"\n", e.text.c_str());
+
+    inv.undo(e);
+    std::printf("撤销一步：\"%s\"\n", e.text.c_str());
+    inv.undo(e);
+    std::printf("撤销两步：\"%s\"\n", e.text.c_str());
+    return 0;
+}</code></pre>
+      </div>
+    <div class="run">
+      <div class="ch"><b>RUN</b><span>./command_cpp.exe</span></div>
+      <pre>输入三个命令后："Hi!"
+撤销一步："Hi"
+撤销两步："H"</pre>
+    </div>
+    <div class="srcbar">
+      <div class="srcbar-h"><b>本章源码与编译</b><span>gcc -std=c11 -Wall -Wextra command.c -o command · g++ -std=c++17 -Wall -Wextra command.cpp -o command_cpp</span></div>
+      <div class="srcbar-links">
+        <a class="src-dl" href="../src/command.c" download>⬇ command.c</a>
+        <a class="src-dl" href="../src/command.cpp" download>⬇ command.cpp</a>
+        <a class="src-dl" href="../src/Makefile" download>⬇ Makefile</a>
+      </div>
+      <p class="srcbar-tip">全站 24 组源码：<code>make -C src</code> 一键编译到 <code>src/bin/</code>，<code>make -C src run</code> 编译并逐个运行，<code>make -C src clean</code> 清理。</p>
+    </div>
+  </section>
+
+  <section class="sec" id="s4">
+    <h2><span class="n">04</span>运行与演示</h2>
+    
+    
+<div class="demo" id="demo">
+  <div class="demo-h"><b>输入三个字符，再撤两次</b><span>Hi! → 撤销 → Hi → 撤销 → H。</span></div>
+  <div class="stage">
+    <div class="dflow" id="dflow"></div>
+    <div class="dbar" id="dbar">未开始</div>
+    <div class="dctl">
+      <button class="btn" id="dPrev">复位</button>
+      <button class="btn" id="dNext">单步</button>
+      <button class="btn" id="dPlay">自动</button>
+      <button class="btn" id="dReset">清日志</button>
+    </div>
+    <div class="dnote" id="dnote">点上面的方框，看它在这次流程里负责什么。</div>
+    <div class="log" id="dlog"></div>
+  </div>
+</div>
+<script>dpDemo({nodes:[{id:'inv',label:'调用者',sub:'run/undo',note:''}, {id:'cmd',label:'命令',sub:'Append',note:''}, {id:'h',label:'历史',sub:'栈',note:''}, {id:'ed',label:'编辑器',sub:'text',note:''}],steps:[{hi:['inv', 'cmd', 'h'],t:'执行 Append(\'H\')，命令入栈'}, {hi:['inv', 'cmd', 'h', 'ed'],t:'执行 Append(\'i\')、Append(\'!\')：文本 Hi!'}, {hi:['inv', 'h', 'ed'],t:'撤销一次：弹栈，Append(\'!\') 反向删除 → Hi'}, {hi:['inv', 'h', 'ed'],t:'再撤销：→ H'}, {hi:['cmd'],t:'历史栈里剩下的命令仍可继续撤销'}]});</script>
+
+  </section>
+
+  <section class="sec" id="s5">
+    <h2><span class="n">05</span>C 与 C++ 对照</h2>
+    
+    
+    <div class="tbl">
+      <table>
+        <thead><tr><th>角色</th><th>C 版</th><th>C++ 版</th><th>差别意味着什么</th></tr></thead>
+        <tbody><tr><td>命令形态</td><td><code>{kind, ch}</code> 结构</td><td>多态 <code>Command</code> 对象</td><td>C 用数据描述，C++ 用类型</td></tr><tr><td>历史容器</td><td>固定数组 + 计数</td><td><code>vector&lt;unique_ptr&gt;</code></td><td>C 版容量固定，真实实现要动态</td></tr><tr><td>撤销</td><td><code>undo()</code> 反向操作</td><td><code>undo()</code> 虚函数</td><td>必须与 execute 严格配对</td></tr><tr><td>谁改状态</td><td>接收者 <code>editor_t</code></td><td>接收者 <code>Editor</code></td><td>命令本身不存业务状态</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="sec" id="s6">
+    <h2><span class="n">06</span>代价与坑</h2>
+    
+    <div class="prose"><p class="subh">参考教程：<a href="https://refactoringguru.cn/design-patterns/command" target="_blank" rel="noopener">refactoringguru.cn</a></p><ul><li><b>execute 和 undo 不对称</b>执行改了三个字段，撤销只回滚两个，历史立刻错位。</li><li><b>命令里存业务状态</b>状态应集中在接收者；命令只存“做了什么”。</li><li><b>撤销栈无限增长</b>长会话要限制深度或合并同类命令，否则内存持续上涨。</li></ul></div>
+  </section>
+
+  <section class="sec" id="s7">
+    <h2><span class="n">07</span>生产实例与 PlantUML</h2>
+    
+    
+    <p class="subh">生产实例：交易下单命令与撤销补偿</p>
+    <div class="prose">
+      <p>交易系统把“下单/撤单”封装成命令：命令带 clientOrderNo、幂等键、版本号，进持久化队列后由执行器消费。撤单不是删记录，而是产生一条<b>反向命令</b>，两条命令都留在账本里，审计可回放。</p>
+<ul><li><b>幂等</b>：同一 clientOrderNo 重复投递只执行一次。</li>
+<li><b>补偿</b>：撤单失败进入重试队列，超过 3 次转人工。</li>
+<li><b>顺序</b>：同一订单的命令按版本号串行，禁止并发改状态。</li></ul>
+      <h3 class="mini-h">生产约束</h3>
+      <ul class="cons"><li>命令必须持久化后再执行，不能只存在内存队列</li><li>执行与撤销要对称，撤单也要写账本</li><li>重试不能生成新的幂等键</li></ul>
+    </div>
+    <div class="fig puml-fig">
+      <div class="fig-h"><b>PlantUML · sequence</b><span>plantuml.com 渲染</span></div>
+      <div class="puml-shot"><img src="../assets/puml/dp-4-2.svg" alt="生产实例：交易下单命令与撤销补偿 的 PlantUML 图" decoding="async"></div>
+    </div>
+    <details class="puml-box"><summary>PlantUML 源码 · dp-4-2.puml</summary><pre><code>@startuml
+autonumber
+participant "Trader" as T
+participant "CommandQueue" as Q
+participant "Executor" as X
+participant "MatchingEngine" as M
+participant "Ledger" as L
+
+T -&gt; Q: PlaceOrder(clientOrderNo=O1, idem=K1, v=1)
+Q -&gt; X: consume(K1)
+X -&gt; L: check idem(K1)
+alt 已执行
+  X --&gt; T: Duplicate(K1, orderId)
+else 首次
+  X -&gt; M: submit(order)
+  M --&gt; X: accepted(orderId)
+  X -&gt; L: append(PlaceOrder, v=1)
+end
+T -&gt; Q: CancelOrder(orderId, idem=K2, v=2)
+Q -&gt; X: consume(K2)
+X -&gt; M: cancel(orderId)
+alt 撤单被拒
+  M --&gt; X: REJECT(late)
+  X -&gt; Q: retry(3) then manual
+else 成功
+  X -&gt; L: append(CancelOrder, v=2)
+  X --&gt; T: Cancelled
+end
+@enduml</code></pre></details>
+    
+    <div class="refs"><h3 class="mini-h">真实出处 · 点开看真代码与原文档</h3><ul class="refs-list"><li><a class="rf-n" href="https://www.dre.vanderbilt.edu/~schmidt/cs251/2021-PDFs/patterns-overview.pdf" target="_blank" rel="noopener">Schmidt · Command（收敛用户操作）</a><span class="rf-w">Vanderbilt · Overview of Design Patterns in C++</span><span class="rf-t">映射表把“请求实现散落各处”对应到 Command；课程里命令还与 State 配合，用状态机保证命令协议顺序。</span></li></ul></div>
+
+  </section>
+  <div class="ch-nav" id="chNav"></div>
+  </div>
+</div>
+
+<script src="../assets/pd.js"></script>
+<script src="../assets/dp-data.js"></script>
+<script src="../assets/dp-nav.js"></script>
+<script>dpNav('p4');</script>
+</body>
+</html>

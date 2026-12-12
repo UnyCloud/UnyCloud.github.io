@@ -1,0 +1,183 @@
+<!doctype html><html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>存储层次 · 卷 03 | i.MX6ULL 学习手册</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/viz.css">
+<link rel="stylesheet" href="../assets/iviz.css">
+<link rel="stylesheet" href="../assets/anim2.css">
+<link rel="stylesheet" href="../assets/anim.css">
+<link rel="stylesheet" href="../assets/cpu3.css">
+<link rel="stylesheet" href="../assets/ikit.css">
+<link rel="stylesheet" href="../assets/doc-compat.css">
+<link rel="stylesheet" href="../assets/mobile.css">
+<script src="../assets/readmode.js"></script>
+<script src="../assets/ikit.js" defer></script>
+<script src="../assets/anime.iife.min.js" defer></script>
+<script src="../assets/viz.js" defer></script>
+<script src="../assets/iviz.js" defer></script>
+<script src="../assets/anim2.js" defer></script>
+<script src="../assets/cpu3.js" defer></script>
+<script src="../assets/cpu-cycle.js" defer></script>
+<script src="../assets/catalog.js" defer></script>
+<script src="../assets/sidebar.js" defer></script>
+</head><body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+    <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+    <div class="spacer"></div>
+    <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home hide-sm" href="../juan/j03.html">☰ 本卷目录</a>
+  <a class="home" href="../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+<aside id="sidebar" data-root="../" data-page="docs/course-20.html"></aside>
+<main class="doc">
+  <div class="doc-kicker">卷 03<span>·</span>存储与地址<span>·</span>03.01</div>
+  <h1>存储层次</h1>
+  <p class="lede">CPU 跑一条指令 1 纳秒，去 DDR 取一次数据要几十纳秒。如果每次都等 DDR，528MHz 的 CPU 实际效率只剩几十兆。解法是「阶梯」：越快越小越贵，层层缓存。这一课的数字，你以后调性能时会反复用到。</p>
+  <div class="doc-chips">
+    <span class="hot">★ 一读</span>
+    <span>纯读约 1 小时</span>
+    <span>左侧是本卷目录</span>
+    <span>理论为主 · 实作可跳</span>
+  </div>
+
+
+
+    
+    
+
+    <div class="viz" data-kind="layers" data-title="存储金字塔：五层，越往上越快越小" data-sub="这是整个 P4 部的地图" data-json='{"items":[{"n":"寄存器","d":"16 个 × 4 字节，1 拍","c":"gr"},{"n":"L1 I/D Cache","d":"各 32KB，2~3 拍","c":"cy"},{"n":"L2 Cache","d":"128KB（A7），约 10 拍","c":"vi"},{"n":"主存 DDR3","d":"512MB，30~100 拍","c":"or"},{"n":"Flash / SD","d":"GB 级，毫秒级","c":"rd"}],"note":"容量与延迟是一枚硬币的两面：想快只能小（近），想大必然慢（远）。这个物理约束绕不开，只能靠「把常用的搬到近处」缓解。"}'></div>
+
+    <div class="card">
+      <h4>这一课要回答的问题</h4>
+      <p>① 为什么不能只用寄存器？② 为什么不能只用 DRAM？③ SRAM 与 DRAM 差在哪？④ i.MX6ULL 的层次具体是什么？⑤ 一次 Cache 未命中到底损失多少？</p>
+    </div>
+
+    <h2 id="s1">1. 五种存储的物理差异</h2>
+
+    <table>
+      <thead><tr><th>类型</th><th>单元结构</th><th>延迟</th><th>成本/bit</th><th>用途</th></tr></thead>
+      <tbody>
+        <tr><td>寄存器</td><td>触发器，6 个管子</td><td>1 拍</td><td>极高</td><td>CPU 内部</td></tr>
+        <tr><td>SRAM</td><td>6 管锁存</td><td>2~10 拍</td><td>高</td><td>Cache、片上 OCRAM</td></tr>
+        <tr><td>DRAM</td><td>1 管 + 电容，需刷新</td><td>30~100 拍</td><td>低</td><td>主存</td></tr>
+        <tr><td>NOR Flash</td><td>浮栅，可随机读</td><td>微秒</td><td>中</td><td>代码存储（XIP）</td></tr>
+        <tr><td>NAND / eMMC / SD</td><td>块访问</td><td>毫秒</td><td>最低</td><td>大容量存储</td></tr>
+      </tbody>
+    </table>
+
+    <p>关键差异是「每 bit 用几个管子」：SRAM 6 个，DRAM 1 个 + 一个电容。同样面积 DRAM 能装 6 倍以上。<b>这就是「内存大但慢」的物理解释，不是工程偷懒。</b></p>
+
+    <div class="viz" data-kind="bars" data-title="一次访问的相对代价（以 1 拍为单位，示意）" data-sub="同一颗 528MHz 的 CPU，等不同层次要等多久" data-json='{"items":[{"n":"寄存器","v":1,"c":"gr"},{"n":"L1 命中","v":3,"c":"cy"},{"n":"L2 命中","v":12,"c":"vi"},{"n":"DDR 命中","v":80,"c":"or"},{"n":"SD 卡","v":1000000,"c":"rd"}],"unit":"周期","max":1000000,"note":"最后一项差了几个数量级——「从 SD 卡读文件」和「读一个变量」不是一类操作。这也解释了为什么根文件系统常放 eMMC，以及 mmap 之后第一次访问会明显卡顿。"}'></div>
+
+<h2 id="s2">2. i.MX6ULL 的具体层次</h2>
+
+    <table>
+      <thead><tr><th>层</th><th>规格</th><th>组织</th></tr></thead>
+      <tbody>
+        <tr><td>L1 D-Cache</td><td>32KB</td><td>4 路组相联，32 字节/行</td></tr>
+        <tr><td>L1 I-Cache</td><td>32KB</td><td>与 D 分离（改良哈佛）</td></tr>
+        <tr><td>L2 Cache</td><td>128KB</td><td>8 路，统一（I 与 D 共享）</td></tr>
+        <tr><td>片上 OCRAM</td><td>128KB</td><td>物理连续，常做 DMA 缓冲</td></tr>
+        <tr><td>DDR3</td><td>512MB</td><td>经 DDR 控制器，支持突发传输</td></tr>
+      </tbody>
+    </table>
+
+    <p>OCRAM 这块 128KB 值得记住：物理上离 CPU 近，延迟远低于 DDR。<b>很多驱动把 DMA 缓冲区、启动阶段的栈放这里</b>，为的就是避开 DDR 的延迟与缓存一致性麻烦。</p>
+
+    <h2 id="s3">3. 为什么按「行」搬，不按字节搬</h2>
+
+    <p>Cache 一次搬 32 或 64 字节，因为 DRAM 打开一行之后，连续读很多列几乎不额外花时间（突发传输）。一次搬 32 字节，比搬 1 字节 × 32 次便宜得多。</p>
+
+    <p>直接推出一个工程事实：<b>顺序访问数组远快于随机访问</b>。你读 <code>a[0]</code> 时，<code>a[0..7]</code> 已经全进了 Cache（int 4 字节、行 32 字节）。这就是第 22 课「局部性」的物理基础。</p>
+
+    <h2 id="s4">4. 未命中的代价：算一次</h2>
+
+    <pre><code># 528MHz，一周期 1.89ns；DDR 延迟 80 周期 = 151ns
+# 一次未命中相当于浪费多少条指令机会？
+151 / 1.89 ≈ 80 条
+
+# 若一个循环每 10 条指令就有一次未命中：
+# 有效 CPI = (10 + 80) / 10 = 9
+# 也就是 90% 的时间在等内存
+</code></pre>
+
+    <p>这个粗算就是「内存墙」：<b>过去三十年，CPU 与内存的速度差距拉大了上千倍</b>，Cache 是唯一有效的缓解手段。也解释了为什么「局部性好」常比「指令少」更影响实测性能。</p>
+
+    <h2 id="s5">5. 实验：量出你自己机器的台阶</h2>
+
+    <pre><code>lscpu | grep -i cache
+getconf -a | grep CACHE
+
+# 访问不同大小的数组，测每次访问的平均耗时
+# 固定访问次数，数组从小到大（4KB → 64MB）
+# 超过 L1 会跳一次，超过 L2 再跳，超过 L3 再跳
+# 那些台阶的位置就是各级容量
+
+# 板子上：
+cat /proc/cpuinfo | grep -i cache
+dmesg | grep -i "cache\|ocram"</code></pre>
+
+    <p>把这条曲线画出来，你会看到明显的台阶。<b>台阶的位置，就是这台机器的 L1/L2/L3 容量。</b>这是理解 Cache 最直观的实验，比背参数表有效得多。</p>
+
+    <h2 id="s6">6. 三条常见误解</h2>
+
+    <div class="viz" data-kind="compare" data-title="关于存储层次的误解" data-sub="左边是想当然，右边是实际" data-json='{"bad":{"t":"想当然","items":["内存快慢只取决于容量","Cache 是软件实现的，改代码就能控制","少访问内存就一定能变快"]},"good":{"t":"实际","items":["速度由物理结构决定：SRAM 6 管、DRAM 1 管 + 电容","Cache 由硬件自动管理，软件只能通过访问模式影响命中率","关键不是访问次数，而是命中率：多访问但都在 L1 里，反而更快"]},"note":"第三条最反直觉：把小数组遍历 100 次，往往比把大数组遍历 1 次还快——前者全在 L1 里。"}'></div>
+
+    <h2 id="s7">7. 自测与动手</h2>
+
+    <div class="q"><span class="n">1</span><p>为什么寄存器不能做很大？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>6 管/bit 的面积极高，且译码与布线复杂度随数量超线性上升；指令里也没有足够位宽去编码几百个寄存器。</p>
+    </div></details>
+
+    <div class="q"><span class="n">2</span><p>SRAM 与 DRAM 的本质差别？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>SRAM 用 6 管锁存、不需刷新、快但贵；DRAM 用 1 管 + 电容、需定时刷新、慢但便宜得多。</p>
+    </div></details>
+
+    <div class="q"><span class="n">3</span><p>为什么 Cache 按行搬？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>利用 DRAM 突发传输：一次打开行，连续列几乎免费；按行搬摊薄了开销。</p>
+    </div></details>
+
+    <div class="q"><span class="n">4</span><p>一次 DDR 未命中在 528MHz 下约等于多少条指令？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>按 80 周期、CPI≈1 算，约 80 条指令的执行机会。</p>
+    </div></details>
+
+    <div class="q"><span class="n">5</span><p>OCRAM 什么时候比 DDR 更合适？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>需要低延迟、确定性、或避开 Cache 一致性时：DMA 缓冲、中断上下文、启动早期 DDR 未初始化时。</p>
+    </div></details>
+
+    <div class="steps">
+      <ol>
+        <li>在 Ubuntu 上用大小递增的数组做访问测试，画出台阶曲线。</li>
+        <li>在板子上查 L1/L2 参数，与你测出的台阶核对。</li>
+        <li>写两段代码：一段顺序遍历、一段跨步 32 字节，比较耗时。</li>
+        <li>算一下你的程序里「一次未命中」在业务上意味着多少延迟。</li>
+      </ol>
+    </div>
+
+    <div class="note">
+      <b>下一课预告</b>
+      「Cache」是个盒子，盒子里有格子。第 21 课讲它的三个关键参数：容量、行大小、相联度——这三个数字决定了「什么样的访问会命中，什么样的会打架」。
+    </div>
+
+  
+    <div class="iviz" data-kind="switch" data-iviz="1" data-json='{"title":"五层存储，差三个数量级","hint":"切换层级","note":"整个计算机体系结构的一半工作，就是让访问尽量落在上面几层。所谓「性能优化」，多数时候就是提高命中率。","views":[{"b":"寄存器","items":[{"t":"约 1 个周期，容量几百字节","d":"就在 CPU 里，编译器负责分配。数量太少，必须精打细算。"}]},{"b":"L1 Cache","items":[{"t":"约 3 到 4 个周期，32KB 左右","d":"分指令和数据两块。命中率通常 95% 以上，是性能的第一道防线。"}]},{"b":"L2 Cache","items":[{"t":"约 10 到 20 个周期，256KB 到 1MB","d":"A7 上通常是统一缓存，指令数据共用。L1 未命中来这里找。"}]},{"b":"内存 DDR","items":[{"t":"约 100 到 300 个周期","d":"容量 GB 级。一旦落到这一层，CPU 就要空等上百个周期——这就是「内存墙」。"}]},{"b":"Flash / eMMC","items":[{"t":"微秒到毫秒级","d":"掉电不丢。程序从这来，但执行时早被搬进内存；它慢到不适合直接当内存用。"}]}]}'></div>
+  
+
+<nav class="pager">
+  <a href="d02-03.html"><span>← 上一篇</span><b>程序加载与内存布局：段、栈、堆、core dump</b></a>
+  <a class="nx" href="course-21.html"><span>下一篇 →</span><b>Cache 三参数</b></a>
+</nav>
+<footer class="doc-foot">本篇属于《i.MX6ULL · 从比特到产品》十四卷主线，共 113 篇。左侧是本卷篇目；「动手 / 实作」段落默认折叠，右下角可一键展开。</footer>
+</main>
+</div>
+</body></html>

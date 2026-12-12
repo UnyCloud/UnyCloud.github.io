@@ -1,0 +1,366 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="外设事件怎么到达指定核并被软件处理？"><title>s04 中断与异常全链路 | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="../chip/deep.css"><link rel="stylesheet" href="../shared/v3-stage.css"><link rel="stylesheet" href="interrupt-lab.css"><script src="../shared/v3-stage.js" defer></script><script src="../chip/wave2c-v3.js" defer></script><script src="interrupt-lab.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script></head>
+<body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ 最小系统目录</a><a class="home" href="../index.html">⌂ 总目录</a></header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label><div class="shell"><aside id="sidebar" aria-label="最小系统专题 · 7 章"><div class="vol-h">最小系统专题 · 7 章</div><ol>
+<li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li><li><a href="s00.html"><span class="no">00</span><span>最小系统边界与依赖</span></a></li><li><a href="s01.html"><span class="no">01</span><span>上电、复位和启动链</span></a></li><li><a href="s02.html"><span class="no">02</span><span>时钟树全链路</span></a></li><li><a href="s03.html"><span class="no">03</span><span>内存映射与 MemMap</span></a></li><li><a href="s04.html" class="active" aria-current="page"><span class="no">04</span><span>中断与异常</span></a></li><li><a href="s05.html"><span class="no">05</span><span>最小 AUTOSAR 初始化</span></a></li><li><a href="s06.html"><span class="no">06</span><span>启动与休眠唤醒全过程</span></a></li></ol><div class="vol-nav"><a href="../index.html">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">最小子系统 · 04</div><h1>中断与异常：从事件到处理程序</h1><p class="lede">先看懂“谁发出请求、哪个核收到、CPU 到哪里执行、怎样让请求结束”，再把硬件链与 AUTOSAR OS 的配置接起来。</p>
+<div class="notice"><strong>阅读边界：</strong>本文以 CYT2BL 数据手册、Body Entry 家族架构手册及 AUTOSAR CP R22-11 OS 为资料基础。图、参数与案例为教学抽象，不是已生成配置、可编译代码或实板结果。实际芯片封装、勘误、板级连接、OS/MCAL 版本及供应商集成手册仍需逐项确认。轮询程序不一定需要外设中断；使用 OS 或具体外设时，是否需要中断由系统设计决定。</div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#v3-s04-microscope">🔬 00 V3 显微镜：SBC_INT_N 到 AUTOSAR OS 任务的六关证据链剧场</a></li>
+<li><a href="#intuition">本篇解决什么问题：中断不是一个开关</a></li>
+<li><a href="#lab">动手：分步看一条假想中断链</a></li>
+<li><a href="#route">两层编号、双核路由与关键参数</a></li>
+<li><a href="#states">事件、pending、active、屏蔽</a></li>
+<li><a href="#vector">CPU 如何找到处理程序</a></li>
+<li><a href="#regs">寄存器入口：一条链要读哪几处</a></li>
+<li><a href="#priority">优先级、故障异常与定位方法</a></li>
+<li><a href="#os">AUTOSAR OS 与芯片的对接</a></li>
+<li><a href="#hb1">课堂板 HB-1：SBC_INT_N 从引脚到任务</a></li>
+<li><a href="#config">从零配置：检查单与交付物</a></li>
+<li><a href="#debug">排错：找第一个不成立的条件</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#sources">来源与边界</a></li></ol></nav>
+<p><strong>先修与分工：</strong>本篇是最小系统卷里的“中断全链路”总览，负责把芯片、OS 和驱动三方串成一条可核查的证据链。芯片侧的寄存器逐位细节在 <a href="../chip/c07.html">c07 中断与异常</a>，OS 侧的类别、锁与优先级编码在 <a href="../autosar/a09.html">a09 OS、中断与临界区</a>，休眠时中断怎样把 CPU 叫醒在 <a href="s06.html#wake">s06 第八节</a>。本篇不重复这些细节，而是回答三个“最小系统”问题：一条中断要满足哪些前提才能第一次进入处理程序；它怎样把工作交给任务；出了故障怎样定位到具体的层。证据标记：<span class="ev ds">原厂手册</span>表示 D1/D3/D2 或 AUTOSAR 规范原文可查，<span class="ev board">假想板卡</span>表示来自课堂板 HB-1，<span class="ev hyp">假想示例</span>表示为教学构造的数值，<span class="ev todo">待核实</span>表示资料不足。</p>
+<h2 id="v3-s04-microscope">零、最小系统显微镜：SBC_INT_N 到 AUTOSAR OS 任务的六关证据链剧场</h2>
+<div class="v3-hero-badges">
+  <span class="v3-pill">🔬 引脚 → 系统源 → CPUSS → NVIC → Cat2 ISR → OS 任务</span>
+  <span class="v3-pill">⚡ 3 套全通 / 路由错核 / 忘清源死循环剧本</span>
+  <span class="v3-pill">📐 深色 PlantUML 六关证据链 (180%放大)</span>
+  <span class="v3-pill warn">🛡 最小系统中断审计器</span>
+</div>
+
+<div id="s04-irq-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ① · HB-1 SBC_INT_N 六关中断证据链 &amp; AUTOSAR OS 对接显微镜</h3>
+    <span class="ev ds">Datasheet Table 18 · TRM §12 · AUTOSAR OS</span>
+  </div>
+  <div class="v3-controls">
+    <label for="s04-sc" style="color:#9cb8d4;font-size:.88rem">六关排障剧本：</label>
+    <select id="s04-sc">
+      <option value="ok">✅ 六关全绿：SBC_INT_N ↓ → CM4 IRQ → Cat2 ISR 极短清源 → ActivateTask 读 SBC</option>
+      <option value="wrong_core">💥 惨案 1：示波器脉冲清清楚楚但 CM4 永远不进 ISR → CPUSS 错路由给了 CM0+！</option>
+      <option value="no_ack">💥 惨案 2：ISR 里只清了 NVIC 忘了清 GPIO 外设源 → 退出瞬间重进，主任务彻底饿死！</option>
+    </select>
+    <button type="button" id="s04-auto" class="v3-btn primary">▶ 自动慢放六关链</button>
+    <button type="button" id="s04-next" class="v3-btn">下一关 →</button>
+    <button type="button" id="s04-reset" class="v3-btn">重置</button>
+  </div>
+  <div class="v3-svg-stage" aria-label="SBC_INT_N 中断六关证据链动画">
+    <svg viewBox="0 -6 680 178" width="680" height="178" role="img" aria-label="HB-1 SBC_INT_N 经 CPUSS 和 NVIC 到 AUTOSAR OS 任务六关显微镜">
+      <defs><marker id="s04m-cy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#3DDBD9"/></marker></defs>
+      <path id="w-s04-1" d="M 156 84 L 190 84" fill="none" stroke="#60A5FA" stroke-width="3" class="v3-wire idle" marker-end="url(#s04m-cy)"/>
+      <path id="w-s04-2" d="M 330 84 L 364 84" fill="none" stroke="#3DDBD9" stroke-width="3" class="v3-wire idle" marker-end="url(#s04m-cy)"/>
+      <path id="w-s04-3" d="M 502 84 L 536 84" fill="none" stroke="#34D399" stroke-width="3" class="v3-wire idle" marker-end="url(#s04m-cy)"/>
+      <rect x="14"  y="38" width="142" height="90" rx="9" fill="#13253A" stroke="#60A5FA" stroke-width="1.6"/>
+      <text x="85"  y="66" text-anchor="middle" font-size="12.5" font-weight="700" fill="#93C5FD">① 引脚 + 系统源</text>
+      <text x="85"  y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">SBC_INT_N 下降沿</text>
+      <text x="85"  y="108" text-anchor="middle" font-size="10" fill="#8FE3C5">查表 18 源编号</text>
+      <rect x="192" y="38" width="138" height="90" rx="9" fill="#102C32" stroke="#3DDBD9" stroke-width="1.6"/>
+      <text x="261" y="66" text-anchor="middle" font-size="12.5" font-weight="700" fill="#3DDBD9">② CPUSS 核路由</text>
+      <text x="261" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">映射→CM4 IRQ0..7</text>
+      <text x="261" y="108" text-anchor="middle" font-size="10" fill="#FF9F9F">两核表相互独立!</text>
+      <g id="b-s04-isr"><rect x="366" y="38" width="136" height="90" rx="9" fill="#251E15" stroke="#F2C18B" stroke-width="1.6"/>
+        <text x="434" y="66" text-anchor="middle" font-size="12.5" font-weight="700" fill="#F2C18B">③ NVIC+Cat2 ISR</text>
+        <text x="434" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">先清外设源标志!</text>
+        <text x="434" y="108" text-anchor="middle" font-size="10" fill="#FF9F9F">快进快出禁等SPI</text></g>
+      <rect x="538" y="38" width="128" height="90" rx="9" fill="#132F26" stroke="#34D399" stroke-width="1.6"/>
+      <text x="602" y="66" text-anchor="middle" font-size="12.5" font-weight="700" fill="#6EE7B7">④ OS 任务层</text>
+      <text x="602" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">ActivateTask</text>
+      <text x="602" y="108" text-anchor="middle" font-size="10" fill="#8FE3C5">异步 SPI 读 SBC</text>
+      <g id="s04-orb" class="v3-orb" style="opacity:0">
+        <rect x="-52" y="-13" width="104" height="26" rx="13" fill="#156B70" stroke="#8FE3C5" stroke-width="2"/>
+        <text id="s04-orb-txt" x="0" y="4" text-anchor="middle" font-size="10.5" font-weight="700" font-family="Consolas,monospace" fill="#FFFFFF">待命</text>
+      </g>
+    </svg>
+    <small id="s04-svg-cap" class="v3-svg-caption">待命</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="s04-m-pin"><small>引脚 / 外设源</small><strong>—</strong></div>
+    <div class="v3-metric" id="s04-m-route"><small>CPUSS 核路由</small><strong>—</strong></div>
+    <div class="v3-metric" id="s04-m-isr"><small>NVIC / Cat2 ISR</small><strong>—</strong></div>
+    <div class="v3-metric" id="s04-m-os"><small>OS 任务响应</small><strong>—</strong></div>
+  </div>
+  <div id="s04-verdict" class="v3-verdict"></div>
+</div>
+
+<div id="s04-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ② · 最小系统中断与 OS 对接逐行审计器</h3>
+    <div class="v3-chip-row" style="margin:0">
+      <button type="button" class="v3-chip danger active" data-audit-mode="broken">❌ 问题代码原稿（3 大阻塞/风暴坑）</button>
+      <button type="button" class="v3-chip" data-audit-mode="fixed">✅ 最小系统标杆版</button>
+    </div>
+  </div>
+  <div data-audit-list class="v3-audit-list"></div>
+  <div data-audit-detail class="v3-verdict"></div>
+</div>
+
+<div class="v3-diagram-grid">
+  <article class="v3-diagram-card">
+    <header><strong>PlantUML 链路图 · SBC_INT_N 到 AUTOSAR OS 任务的六关证据链</strong><small>点击 180% 高清放大</small></header>
+    <button type="button" class="v3-diagram-preview" data-v3-zoom-src="diagrams/s04-irq-os-chain.svg" data-v3-zoom-title="HB-1 SBC_INT_N 引脚中断到 AUTOSAR OS 任务的六关证据链">
+      <img src="diagrams/s04-irq-os-chain.svg" width="940" height="280" alt="SBC_INT_N 到 AUTOSAR OS 任务六关证据链图">
+      <span class="v3-zoom-hint">🔍 点击 180% 放大预览</span>
+    </button>
+    <div class="v3-diagram-foot">沿六关逐项查出“示波器有脉冲但任务迟到/漏采”的第一断点。<a href="diagrams/s04-irq-os-chain.puml">下载 .puml 源码</a></div>
+  </article>
+</div>
+
+<h2 id="intuition">一、本篇解决什么问题：中断不是一个开关</h2>
+<p>课堂板 HB-1 上有一根 SBC_INT_N：系统基础芯片（SBC）检测到总线唤醒、欠压或看门狗预警时把它拉低。<span class="ev board">假想板卡</span>一个典型的调试记录是这样的：示波器上 SBC_INT_N 的下降沿清清楚楚，任务里“读 SBC 状态”的计数器也在加，可偶尔从下降沿到真正读出状态要半毫秒以上，个别时候干脆漏掉一次。问题出在哪一层？是引脚没配好、路由错了核、优先级太低、ISR 没清标志，还是任务被别的东西挡住了？要回答它，必须先把“中断”拆成一条有很多环节的链，再知道每个环节在哪里留下证据。本篇第九节会把这条链在 HB-1 上完整走一遍，并算出最坏时延的来源。</p>
+<p>CPU 平时按顺序执行任务。假想一个定时器时间到了，如果只靠轮询，CPU 必须不断询问“到了吗”；采用中断时，外设在条件成立后提出请求，符合条件时 CPU 暂停当前执行，转去执行中断服务程序（ISR），处理结束再恢复。比喻成门铃：有人按铃、门铃供电、线路连接、室内有人能听见、住户去开门，每一步都可能失效。类比只是入门，真正硬件的 pending、优先级和状态需要分别检查。</p>
+<p>架构手册把外设产生的事件称作中断，把 CPU 相关事件如故障或系统定时器称作异常；二者都进入异常处理机制。Reset、NMI、HardFault 与普通外设 IRQ 不是同一个“开关”；不能用关闭一个普通 NVIC IRQ 的办法来解释全部异常。同步故障可能由当前指令造成，外设请求则可能与当前指令无关。错误处理、恢复与安全策略需要具体产品设计，不应一律忽略或直接重启。</p>
+<pre><code>假想外设事件 → 外设状态 / 源使能 → 系统中断源
+    → 每个核各自的映射 → 对应核 IRQ0…IRQ7 → 该核 NVIC
+    → 优先级 / 屏蔽 / 当前执行状态 → 该核向量表
+    → CPU IRQ 入口 → 识别共享来源 → 驱动处理 / 按规则确认源
+    → 根据设计通知 OS 任务或延后处理 → 异常返回</code></pre>
+<p>这是基于架构手册 12 章重画的简化图：系统中断与 CPU IRQ 是两层编号，入口可能包含 OS 生成的封装，图并不指定某种供应商实现。前面三章同样重要：启动必须让目标核运行；时钟要让外设能工作；栈、向量表与代码所处内存必须可访问且初始化正确。中断出现故障时，应从这些依赖向后查，而不是只反复修改 ISR。</p>
+<h2 id="lab">二、先动手：分步看一条假想中断链</h2>
+<p>以下只模拟一个持续有效的电平请求，默认所有条件成立。点击“下一步”，再关闭某个条件观察停在哪一环。选项可随时重新打开，不自动播放；用键盘也能操作。图中“待处理”是教学状态，不是读取真实寄存器的结果：实际外设屏蔽、路由、使能与 pending 的相互作用以芯片及外设手册为准。</p>
+<section id="interrupt-lab" class="irq-lab" aria-labelledby="irq-title"><h3 id="irq-title">互动实验：中断请求旅行记</h3>
+<div class="irq-options"><label><input type="checkbox" id="irq-source" checked>外设源使能</label><label><input type="checkbox" id="irq-route" checked>路由有效</label><label><input type="checkbox" id="irq-nvic" checked>目标核 NVIC 使能</label><label><input type="checkbox" id="irq-mask" checked>当前允许响应</label><label><input type="checkbox" id="irq-vector" checked>目标核向量匹配</label><label><input type="checkbox" id="irq-ack" checked>ISR 按规则确认源</label></div>
+<div class="irq-controls"><button id="irq-next" type="button">下一步</button><button id="irq-reset" type="button">重新开始</button></div>
+<ol class="irq-stages" aria-label="教学模型进度"><li class="irq-stage" id="irq-event-node">① 事件</li><li class="irq-stage" id="irq-source-node">② 源使能</li><li class="irq-stage" id="irq-pending-node">③ 请求待处理</li><li class="irq-stage" id="irq-isr-node">④ 进入 ISR</li><li class="irq-stage" id="irq-return-node">⑤ 返回</li></ol>
+<p id="irq-status" class="irq-status" role="status" aria-live="polite" data-step="0">等待：按“下一步”产生一次假想事件。</p>
+<p class="irq-caption">练习：取消“ISR 按规则确认源”，走到返回，观察假想电平仍有效时重新待处理；再勾选确认并继续。重置只重置进度，保留你选择的条件。</p>
+<noscript><p>浏览器未启用 JavaScript；请使用上方文字链路和下方排错表阅读，互动演示不可用。</p></noscript></section>
+<h2 id="route">三、CYT2BL 的两层编号、双核路由与关键参数</h2>
+<figure class="manual-figure"><div class="figure-scroll" tabindex="0" role="region" aria-label="可横向滚动的中断路由图"><img class="wide-diagram" src="diagrams/interrupt-routing.svg" alt="假想系统源 A 和 B 经 CM4 独立映射共享 IRQ2，经过 NVIC、向量和分发交给各自处理；CM0+ 映射需独立设计"></div><figcaption>图 1：假想双源共享 IRQ 的路径。<a href="diagrams/interrupt-routing.drawio">下载可编辑 draw.io 源图</a>；图中编号仅用于教学。</figcaption></figure>
+<p>先把三个容易混淆的名字写在纸上：<strong>系统中断源编号</strong>标识外设侧来源；<strong>CPU IRQ 编号</strong>标识某个核中断输入；<strong>异常编号</strong>用于该核的异常向量表。它们不是同一个数。Datasheet 表 18 是器件的中断源和唤醒能力入口；架构手册 12.5 说明这些源怎样缩减并送到各核。最终可用源要以所选器件表为准，不能将家族手册提到的最大数量当作本型号实际资源。</p>
+<p>家族架构将外设系统中断映射到 CM0+ 或 CM4 各自的外部 CPU IRQ0–7；两个核的映射相互独立，多源可共享一个 IRQ。每核另有 IRQ8–15 仅供软件触发，不是额外的八条外设直连线。系统中断映射项选择 CPU IRQ 索引并使该映射有效；CPU IRQ 入口通过该核对应的中断状态信息识别有效的系统源。状态字段给出映射到该 IRQ 的<strong>最低编号有效源</strong>，不是告诉你所有同时有效源的列表，也不代表最重要或优先级最高的业务。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>要记录的对象</th><th>去哪里找证据</th><th>常见误解</th></tr></thead><tbody>
+<tr><td>系统源及外设原因</td><td>所选器件 Datasheet 表 18；具体外设中断状态、屏蔽及清除章节</td><td>把表中源号直接写成 CPU IRQ 或向量号。</td></tr>
+<tr><td>目标核及系统源映射</td><td>架构 TRM 12.5、12.11、12.12 与对应寄存器描述</td><td>只配置了另一个核，或以为两核映射自动相同。</td></tr>
+<tr><td>CPU IRQ、NVIC 和优先级</td><td>目标核 NVIC 设置及 OS 生成配置、供应商中断集成说明</td><td>只打开外设源，漏掉目标核 IRQ 使能或屏蔽。</td></tr>
+<tr><td>入口和处理程序</td><td>该核运行时向量表、链接映射与 OS 生成物</td><td>修改了不属于正在执行的核的向量表。</td></tr>
+<tr><td>确认请求</td><td>对应外设的状态寄存器与清除语义、驱动手册</td><td>只清 NVIC pending 就认为外设不再请求。</td></tr></tbody></table></div>
+<p>以完全虚构的名称说明：事件源 A 与 B 均映射到 CM4 的 IRQ2，另一核可有不同映射；数字 2 只用于演示。无论 A、B 谁触发，CPU 先通过 CM4 当前向量表进入 IRQ2 的入口。入口或其分发层需要识别是 A、B，检查各自状态并调用对应处理。若两个源同时有效，状态索引一次报告最低有效源；处理后可能还有其他源，需要按原厂/供应商设计继续分发或在请求保持有效时再次响应。不要自行假定循环次数、清除顺序或处理后返回方式。</p>
+<p>架构手册 12.5 示例说明了两级处理：CPU IRQ 入口读取状态，再查表调用系统源处理程序。实际 OS 可能生成入口封装、核归属与 ISR 对象；不得把示意算法插入 OS 向量表、绕过供应商调度或随意接管同一 IRQ。共享 IRQ 还意味着同一 CPU IRQ 的优先级作用于该入口；不能仅凭源号断言源拥有独立 NVIC 优先级。</p>
+<h3>跟着一条请求逐格填写</h3>
+<p>初学时可以把下面的表当成一张接线单。假定 A、B 的系统源编号都已从对应器件表核实，此处故意不填实际编号；设计者选择将它们映射到 CM4 的 IRQ2。这个选择只是纸面练习，不代表目标软件允许这样配置。先填每层对象，再写证据来源；任何一格不知道，就在真实配置中标记为待确认，而不是从相邻格猜。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>次序</th><th>本例填什么</th><th>这一步回答的问题</th></tr></thead><tbody>
+<tr><td>1 外设</td><td>A 或 B 的事件状态、源使能</td><td>事件是否真实发生，哪种条件会提出请求？状态是否有读取副作用？</td></tr>
+<tr><td>2 系统源</td><td>分别查出 A、B 的实际源标识</td><td>它属于所选器件吗？多个外设原因是否被汇总在同一个系统源中？</td></tr>
+<tr><td>3 核和映射</td><td>CM4；两条映射均有效，选择 IRQ2</td><td>映射配置是否属于目标核？CM0+ 的映射是另一份，不能拿来代替。</td></tr>
+<tr><td>4 CPU 接收</td><td>CM4 IRQ2；检查 NVIC 使能、优先级、屏蔽</td><td>CPU 是否允许响应？即使源不同，这里仍是同一条 IRQ。</td></tr>
+<tr><td>5 入口定位</td><td>异常号 16 + 2 = 18；表项偏移 18 × 4 = 72 字节，即 0x48</td><td>从 CM4 当前 VTOR 所指表的起点，查第 18 个四字节表项；0x48 不是表的绝对地址，更不是源编号。</td></tr>
+<tr><td>6 分发与处理</td><td>按集成方案识别有效源，交给 A 或 B 的处理者</td><td>入口是谁生成的？如何处理同时有效的其他源？哪一层负责确认外设？</td></tr></tbody></table></div>
+<p>例如 VTOR 是一张表的<strong>起点</strong>，表项内才是入口值；不能把 0x48 写进 VTOR，也不能把源编号拿来乘 4。表首字存初始 MSP，异常号从 Reset 的 1 开始；外部 IRQ2 对应异常号 18，因此取偏移 0x48。实际读取、对齐及地址可访问性还需依该核手册和系统方案确认，CM0+ 同样有自己的当前表。</p>
+<h3>两个源同时有效时，为什么不能只处理第一个？</h3>
+<ol><li>假设 A 和 B 此刻均有效，且 A 的系统源编号比 B 小；这是为了说明仲裁，不代表 A 的业务更重要。</li><li>该 IRQ 的有效源状态报告最低编号有效源 A。入口依据原厂及供应商的约定找到 A 的处理逻辑；A 的处理者识别具体原因并按 A 外设规则确认。</li><li>确认之后 B 仍可能有效。后续是再次读取状态并继续分发，还是退出后重新响应，要遵循实际生成入口和驱动约定；不能假设一个固定循环适用所有实现。</li><li>如果 A 是持续条件、清除不成功或事件再次到达，状态可能仍报告 A；因此要评估饥饿、执行预算和新事件竞争。不要写无限清除循环，更不要把最低源号当成可独立配置的业务优先级。</li></ol>
+<p>同一系统源若在两核均被设计成可响应，状态和确认通常涉及共享硬件；是否允许、谁拥有确认权、重复处理如何避免必须由芯片和供应商方案确定。图中的另一核只是提醒映射独立，不暗示源必然同时送入两核。</p>
+<h3 id="numbers">最小系统必须先确认的九个数</h3>
+<p>做中断规划之前，先把下面九个数抄到自己的设计表里。它们都能在原厂资料里直接查到，不需要实测。<span class="ev ds">原厂手册</span>每个数的出处和更多背景见 <a href="../chip/c07.html#numbers">c07 第五节</a>。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>项目</th><th>CM0+</th><th>CM4</th><th>对最小系统意味着什么</th></tr></thead><tbody>
+<tr><td>系统中断数量</td><td colspan="2">编号 0–382，共 383 个（D1 Table 18）</td><td>外设源号是“系统中断号”，不是 IRQ 号，也不是异常号。</td></tr>
+<tr><td>能接外设的 CPU 中断线</td><td>IRQ0–7，其中 IRQ0、IRQ1 被系统调用占用</td><td>IRQ0–7</td><td>CM0+ 实际只剩 6 根可用线；Flash 驱动经 IPC 请求系统服务时会用到被占用的两根（D1 Table 19 脚注）。</td></tr>
+<tr><td>只能软件触发的线</td><td colspan="2">IRQ8–15（异常号 24–31）</td><td>可用来把一类中断里的工作“踢”给一个二类中断（a09 第四节的做法）。</td></tr>
+<tr><td>可配置优先级级数</td><td>4 级（0–3），IPR 每字节只实现 [7:6]</td><td>8 级（0–7），IPR 每字节只实现 [7:5]</td><td>同一张逻辑优先级表不能直接截位搬到 CM0+（a09 第十一节有反例）。</td></tr>
+<tr><td>最大嵌套深度</td><td>4 层</td><td>8 层</td><td>决定中断栈的最坏用量（D3 §12.6）。</td></tr>
+<tr><td>BASEPRI</td><td>无</td><td>有</td><td>CM0+ 上 OS“只挡二类中断”的实现方式与 CM4 不同 <span class="ev todo">待核实</span>（以所用 OS 移植说明为准）。</td></tr>
+<tr><td>额外故障异常</td><td>只有 HardFault</td><td>MemManage、BusFault、UsageFault 可单独使能并配优先级</td><td>CM0+ 上任何故障都直接进 HardFault，定位信息少得多。</td></tr>
+<tr><td>可送 NMI 的系统中断</td><td colspan="2">每核 4 个选择（CMx_NMI_CTL0–3，相或）</td><td>误接会让普通事件变成不可屏蔽，最小系统里一般不用。</td></tr>
+<tr><td>IRQ 输入类型</td><td colspan="2">电平，不支持脉冲（D3 §12.2）</td><td>外设标志不清，ISR 返回后会立刻再进。</td></tr></tbody></table></div>
+<h2 id="states">四、事件、pending、active、屏蔽：分别看</h2>
+<figure class="manual-figure"><div class="figure-scroll" tabindex="0" role="region" aria-label="可横向滚动的中断确认流程图"><img class="flow-diagram" src="diagrams/interrupt-ack.svg" alt="外设请求经 CPU 入口处理并按外设规则确认；请求或新事件仍在时可能再次响应"></div><figcaption>图 2：请求确认与退出的教学抽象。<a href="diagrams/interrupt-ack.puml">下载可编辑 PlantUML 源图</a>。</figcaption></figure>
+<p>外设<strong>事件状态</strong>说明某种硬件条件发生或仍成立；外设源使能控制该事件是否形成外设中断请求，具体是先记状态还是先屏蔽由外设定义。路由有效说明这条系统源被连到选定 CPU IRQ。NVIC 使能允许对应 IRQ 被处理；pending 表示请求等待处理；active 表示处理程序正在执行；active 与 pending 可同时出现，表示正在处理时又有同源请求待处理。</p>
+<p>全局屏蔽和单个 IRQ 的禁用不是同一层。架构手册介绍两核 PRIMASK 可屏蔽可配置优先级异常：即使请求已 pending，也可能要等解除屏蔽才服务；Reset、NMI、HardFault 不属于此类可配置优先级异常。CM4 还有其他优先级屏蔽机制，应依该核与 OS 实现核实。别在 OS 管理的上下文中随意直接操作屏蔽寄存器，否则可能破坏 OS 维护的状态、嵌套和时序。</p>
+<p>架构手册描述系统到 CPU 的 IRQ 输入为电平信号，不支持脉冲 IRQ 输入。若 ISR 返回时请求电平仍有效，CPU 可能再次响应，形成连续进入 ISR。产生这一电平的外设原因可能有多种；应依据具体寄存器的写一清除、读清除、条件消失或其他规则确认，不得简单断言“读一次总能清除”。写一清除（RW1C）尤其不能盲目读改写：读到的其他已置位标志若被一并写回 1，可能被意外清除。外设状态与 NVIC pending 分别是两处状态；清其中一处不保证另一处消失，竞争中的新事件也需要额外考虑。</p>
+<h3>逐层观察：一个开关不能代表整条链</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>观察点</th><th>它告诉你什么</th><th>不能据此断言什么</th></tr></thead><tbody>
+<tr><td>事件 / 外设状态</td><td>具体外设记录了某个条件，含义须查状态位定义。</td><td>不一定已打开源使能，也不一定已送到 CPU；部分状态读取可能有副作用。</td></tr>
+<tr><td>源使能和路由</td><td>允许哪些外设原因提出请求、映射往哪个核的 IRQ。</td><td>关闭源使能后旧状态是否保留、重新使能后会怎样，取决于外设。</td></tr>
+<tr><td>NVIC pending / active</td><td>分别表示等待处理和当前正在处理；两者可能同时成立。</td><td>不能替代外设原因和确认状态；接受异常可改变 pending，但请求电平可能仍有效。</td></tr>
+<tr><td>使能 / 临界区屏蔽</td><td>决定当前能否响应相应异常。</td><td>临时不响应不等于事件一定丢失或已清除；具体保存和恢复行为要分别核对。</td></tr></tbody></table></div>
+<h3>纸上练习：RW1C 为什么不能随手读改写？</h3>
+<p>假设一个四位状态寄存器的每一位<strong>均为写 1 清除，写 0 不影响</strong>，当前读到 <code>1010</code>，即 bit3 和 bit1 均为 1。此处只是统一语义的假想模型，不代表任何真实寄存器。我们只想确认 bit1：</p>
+<ol><li>如果先读出 <code>1010</code>，再与 <code>0010</code> 做按位或，结果仍是 <code>1010</code>。</li><li>把这个结果写回时，bit3、bit1 都收到 1；按假设的 RW1C 规则，两处状态都会被清除。原本想保留的 bit3 也消失了。</li><li>若该寄存器确实允许对这些位直接写掩码，写入 <code>0010</code> 才只请求清除 bit1，其他写 0 的位不因这次写入被清除。</li></ol>
+<p>这不是可直接套用的寄存器代码：实际寄存器可能混合普通读写位、只读位和其他清除语义；还可能在读取、处理、写入之间发生新事件。先查字段访问属性、硬件竞态和驱动提供的操作，再决定正确的确认顺序及如何避免漏事件。仅清控制器 pending 不能代替这个外设确认。</p>
+<h2 id="vector">五、CPU 如何找到处理程序？</h2>
+<p>每个核有自己的统一异常向量表。表的第一个字是复位时的初始主栈指针，不是普通异常处理函数；之后是 Reset、NMI、HardFault 等入口。对本家族手册所列外部 IRQ，异常号为 16 + CPU IRQ 号，因此 IRQ0 对应异常号 16、向量表基址加 0x40，IRQ7 对应异常号 23、加 0x5C。这里的 IRQ 号是<strong>已经映射后的 CPU IRQ</strong>，不是 Datasheet 外设源号。</p>
+<p>当可响应的请求被接受时，处理器保存必要上下文，通过异常号取得入口并进入 handler mode，完成后异常返回。实际保存帧、浮点上下文、嵌套及编译器生成代码会影响栈预算。架构手册说明两个核均有 MSP、PSP；handler mode 使用 MSP，线程被打断时保存位置与其当时使用的栈有关。OS 任务栈、异常/中断栈、启动栈都要按 OS 与工具链文档核对；只凭“有栈”不能证明最坏嵌套不会溢出。</p>
+<p>该家族两个核的 VTOR 可分别选择 Flash 或 SRAM 中的向量表，更新需要特权模式。启动时的表、CM4 启动表基址和运行时 VTOR 是不同概念；SRAM 表必须在切换之前已正确准备且存储可靠，还要符合对应核的对齐、可访问性、初始化和屏障要求。不要把链接地址、运行时 VTOR 和某个源函数名字当成同义词。若向量入口不匹配，可能进入默认处理或发生故障，具体表现取决于表内容。</p>
+<h2 id="regs">六、寄存器入口：一条中断链要读哪几处</h2>
+<p>排查中断时，最有效的手段不是改代码，而是按链路顺序<strong>只读</strong>几个寄存器，看第一处与设计不一致的地方。下表按“外设 → 路由 → CPU → 入口”的顺序列出 HB-1 那条 GPIO 中断要读的位置。地址取自 D2（002-29852 Rev. *E），只适用于 TVII-B-E-4M 家族；写操作需要特权模式，外设寄存器还可能受 PPU 保护。<span class="ev ds">原厂手册</span>这里只讲读什么、怎么判读，不给初始化写序列。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>层</th><th>寄存器（地址）</th><th>读到什么算“这一层成立”</th><th>访问注意</th></tr></thead><tbody>
+<tr><td>外设事件</td><td>GPIO_PRT2_INTR（0x4031_0114）</td><td>bit1（EDGE1）为 1：P2.1 上检测到了配置的边沿</td><td>EDGE 位为写 1 清除；调试器读不会清，但别用读改写回写</td></tr>
+<tr><td>外设屏蔽</td><td>GPIO_PRT2_INTR_MASK（0x4031_0118）</td><td>bit1 为 1：允许这一位往外送请求</td><td>屏蔽只挡“往外送”，标志本身照样置位</td></tr>
+<tr><td>边沿选择</td><td>GPIO_PRT2_INTR_CFG（0x4031_0140）</td><td>EDGE1_SEL 为下降沿编码</td><td>与 HSIOM 无关：引脚复用给外设时边沿检测仍可能生效（D3 §22.10）</td></tr>
+<tr><td>路由（CM4 侧）</td><td>CPUSS_CM4_SYSTEM_INT_CTL23（0x4020_A05C）</td><td>CPU_INT_VALID[31]=1，CPU_INT_IDX[2:0] 等于设计的线号</td><td>复位值 VALID=0；同一编号另一侧应保持 0</td></tr>
+<tr><td>路由（CM0+ 侧）</td><td>CPUSS_CM0_SYSTEM_INT_CTL23（0x4020_805C）</td><td>VALID=0（本设计不交给 CM0+）</td><td>两侧同时为 1 会出现“两核抢清标志”</td></tr>
+<tr><td>线上谁在请求</td><td>CPUSS_CM4_INTk_STATUS（0x4020_0100 + 4k）</td><td>SYSTEM_INT_VALID[31]=1 且 SYSTEM_INT_IDX[9:0]=23</td><td>只报告这根线上编号最小的有效源</td></tr>
+<tr><td>CPU 接收</td><td>NVIC ISER / ISPR / IABR（0xE000_E100 / E200 / E300 起）</td><td>对应 IRQ 位：使能=1；pending/active 视时刻而定</td><td>Arm 内核寄存器，各核私有；调试器读的是当前停住的那颗核</td></tr>
+<tr><td>优先级</td><td>NVIC IPR（0xE000_E400 起，每 IRQ 一字节）</td><td>字节值等于设计编码，例如 CM4 逻辑级 5 → 0xA0</td><td>CM4 只实现 [7:5]，CM0+ 只实现 [7:6]</td></tr>
+<tr><td>全局屏蔽</td><td>PRIMASK / BASEPRI（内核特殊寄存器）</td><td>处理时刻不应长期为“全挡”</td><td>只能用 MRS 读；OS 临界区会改它们</td></tr>
+<tr><td>入口</td><td>SCB VTOR（0xE000_ED08）及其所指向量表第 16+IRQ 项</td><td>表项内容是本 IRQ 的入口地址（Thumb 位为 1）</td><td>VTOR 是表起点，不是入口；CM4 的初始值由 CM0+ 经 CPUSS_CM4_VECTOR_TABLE_BASE 给定</td></tr></tbody></table></div>
+<p>表中 GPIO 与 CPUSS 的地址和 <a href="../chip/c07.html#regs">c07 第七节</a>一致，系统中断 23 号 = GPIO 端口 2（D1 Table 18，端口 x 对应 21+x）。NVIC、SCB 的地址是 Arm v7-M / v6-M 架构为所有 Cortex-M 规定的系统控制空间地址，在 D3 第 12 章的寄存器列表里也能查到。<span class="ev ds">原厂手册</span></p>
+<h3>一个判读练习：五个读数，停在哪一层？</h3>
+<p>假设在 CM4 上停住调试器，读到下面五个值（全部为假想读数）。<span class="ev hyp">假想示例</span></p>
+<pre class="calc">GPIO_PRT2_INTR        = 0x0002_0002   ← bit1 EDGE1=1；bit17 是 IN_IN1 镜像=1（引脚现在已回到高）
+GPIO_PRT2_INTR_MASK   = 0x0000_0002   ← bit1 放行
+CPUSS_CM4_SYSTEM_INT_CTL23 = 0x8000_0005  ← VALID=1，IDX=5
+CPUSS_CM4_INT5_STATUS = 0x8000_0017   ← VALID=1，IDX=0x17=23
+NVIC_ISER0            = 0x0000_000C   ← 只有 IRQ2、IRQ3 使能，IRQ5 没开</pre>
+<p>逐层判读：外设记到了下降沿（第 1 行），屏蔽放行（第 2 行），路由把 23 号接到了 IRQ5（第 3 行），IRQ5 这根线上确实有 23 号在请求（第 4 行），但 NVIC 里 IRQ5 没有使能（第 5 行，0x0C = bit2 与 bit3）。结论：链条断在“CPU 接收”这一层，与外设和路由无关。修改方向是查谁负责使能 IRQ5（OS 生成的初始化、驱动的 Init，还是 EnableInterruptSource），而不是去改 GPIO 的边沿配置。顺带注意第 1 行 bit17：引脚此刻已经回到高电平，但 EDGE1 仍为 1，因为边沿标志是“锁存”的，要靠写 1 清除，这正是“电平已经恢复、中断还在请求”的原因。</p>
+<h2 id="priority">七、优先级、故障异常与定位方法</h2>
+<p>架构手册列出该家族 CM0+ 可配置优先级 0–3，CM4 为 0–7，数字越小优先级越高；Reset、NMI、HardFault 的固定优先级更高。高优先级异常可以抢占低优先级处理，同优先级通常不抢占，待决请求的仲裁还与异常号和配置有关。CM4 的优先级分组及供应商 OS 的逻辑优先级转换可能影响最终抢占关系；不要直接把配置工具显示的数字当成寄存器原始位值。</p>
+<p>同一个 IRQ 上共享的多个源不能通过外设源编号得到独立抢占等级；如果不同业务有严格延迟要求，应结合可用映射、IRQ 数量、执行时间和 OS 约束设计。ISR 中尽量只做必要、受控且有界的工作；复杂计算、等待通信或长时间阻塞应考虑交给任务。短 ISR 也必须正确处理数据所有权、队列容量、事件丢失和并发；“放到任务”并不自动解决同步问题。</p>
+<p>出现 HardFault 时保留复位原因、当前核、异常上下文、栈及可用故障状态等证据，再依据具体核能力与安全策略定位。CM4 还支持内存管理、总线和用法等故障；CM0+ 的异常能力不同。不能假设两个核都有相同的故障寄存器，也不能把所有故障都简单归因于中断。</p>
+<h3 id="fault-locate">故障定位五步：从“死机”到出错的那条指令</h3>
+<p>最小系统阶段最常见的“中断问题”其实是故障异常：ISR 第一次运行就访问了没准备好的外设、栈在嵌套时溢出、向量表项不是合法的 Thumb 地址。下面的五步对 CM4 完整适用；CM0+ 没有可配置故障异常和故障状态寄存器，只能做第 1–3 步，再结合芯片的故障结构（<a href="../chip/c15.html#fault">c15</a>）判断。<span class="ev ds">原厂手册</span></p>
+<ol>
+<li><strong>先确认是哪颗核、哪个异常。</strong>停住后读 IPSR（xPSR 的低 9 位）：3 是 HardFault，4/5/6 是 CM4 的 MemManage/BusFault/UsageFault。两颗核各有一套，调试器要明确连在哪一颗上。</li>
+<li><strong>读 LR 里的 EXC_RETURN，决定去哪个栈找现场。</strong>进入异常时 LR 被写成特殊值：bit2=0 表示被打断前用的是 MSP，bit2=1 表示 PSP；bit3=1 表示返回线程模式，0 表示被打断的本身就是一个异常处理；bit4=0 表示栈帧里还带了浮点寄存器（扩展帧）。常见值：0xFFFF_FFF1（返回处理模式，MSP）、0xFFFF_FFF9（线程，MSP）、0xFFFF_FFFD（线程，PSP），带浮点时对应 0xFFFF_FFE1 / E9 / ED。这是 Arm v7-M 架构的规定。<span class="ev todo">待核实</span>（Arm 架构参考手册的具体章节号）</li>
+<li><strong>从那个栈顶取出 8 个字。</strong>基本栈帧自低地址起依次是 R0、R1、R2、R3、R12、LR、返回地址、xPSR（D3 §12.9 列出了这 8 个寄存器）。偏移 +0x18 的“返回地址”就是被打断时的 PC，也就是出错指令或它附近的位置；拿它去查链接 map 或反汇编。</li>
+<li><strong>CM4 上读故障状态。</strong>CFSR（0xE000_ED28）分三段：低 8 位 MMFSR、次 8 位 BFSR、高 16 位 UFSR；HFSR（0xE000_ED2C）的 bit30 FORCED=1 表示是可配置故障被“升级”成了 HardFault（因为没使能或优先级不够）。BFSR 里 PRECISERR 表示精确总线错误、BFARVALID=1 时 BFAR（0xE000_ED38）给出出错地址；IMPRECISERR 表示写缓冲之后才报的错，返回地址已经不准。UFSR 里 UNDEFINSTR、INVSTATE、UNALIGNED、DIVBYZERO 各有一位。</li>
+<li><strong>同时看芯片级故障结构。</strong>ECC、PPU 违规等芯片级错误会记进 CPUSS 故障结构（系统中断 8–11），可能同时让 CPU 收到总线错误。两边地址对得上，就能把“CPU 读了什么”和“芯片哪个部件报了错”连起来。</li></ol>
+<h3>纸面算例：拆一个 HardFault 现场</h3>
+<p>以下全部是构造的读数，用来练习判读顺序。<span class="ev hyp">假想示例</span>CM4 停在 HardFault，读到：</p>
+<pre class="calc">IPSR = 3                     → HardFault
+LR   = 0xFFFF_FFFD           → bit2=1 用 PSP；bit3=1 返回线程模式；bit4=1 基本帧（无浮点）
+PSP  = 0x0802_3F40
+内存 [0x0802_3F40 .. +0x1C]：
+  +0x00 R0   = 0x4038_0010
+  +0x04 R1   = 0x0000_0001
+  +0x08 R2   = 0x0000_0000
+  +0x0C R3   = 0x1000_6E21
+  +0x10 R12  = 0x0000_0000
+  +0x14 LR   = 0x1000_5B9B
+  +0x18 PC   = 0x1000_4A3E   ← 被打断的指令地址
+  +0x1C xPSR = 0x2100_0000   ← bit24 T=1，正常 Thumb 状态
+HFSR = 0x4000_0000           → FORCED：BusFault 没单独使能，升级成了 HardFault
+CFSR = 0x0000_8200           → BFSR = 0x82：PRECISERR(bit9) + BFARVALID(bit15)
+BFAR = 0x4038_0010           → 出错地址落在 TCPWM 的寄存器区</pre>
+<p>判读：出错的是一个任务（线程模式、PSP），指令在 Code Flash 的 0x1000_4A3E，做的是一次对 0x4038_0010 的精确访问，被总线拒绝。R0 恰好等于出错地址，说明这条指令很可能是“把 R0 当基址写外设”。下一步不是改中断，而是回答：这个任务执行时，TCPWM 的外设时钟和使能是否已经由驱动初始化？该任务所属的 OS-Application 有没有访问这段外设的权限（SC3 下还可能先触发 MemManage，见 <a href="../autosar/a09.html#app">a09 第十节</a>）？PPU 是否放行当前主机？三者分别查驱动初始化顺序、OS 保护配置和故障结构记录。地址区间的判断依据是 <a href="../chip/c11.html">c11</a> 给出的 TCPWM 基址范围。<span class="ev todo">待核实</span>（访问未使能外设时 CYT2BL 返回总线错误还是读回 0，需以 D3 对应外设章节为准）</p>
+<p>如果 LR 是 0xFFFF_FFF1，说明被打断的是另一个异常处理（例如某个 ISR），这时现场在 MSP 上，应先看是不是中断嵌套把 MSP 撑破了：比较 MSP 与链接 map 里中断栈的下界。如果 HFSR 的 bit1 VECTTBL=1，则是取向量时出错，回到第五节检查 VTOR 和表项。</p>
+<h2 id="os">八、先认识 AUTOSAR OS，再映射到芯片</h2>
+<p>以下只描述公开的 AUTOSAR Classic Platform R22-11，不代表任何实际产品采用该版本。OS 负责任务调度与其中断集成，驱动处理对应外设；Mcu、Port 等完成各自职责，不能把所有工作都归到 OS。系统通常由配置描述、生成代码、链接和初始化共同组成。标准定义对象和服务；工具界面、硬件路由映射、向量封装和具体配置参数可能是供应商实现，必须查使用版本的文档。</p>
+<p>标准的 OsIsr 容器表示 ISR，必填的 OsIsrCategory 有 CATEGORY_1 或 CATEGORY_2；OsIsrResourceRef 描述 ISR 使用的资源，OsMemoryMappingCodeLocationRef 可关联代码段。OsIsrPeriod 是周期信息，不会替你产生周期中断；定时器与触发链仍要配置。可选时序保护容器包含执行预算、到达间隔等配置，是否适用取决于系统类别及实现。不能从填写一个 ISR 对象直接推断外设时钟、路由、向量和源使能已经全部正确。</p>
+<p>一类 ISR 不由 OS 像二类 ISR 那样管理，不能把它当成可任意调用 OS 服务的二类 ISR；二类 ISR 的可调用服务、调用上下文、保护和返回要求，必须逐项查对应 API 的规范及供应商限制，也不是所有 OS API 都能在二类 ISR 调用。R22-11 说明一类 ISR 运行时不受 OS 对其调用的保护，涉及 OS-Application 时还有 trusted 要求。选择类别要看服务、延迟、保护、工具支持和安全设计，不能简单认为“一类一定更好”或“二类一定更慢”。</p>
+<p>R22-11 的二类中断源控制提供 DisableInterruptSource、EnableInterruptSource、ClearPendingInterrupt；前两者不支持嵌套调用，错误状态及适用上下文以规范 API 和实现为准。特别注意：该版本要求 EnableInterruptSource 同时清控制器 pending；ClearPendingInterrupt 仅清中断控制器中的 pending，不保证外设源消失，随后仍可能由于硬件请求或竞争再次执行。不要把它们混同于对外设寄存器的确认，也不要仅凭名称猜测不同版本的行为。</p>
+<h3>配置表：标准对象和厂商接线分开核对</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>配置 / 问题</th><th>先理解什么</th><th>填写前要找到的证据</th></tr></thead><tbody>
+<tr><td>OsIsrCategory</td><td>R22-11 的必选类别为 CATEGORY_1 或 CATEGORY_2；它是 OS 对 ISR 的管理类别，不是系统源天然属性。</td><td>该处理需要的 OS 服务及允许上下文、保护需求、供应商支持。</td></tr>
+<tr><td>OsIsrPeriod</td><td>描述 ISR 周期的信息，不会设置定时器或生成中断。</td><td>实际外设周期计算及配置；所用 OS 对此信息的要求。</td></tr>
+<tr><td>OsIsrResourceRef</td><td>描述 ISR 关联资源；并非每个 ISR 都要自行创建资源。</td><td>共享数据的访问者、资源协议、可调用上下文及生成校验。</td></tr>
+<tr><td>OsMemoryMappingCodeLocationRef</td><td>可关联代码位置；不是仅填地址即可完成 MemMap 和链接。</td><td>工具生成的段名、编译器映射、链接脚本和 map 中实际位置。</td></tr>
+<tr><td>时序保护及核归属</td><td>预算、到达间隔及关联条件要按系统和 OS 实现决定；目标核运行环境也必须准备好。</td><td>系统类别、任务和 ISR 的执行时间分析、供应商多核配置说明。</td></tr>
+<tr><td>源映射、IRQ、优先级、入口</td><td>连接芯片与 OS 必不可少，但具体工具字段及入口封装不应凭标准容器名称猜测。</td><td>器件源表、架构手册、供应商工具及驱动集成手册，最终生成物和链接结果。</td></tr></tbody></table></div>
+<p>对于启动时机，R22-11 EcuM 将 OS 启动前阶段作为特殊边界：原则上不使用中断；确有需要时只允许类别 1，而类别 2 依赖运行中的 OS。目标方案还须查供应商启动和驱动要求。不要因为外设初始化完成就提前开放依赖 OS 的二类入口；反过来也不能假定所有中断都必须用于最小系统。</p>
+<h2 id="hb1">九、课堂板 HB-1：SBC_INT_N 从引脚到任务</h2>
+<div class="board-card"><h3>本节用到的 HB-1 事实</h3>
+<p>第 6 脚 P2.1 = SBC_INT_N，47 kΩ 上拉到 3.3 V，低有效；同端口的 P2.0 是调试口 TRSTN。SBC 的状态寄存器只能经 SCB4 的 SPI（片选 0）读取，同一总线上还挂着外部 SPI NOR（片选 1）和安全元件（片选 2）。<span class="ev board">假想板卡</span></p>
+<p>中断方案沿用 <a href="../autosar/a09.html#hb1">a09 第十二节</a>的假想设计：OS 只在 CM4 上运行；GPIO 端口 2（系统中断 23）为二类中断，接 CM4 的 IRQ5、逻辑级 5；SPI 完成（系统中断 92）接 IRQ4、逻辑级 4；任务 T_SBC 负责读 SBC 状态，与外部 Flash 任务共用资源 RES_SPI4_QUEUE（天花板为逻辑级 4）。<span class="ev hyp">假想示例</span>（<a href="../chip/c07.html#hb1">c07 第八节</a>为了演示地址换算用的是 IRQ3，两处都是假想，选哪根线不影响方法。）</p></div>
+<h3>九张卡片：每一环由谁负责、证据在哪</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>#</th><th>环节</th><th>负责方</th><th>本例取值</th><th>证据</th></tr></thead><tbody>
+<tr><td>1</td><td>引脚与边沿</td><td>Port 驱动 + 端口中断配置（供应商 Icu 或 Port 扩展）</td><td>P2.1 GPIO 输入、缓冲打开；EDGE1_SEL=下降沿；MASK bit1=1</td><td>c06、c07 第八节；INTR_CFG / MASK 读数</td></tr>
+<tr><td>2</td><td>系统中断号</td><td>芯片固定</td><td>端口 2 → 23 号</td><td>D1 Table 18</td></tr>
+<tr><td>3</td><td>归属与线号</td><td>OS 供应商扩展参数或生成器</td><td>CM4，IRQ5；CM0+ 侧 VALID=0</td><td>两侧 SYSTEM_INT_CTL23 读数</td></tr>
+<tr><td>4</td><td>优先级编码</td><td>OS 生成代码，写入时机在 StartOS 前</td><td>逻辑级 5 → IPR 字节 5&lt;&lt;5 = 0xA0</td><td>NVIC IPR 读数；EcuM_AL_SetProgrammableInterrupts 或 OS 内部</td></tr>
+<tr><td>5</td><td>向量与入口</td><td>OS 生成的中断入口</td><td>异常号 16+5=21，表项偏移 21×4=84=0x54</td><td>VTOR 所指表 +0x54 的内容与 map 中入口地址一致</td></tr>
+<tr><td>6</td><td>第一级分发</td><td>OS 入口（读 INT5_STATUS）</td><td>IDX=23 → 端口 2 的 OsIsr</td><td>c07 3.4 节的两级分发</td></tr>
+<tr><td>7</td><td>二类 ISR 本体</td><td>驱动（或集成者写的 ISR）</td><td>读 INTR，写 1 清 bit1，回读；调用 ActivateTask(T_SBC)</td><td>ISR 计数；INTR bit1 回到 0</td></tr>
+<tr><td>8</td><td>任务被调度</td><td>OS</td><td>ISR 出口发现 T_SBC 就绪且优先级更高 → 切换</td><td>任务入口计数、OS 跟踪</td></tr>
+<tr><td>9</td><td>读 SBC 状态</td><td>Spi 驱动 + SBC 驱动（CDD 或 ECU 抽象层）</td><td>请求 SCB4 片选 0 的序列，异步完成</td><td>Spi 序列结果、SBC 状态值</td></tr></tbody></table></div>
+<p>第 7 步为什么调 ActivateTask 而不是在 ISR 里直接读 SBC？原因有两个，都在本卷和前两卷里讲过：SPI 总线是三个器件共用的，读 SBC 必须排队；SPI 传输本身靠 92 号中断推进，若在逻辑级 5 的 ISR 里等待逻辑级 4 的 SPI 完成中断，后者优先级更高能进来，但只要将来有人把两者优先级调反，就会死锁。把读操作放到任务里，两个问题同时消失。按 R22-11 OS 规范表 7.1（PDF 第 73 页），ActivateTask 和 SetEvent 都允许在二类中断里调用，在一类中断里不允许。<span class="ev ds">原厂手册</span>（OS SWS §7.7.3.3，PDF 第 73 页；该表在文本抽取中排版错乱，判读以原 PDF 为准。）若 T_SBC 是扩展任务、平时在 WaitEvent 上等，就用 SetEvent；若是基础任务，就用 ActivateTask。两者的服务原型来自规范引用的 OSEK OS，本地没有 OSEK 原文。<span class="ev todo">待核实</span></p>
+<figure class="diagram inline-svg" role="img" aria-label="SBC_INT_N 最坏时延分解图：从下降沿开始，依次是边沿同步、被资源天花板阻塞、被更高优先级中断抢占、硬件进入、OS 入口与分发、ISR 本体、切换到任务、等待 SPI 当前作业结束、读取 SBC 状态；其中等待 SPI 作业结束一段最长。">
+<svg viewBox="0 0 760 300" width="100%" xmlns="http://www.w3.org/2000/svg">
+<rect x="0" y="0" width="760" height="300" fill="#0d1726"/>
+<text x="20" y="28" fill="#e2eaf2" font-size="15">SBC_INT_N 下降沿 → T_SBC 读到状态：最坏时延分解（假想数值，单位 µs）</text>
+<g font-size="12" fill="#e2eaf2">
+<text x="20" y="66">① 边沿同步 0.03</text><rect x="250" y="54" width="2" height="16" fill="#8fe3c5"/>
+<text x="20" y="92">② 被资源天花板挡住 30</text><rect x="250" y="80" width="47" height="16" fill="#f2c18b"/>
+<text x="20" y="118">③ 被逻辑级 2、3 中断抢占 7.5</text><rect x="297" y="106" width="12" height="16" fill="#f2c18b"/>
+<text x="20" y="144">④ 硬件进入（压栈、取向量）0.15</text><rect x="309" y="132" width="2" height="16" fill="#8fe3c5"/>
+<text x="20" y="170">⑤ OS 入口与第一级分发 1.7</text><rect x="311" y="158" width="3" height="16" fill="#b9c8ff"/>
+<text x="20" y="196">⑥ ISR 本体 3.0</text><rect x="314" y="184" width="5" height="16" fill="#b9c8ff"/>
+<text x="20" y="222">⑦ ISR 出口与切换到任务 2.5</text><rect x="319" y="210" width="4" height="16" fill="#b9c8ff"/>
+<text x="20" y="248">⑧ 等 SPI 当前作业结束 ≤520</text><rect x="323" y="236" width="400" height="16" fill="#ff9f9f"/>
+<text x="20" y="274">⑨ 读 SBC 状态 5</text><rect x="723" y="262" width="8" height="16" fill="#8fe3c5"/>
+</g>
+<text x="250" y="294" fill="#aabbd0" font-size="11">横轴按比例（1 px ≈ 0.64 µs），第 ⑧ 段过长已截断，实际约为图中两倍；绿：硬件，蓝：OS/驱动，橙：被别人挡，红：总线排队</text>
+</svg>
+<figcaption>图 3：时延分解简化图。数值见下方算例，全部为假想示例；来源：D1 Table 18、D3 §12，a09、a10 的设计约束。</figcaption></figure>
+<h3 id="latency">纸面算例：下降沿到读出状态，最坏要多久</h3>
+<p>前提全部为假想值：CM4 主频 120 MHz（每周期约 8.33 ns）；外设时钟 60 MHz；SPI 时钟 4 MHz；外部 Flash 驱动每个作业最多读 260 字节；SBC 状态读取为 2 字节。<span class="ev hyp">假想示例</span></p>
+<pre class="calc">① 边沿进入外设时钟域同步：约 2 个外设时钟         2 / 60 MHz            ≈ 0.03 µs
+② T_FLASH 持有 RES_SPI4_QUEUE（天花板=逻辑级 4），
+   期间逻辑级 5 的 GPIO 中断进不来；设最长持有        30 µs                 = 30 µs
+③ 更高优先级中断各来一次：OS 计数器 1.5 + CAN 6.0                         = 7.5 µs
+④ 硬件响应：Cortex-M4 零等待 12 周期，另算 Flash 等待 6 周期 → 18 × 8.33 ns ≈ 0.15 µs
+⑤ OS 入口包装 + 读 INT5_STATUS + 查表：约 200 周期                        ≈ 1.67 µs
+⑥ ISR 本体：读 INTR、写 1 清除、回读、ActivateTask：约 360 周期           = 3.0 µs
+⑦ ISR 出口判断重调度 + 上下文切换：约 300 周期                            = 2.5 µs
+   ── 到 T_SBC 第一条语句：0.03+30+7.5+0.15+1.67+3.0+2.5                ≈ 44.9 µs
+⑧ T_SBC 请求 SPI，但 SCB4 正在执行 Flash 的 260 字节作业：
+   Spi 的优先级只在作业边界生效，260×8 bit / 4 MHz                       = 520 µs
+⑨ 读 SBC 2 字节：16 bit / 4 MHz = 4 µs，加片选建立/保持约 1 µs           = 5 µs
+   ── 合计最坏                                                          ≈ 570 µs</pre>
+<p>这个算例回答了本篇开头的问题：“偶尔半毫秒以上”主要不是中断硬件慢（④ 只有 0.15 µs），而是第 ⑧ 段——SPI 总线正在给外部 Flash 搬数据，而 Spi 驱动只在作业之间切换（<a href="../autosar/a10.html">a10</a>）。改进方向因此也很清楚：把 Flash 的大作业拆成多个短作业，让 SBC 的序列能在边界插进来；或者给 SBC 序列更高的作业优先级。第 ② 段说明资源天花板会挡住比它低的中断，持有资源的代码必须短。第 ④ 段中“12 周期”是 Arm 公布的 Cortex-M4 零等待状态中断响应周期，Cortex-M0+ 为 15 周期；实际还要加 Flash 等待周期。<span class="ev todo">待核实</span>（以 Arm 技术参考手册与所设 Flash 等待周期为准）</p>
+<p>“漏掉一次”又是怎么来的？若 SBC 在第一次事件尚未被读走时又产生第二个事件，SBC_INT_N 可能一直保持低电平，不再出现新的下降沿；P2.1 配置为下降沿检测时，第二个事件就不会再触发中断。可靠的做法是：T_SBC 读完状态后再读一次 P2.1 的电平（或 INTR 寄存器里的 IN_IN1 镜像位），若仍为低就继续读，直到 SBC 释放该线。SBC 的中断输出是脉冲还是保持，取决于 SBC 手册。<span class="ev todo">待核实</span></p>
+<h2 id="config">十、从零配置：假想定时事件的检查单</h2>
+<p>假想目标：某核已经启动，一个定时外设产生周期事件，由二类 ISR 做很短的处理并通知任务。以下是<strong>配置工作流，不是某个工具的点击路径</strong>。假想案例不填真实源号、优先级、时钟频率或寄存器值；这些值必须从目标系统资料取得。无法确认供应商界面、生成物和硬件时，本案例停留在资料核对与配置推导，不能宣称新手已能直接生成或上板。</p>
+<ol>
+<li><strong>定义需求：</strong>记录事件周期、允许响应延迟、是否允许丢事件、处理最坏耗时、目标核及运行/低功耗模式。确定是中断还是轮询，确认 OS 是否管理该核及 ISR。</li>
+<li><strong>确认硬件：</strong>从器件表查定时器实例和系统中断源，再查外设时钟、复位、运行模式、事件条件、状态位、源使能和清除规则。周期计算必须使用真正到达定时器的时钟，而不是 CPU 主频。</li>
+<li><strong>设计路由：</strong>按目标核确定系统源到 IRQ0–7 的映射，检查共享来源、潜在冲突与 IRQ 优先级预算。列出 CPU IRQ、系统源、核和处理函数的对照，不把表中的源号抄进向量号。</li>
+<li><strong>配置 OS 与驱动：</strong>查供应商工具中 ISR 对象、类别、核归属、资源、优先级及驱动中断接入方式；把标准参数与厂商扩展分开记录。确定由谁创建 CPU IRQ 入口、谁分发来源、谁确认外设，不得重复接管。</li>
+<li><strong>生成和审查：</strong>在真实工具可用时生成后，检查诊断信息、核归属、映射和向量入口；查看链接映射中向量表、入口函数、栈和代码段是否位于正确位置。缺失生成物时记为未验证。</li>
+<li><strong>确定初始化先后：</strong>先满足电源、时钟、内存、目标核和中断入口；在可控的屏蔽条件下配置外设与路由、处理遗留状态、设置优先级和使能，并在 OS 规定时机释放响应。事件可能在初始化过程中到达，状态清理与使能顺序要遵照外设、OS 和供应商要求；这里不是可直接执行的固定顺序。</li>
+<li><strong>验证：</strong>先对照资料和配置；有授权与安全方案后才在目标环境验证。观察外设状态、路由、目标核 IRQ 状态、向量入口、ISR 计数和任务运行，记录事件发生到服务的延迟与最坏负载；不要把网页演示通过当作实板通过。</li>
+</ol>
+<h3>示意伪代码：只表达职责，不可复制编译</h3>
+<pre><code>初始化阶段（顺序由实际驱动、OS 和手册规定）：
+    准备外设时钟与目标核运行环境
+    准备该核向量表、栈和 OS 中断入口
+    配置定时事件条件、系统源映射、CPU IRQ 与 OS ISR
+    依据外设和 OS 规则处理遗留状态，允许请求
+
+中断入口（可能由供应商 OS 生成）：
+    识别本 CPU IRQ 对应的有效系统源
+    将请求交给正确的受支持驱动 / ISR
+    驱动按该外设规则读取原因并确认请求
+    仅使用当前上下文允许的方式通知后续工作
+    返回，由 OS / CPU 完成规定的退出流程</code></pre>
+<p>这里没有给出寄存器操作、具体 ISR 宏、API 参数和数值，因为不同供应商的生成器和保护机制不一定相同。需要填入的不是“猜出来的示例代码”，而是所选软件包说明中的实际名称、允许调用的服务、初始化责任和生成绑定。标准层与硬件层能否正确接起来，要靠生成后的对照与受控测试证明。</p>
+<h3>把“定时事件通知任务”拆成可以逐项打勾的交付物</h3>
+<p><strong>第一张纸：需求与前提。</strong>写明所选器件及封装、目标核和模式、期望周期及误差、允许的最大延迟、事件过快时允许合并还是必须逐个计数。确认电源、外设时钟、核、向量表、栈以及 OS 的准备责任。先测算定时器输入时钟和计数范围；“CPU 是多少 MHz”不能自动推出定时器的输入频率。若涉及实际硬件，板级时钟与引脚条件也需资料支持。</p>
+<p><strong>第二张纸：接线与归属。</strong>用器件表查所选定时器事件对应的系统源，把来源、目标核、CPU IRQ、优先级需求及是否共享填入同一行。再查外设状态和确认规则。写清中断入口由谁生成、谁识别源、谁负责驱动处理以及谁通知任务；同一 IRQ 或外设不要被两套代码各自接管。为每个结论记下资料版本、章节及待确认项。</p>
+<p><strong>第三张纸：OS 与驱动。</strong>若需求确实需要由 ISR 通知任务，依据目标 OS 的对应 API 可调用上下文和供应商说明选择受支持的二类 ISR 接入；配置 ISR 对象、任务和必要的资源或保护，再按供应商说明连接外设驱动。逐项检查任务是否归属于正确的核、采用何种通知方式、达到激活或队列上限后如何处理以及 API 返回状态怎样记录。类别和任务通知不是定时器自动运行的开关。</p>
+<p><strong>第四张纸：生成后对照。</strong>记录生成诊断、ISR 对象与类别、硬件路由及目标 IRQ、实际向量入口、代码段位置、源使能和优先级初始化的归属。对照链接 map 找到正在使用的向量表及处理入口，并确认目标核能访问、入口确实与该 IRQ 对应。不同工具的产物名称不同；未取得实际生成结果就写“待验证”，不要伪造配置界面或生成代码。</p>
+<p><strong>第五张纸：逐层验收。</strong>先做资料和生成物审查，再在获得授权和安全测试方案之后观察：外设计数及状态 → 请求和路由 → 对应核的 IRQ / 入口 → ISR 处理及确认 → 通知结果 → 任务处理结果。每层分别记录期望、实际、测量副作用和条件。若 ISR 计数增长而任务不动，先查通知是否允许、返回值和任务状态；若 ISR 持续增长，先查源是否仍有效、共享源和确认语义。网页动画仅说明概念，不能证明实际周期、实时性或功能安全。</p>
+<h2 id="debug">十一、排错：沿着链条寻找第一个不成立的条件</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>现象</th><th>先看什么</th><th>进一步判断</th></tr></thead><tbody>
+<tr><td>事件状态没有变化</td><td>外设供电、复位、时钟、运行条件、输入信号或计数器</td><td>确认事件本身发生，不要先改向量表；读状态可能有副作用，先查寄存器语义。</td></tr>
+<tr><td>有事件但无 CPU IRQ</td><td>外设源使能、系统源映射有效性、目标核与所选 IRQ</td><td>查器件源表及当前核状态，核对是否把源号误当 IRQ；另一个核的正确配置不能代替本核配置。</td></tr>
+<tr><td>有请求但未进入 ISR</td><td>IRQ 使能、pending、当前屏蔽、优先级和活动异常</td><td>检查目标核是否运行，是否有更高优先级工作占用；系统禁用或 OS 临界区是否及时结束。</td></tr>
+<tr><td>进入默认入口或故障</td><td>当前 VTOR、对应 CPU IRQ 表项、链接映射、代码可执行性与栈</td><td>区分启动时表和运行时表；检查 ISR 封装及核归属，保留故障上下文。</td></tr>
+<tr><td>持续进入 ISR</td><td>所有共享源和外设请求状态、确认规则、确认是否生效</td><td>持续电平、遗漏源、错误清除、事件速率过高都可能导致；只清 pending 往往不能根治。</td></tr>
+<tr><td>ISR 运行但任务无响应</td><td>类别、允许的 OS 服务、返回状态、任务激活条件和核归属</td><td>检查任务状态、队列满与同步；不能仅以 ISR 计数增长证明应用正常。</td></tr>
+<tr><td>偶发或负载高才失败</td><td>中断嵌套、栈高水位、执行时间、共享数据和竞争</td><td>评估中断风暴、不可重入调用、临界区时长与数据覆盖；检查测量本身是否改变时序。</td></tr></tbody></table></div>
+<p>建议每一步保存“期望、实际、读取方法、可能副作用、资料版本”。例如“看到外设状态置位”只能证明事件层有证据，不能证明请求已路由到正确核；“看到 ISR 计数加一”也不证明外设请求已清除或任务已处理。某些寄存器读取本身会改变状态，调试前必须先核实其访问属性。</p>
+<h2 id="quiz">十二、自测与验收</h2>
+<div class="quiz">
+<details><summary>1. D1 表里 GPIO 端口 2 的中断是 23 号，它是不是 CM4 的 IRQ23？</summary><p>不是。23 是系统中断号；CM4 只有 IRQ0–7 能接外设，23 号接到哪根线由 CPUSS_CM4_SYSTEM_INT_CTL23 的 CPU_INT_IDX 决定。若接到 IRQ5，异常号是 21，向量表项偏移 0x54。</p></details>
+<details><summary>2. 两个系统中断共用 CM4 的 IRQ5，能不能给它们不同的硬件优先级？</summary><p>不能。NVIC 的优先级按 CPU 中断线设置，同一根线上的源硬件优先级相同；CPUSS_CM4_INT5_STATUS 只报告编号最小的有效源。需要不同优先级就分到不同的线上。</p></details>
+<details><summary>3. ISR 里调用了 ClearPendingInterrupt，为什么还会立刻再进 ISR？</summary><p>它只清中断控制器（NVIC）里的挂起位（SWS_Os_00814）。CPU 的 IRQ 输入是电平信号，外设标志（如 GPIO_PRT2_INTR 的 EDGE1）不写 1 清除，请求线就一直有效，NVIC 会马上再次挂起。</p></details>
+<details><summary>4. HardFault 时 LR = 0xFFFF_FFFD，HFSR = 0x4000_0000，CFSR = 0x0000_0400，先看什么？</summary><p>LR 说明现场在 PSP、被打断的是线程；HFSR 的 FORCED 说明是升级来的；CFSR bit10 是 IMPRECISERR，即非精确总线错误。返回地址已不是出错指令，应往前找最近的外设写操作，并考虑在关键写操作后回读以强制完成。</p></details>
+<details><summary>5. 课堂板上 SBC_INT_N 的二类 ISR 能不能直接经 SPI 读 SBC 状态？</summary><p>不建议。SCB4 由三个器件共用，读操作必须排队；ISR 里等待 SPI 完成还可能与优先级设计形成死锁。应在 ISR 里清标志、调用 ActivateTask 或 SetEvent，由任务排队读取，并在读完后检查 SBC_INT_N 是否仍为低。</p></details>
+<details><summary>6. 第九节算例里最坏 570 µs，最有效的改进是提高 GPIO 中断优先级吗？</summary><p>不是。中断相关段合计约 45 µs，其中 30 µs 是资源天花板阻塞；大头是 SPI 总线上 520 µs 的 Flash 作业。拆小 Flash 作业或提高 SBC 序列的作业优先级收益最大。</p></details>
+</div>
+<p>完成本章后，应能独立画出某个目标事件的“外设条件→系统源→核和 IRQ→向量→ISR→确认→任务”证据链，并说明每个值来自哪里；如果拿不到目标的软件包和硬件信息，应明确标记未知项，而不是编造一套看似完整的配置。</p>
+<h2 id="sources">十三、来源与边界</h2>
+<ul class="source">
+<li><strong>D1</strong> Infineon CYT2BL Datasheet 002-28876 Rev. *J：Table 18 系统中断与可唤醒模式（PDF 第 70–83 页）；Table 19 CPU 中断与 CM0+ IRQ0/1 脚注。<span class="ev ds">原厂手册</span></li>
+<li><strong>D3</strong> TRAVEO T2G Body Entry Architecture TRM 002-19314 Rev. *J：第 12 章中断（§12.1–12.6 中断路由、电平输入、优先级与嵌套；§12.4 异常；§12.9 异常进入的压栈），PDF 第 177–191 页；§22.10 端口中断与 HSIOM 的关系。</li>
+<li><strong>D2</strong> Registers TRM 002-29852 Rev. *E：CPUSS_CMx_SYSTEM_INT_CTLn、CPUSS_CMx_INTk_STATUS（第 759 页附近）、GPIO_PRTx_INTR/INTR_MASK/INTR_CFG（端口 2 寄存器列表第 981 页）。</li>
+<li><strong>AUTOSAR CP R22-11</strong> <a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_OS.pdf">Specification of Operating System</a>（Document ID 34）：§7.7.3.3 表 7.1 服务允许的调用上下文（单核）（PDF 第 73 页）；§7.14 与 §8.4.34–8.4.36 中断源接口（第 123–124、181–182 页）；§10.2.17 OsIsr（第 238–240 页）。<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_ECUStateManager.pdf">Specification of ECU State Manager</a>（Document ID 78）：StartPreOS 对中断的限制（第 43–47 页）。</li>
+<li><strong>Arm 架构</strong>：EXC_RETURN 编码、CFSR/HFSR/BFAR 位定义、Cortex-M4/M0+ 中断响应周期属于 Arm 公开架构资料，本文按通行定义写出，具体章节号与周期条件 <span class="ev todo">待核实</span>。</li>
+<li><strong>假想部分</strong>：HB-1 的连接来自据真实原理图改写的假想板卡；IRQ 线号、逻辑优先级、主频、各段周期数、资源持有时间、SPI 速率和作业长度、寄存器读数与 HardFault 现场全部为构造值。</li>
+<li><strong>待核实</strong>：CM0+ 上 OS 如何只屏蔽二类中断；访问未使能外设时的总线行为；SBC 中断输出是脉冲还是保持；OSEK 服务原型原文；勘误。本章没有生成配置、编译或上板。</li></ul>
+<div class="pager"><a href="s03.html">← 内存映射与 MemMap</a><a class="nx" href="s05.html">最小 AUTOSAR 初始化 →</a></div>
+</main></div></body></html>

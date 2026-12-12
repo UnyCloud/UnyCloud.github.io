@@ -1,0 +1,1780 @@
+# XCP Protocol Command Dictionary (Single Source of Truth)
+# References:
+#   R1: https://www.asam.net/standards/detail/mcd-1-xcp/
+#   R4: https://cdn.vector.com/cms/content/application-areas/ecu-calibration/xcp/XCP_Book_V1.5_EN.pdf
+#   R5: https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_XCP.pdf
+
+meta:
+  protocol: "ASAM AE MCD-1 XCP"
+  target_total_commands: 62
+  target_transport_subcommands: 13
+  sources:
+    R1: "https://www.asam.net/standards/detail/mcd-1-xcp/"
+    R4: "https://cdn.vector.com/cms/content/application-areas/ecu-calibration/xcp/XCP_Book_V1.5_EN.pdf"
+    R5: "https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_XCP.pdf"
+
+error_codes:
+  - { code: "0x00", name: "ERR_CMD_SYNCH", severity: "S0", desc: "命令处理器同步响应（仅 SYNCH 命令固定返回，用于超时恢复后对齐请求/响应流水线）" }
+  - { code: "0x10", name: "ERR_CMD_BUSY", severity: "S2", desc: "从站正忙（例如正在执行 NVM 保存或前序异步任务），命令未执行，主站可等待 t7 后重试" }
+  - { code: "0x11", name: "ERR_DAQ_ACTIVE", severity: "S2", desc: "DAQ 正在运行中，当前修改 DAQ 配置/刷写等命令被拒绝，需先停止 DAQ" }
+  - { code: "0x12", name: "ERR_PGM_ACTIVE", severity: "S2", desc: "刷写模式（PGM）激活中，非刷写命令被拒绝" }
+  - { code: "0x20", name: "ERR_CMD_UNKNOWN", severity: "S2", desc: "未知命令码，或该可选命令未在当前从站实现" }
+  - { code: "0x21", name: "ERR_CMD_SYNTAX", severity: "S2", desc: "命令帧语法/长度/对齐格式错误" }
+  - { code: "0x22", name: "ERR_OUT_OF_RANGE", severity: "S2", desc: "命令语法正确但参数越界（如地址超范围、字节数超 MAX_CTO-1、或未选资源）" }
+  - { code: "0x23", name: "ERR_WRITE_PROTECTED", severity: "S2", desc: "目标内存区域受写保护（例如试图直接向 Flash 或只读参考页写入）" }
+  - { code: "0x24", name: "ERR_ACCESS_DENIED", severity: "S2", desc: "目标内存地址不可访问（非法地址、未映射或受 MPU/硬件保护拦截）" }
+  - { code: "0x25", name: "ERR_ACCESS_LOCKED", severity: "S2", desc: "对应资源受 Seed & Key 保护，需先通过 GET_SEED + UNLOCK 解锁（密钥错误也会返回并断开）" }
+  - { code: "0x26", name: "ERR_PAGE_NOT_VALID", severity: "S2", desc: "请求的校准页号无效" }
+  - { code: "0x27", name: "ERR_MODE_NOT_VALID", severity: "S2", desc: "请求的模式位掩码不支持或组合非法" }
+  - { code: "0x28", name: "ERR_SEGMENT_NOT_VALID", severity: "S2", desc: "请求的段号（Segment）无效" }
+  - { code: "0x29", name: "ERR_SEQUENCE", severity: "S2", desc: "命令调用顺序错误（如未先 GET_SEED 就 UNLOCK、或 Block 序列中序号错乱）" }
+  - { code: "0x2A", name: "ERR_DAQ_CONFIG", severity: "S2", desc: "DAQ 配置无效（如 ODT 未分配或条目未配置就试图启动）" }
+  - { code: "0x30", name: "ERR_MEMORY_OVERFLOW", severity: "S2", desc: "从站 DAQ 动态内存池耗尽（ALLOC_DAQ / ALLOC_ODT / ALLOC_ODT_ENTRY 常见）" }
+  - { code: "0x31", name: "ERR_GENERIC", severity: "S2", desc: "通用未分类错误" }
+  - { code: "0x32", name: "ERR_VERIFY", severity: "S3", desc: "从站内部 PROGRAM_VERIFY 校验例程失败" }
+  - { code: "0x33", name: "ERR_RESOURCE_TEMPORARY_NOT_ACCESSIBLE", severity: "S2", desc: "请求的资源暂时不可访问（如总线初始化未完成或校准页正被锁存）" }
+  - { code: "0x34", name: "ERR_SUBCMD_UNKNOWN", severity: "S2", desc: "未知或未实现的子命令（用于 TRANSPORT_LAYER_CMD 或 0xC0 扩展命令）" }
+  - { code: "0x35", name: "ERR_TIMECORR_STATE_CHANGE", severity: "S2", desc: "时间同步状态发生变更（XCP 1.4/1.5 时钟关联扩展）" }
+
+event_codes:
+  - { code: "0x00", name: "EV_RESUME_MODE", severity: "S0", desc: "从站以 RESUME 模式自主恢复运行（上电自动按已保存的 DAQ 配置发送数据）" }
+  - { code: "0x01", name: "EV_CLEAR_DAQ", severity: "S0", desc: "非易失存储中的 DAQ 配置已被清除" }
+  - { code: "0x02", name: "EV_STORE_DAQ", severity: "S0", desc: "DAQ 配置已异步保存到非易失存储（NVM）" }
+  - { code: "0x03", name: "EV_STORE_CAL", severity: "S0", desc: "标定数据已异步保存到非易失存储（NVM）" }
+  - { code: "0x05", name: "EV_CMD_PENDING", severity: "S1", desc: "从站请求主站重置命令超时定时器（长耗时命令如擦除 Flash/算校验和期间保活）" }
+  - { code: "0x06", name: "EV_DAQ_OVERLOAD", severity: "S1", desc: "DAQ 处理器过载（上一次同事件周期未发完又触发新采样，提示丢帧风险）" }
+  - { code: "0x07", name: "EV_SESSION_TERMINATED", severity: "S3", desc: "从站主动终止当前 XCP 会话" }
+  - { code: "0x08", name: "EV_TIME_SYNC", severity: "S0", desc: "携带外部触发或组播触发的从站时间戳" }
+  - { code: "0x09", name: "EV_STIM_TIMEOUT", severity: "S0", desc: "STIM 激励缓冲区超时未收到主站新数据" }
+  - { code: "0x0A", name: "EV_SLEEP", severity: "S1", desc: "从站即将进入休眠（SLEEP）模式" }
+  - { code: "0x0B", name: "EV_WAKE_UP", severity: "S1", desc: "从站已从休眠模式唤醒" }
+  - { code: "0x0C", name: "EV_ECU_STATE_CHANGE", severity: "S0", desc: "ECU 状态发生变化" }
+  - { code: "0xFE", name: "EV_USER", severity: "S0", desc: "用户自定义异步事件" }
+  - { code: "0xFF", name: "EV_TRANSPORT", severity: "S0", desc: "传输层特定事件（由具体总线规范定义）" }
+
+service_codes:
+  - { code: "0x00", name: "SERV_RESET", desc: "从站请求主站触发/获知复位" }
+  - { code: "0x01", name: "SERV_TEXT", desc: "从站向上位机发送 ASCII 调试文本流（以 LF 或 CR/LF 分行，末包以 0x00 结尾）" }
+
+transport_subcommands:
+  - { bus: "CAN / CAN-FD", code: "0xF2 0xFF", name: "GET_SLAVE_ID", desc: "通过广播 CAN ID 探测总线上的 XCP 从站，从站回传其 CMD/RES CAN ID 与模式" }
+  - { bus: "CAN / CAN-FD", code: "0xF2 0xFE", name: "GET_DAQ_ID", desc: "查询指定 DAQ 列表是否使用独立 CAN ID 及其固定/可配置属性" }
+  - { bus: "CAN / CAN-FD", code: "0xF2 0xFD", name: "SET_DAQ_ID", desc: "为指定 DAQ 列表动态分配 11-bit 或 29-bit 专用 CAN ID" }
+  - { bus: "CAN / CAN-FD", code: "0xF2 0xFA", name: "GET_DAQ_CLOCK_MULTICAST", desc: "通过广播帧触发多个 CAN 从站同时锁存时间戳并回传 EV_TIME_SYNC" }
+  - { bus: "Ethernet (UDP/TCP)", code: "0xF2 0xFF", name: "GET_SLAVE_ID", desc: "UDP 组播发现从站，返回从站 IP、端口、协议类型与状态" }
+  - { bus: "Ethernet (UDP/TCP)", code: "0xF2 0xFD", name: "GET_SLAVE_ID_EXTENDED", desc: "UDP 组播获取从站扩展信息（含 MAC/UUID/能力描述）" }
+  - { bus: "Ethernet (UDP/TCP)", code: "0xF2 0xFC", name: "SET_SLAVE_IP_ADDRESS", desc: "按 MAC 地址临时或持久化配置从站 IPv4 地址" }
+  - { bus: "Ethernet (UDP/TCP)", code: "0xF2 0xFA", name: "GET_DAQ_CLOCK_MULTICAST", desc: "UDP 组播同时锁存全网 ECU 时间戳用于多节点时间对齐" }
+  - { bus: "FlexRay", code: "0xF2 0xFF", name: "GET_DAQ_FLX_BUF", desc: "查询与 DAQ/STIM 列表绑定的 FlexRay 缓冲区配置" }
+  - { bus: "FlexRay", code: "0xF2 0xFE", name: "SET_DAQ_FLX_BUF", desc: "为 DAQ/STIM 列表配置 FlexRay 时隙/周期/LPDU 缓冲区" }
+  - { bus: "FlexRay", code: "0xF2 0xFD", name: "GET_SLAVE_ID (FLX)", desc: "FlexRay 发现从站及初始 CTO 通信缓冲区" }
+  - { bus: "FlexRay", code: "0xF2 0xFC", name: "GET_FLX_SYNC_BUF", desc: "获取 FlexRay 同步通道缓冲区信息" }
+  - { bus: "FlexRay", code: "0xF2 0xFA", name: "GET_DAQ_CLOCK_MULTICAST (FLX)", desc: "FlexRay 组播触发时间戳锁存" }
+
+commands:
+  # ==================== STD: Standard Commands (0xFF .. 0xF1) ====================
+  - pid: "0xFF"
+    name: "CONNECT"
+    group: "STD"
+    support: "mandatory"
+    version: "1.0"
+    summary: "与从站建立逻辑点对点会话，获取资源能力位图、字节序、MAX_CTO/MAX_DTO 与协议/传输层版本号。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xFF" }
+      - { pos: "1", type: "BYTE", name: "Mode", desc: "0x00 = Normal（正常连接）；0x01 = User-defined（用户自定义模式，如仅允许后台状态）" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF（正响应）" }
+      - { pos: "1", type: "BYTE", name: "RESOURCE", desc: "支持资源位图：bit0 CAL/PAG, bit2 DAQ, bit3 STIM, bit4 PGM（bit1/5/6/7 保留）" }
+      - { pos: "2", type: "BYTE", name: "COMM_MODE_BASIC", desc: "bit0 BYTE_ORDER (0=Intel/LE, 1=Motorola/BE), bit2:1 ADDRESS_GRANULARITY (00=1B,01=2B,10=4B), bit6 SLAVE_BLOCK_MODE, bit7 OPTIONAL" }
+      - { pos: "3", type: "BYTE", name: "MAX_CTO", desc: "最大 CTO 报文长度（字节），经典 CAN 常为 8，CAN-FD 可达 64" }
+      - { pos: "4..5", type: "WORD", name: "MAX_DTO", desc: "最大 DTO 报文长度（字节，按字节序编码）" }
+      - { pos: "6", type: "BYTE", name: "PROTOCOL_VERSION", desc: "XCP 协议层主版本号（高字节，如 0x01 代表 1.x）" }
+      - { pos: "7", type: "BYTE", name: "TRANSPORT_VERSION", desc: "XCP 传输层主版本号（高字节，如 0x01 代表 1.x）" }
+    errors: ["ERR_OUT_OF_RANGE", "ERR_RESOURCE_TEMPORARY_NOT_ACCESSIBLE"]
+    example_req:
+      - { hex: "FF", lbl: "CONNECT", cls: "b-pid" }
+      - { hex: "00", lbl: "Mode=Normal", cls: "b-data" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+      - { hex: "1D", lbl: "RES=CAL|DAQ|STIM|PGM", cls: "b-data" }
+      - { hex: "80", lbl: "LE+AG=1+OPT", cls: "b-data" }
+      - { hex: "08", lbl: "MAX_CTO=8", cls: "b-addr" }
+      - { hex: "08 00", lbl: "MAX_DTO=8", cls: "b-addr" }
+      - { hex: "01", lbl: "Proto v1.x", cls: "b-data" }
+      - { hex: "01", lbl: "Trans v1.x", cls: "b-data" }
+    example_note: "VZC-1 从站 0x7A1 返回：支持 CAL/PAG(0x01)+DAQ(0x04)+STIM(0x08)+PGM(0x10)=0x1D；COMM_MODE_BASIC=0x80 表示小端(Intel)、AG=1 字节、支持 GET_COMM_MODE_INFO。"
+    pitfall: "处于 DISCONNECTED 状态时，除 CONNECT 与传输层探测外，从站对其它所有命令均静默不回帧！此外已 CONNECTED 时再发 CONNECT 不会重置现有 DAQ 配置。"
+    related: ["DISCONNECT", "GET_STATUS", "GET_COMM_MODE_INFO"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.1.1 [R1][R4]"
+
+  - pid: "0xFE"
+    name: "DISCONNECT"
+    group: "STD"
+    support: "mandatory"
+    version: "1.0"
+    summary: "断开当前 XCP 会话，使从站回到 DISCONNECTED 状态并停止非 RESUME 模式的 DAQ 发送。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xFE" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF（正响应，无额外参数）" }
+    errors: ["ERR_CMD_BUSY", "ERR_PGM_ACTIVE"]
+    example_req:
+      - { hex: "FE", lbl: "DISCONNECT", cls: "b-pid" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+    example_note: "上位机关闭工程或切换 ECU 前发送 0xFE，从站释放会话占用；若正在执行 NVM 保存则可能返回 ERR_CMD_BUSY。"
+    pitfall: "异常拔线不会自动发 DISCONNECT；需依赖从站通信超时或重连后用 SYNCH/CONNECT 恢复。"
+    related: ["CONNECT", "GET_STATUS", "SYNCH"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.1.2 [R1]"
+
+  - pid: "0xFD"
+    name: "GET_STATUS"
+    group: "STD"
+    support: "mandatory"
+    version: "1.0"
+    summary: "查询从站当前会话状态（是否 RESUME、DAQ 是否运行、NVM 存储挂起标志）及各资源保护锁状态。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xFD" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+      - { pos: "1", type: "BYTE", name: "Session Status", desc: "bit0 STORE_CAL_REQ, bit2 STORE_DAQ_REQ, bit3 CLEAR_DAQ_REQ, bit6 DAQ_RUNNING, bit7 RESUME" }
+      - { pos: "2", type: "BYTE", name: "Resource Protection", desc: "当前仍被锁定的资源掩码：bit0 CAL/PAG, bit2 DAQ, bit3 STIM, bit4 PGM（1=受保护锁定）" }
+      - { pos: "3", type: "BYTE", name: "STATE_NUMBER", desc: "厂商/状态机状态号（或保留 0x00）" }
+      - { pos: "4..5", type: "WORD", name: "Session Config ID", desc: "会话配置 ID（与 A2L/RESUME 校验对应）" }
+    errors: ["ERR_RESOURCE_TEMPORARY_NOT_ACCESSIBLE"]
+    example_req:
+      - { hex: "FD", lbl: "GET_STATUS", cls: "b-pid" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+      - { hex: "40", lbl: "DAQ_RUNNING", cls: "b-data" }
+      - { hex: "1D", lbl: "All Locked", cls: "b-err" }
+      - { hex: "00", lbl: "State=0", cls: "b-fill" }
+      - { hex: "01 00", lbl: "CfgID=1", cls: "b-addr" }
+    example_note: "CONNECT 之后 CANape 通常立刻发 GET_STATUS 确认哪些资源处于锁定（0x1D 表示 CAL/DAQ/STIM/PGM 均需 Seed&Key 解锁），以及 DAQ 是否在 RESUME 运行。"
+    pitfall: "别把 CONNECT 返回的 RESOURCE（支持哪些能力）和 GET_STATUS 返回的 Resource Protection（当前锁住了哪些能力）搞混！"
+    related: ["CONNECT", "GET_SEED", "UNLOCK", "SET_REQUEST"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.1.3 [R1]"
+
+  - pid: "0xFC"
+    name: "SYNCH"
+    group: "STD"
+    support: "mandatory"
+    version: "1.0"
+    summary: "命令超时或状态错乱后同步命令处理器，清理挂起帧。唯一固定返回 0xFE 0x00 (ERR_CMD_SYNCH) 的命令。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xFC" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xFE（负响应包头！）" }
+      - { pos: "1", type: "BYTE", name: "ERR_CODE", desc: "固定 0x00 (ERR_CMD_SYNCH)" }
+    errors: ["ERR_CMD_SYNCH", "ERR_CMD_UNKNOWN", "ERR_RESOURCE_TEMPORARY_NOT_ACCESSIBLE"]
+    example_req:
+      - { hex: "FC", lbl: "SYNCH", cls: "b-pid" }
+    example_res:
+      - { hex: "FE", lbl: "ERR", cls: "b-err" }
+      - { hex: "00", lbl: "ERR_CMD_SYNCH", cls: "b-err" }
+    example_note: "这是整套 XCP 协议里最反直觉的设计：收到 FE 00 反而是 SYNCH 成功的标志！因为其它任何错误码都 ≥0x01，主站靠 00 区分新旧应答。"
+    pitfall: "自写 Python/C 客户端时若把 PID=0xFE 一律当成失败抛异常，会在 SYNCH 恢复时直接报错。"
+    related: ["CONNECT", "DISCONNECT"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.1.4 & §7.6.2 [R1]"
+
+  - pid: "0xFB"
+    name: "GET_COMM_MODE_INFO"
+    group: "STD"
+    support: "optional"
+    version: "1.0"
+    summary: "获取主站 Block 传输与交织模式参数（MAX_BS、MIN_ST、QUEUE_SIZE 及驱动版本号）。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xFB" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+      - { pos: "1", type: "BYTE", name: "Reserved", desc: "0x00" }
+      - { pos: "2", type: "BYTE", name: "COMM_MODE_OPTIONAL", desc: "bit0 MASTER_BLOCK_MODE, bit1 INTERLEAVED_MODE" }
+      - { pos: "3", type: "BYTE", name: "Reserved", desc: "0x00" }
+      - { pos: "4", type: "BYTE", name: "MAX_BS", desc: "单次 Block 连续允许发送的最大包数（如 43）" }
+      - { pos: "5", type: "BYTE", name: "MIN_ST", desc: "Block 内连续包最小间隔，单位 100 µs（如 200 = 20 ms）" }
+      - { pos: "6", type: "BYTE", name: "QUEUE_SIZE", desc: "交织模式下从站命令接收队列深度" }
+      - { pos: "7", type: "BYTE", name: "XCP_DRIVER_VERSION", desc: "从站 XCP 驱动版本号（低高半字节编码）" }
+    errors: ["ERR_CMD_UNKNOWN", "ERR_CMD_BUSY"]
+    example_req:
+      - { hex: "FB", lbl: "GET_COMM_MODE", cls: "b-pid" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+      - { hex: "00", lbl: "Rsv", cls: "b-fill" }
+      - { hex: "01", lbl: "MasterBlock=1", cls: "b-data" }
+      - { hex: "00", lbl: "Rsv", cls: "b-fill" }
+      - { hex: "2B", lbl: "MAX_BS=43", cls: "b-addr" }
+      - { hex: "05", lbl: "MIN_ST=500us", cls: "b-addr" }
+      - { hex: "00", lbl: "QUEUE=0", cls: "b-fill" }
+      - { hex: "32", lbl: "Drv v3.2", cls: "b-data" }
+    example_note: "只有在 CONNECT 返回的 COMM_MODE_BASIC bit7 (OPTIONAL) = 1 时，主站才应发送此命令。"
+    pitfall: "MIN_ST 的单位是 100 µs 而不是 1 ms！若 ECU 配了 MIN_ST=200，代表相邻 DOWNLOAD_NEXT 至少隔 20 ms，刷大数据时会明显变慢。"
+    related: ["CONNECT", "DOWNLOAD_NEXT", "UPLOAD"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.1.5 [R1]"
+
+  - pid: "0xFA"
+    name: "GET_ID"
+    group: "STD"
+    support: "optional"
+    version: "1.0"
+    summary: "读取从站标识字符串或 A2L 文件路径/URL，甚至直接上传内置压缩 A2L 文件，实现插线自动识别。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xFA" }
+      - { pos: "1", type: "BYTE", name: "ID_Type", desc: "0=ASCII文本, 1=A2L名(无扩展名), 2=A2L全路径, 3=A2L URL, 4=直接上传A2L文件, 128..255=用户自定义" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+      - { pos: "1", type: "BYTE", name: "Mode", desc: "bit0=0 表示数据存入 MTA 需随后 UPLOAD；bit0=1 表示直接跟在 Byte8.. 后" }
+      - { pos: "2..3", type: "WORD", name: "Reserved", desc: "0x0000" }
+      - { pos: "4..7", type: "DWORD", name: "Length", desc: "识别数据总长度（字节），为 0 表示不支持该 ID_Type" }
+      - { pos: "8..", type: "BYTE[]", name: "Identification", desc: "仅当 Mode=1 且长度允许时内联返回" }
+    errors: ["ERR_CMD_UNKNOWN", "ERR_CMD_SYNTAX", "ERR_CMD_BUSY"]
+    example_req:
+      - { hex: "FA", lbl: "GET_ID", cls: "b-pid" }
+      - { hex: "01", lbl: "Type=A2L名", cls: "b-data" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+      - { hex: "00", lbl: "Mode=MTA", cls: "b-data" }
+      - { hex: "00 00", lbl: "Rsv", cls: "b-fill" }
+      - { hex: "09 00 00 00", lbl: "Len=9", cls: "b-addr" }
+    example_note: "收到 Mode=0, Len=9 后，从站已把内部 MTA 指向字符串首地址，主站紧接着发 UPLOAD(9) 即可读出 'vzc1_demo'。"
+    pitfall: "在经典 CAN (MAX_CTO=8) 下，第 8 字节根本不存在，因此 Mode 必然为 0；忘记随后调用 UPLOAD 会以为返回为空。"
+    related: ["UPLOAD", "SET_MTA"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.1.6 [R1]"
+
+  - pid: "0xF9"
+    name: "SET_REQUEST"
+    group: "STD"
+    support: "optional"
+    version: "1.0"
+    summary: "请求从站将当前 RAM 标定数据或已选中的 DAQ 配置保存到非易失存储器（NVM），或清除已存 DAQ。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xF9" }
+      - { pos: "1", type: "BYTE", name: "Mode", desc: "bit0 STORE_CAL_REQ, bit1 STORE_DAQ_REQ_NO_RESUME, bit2 STORE_DAQ_REQ_RESUME, bit3 CLEAR_DAQ_REQ" }
+      - { pos: "2..3", type: "WORD", name: "Session Config ID", desc: "用于 RESUME 校验的会话配置 ID" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF（表示请求已受理，实际写入常在后台异步完成）" }
+    errors: ["ERR_CMD_UNKNOWN", "ERR_OUT_OF_RANGE", "ERR_CMD_BUSY", "ERR_PGM_ACTIVE"]
+    example_req:
+      - { hex: "F9", lbl: "SET_REQUEST", cls: "b-pid" }
+      - { hex: "01", lbl: "STORE_CAL", cls: "b-data" }
+      - { hex: "00 00", lbl: "CfgID=0", cls: "b-addr" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+    example_note: "标定结束想掉电保存时发 STORE_CAL_REQ；随后主站可轮询 GET_STATUS 等待 STORE_CAL_REQ 位清零，或监听从站发出的 EV_STORE_CAL 事件。"
+    pitfall: "返回 0xFF 只代表‘我记下要存盘了’，不代表已经写完 Flash/EEPROM！立刻断电可能导致参数丢失。"
+    related: ["GET_STATUS", "START_STOP_DAQ_LIST"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.1.7 [R1]"
+
+  - pid: "0xF8"
+    name: "GET_SEED"
+    group: "STD"
+    support: "optional"
+    version: "1.0"
+    summary: "向从站请求指定受保护资源（CAL/PAG、DAQ、STIM、PGM）的随机挑战种子（Seed），支持多包分段读取长种子。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xF8" }
+      - { pos: "1", type: "BYTE", name: "Mode", desc: "0=请求种子首段（返回总长度）；1=请求剩余段（长度 > MAX_CTO-2 时）" }
+      - { pos: "2", type: "BYTE", name: "Resource", desc: "Mode=0 时单选一位：0x01=CAL/PAG, 0x04=DAQ, 0x08=STIM, 0x10=PGM" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+      - { pos: "1", type: "BYTE", name: "Length", desc: "Mode=0 为总字节数（0=无保护）；Mode=1 为剩余字节数" }
+      - { pos: "2..MAX_CTO-1", type: "BYTE[]", name: "Seed", desc: "本次携带的种子字节（最多 MAX_CTO-2 字节）" }
+    errors: ["ERR_SEQUENCE", "ERR_OUT_OF_RANGE", "ERR_PGM_ACTIVE", "ERR_CMD_UNKNOWN"]
+    example_req:
+      - { hex: "F8", lbl: "GET_SEED", cls: "b-pid" }
+      - { hex: "00", lbl: "Mode=First", cls: "b-data" }
+      - { hex: "01", lbl: "Res=CAL/PAG", cls: "b-addr" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+      - { hex: "04", lbl: "Len=4", cls: "b-addr" }
+      - { hex: "11 22 33 44", lbl: "Seed(4B)", cls: "b-data" }
+    example_note: "一次只能请求一个资源（不能传 0x05 同时解锁 CAL+DAQ），否则从站直接回 ERR_OUT_OF_RANGE。"
+    pitfall: "CAN 下 MAX_CTO=8，若种子有 16 字节，必须先发 Mode=0 拿前 6 字节，再连续发 Mode=1 拿剩余 10 字节，顺序错就回 ERR_SEQUENCE。"
+    related: ["UNLOCK", "GET_STATUS"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.1.8 [R1]"
+
+  - pid: "0xF7"
+    name: "UNLOCK"
+    group: "STD"
+    support: "optional"
+    version: "1.0"
+    summary: "提交主站 Seed&Key DLL 算出的密钥（Key）以解锁刚才 GET_SEED 请求的资源，支持多包分段发送长密钥。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xF7" }
+      - { pos: "1", type: "BYTE", name: "Length", desc: "剩余待发送 Key 长度（首包为总长，后续包递减）" }
+      - { pos: "2..MAX_CTO-1", type: "BYTE[]", name: "Key", desc: "本包携带的密钥字节" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+      - { pos: "1", type: "BYTE", name: "Resource Protection", desc: "解锁后的当前资源保护位图（与 GET_STATUS Byte2 一致，对应位清 0）" }
+    errors: ["ERR_ACCESS_LOCKED", "ERR_SEQUENCE", "ERR_PGM_ACTIVE", "ERR_CMD_UNKNOWN"]
+    example_req:
+      - { hex: "F7", lbl: "UNLOCK", cls: "b-pid" }
+      - { hex: "04", lbl: "Len=4", cls: "b-addr" }
+      - { hex: "A5 5A 12 34", lbl: "Key(4B)", cls: "b-data" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+      - { hex: "1C", lbl: "CAL已解锁(0x1D->0x1C)", cls: "b-data" }
+    example_note: "解锁 CAL/PAG 后，保护位图从 0x1D 变成 0x1C（bit0 清零），但 DAQ/STIM/PGM 仍锁定，需分别 GET_SEED+UNLOCK。"
+    pitfall: "注意规范严厉惩罚：若最终校验 Key 失败，从站不仅返回 ERR_ACCESS_LOCKED (0x25)，还会立即自动进入 DISCONNECTED 状态！"
+    related: ["GET_SEED", "GET_STATUS"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.1.9 [R1]"
+
+  - pid: "0xF6"
+    name: "SET_MTA"
+    group: "STD"
+    support: "optional"
+    version: "1.0"
+    summary: "设置从站内部的 40-bit 内存传输指针（32-bit 地址 + 8-bit 地址扩展），供后续 UPLOAD/DOWNLOAD/CHECKSUM/PROGRAM 使用。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xF6" }
+      - { pos: "1..2", type: "WORD", name: "Reserved", desc: "0x0000（注意：DWORD 地址需 4 字节对齐到偏移 4！）" }
+      - { pos: "3", type: "BYTE", name: "Address Extension", desc: "地址扩展字节（用于区分多地址空间或特殊存储区，平坦寻址常为 0x00）" }
+      - { pos: "4..7", type: "DWORD", name: "Address", desc: "32 位目标地址（按 CONNECT 通告的字节序编码）" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+    errors: ["ERR_OUT_OF_RANGE", "ERR_CMD_UNKNOWN"]
+    example_req:
+      - { hex: "F6", lbl: "SET_MTA", cls: "b-pid" }
+      - { hex: "00 00", lbl: "Rsv(2B)", cls: "b-fill" }
+      - { hex: "00", lbl: "Ext=0", cls: "b-addr" }
+      - { hex: "00 10 00 70", lbl: "Addr=0x70001000(LE)", cls: "b-addr" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+    example_note: "由于 XCP 规定 DWORD 参数必须 4 字节对齐，Byte1..2 留作填充，Byte3 放 Address Extension，Byte4..7 放 32 位地址。"
+    pitfall: "很多初学者把 Byte1 当 Address Extension，结果地址整体左移错位！务必记住 Byte1..2 是 Reserved，Byte3 才是 AddrExt。"
+    related: ["UPLOAD", "DOWNLOAD", "BUILD_CHECKSUM"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.1.10 [R1]"
+
+  - pid: "0xF5"
+    name: "UPLOAD"
+    group: "STD"
+    support: "optional"
+    version: "1.0"
+    summary: "从当前 MTA 指针处连续读取 n 个 AG 单元的数据回传给主站，并在完成后自动将 MTA 后移 n。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xF5" }
+      - { pos: "1", type: "BYTE", name: "Number of Elements", desc: "n（单位 AG）：标准模式 1..(MAX_CTO/AG - 1)；从站 Block 模式 1..255" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+      - { pos: "1..AG-1", type: "BYTE*", name: "Alignment", desc: "仅当 AG > 1 时填充至 AG 对齐" }
+      - { pos: "AG..", type: "ELEMENT[]", name: "Data", desc: "读取到的数据元素；Block 模式下从站连续回传多帧 0xFF" }
+    errors: ["ERR_OUT_OF_RANGE", "ERR_ACCESS_DENIED", "ERR_ACCESS_LOCKED", "ERR_CMD_UNKNOWN"]
+    example_req:
+      - { hex: "F5", lbl: "UPLOAD", cls: "b-pid" }
+      - { hex: "04", lbl: "n=4 bytes", cls: "b-data" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+      - { hex: "00 00 80 3F", lbl: "float=1.0f", cls: "b-data" }
+    example_note: "读取 4 字节浮点数 1.0f（IEEE-754 小端 00 00 80 3F），同时从站内部 MTA 自动 +4。"
+    pitfall: "如果未启用 Slave Block Mode 而请求 n=16（CAN MAX_CTO=8），从站会返回 ERR_OUT_OF_RANGE；此外多线程/任务修改变量时 Block 分包读 8 字节 double 可能撕裂。"
+    related: ["SET_MTA", "SHORT_UPLOAD", "DOWNLOAD"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.1.11 [R1]"
+
+  - pid: "0xF4"
+    name: "SHORT_UPLOAD"
+    group: "STD"
+    support: "optional"
+    version: "1.0"
+    summary: "一步完成‘指定地址 + 读取数据’（无需先发 SET_MTA），CAN 上 1 帧请求即可读回 ≤7 字节，极大幅减少轮询开销。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xF4" }
+      - { pos: "1", type: "BYTE", name: "Number of Elements", desc: "n（单位 AG，1..MAX_CTO/AG - 1，不支持 Block 模式）" }
+      - { pos: "2", type: "BYTE", name: "Reserved", desc: "0x00" }
+      - { pos: "3", type: "BYTE", name: "Address Extension", desc: "地址扩展字节" }
+      - { pos: "4..7", type: "DWORD", name: "Address", desc: "32 位读取起始地址" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+      - { pos: "AG..", type: "ELEMENT[]", name: "Data", desc: "读取到的数据（MTA 同步更新为 Address + n*AG）" }
+    errors: ["ERR_OUT_OF_RANGE", "ERR_ACCESS_DENIED", "ERR_ACCESS_LOCKED", "ERR_CMD_UNKNOWN"]
+    example_req:
+      - { hex: "F4", lbl: "SHORT_UPLOAD", cls: "b-pid" }
+      - { hex: "04", lbl: "n=4", cls: "b-data" }
+      - { hex: "00", lbl: "Rsv", cls: "b-fill" }
+      - { hex: "00", lbl: "Ext=0", cls: "b-addr" }
+      - { hex: "00 10 00 70", lbl: "0x70001000", cls: "b-addr" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+      - { hex: "E8 03 00 00", lbl: "val=1000", cls: "b-data" }
+    example_note: "Polling 轮询单个 32 位标定量或状态字时，SHORT_UPLOAD 把 SET_MTA+UPLOAD 的 2 次往返压缩成 1 次。"
+    pitfall: "注意 SHORT_UPLOAD 会覆盖当前 MTA（指向读完后的下一个地址），且严禁在 Block 传输序列中途插队调用。"
+    related: ["UPLOAD", "SET_MTA", "SHORT_DOWNLOAD"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.1.12 [R1]"
+
+  - pid: "0xF3"
+    name: "BUILD_CHECKSUM"
+    group: "STD"
+    support: "optional"
+    version: "1.0"
+    summary: "对当前 MTA 起始、长度为 Block Size 的内存区间计算校验和（CRC/累加和），用于校验 A2L/标定页一致性或刷写完整性。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xF3" }
+      - { pos: "1", type: "BYTE", name: "Reserved", desc: "0x00" }
+      - { pos: "2..3", type: "WORD", name: "Reserved", desc: "0x0000" }
+      - { pos: "4..7", type: "DWORD", name: "Block Size", desc: "待校验块大小（单位 AG）" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+      - { pos: "1", type: "BYTE", name: "Checksum Type", desc: "0x01=ADD_11 .. 0x06=ADD_44, 0x07=CRC_16, 0x08=CRC_16_CITT, 0x09=CRC_32, 0xFF=User" }
+      - { pos: "2..3", type: "WORD", name: "Reserved", desc: "0x0000" }
+      - { pos: "4..7", type: "DWORD", name: "Checksum", desc: "计算得到的校验和结果" }
+    errors: ["ERR_OUT_OF_RANGE", "ERR_ACCESS_DENIED", "ERR_CMD_BUSY", "ERR_CMD_UNKNOWN"]
+    example_req:
+      - { hex: "F3", lbl: "BUILD_CHK", cls: "b-pid" }
+      - { hex: "00 00 00", lbl: "Rsv(3B)", cls: "b-fill" }
+      - { hex: "00 04 00 00", lbl: "Size=1024", cls: "b-addr" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+      - { hex: "09", lbl: "CRC32", cls: "b-data" }
+      - { hex: "00 00", lbl: "Rsv", cls: "b-fill" }
+      - { hex: "A1 B2 C3 D4", lbl: "CRC值", cls: "b-data" }
+    example_note: "CANape 连接后切页前常调用 BUILD_CHECKSUM 对比 ECU 标定页与本地 DCM/HEX 是否一致；大块计算耗时较长时从站会发 EV_CMD_PENDING 续命。"
+    pitfall: "若 Block Size 过大导致计算超时而从站未发 EV_CMD_PENDING，主站会报超时并触发 SYNCH；此外不同校验类型对 MTA 对齐有要求。"
+    related: ["SET_MTA", "PROGRAM_VERIFY"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.1.13 [R1]"
+
+  - pid: "0xF2"
+    name: "TRANSPORT_LAYER_CMD"
+    group: "STD"
+    support: "optional"
+    version: "1.0"
+    summary: "传输层专用扩展命令入口（Byte1 为子命令码），用于 CAN 动态发现/分配 DAQ CAN ID、以太网 IP 发现与组播时钟锁存。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xF2" }
+      - { pos: "1", type: "BYTE", name: "Sub-command Code", desc: "由具体传输层规范定义（如 CAN: 0xFF GET_SLAVE_ID, 0xFE GET_DAQ_ID, 0xFD SET_DAQ_ID, 0xFA MULTICAST）" }
+      - { pos: "2..MAX_CTO-1", type: "BYTE[]", name: "Parameters", desc: "子命令专用参数" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+      - { pos: "1..MAX_CTO-1", type: "BYTE[]", name: "Parameters", desc: "子命令专用响应（如发现的 CAN ID / IP 地址）" }
+    errors: ["ERR_CMD_UNKNOWN", "ERR_SUBCMD_UNKNOWN", "ERR_OUT_OF_RANGE"]
+    example_req:
+      - { hex: "F2", lbl: "TL_CMD", cls: "b-pid" }
+      - { hex: "FF", lbl: "GET_SLAVE_ID", cls: "b-data" }
+      - { hex: "58 43 50", lbl: "'XCP'", cls: "b-addr" }
+      - { hex: "00", lbl: "Mode=Echo", cls: "b-fill" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+      - { hex: "A0 07 00 00", lbl: "Echo/CAN_ID", cls: "b-addr" }
+    example_note: "广播 CAN 发现从站时，0xF2 0xFF 是唯一无需先 CONNECT 即可被从站响应的报文；未知子命令在标准中应返回 ERR_SUBCMD_UNKNOWN (0x34)。"
+    pitfall: "部分早期 XCP 1.1 栈对未实现的 0xF2 子命令返回 ERR_CMD_UNKNOWN (0x20) 而非 0x34，上位机兼容判断时需留意。"
+    related: ["CONNECT", "GET_DAQ_CLOCK"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.1.14 & Transport Layer Specs [R1][R4]"
+
+  - pid: "0xF1"
+    name: "USER_CMD"
+    group: "STD"
+    support: "optional"
+    version: "1.0"
+    summary: "用户/OEM 自定义命令保留入口，允许在不破坏 ASAM 标准命令空间的前提下实现专属扩展操作。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xF1" }
+      - { pos: "1", type: "BYTE", name: "Sub-command Code", desc: "厂商自定义子命令编码" }
+      - { pos: "2..MAX_CTO-1", type: "BYTE[]", name: "Parameters", desc: "自定义参数" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+      - { pos: "1..MAX_CTO-1", type: "BYTE[]", name: "Data", desc: "自定义返回值" }
+    errors: ["ERR_CMD_UNKNOWN", "ERR_SUBCMD_UNKNOWN", "ERR_CMD_SYNTAX"]
+    example_req:
+      - { hex: "F1", lbl: "USER_CMD", cls: "b-pid" }
+      - { hex: "01", lbl: "OEM_Sub=01", cls: "b-data" }
+      - { hex: "00 00", lbl: "Args", cls: "b-fill" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+      - { hex: "00", lbl: "Status=OK", cls: "b-data" }
+    example_note: "例如某些标定适配器可通过 USER_CMD 触发特定外设自检或切换 OEM 专用调试模式。"
+    pitfall: "标准工具（如通用 CANape 脚本）默认不理解 USER_CMD 语义，通常需要配合 A2L 自定义或 CASL/Python 脚本调用。"
+    related: ["TRANSPORT_LAYER_CMD"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.1.15 [R1]"
+
+
+  # ==================== CAL: Calibration Commands (0xF0 .. 0xEC) ====================
+  - pid: "0xF0"
+    name: "DOWNLOAD"
+    group: "CAL"
+    support: "mandatory"
+    version: "1.0"
+    summary: "从主站向从站当前 MTA 地址写入指定数量的数据元素，支持单帧模式与 Master Block Mode 连续多帧写入。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xF0" }
+      - { pos: "1", type: "BYTE", name: "n (Number of elements)", desc: "元素个数 [AG]。单帧上限 (MAX_CTO-2)/AG；Block 模式上限 min(MAX_BS*(MAX_CTO-2)/AG, 255)" }
+      - { pos: "2..MAX_CTO-1", type: "ELEMENT[]", name: "Data Elements", desc: "待写入数据（AG=4 时 Byte2..3 为对齐填充，数据从 Byte4 起）" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF（正响应；Block 模式下仅在最后一包 DOWNLOAD_NEXT 后回复）" }
+    errors: ["ERR_OUT_OF_RANGE", "ERR_MEMORY_OVERFLOW", "ERR_WRITE_PROTECTED", "ERR_ACCESS_LOCKED", "ERR_ACCESS_DENIED"]
+    example_req:
+      - { hex: "F0", lbl: "DOWNLOAD", cls: "b-pid" }
+      - { hex: "04", lbl: "n=4B", cls: "b-data" }
+      - { hex: "00 00 48 42", lbl: "50.0f(LE)", cls: "b-addr" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+    example_note: "VZC-1 标定扭矩限值（float 50.0f = 0x42480000，小端 00 00 48 42）写入前序 SET_MTA 指向的 RAM 映射区后，MTA 自动后移 4 字节。"
+    pitfall: "若目标仍指向 Flash（未开 Overlay 或未切到 RAM 页），从站必须返回 ERR_WRITE_PROTECTED (0x23)；且若长度超限返回 ERR_MEMORY_OVERFLOW 时必须保证目标内存一字节都未改动。"
+    related: ["SET_MTA", "DOWNLOAD_NEXT", "DOWNLOAD_MAX", "SHORT_DOWNLOAD"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.2.1 [R1][R4]"
+
+  - pid: "0xEF"
+    name: "DOWNLOAD_NEXT"
+    group: "CAL"
+    support: "optional"
+    version: "1.0"
+    summary: "Master Block Mode 下的后续数据包，接续 DOWNLOAD 发送剩余数据元素。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xEF" }
+      - { pos: "1", type: "BYTE", name: "n (Remaining elements)", desc: "包括本帧在内还剩余的元素个数，用于从站检测丢包" }
+      - { pos: "2..MAX_CTO-1", type: "ELEMENT[]", name: "Data Elements", desc: "续传的数据元素（AG=4 时 Byte2..3 对齐填充）" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF（仅当最后一包完成且全部成功时返回；若丢包则立刻返回 0xFE 0x29 <期望剩余数>）" }
+    errors: ["ERR_SEQUENCE", "ERR_WRITE_PROTECTED", "ERR_OUT_OF_RANGE"]
+    example_req:
+      - { hex: "EF", lbl: "DL_NEXT", cls: "b-pid" }
+      - { hex: "08", lbl: "Remain=8", cls: "b-data" }
+      - { hex: "11 22 33 44 55 66", lbl: "Data[6..11]", cls: "b-addr" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+    example_note: "VZC-1 批量更新 14 字节标定曲线（MAX_CTO=8）：DOWNLOAD(0x0E, 6B) -> DOWNLOAD_NEXT(0x08, 6B) -> DOWNLOAD_NEXT(0x02, 2B) -> 从站回 0xFF。"
+    pitfall: "主站必须遵守从站 GET_COMM_MODE_INFO 返回的 MIN_ST 最小间隔与 MAX_BS 上限，否则 CAN/硬件接收邮箱溢出导致 ERR_SEQUENCE (0x29)。"
+    related: ["DOWNLOAD", "GET_COMM_MODE_INFO"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.2.2 [R1]"
+
+  - pid: "0xEE"
+    name: "DOWNLOAD_MAX"
+    group: "CAL"
+    support: "optional"
+    version: "1.0"
+    summary: "固定满帧写入（不带长度字段），把整帧除 PID 和对齐字节外的全部数据写入 MTA 并自动递增。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xEE" }
+      - { pos: "AG..MAX_CTO-1", type: "ELEMENT[]", name: "Data Elements", desc: "固定 (MAX_CTO/AG - 1) 个元素（AG=1 时共 MAX_CTO-1 字节，无长度字节）" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF（正响应）" }
+    errors: ["ERR_MEMORY_OVERFLOW", "ERR_WRITE_PROTECTED", "ERR_ACCESS_LOCKED", "ERR_SEQUENCE"]
+    example_req:
+      - { hex: "EE", lbl: "DL_MAX", cls: "b-pid" }
+      - { hex: "01 02 03 04 05 06 07", lbl: "7B Fixed Data", cls: "b-addr" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+    example_note: "经典 CAN（MAX_CTO=8, AG=1）下 DOWNLOAD 最多写 6 字节，而 DOWNLOAD_MAX 省掉长度字节可一帧写满 7 字节。"
+    pitfall: "严禁在 Block Mode 传输中途插入 DOWNLOAD_MAX；且若长度恰好不是 MAX_CTO-1 的整数倍，最后残余字节仍需用普通 DOWNLOAD。"
+    related: ["DOWNLOAD", "SET_MTA"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.2.3 [R1]"
+
+  - pid: "0xED"
+    name: "SHORT_DOWNLOAD"
+    group: "CAL"
+    support: "optional"
+    version: "1.0"
+    summary: "单帧合并“设地址 + 写入数据”，无需先发 SET_MTA，专用于 MAX_CTO > 8 的 CAN-FD 或以太网高速单点标定。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xED" }
+      - { pos: "1", type: "BYTE", name: "n (Number of elements)", desc: "数据元素个数 [0..(MAX_CTO-8)/AG]" }
+      - { pos: "2", type: "BYTE", name: "Reserved", desc: "填 0x00" }
+      - { pos: "3", type: "BYTE", name: "Address Extension", desc: "地址扩展字节" }
+      - { pos: "4..7", type: "DWORD", name: "Address", desc: "目标 32 位写入地址" }
+      - { pos: "8..MAX_CTO-1", type: "ELEMENT[]", name: "Data Elements", desc: "待写入数据" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF（正响应）" }
+    errors: ["ERR_OUT_OF_RANGE", "ERR_MEMORY_OVERFLOW", "ERR_WRITE_PROTECTED", "ERR_ACCESS_LOCKED"]
+    example_req:
+      - { hex: "ED", lbl: "SHORT_DL", cls: "b-pid" }
+      - { hex: "04", lbl: "n=4B", cls: "b-data" }
+      - { hex: "00", lbl: "Rsv", cls: "b-fill" }
+      - { hex: "00", lbl: "Ext", cls: "b-addr" }
+      - { hex: "00 10 00 70", lbl: "0x70001000", cls: "b-addr" }
+      - { hex: "00 00 48 42", lbl: "50.0f", cls: "b-data" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+    example_note: "在 MAX_CTO=64 的 CAN-FD 或以太网连接上，一条 12 字节 SHORT_DOWNLOAD 直接完成 4 字节标定量修改，将单点标定延迟砍半。"
+    pitfall: "当 MAX_CTO=8（如标准经典 CAN 配置）时，(8-8)=0 导致可携带数据为 0 字节，此时无法使用 SHORT_DOWNLOAD（必须回退到 SET_MTA + DOWNLOAD）。"
+    related: ["DOWNLOAD", "SHORT_UPLOAD", "SET_MTA"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.2.4 [R1][R4]"
+
+  - pid: "0xEC"
+    name: "MODIFY_BITS"
+    group: "CAL"
+    support: "optional"
+    version: "1.0"
+    summary: "对当前 MTA 指向的 32 位地址执行原子“先清零后异或（位掩码置位/清零/翻转）”操作，不影响其它 bit 与 MTA。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xEC" }
+      - { pos: "1", type: "BYTE", name: "Shift Value (S)", desc: "左移位数 [0..31]，将 16 位掩码移到目标位域" }
+      - { pos: "2..3", type: "WORD", name: "AND Mask (MA)", desc: "16 位与掩码：要清 0 的位写 0，保留位写 1（标准公式内部以 ~((~MA)<<S) 处理高/低位）" }
+      - { pos: "4..5", type: "WORD", name: "XOR Mask (MX)", desc: "16 位异或掩码：在清 0 后要置 1/翻转的位写 1" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF（正响应，MTA 保持不变）" }
+    errors: ["ERR_WRITE_PROTECTED", "ERR_ACCESS_DENIED", "ERR_ACCESS_LOCKED", "ERR_OUT_OF_RANGE"]
+    example_req:
+      - { hex: "EC", lbl: "MOD_BITS", cls: "b-pid" }
+      - { hex: "00", lbl: "S=0", cls: "b-data" }
+      - { hex: "FE FF", lbl: "MA=0xFFFE", cls: "b-data" }
+      - { hex: "01 00", lbl: "MX=0x0001", cls: "b-addr" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+    example_note: "规范公式：A = (A & (~((uint32)(~MA) << S))) ^ ((uint32)MX << S)。本例 S=0, MA=0xFFFE, MX=0x0001 将 bit0 强制置 1，其余 31 位原封不动。"
+    pitfall: "注意 MA=0xFFFE 清的是 bit0（低位），不是置位！此外若标定参数本身在 Overlay RAM 上，读-改-写期间应关中断保证原子性。"
+    related: ["DOWNLOAD", "SET_MTA"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.2.5 [R1]"
+
+  # ==================== PAG: Page Switching Commands (0xEB .. 0xE4) ====================
+  - pid: "0xEB"
+    name: "SET_CAL_PAGE"
+    group: "PAG"
+    support: "optional"
+    version: "1.0"
+    summary: "切换指定标定段（Segment）由 ECU 应用访问和/或 XCP 主站访问的活动页（通常 Page 0=Flash 参考页，Page 1=RAM 工作页）。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xEB" }
+      - { pos: "1", type: "BYTE", name: "Mode", desc: "bit0 ECU(应用使用该页), bit1 XCP(XCP 读写该页), bit7 ALL(忽略 Segment 参数，应用到所有段)" }
+      - { pos: "2", type: "BYTE", name: "Segment Number", desc: "逻辑段号 [0..MAX_SEGMENT-1]" }
+      - { pos: "3", type: "BYTE", name: "Page Number", desc: "目标页号（如 0=Reference Page, 1=Working Page）" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF（正响应）" }
+    errors: ["ERR_MODE_NOT_VALID", "ERR_PAGE_NOT_VALID", "ERR_SEGMENT_NOT_VALID", "ERR_ACCESS_LOCKED"]
+    example_req:
+      - { hex: "EB", lbl: "SET_PAGE", cls: "b-pid" }
+      - { hex: "83", lbl: "ALL|XCP|ECU", cls: "b-data" }
+      - { hex: "00", lbl: "Seg=0", cls: "b-addr" }
+      - { hex: "01", lbl: "Page=1(WP)", cls: "b-data" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+    example_note: "VZC-1 切到 RAM 工作页：Mode=0x83（ALL+XCP+ECU）把所有段同时切到 Page 1，底层 CalAdapter 激活硬件 Overlay 重映射。"
+    pitfall: "若 ECU 从未把 Flash(Page 0) 拷贝到 RAM(Page 1) 就直接切 Page 1，标定量将变成未初始化随机值导致控制异常！切页前应确保已 COPY_CAL_PAGE 或初始化完成。"
+    related: ["GET_CAL_PAGE", "COPY_CAL_PAGE", "GET_PAGE_INFO"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.3.1 [R1][R4]"
+
+  - pid: "0xEA"
+    name: "GET_CAL_PAGE"
+    group: "PAG"
+    support: "optional"
+    version: "1.0"
+    summary: "查询指定标定段当前对 ECU 或 XCP 激活的逻辑页号（实现了 SET_CAL_PAGE 则必选实现本命令）。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xEA" }
+      - { pos: "1", type: "BYTE", name: "Access Mode", desc: "0x01 = 查询 ECU 访问页；0x02 = 查询 XCP 访问页（其它值非法）" }
+      - { pos: "2", type: "BYTE", name: "Segment Number", desc: "逻辑段号" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+      - { pos: "1..2", type: "WORD", name: "Reserved", desc: "0x0000" }
+      - { pos: "3", type: "BYTE", name: "Page Number", desc: "当前激活的逻辑页号" }
+    errors: ["ERR_MODE_NOT_VALID", "ERR_SEGMENT_NOT_VALID", "ERR_ACCESS_LOCKED"]
+    example_req:
+      - { hex: "EA", lbl: "GET_PAGE", cls: "b-pid" }
+      - { hex: "01", lbl: "Mode=ECU", cls: "b-data" }
+      - { hex: "00", lbl: "Seg=0", cls: "b-addr" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+      - { hex: "00 00", lbl: "Rsv", cls: "b-fill" }
+      - { hex: "01", lbl: "Page=1", cls: "b-data" }
+    example_note: "CANape 刚连上 ECU 时会同时查询 Mode=0x01(ECU) 与 Mode=0x02(XCP)，并在界面右下角显示 RP/WP 状态灯。"
+    pitfall: "GET_CAL_PAGE 的 Mode 不允许同时置 bit0 和 bit1（0x03 非法），一次只能问 ECU 或 XCP 之一！"
+    related: ["SET_CAL_PAGE", "GET_PAG_PROCESSOR_INFO"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.3.2 [R1]"
+
+  - pid: "0xE9"
+    name: "GET_PAG_PROCESSOR_INFO"
+    group: "PAG"
+    support: "optional"
+    version: "1.0"
+    summary: "获取从站分页处理器（PAG）的总段数 MAX_SEGMENT 及是否支持 FREEZE 冻结属性。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xE9" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+      - { pos: "1", type: "BYTE", name: "MAX_SEGMENT", desc: "可用逻辑标定段总数" }
+      - { pos: "2", type: "BYTE", name: "PAG_PROPERTIES", desc: "bit0 FREEZE_SUPPORTED（1=支持通过 SET_SEGMENT_MODE 冻结后落盘）" }
+    errors: ["ERR_ACCESS_LOCKED", "ERR_CMD_UNKNOWN"]
+    example_req:
+      - { hex: "E9", lbl: "PAG_INFO", cls: "b-pid" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+      - { hex: "01", lbl: "MAX_SEG=1", cls: "b-data" }
+      - { hex: "01", lbl: "FREEZE_SUP", cls: "b-data" }
+    example_note: "VZC-1 返回 MAX_SEGMENT=1、PAG_PROPERTIES=0x01，表示全车标定参数统一管理在 Segment 0 且支持 Freeze。"
+    pitfall: "A2L 中 MEMORY_SEGMENT 的段数量必须与从站返回的 MAX_SEGMENT 一致，否则工具会报段描述冲突。"
+    related: ["GET_SEGMENT_INFO", "SET_SEGMENT_MODE"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.3.3 [R1]"
+
+  - pid: "0xE8"
+    name: "GET_SEGMENT_INFO"
+    group: "PAG"
+    support: "optional"
+    version: "1.0"
+    summary: "按 Mode 查询指定标定段的基址/长度（Mode 0）、页数与地址映射数（Mode 1）或源/目的地址重映射关系（Mode 2）。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xE8" }
+      - { pos: "1", type: "BYTE", name: "Mode", desc: "0=基本地址/长度；1=标准信息(MAX_PAGES/AddrExt/MAX_MAPPING)；2=映射区间详情" }
+      - { pos: "2", type: "BYTE", name: "Segment Number", desc: "逻辑段号 [0..MAX_SEGMENT-1]" }
+      - { pos: "3", type: "BYTE", name: "Segment Info", desc: "Mode 0: 0=Addr, 1=Len；Mode 2: 0=SrcAddr, 1=DstAddr, 2=Len" }
+      - { pos: "4", type: "BYTE", name: "Mapping Index", desc: "Mode 2 时指定映射区间索引 [0..MAX_MAPPING-1]" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+      - { pos: "1..7", type: "VARIES", name: "Mode-dependent Payload", desc: "Mode 0/2: Byte4..7 为 DWORD 地址或长度；Mode 1: Byte1=MAX_PAGES, Byte2=AddrExt, Byte3=MAX_MAPPING, Byte4=Comp, Byte5=Enc" }
+    errors: ["ERR_OUT_OF_RANGE", "ERR_ACCESS_LOCKED"]
+    example_req:
+      - { hex: "E8", lbl: "SEG_INFO", cls: "b-pid" }
+      - { hex: "01", lbl: "Mode=Std", cls: "b-data" }
+      - { hex: "00", lbl: "Seg=0", cls: "b-addr" }
+      - { hex: "00", lbl: "Info=0", cls: "b-fill" }
+      - { hex: "00", lbl: "MapIdx=0", cls: "b-fill" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+      - { hex: "02", lbl: "2 Pages", cls: "b-data" }
+      - { hex: "00", lbl: "AddrExt=0", cls: "b-addr" }
+      - { hex: "01", lbl: "1 Mapping", cls: "b-data" }
+      - { hex: "00 00", lbl: "NoComp/Enc", cls: "b-fill" }
+    example_note: "上位机无需硬编码段页信息，连上后可用 Mode 1 查出 Segment 0 有 2 个页、1 个地址重映射区间，再用 Mode 2 读出 Flash→Overlay RAM 地址。"
+    pitfall: "Mode 0 与 Mode 2 的 DWORD 结果都在 Byte4..7（因为 DWORD 必须 4 字节对齐），不要错读成 Byte1..4。"
+    related: ["GET_PAG_PROCESSOR_INFO", "GET_PAGE_INFO"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.3.4 [R1]"
+
+  - pid: "0xE7"
+    name: "GET_PAGE_INFO"
+    group: "PAG"
+    support: "optional"
+    version: "1.0"
+    summary: "查询指定段与页的读写并发权限位图（ECU/XCP 能否同时读写）及初始化源段号。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xE7" }
+      - { pos: "1", type: "BYTE", name: "Reserved", desc: "0x00" }
+      - { pos: "2", type: "BYTE", name: "Segment Number", desc: "段号" }
+      - { pos: "3", type: "BYTE", name: "Page Number", desc: "页号" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+      - { pos: "1", type: "BYTE", name: "PAGE_PROPERTIES", desc: "bit1:0 ECU_ACCESS, bit3:2 XCP_READ_ACCESS, bit5:4 XCP_WRITE_ACCESS（00禁用, 01仅无对方时, 10仅同时, 11无限制）" }
+      - { pos: "2", type: "BYTE", name: "INIT_SEGMENT", desc: "用于初始化本页 Page 0 数据的来源段号" }
+    errors: ["ERR_OUT_OF_RANGE", "ERR_ACCESS_LOCKED"]
+    example_req:
+      - { hex: "E7", lbl: "PAGE_INFO", cls: "b-pid" }
+      - { hex: "00", lbl: "Rsv", cls: "b-fill" }
+      - { hex: "00", lbl: "Seg=0", cls: "b-addr" }
+      - { hex: "01", lbl: "Page=1", cls: "b-data" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+      - { hex: "3F", lbl: "All R/W OK", cls: "b-data" }
+      - { hex: "00", lbl: "InitSeg=0", cls: "b-addr" }
+    example_note: "Page 1（RAM 工作页）通常返回 0x3F（bit0..5 全 1），代表 ECU 和 XCP 可随时并发读写；而 Page 0（Flash 参考页）常见返回 0x0F（禁止 XCP 写入）。"
+    pitfall: "若在无硬件双口/无 Overlay 的低成本 MCU 上强行把某页设为“XCP 与 ECU 不能同时访问(01)”，上位机每次标定都要先切页再写入。"
+    related: ["SET_CAL_PAGE", "GET_SEGMENT_INFO"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.3.5 [R1]"
+
+  - pid: "0xE6"
+    name: "SET_SEGMENT_MODE"
+    group: "PAG"
+    support: "optional"
+    version: "1.0"
+    summary: "设置指定标定段的模式标志（当前标准仅定义 bit0 FREEZE，用于标记该段在 STORE_CAL_REQ 时写入 NVM）。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xE6" }
+      - { pos: "1", type: "BYTE", name: "Mode", desc: "bit0 FREEZE：1=开启冻结模式（允许随 SET_REQUEST STORE_CAL_REQ 保存），0=关闭" }
+      - { pos: "2", type: "BYTE", name: "Segment Number", desc: "逻辑段号" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF（正响应）" }
+    errors: ["ERR_OUT_OF_RANGE", "ERR_ACCESS_LOCKED", "ERR_MODE_NOT_VALID"]
+    example_req:
+      - { hex: "E6", lbl: "SET_SEG_M", cls: "b-pid" }
+      - { hex: "01", lbl: "FREEZE=1", cls: "b-data" }
+      - { hex: "00", lbl: "Seg=0", cls: "b-addr" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+    example_note: "启用 Segment 0 的 FREEZE 标志后，再发 SET_REQUEST(STORE_CAL_REQ) 才会把工作页数据持久化到 Fee/NvM。"
+    pitfall: "忘记先置位 FREEZE 就直接发 SET_REQUEST(STORE_CAL_REQ) 时，部分 AUTOSAR Xcp 栈不会保存任何段数据。"
+    related: ["GET_SEGMENT_MODE", "SET_REQUEST"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.3.6 [R1]"
+
+  - pid: "0xE5"
+    name: "GET_SEGMENT_MODE"
+    group: "PAG"
+    support: "optional"
+    version: "1.0"
+    summary: "读取指定标定段当前的模式标志（FREEZE 状态）。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xE5" }
+      - { pos: "1", type: "BYTE", name: "Reserved", desc: "0x00" }
+      - { pos: "2", type: "BYTE", name: "Segment Number", desc: "逻辑段号" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+      - { pos: "1", type: "BYTE", name: "Reserved", desc: "0x00" }
+      - { pos: "2", type: "BYTE", name: "Mode", desc: "bit0 FREEZE 当前状态" }
+    errors: ["ERR_OUT_OF_RANGE", "ERR_ACCESS_LOCKED"]
+    example_req:
+      - { hex: "E5", lbl: "GET_SEG_M", cls: "b-pid" }
+      - { hex: "00", lbl: "Rsv", cls: "b-fill" }
+      - { hex: "00", lbl: "Seg=0", cls: "b-addr" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+      - { hex: "00", lbl: "Rsv", cls: "b-fill" }
+      - { hex: "01", lbl: "FREEZE=1", cls: "b-data" }
+    example_note: "上位机在保存标定结果前可先回读确认段模式是否已置为 FREEZE=1。"
+    pitfall: "注意 Mode 在响应帧的 Byte2（Byte1 为保留 0x00），不要误取 Byte1。"
+    related: ["SET_SEGMENT_MODE"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.3.7 [R1]"
+
+  - pid: "0xE4"
+    name: "COPY_CAL_PAGE"
+    group: "PAG"
+    support: "optional"
+    version: "1.0"
+    summary: "在 ECU 内部直接把源段/源页的整块标定数据拷贝到目标段/目标页（最常用：Page 0 Flash → Page 1 RAM 一键恢复默认）。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xE4" }
+      - { pos: "1", type: "BYTE", name: "Source Segment", desc: "源段号" }
+      - { pos: "2", type: "BYTE", name: "Source Page", desc: "源页号（如 0）" }
+      - { pos: "3", type: "BYTE", name: "Dest Segment", desc: "目标段号" }
+      - { pos: "4", type: "BYTE", name: "Dest Page", desc: "目标页号（如 1）" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF（正响应）" }
+    errors: ["ERR_PAGE_NOT_VALID", "ERR_SEGMENT_NOT_VALID", "ERR_WRITE_PROTECTED", "ERR_ACCESS_LOCKED"]
+    example_req:
+      - { hex: "E4", lbl: "COPY_PAGE", cls: "b-pid" }
+      - { hex: "00 00", lbl: "Src S0/P0", cls: "b-addr" }
+      - { hex: "00 01", lbl: "Dst S0/P1", cls: "b-data" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+    example_note: "比上位机用 DOWNLOAD 逐块重发快上百倍——ECU 在内部直接按段长度执行内存拷贝，几百微秒内即可把工作页复位成参考页。"
+    pitfall: "若目标页指向不可在线擦写的 Flash（如把 Page 1 反向拷回 Page 0），从站会直接返回 ERR_WRITE_PROTECTED (0x23)。"
+    related: ["SET_CAL_PAGE", "GET_CAL_PAGE"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.3.8 [R1][R4]"
+
+  # ==================== DAQ: Data Acquisition & Stimulation (19 cmds) ====================
+  - pid: "0xE3"
+    name: "CLEAR_DAQ_LIST"
+    group: "DAQ"
+    support: "mandatory"
+    version: "1.0"
+    summary: "清空指定 DAQ 列表的配置（停止发送、重置状态，并将可配置列表的 ODT 条目清零），属于静态 DAQ 必选命令。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xE3" }
+      - { pos: "1", type: "BYTE", name: "Reserved", desc: "0x00" }
+      - { pos: "2..3", type: "WORD", name: "DAQ_LIST_NUMBER", desc: "DAQ 列表号 [0..MAX_DAQ-1]" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+    errors: ["ERR_OUT_OF_RANGE", "ERR_ACCESS_LOCKED"]
+    example_req:
+      - { hex: "E3", lbl: "CLEAR_DAQ", cls: "b-pid" }
+      - { hex: "00", lbl: "Rsv", cls: "b-fill" }
+      - { hex: "00 00", lbl: "DAQ=0", cls: "b-addr" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+    example_note: "静态 DAQ 模式下，重新绑定信号前用 CLEAR_DAQ_LIST 把 DAQ 0 的全部 ODT 条目清零；动态 DAQ 模式下则更常用 FREE_DAQ。"
+    pitfall: "对 PREDEFINED（预定义）DAQ 列表执行 CLEAR_DAQ_LIST 只会停止并复位运行状态，不会清除其固化的信号映射。"
+    related: ["FREE_DAQ", "GET_DAQ_LIST_INFO"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.4.14 [R1]"
+
+  - pid: "0xE2"
+    name: "SET_DAQ_PTR"
+    group: "DAQ"
+    support: "mandatory"
+    version: "1.0"
+    summary: "把从站内部 DAQ 配置指针定位到指定 (DAQ_LIST, ODT, ODT_ENTRY)，供后续 WRITE_DAQ / READ_DAQ 使用。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xE2" }
+      - { pos: "1", type: "BYTE", name: "Reserved", desc: "0x00" }
+      - { pos: "2..3", type: "WORD", name: "DAQ_LIST_NUMBER", desc: "DAQ 列表号" }
+      - { pos: "4", type: "BYTE", name: "ODT_NUMBER", desc: "该列表内的相对 ODT 编号 [0..ODT_COUNT-1]" }
+      - { pos: "5", type: "BYTE", name: "ODT_ENTRY_NUMBER", desc: "该 ODT 内的条目编号 [0..ENTRY_COUNT-1]" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+    errors: ["ERR_OUT_OF_RANGE", "ERR_ACCESS_LOCKED", "ERR_DAQ_CONFIG"]
+    example_req:
+      - { hex: "E2", lbl: "SET_PTR", cls: "b-pid" }
+      - { hex: "00", lbl: "Rsv", cls: "b-fill" }
+      - { hex: "00 00", lbl: "DAQ=0", cls: "b-addr" }
+      - { hex: "00", lbl: "ODT=0", cls: "b-data" }
+      - { hex: "00", lbl: "Entry=0", cls: "b-data" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+    example_note: "配置一条 ODT 的首条 Entry 前必须先发 SET_DAQ_PTR 定位；同一 ODT 内连续 WRITE_DAQ 时指针会自动后移，但跨 ODT 时必须重新发 SET_DAQ_PTR。"
+    pitfall: "写完某 ODT 的最后一个 Entry 后指针处于未定义状态——切勿省略下一个 ODT 的 SET_DAQ_PTR！"
+    related: ["WRITE_DAQ", "WRITE_DAQ_MULTIPLE", "READ_DAQ"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.4.1 [R1][R4]"
+
+  - pid: "0xE1"
+    name: "WRITE_DAQ"
+    group: "DAQ"
+    support: "mandatory"
+    version: "1.0"
+    summary: "向当前 DAQ 指针指向的 ODT Entry 写入一个观测/激励变量的地址、长度与位偏移，并将指针自动递增到下一 Entry。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xE1" }
+      - { pos: "1", type: "BYTE", name: "BIT_OFFSET", desc: "0xFF 表示普通完整变量；0x00..0x1F 表示单比特测量/激励位偏移" }
+      - { pos: "2", type: "BYTE", name: "Size [AG]", desc: "元素长度（不得超过 MAX_ODT_ENTRY_SIZE_DAQ/STIM）" }
+      - { pos: "3", type: "BYTE", name: "Address Extension", desc: "地址扩展字节（通常 0x00）" }
+      - { pos: "4..7", type: "DWORD", name: "Address", desc: "ECU 变量虚拟/物理内存地址" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+    errors: ["ERR_WRITE_PROTECTED", "ERR_OUT_OF_RANGE", "ERR_DAQ_CONFIG", "ERR_ACCESS_LOCKED"]
+    example_req:
+      - { hex: "E1", lbl: "WRITE_DAQ", cls: "b-pid" }
+      - { hex: "FF", lbl: "NoBitOff", cls: "b-data" }
+      - { hex: "04", lbl: "Size=4B", cls: "b-data" }
+      - { hex: "00", lbl: "Ext=0", cls: "b-addr" }
+      - { hex: "10 20 00 70", lbl: "0x70002010", cls: "b-addr" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+    example_note: "把 VZC-1 电机转速（4 字节 float，地址 0x70002010）写入当前 ODT Entry；成功后内部指针自动指向下一 Entry。"
+    pitfall: "变量地址与大小必须满足 GET_DAQ_RESOLUTION_INFO 给出的粒度整除约束；若写入预定义 DAQ (list < MIN_DAQ) 会返回 ERR_WRITE_PROTECTED。"
+    related: ["SET_DAQ_PTR", "WRITE_DAQ_MULTIPLE", "GET_DAQ_RESOLUTION_INFO"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.4.2 [R1][R4]"
+
+  - pid: "0xE0"
+    name: "SET_DAQ_LIST_MODE"
+    group: "DAQ"
+    support: "mandatory"
+    version: "1.0"
+    summary: "配置指定 DAQ 列表的工作模式（DAQ/STIM 方向、时间戳、DTO 计数器、PID_OFF）、绑定的 Event Channel、降频分频比与优先级。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xE0" }
+      - { pos: "1", type: "BYTE", name: "Mode", desc: "bit0 ALTERNATING, bit1 DIRECTION(0=DAQ,1=STIM), bit3 DTO_CTR, bit4 TIMESTAMP, bit5 PID_OFF" }
+      - { pos: "2..3", type: "WORD", name: "DAQ_LIST_NUMBER", desc: "DAQ 列表号" }
+      - { pos: "4..5", type: "WORD", name: "Event Channel Number", desc: "绑定事件通道号（如 0=5ms, 1=10ms）" }
+      - { pos: "6", type: "BYTE", name: "Prescaler", desc: "分频系数 (>=1)：1=每周期发，2=每 2 个事件周期发 1 次" }
+      - { pos: "7", type: "BYTE", name: "Priority", desc: "列表优先级（0xFF 最高，0=允许后台发送）" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+    errors: ["ERR_OUT_OF_RANGE", "ERR_CMD_SYNTAX", "ERR_MODE_NOT_VALID", "ERR_ACCESS_LOCKED"]
+    example_req:
+      - { hex: "E0", lbl: "SET_MODE", cls: "b-pid" }
+      - { hex: "10", lbl: "TS=1,DAQ", cls: "b-data" }
+      - { hex: "00 00", lbl: "DAQ=0", cls: "b-addr" }
+      - { hex: "01 00", lbl: "Ev=1(10ms)", cls: "b-data" }
+      - { hex: "01", lbl: "Pre=1", cls: "b-data" }
+      - { hex: "FF", lbl: "Prio=FF", cls: "b-data" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+    example_note: "配置 DAQ 0 绑定 VZC-1 的 10ms 事件通道（Event=1）、开启时间戳（0x10）、不分频（1）、最高优先级（0xFF）。"
+    pitfall: "若从站配置了 TIMESTAMP_FIXED=1 而主站发 Mode 中 TIMESTAMP=0，规范要求返回 ERR_CMD_SYNTAX；此外启用 PID_OFF 仅允许在单 ODT 且每 DAQ 配独立 CAN ID 时使用。"
+    related: ["GET_DAQ_LIST_MODE", "START_STOP_DAQ_LIST", "GET_DAQ_EVENT_INFO"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.4.3 [R1][R4]"
+
+  - pid: "0xDF"
+    name: "GET_DAQ_LIST_MODE"
+    group: "DAQ"
+    support: "optional"
+    version: "1.0"
+    summary: "读取指定 DAQ 列表当前的模式位图（含 SELECTED/RUNNING/RESUME 状态位）、绑定事件通道、分频与优先级。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xDF" }
+      - { pos: "1", type: "BYTE", name: "Reserved", desc: "0x00" }
+      - { pos: "2..3", type: "WORD", name: "DAQ_LIST_NUMBER", desc: "DAQ 列表号" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+      - { pos: "1", type: "BYTE", name: "Current Mode", desc: "bit0 SELECTED, bit1 DIR, bit3 DTO_CTR, bit4 TS, bit5 PID_OFF, bit6 RUNNING, bit7 RESUME" }
+      - { pos: "2..3", type: "WORD", name: "Reserved", desc: "0x0000" }
+      - { pos: "4..5", type: "WORD", name: "Event Channel", desc: "当前事件通道号" }
+      - { pos: "6", type: "BYTE", name: "Prescaler", desc: "当前分频系数" }
+      - { pos: "7", type: "BYTE", name: "Priority", desc: "当前优先级" }
+    errors: ["ERR_OUT_OF_RANGE", "ERR_ACCESS_LOCKED"]
+    example_req:
+      - { hex: "DF", lbl: "GET_MODE", cls: "b-pid" }
+      - { hex: "00", lbl: "Rsv", cls: "b-fill" }
+      - { hex: "00 00", lbl: "DAQ=0", cls: "b-addr" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+      - { hex: "50", lbl: "RUN|TS", cls: "b-data" }
+      - { hex: "00 00", lbl: "Rsv", cls: "b-fill" }
+      - { hex: "01 00", lbl: "Ev=1", cls: "b-data" }
+      - { hex: "01", lbl: "Pre=1", cls: "b-data" }
+      - { hex: "FF", lbl: "Prio", cls: "b-data" }
+    example_note: "返回 Mode=0x50（bit6 RUNNING=1 | bit4 TIMESTAMP=1），表明 DAQ 0 正在带着时间戳周期上报。"
+    pitfall: "注意 Current Mode 的 bit0 在 SET 时表示 ALTERNATING，而在 GET 时表示 SELECTED 状态！切勿混淆。"
+    related: ["SET_DAQ_LIST_MODE", "START_STOP_DAQ_LIST"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.4.11 [R1]"
+
+  - pid: "0xDE"
+    name: "START_STOP_DAQ_LIST"
+    group: "DAQ"
+    support: "mandatory"
+    version: "1.0"
+    summary: "单独启动、停止或预选中（select）指定的 DAQ 列表，并返回该列表首条 ODT 对应的绝对 PID（FIRST_PID）。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xDE" }
+      - { pos: "1", type: "BYTE", name: "Mode", desc: "0x00=Stop, 0x01=Start, 0x02=Select（预选中用于同步启停或 NVM 保存）" }
+      - { pos: "2..3", type: "WORD", name: "DAQ_LIST_NUMBER", desc: "DAQ 列表号" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+      - { pos: "1", type: "BYTE", name: "FIRST_PID", desc: "绝对 ODT 编号模式下，本列表 ODT 0 对应的首个 DTO PID（其余 ODT PID = FIRST_PID + rel_odt）" }
+    errors: ["ERR_OUT_OF_RANGE", "ERR_DAQ_CONFIG", "ERR_ACCESS_LOCKED"]
+    example_req:
+      - { hex: "DE", lbl: "SS_DAQ", cls: "b-pid" }
+      - { hex: "02", lbl: "Mode=Select", cls: "b-data" }
+      - { hex: "01 00", lbl: "DAQ=1", cls: "b-addr" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+      - { hex: "04", lbl: "FIRST_PID=4", cls: "b-data" }
+    example_note: "当 DAQ 0 有 4 个 ODT（PID 0..3）时，select DAQ 1 返回 FIRST_PID=4，主站就知道收到 PID=4/5/... 的 DTO 属于 DAQ 1。"
+    pitfall: "多条 DAQ 列表如果分别用 Mode=0x01 启动，起采时刻会差几个毫秒；需要严格同步对齐时应全部发 Mode=0x02(select)，最后发一条 START_STOP_SYNCH(0x01)！"
+    related: ["START_STOP_SYNCH", "SET_DAQ_LIST_MODE"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.4.4 [R1][R4]"
+
+  - pid: "0xDD"
+    name: "START_STOP_SYNCH"
+    group: "DAQ"
+    support: "mandatory"
+    version: "1.0"
+    summary: "对所有已 select 的 DAQ 列表执行原子同步启动/停止，或一键停止全部运行中的 DAQ 列表。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xDD" }
+      - { pos: "1", type: "BYTE", name: "Mode", desc: "0x00=Stop All（全停）, 0x01=Start Selected, 0x02=Stop Selected（XCP 1.4+ 新增 0x03 Prepare for Start Selected）" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+    errors: ["ERR_MODE_NOT_VALID", "ERR_DAQ_CONFIG", "ERR_ACCESS_LOCKED"]
+    example_req:
+      - { hex: "DD", lbl: "SS_SYNCH", cls: "b-pid" }
+      - { hex: "01", lbl: "StartSel", cls: "b-data" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+    example_note: "CANape 点击闪电图标开始测量时，在完成所有 DAQ 列表 select 后统一发送 DD 01，让不同周期的采样在同一基准时刻起跑。"
+    pitfall: "若 DAQ 尚未配置任何有效 ODT Entry 就发 DD 01，可能触发 ERR_DAQ_CONFIG (0x2A)；执行后从站会自动清除所有 SELECTED 标志位。"
+    related: ["START_STOP_DAQ_LIST", "GET_STATUS"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.4.5 [R1][R4]"
+
+  - pid: "0xDC"
+    name: "GET_DAQ_CLOCK"
+    group: "DAQ"
+    support: "optional"
+    version: "1.0"
+    summary: "读取从站当前自由运行 DAQ 时钟时间戳，供主站对齐上位机时间轴与 ECU 硬件时钟漂移。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xDC" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+      - { pos: "1", type: "BYTE", name: "Reserved", desc: "0x00" }
+      - { pos: "2", type: "BYTE", name: "TRIGGER_INFO", desc: "兼容模式填 0；扩展时间关联模式指示触发源" }
+      - { pos: "3", type: "BYTE", name: "PAYLOAD_FMT", desc: "兼容模式填 0；扩展模式指示后续各时钟位宽（DWORD/DLONG）" }
+      - { pos: "4..7", type: "DWORD", name: "Timestamp", desc: "接收本命令瞬间锁存的从站时钟值（扩展模式后可跟 Grandmaster/ECU 时钟及 SYNC_STATE）" }
+    errors: ["ERR_RESOURCE_TEMPORARY_NOT_ACCESSIBLE", "ERR_ACCESS_LOCKED"]
+    example_req:
+      - { hex: "DC", lbl: "GET_CLK", cls: "b-pid" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+      - { hex: "00 00 00", lbl: "LegacyHdr", cls: "b-fill" }
+      - { hex: "78 56 34 12", lbl: "TS=0x12345678", cls: "b-data" }
+    example_note: "上位机在测量期间周期性发送 GET_DAQ_CLOCK，用发送/接收时刻和 ECU 时间戳线性拟合，消除晶振温漂造成的长时间轴偏差。"
+    pitfall: "注意时间戳在 Byte4..7（4 字节对齐），Byte1..3 在兼容模式下为 0；若当前 ECU 时钟不可随机读，从站应返回 ERR_RESOURCE_TEMPORARY_NOT_ACCESSIBLE (0x33)。"
+    related: ["TIME_CORRELATION_PROPERTIES", "GET_DAQ_RESOLUTION_INFO"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.4.8 [R1]"
+
+  - pid: "0xDB"
+    name: "READ_DAQ"
+    group: "DAQ"
+    support: "optional"
+    version: "1.0"
+    summary: "读取当前 DAQ 指针位置的 ODT Entry 配置（位偏移、长度、地址与扩展），并自动递增指针，适合调试或回读预定义 DAQ。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xDB" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+      - { pos: "1", type: "BYTE", name: "BIT_OFFSET", desc: "0xFF 或 0..31" }
+      - { pos: "2", type: "BYTE", name: "Size [AG]", desc: "条目大小" }
+      - { pos: "3", type: "BYTE", name: "Address Extension", desc: "地址扩展" }
+      - { pos: "4..7", type: "DWORD", name: "Address", desc: "变量地址" }
+    errors: ["ERR_OUT_OF_RANGE", "ERR_ACCESS_LOCKED"]
+    example_req:
+      - { hex: "DB", lbl: "READ_DAQ", cls: "b-pid" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+      - { hex: "FF", lbl: "NoBit", cls: "b-data" }
+      - { hex: "04", lbl: "4B", cls: "b-data" }
+      - { hex: "00", lbl: "Ext=0", cls: "b-addr" }
+      - { hex: "10 20 00 70", lbl: "0x70002010", cls: "b-addr" }
+    example_note: "虽然 WRITE_DAQ 只能写可配置列表，但 READ_DAQ 可同时回读预定义（PREDEFINED）列表里固化了哪些信号地址。"
+    pitfall: "与 WRITE_DAQ 一样，读完当前 ODT 最后一个条目后，跨 ODT 前必须重新调用 SET_DAQ_PTR。"
+    related: ["SET_DAQ_PTR", "WRITE_DAQ"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.4.7 [R1]"
+
+  - pid: "0xDA"
+    name: "GET_DAQ_PROCESSOR_INFO"
+    group: "DAQ"
+    support: "optional"
+    version: "1.0"
+    summary: "查询从站 DAQ 引擎核心参数：静态还是动态分配、MAX_DAQ、MAX_EVENT_CHANNEL、MIN_DAQ（预定义数）与 PID 标识类型。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xDA" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+      - { pos: "1", type: "BYTE", name: "DAQ_PROPERTIES", desc: "bit0 CONFIG_TYPE(0静态/1动态), bit1 PRESCALER, bit2 RESUME, bit3 BIT_STIM, bit4 TIMESTAMP, bit5 PID_OFF, bit7:6 OVERLOAD(01 MSB, 10 Event)" }
+      - { pos: "2..3", type: "WORD", name: "MAX_DAQ", desc: "总 DAQ 列表数（动态模式下为 MIN_DAQ + 已分配数）" }
+      - { pos: "4..5", type: "WORD", name: "MAX_EVENT_CHANNEL", desc: "可用事件通道总数" }
+      - { pos: "6", type: "BYTE", name: "MIN_DAQ", desc: "预定义不可修改列表数" }
+      - { pos: "7", type: "BYTE", name: "DAQ_KEY_BYTE", desc: "bit7:6 ID_FIELD_TYPE (00=绝对ODT, 01=相对ODT+BYTE DAQ, 10=WORD DAQ), bit5:4 AddrExt规则, bit3:0 优化类型" }
+    errors: ["ERR_ACCESS_LOCKED", "ERR_CMD_UNKNOWN"]
+    example_req:
+      - { hex: "DA", lbl: "DAQ_PROC", cls: "b-pid" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+      - { hex: "93", lbl: "Dyn|Pre|TS|EvOv", cls: "b-data" }
+      - { hex: "1E 00", lbl: "MAX_DAQ=30", cls: "b-data" }
+      - { hex: "06 00", lbl: "MAX_EV=6", cls: "b-data" }
+      - { hex: "00", lbl: "MIN_DAQ=0", cls: "b-data" }
+      - { hex: "00", lbl: "AbsODT", cls: "b-addr" }
+    example_note: "VZC-1 虚构工程返回：支持动态 DAQ、分频、时间戳与事件过载通知；共 6 个事件通道、支持最多 30 个 DAQ 列表、采用 1 字节绝对 ODT 编号。"
+    pitfall: "若 DAQ_KEY_BYTE 返回 0x00（1 字节绝对 ODT PID），则全局所有运行中列表的 ODT 总数不得超过 0xFB（若启用 OVERLOAD_MSB 则不得超过 0x7B）！"
+    related: ["GET_DAQ_RESOLUTION_INFO", "GET_DAQ_EVENT_INFO", "FREE_DAQ"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.4.9 [R1][R4]"
+
+  - pid: "0xD9"
+    name: "GET_DAQ_RESOLUTION_INFO"
+    group: "DAQ"
+    support: "optional"
+    version: "1.0"
+    summary: "查询 ODT 条目粒度与最大单条目长度（DAQ/STIM 方向），以及时间戳位宽、单位与 Ticks。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xD9" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+      - { pos: "1", type: "BYTE", name: "GRANULARITY_ODT_ENTRY_SIZE_DAQ", desc: "DAQ 条目粒度（1/2/4/8 字节）" }
+      - { pos: "2", type: "BYTE", name: "MAX_ODT_ENTRY_SIZE_DAQ", desc: "单个 ODT Entry 最大允许字节数（常见 7 或 255）" }
+      - { pos: "3", type: "BYTE", name: "GRANULARITY_ODT_ENTRY_SIZE_STIM", desc: "STIM 条目粒度" }
+      - { pos: "4", type: "BYTE", name: "MAX_ODT_ENTRY_SIZE_STIM", desc: "STIM 单条目最大长度" }
+      - { pos: "5", type: "BYTE", name: "TIMESTAMP_MODE", desc: "bit7:4 单位(0=1ns..3=1us..6=1ms), bit3 FIXED, bit2:0 时间戳字节数(0/1/2/4)" }
+      - { pos: "6..7", type: "WORD", name: "TIMESTAMP_TICKS", desc: "每个单位对应的 tick 数（如 Unit=1us, Ticks=1 => 1us/tick）" }
+    errors: ["ERR_ACCESS_LOCKED", "ERR_CMD_UNKNOWN"]
+    example_req:
+      - { hex: "D9", lbl: "DAQ_RES", cls: "b-pid" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+      - { hex: "01 07", lbl: "DAQ 1..7B", cls: "b-data" }
+      - { hex: "01 07", lbl: "STIM 1..7B", cls: "b-data" }
+      - { hex: "34", lbl: "1us|4B_TS", cls: "b-data" }
+      - { hex: "01 00", lbl: "Ticks=1", cls: "b-data" }
+    example_note: "经典 CAN 下 MAX_DTO=8，1B PID + 4B TS 只剩 3B 有效载荷给 ODT 0，后续 ODT 1..n 无时间戳可装满 7B。"
+    pitfall: "注意 TIMESTAMP_MODE 的时间单位在高半字节（bit7:4），而 GET_DAQ_EVENT_INFO 的时间单位在低半字节（bit3:0），手工解析极易搞反！"
+    related: ["GET_DAQ_PROCESSOR_INFO", "WRITE_DAQ"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.4.10 [R1][R4]"
+
+  - pid: "0xD8"
+    name: "GET_DAQ_LIST_INFO"
+    group: "DAQ"
+    support: "optional"
+    version: "1.0"
+    summary: "查询特定 DAQ 列表是否为预定义（PREDEFINED）、事件通道是否固定、支持方向及静态 ODT/Entry 上限。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xD8" }
+      - { pos: "1", type: "BYTE", name: "Reserved", desc: "0x00" }
+      - { pos: "2..3", type: "WORD", name: "DAQ_LIST_NUMBER", desc: "DAQ 列表号" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+      - { pos: "1", type: "BYTE", name: "DAQ_LIST_PROPERTIES", desc: "bit0 PREDEFINED, bit1 EVENT_FIXED, bit2 DAQ, bit3 STIM" }
+      - { pos: "2", type: "BYTE", name: "MAX_ODT", desc: "该列表静态 ODT 数" }
+      - { pos: "3", type: "BYTE", name: "MAX_ODT_ENTRIES", desc: "每条 ODT 静态 Entry 数" }
+      - { pos: "4..5", type: "WORD", name: "FIXED_EVENT", desc: "若 EVENT_FIXED=1，对应的固定事件通道号" }
+    errors: ["ERR_OUT_OF_RANGE", "ERR_ACCESS_LOCKED"]
+    example_req:
+      - { hex: "D8", lbl: "LIST_INFO", cls: "b-pid" }
+      - { hex: "00", lbl: "Rsv", cls: "b-fill" }
+      - { hex: "00 00", lbl: "DAQ=0", cls: "b-addr" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+      - { hex: "0C", lbl: "DAQ|STIM", cls: "b-data" }
+      - { hex: "10", lbl: "MAX_ODT=16", cls: "b-data" }
+      - { hex: "07", lbl: "7 Entries", cls: "b-data" }
+      - { hex: "00 00", lbl: "NoFixedEv", cls: "b-fill" }
+    example_note: "静态 DAQ 模式下，上位机必须通过本命令获知每个列表最多能配几个 ODT 和 Entry。"
+    pitfall: "动态 DAQ 模式下，必须先 ALLOC_ODT / ALLOC_ODT_ENTRY 分配好结构后再查才有具体数量。"
+    related: ["CLEAR_DAQ_LIST", "GET_DAQ_PROCESSOR_INFO"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.4.15 [R1]"
+
+  - pid: "0xD7"
+    name: "GET_DAQ_EVENT_INFO"
+    group: "DAQ"
+    support: "optional"
+    version: "1.0"
+    summary: "查询指定事件通道的周期、时间单位、最大列表数、一致性级别与通道名长度（并自动设置 MTA 指向名称字符串）。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xD7" }
+      - { pos: "1", type: "BYTE", name: "Reserved", desc: "0x00" }
+      - { pos: "2..3", type: "WORD", name: "Event Channel Number", desc: "事件通道号 [0..MAX_EVENT_CHANNEL-1]" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+      - { pos: "1", type: "BYTE", name: "DAQ_EVENT_PROPERTIES", desc: "bit2 DAQ, bit3 STIM, bit7:6 CONSISTENCY (00 ODT, 01 DAQ, 10 Event)" }
+      - { pos: "2", type: "BYTE", name: "MAX_DAQ_LIST", desc: "允许挂载的最多 DAQ 列表数（0xFF 无限制）" }
+      - { pos: "3", type: "BYTE", name: "NAME_LENGTH", desc: "事件名称 ASCII 长度（不含 \\0；0 表示无名）" }
+      - { pos: "4", type: "BYTE", name: "TIME_CYCLE", desc: "周期数值（0=非周期/角度同步事件）" }
+      - { pos: "5", type: "BYTE", name: "TIME_UNIT", desc: "低 4 位编码单位（6=1ms, 7=10ms, 8=100ms, 9=1s 等）" }
+      - { pos: "6", type: "BYTE", name: "PRIORITY", desc: "事件优先级（0xFF 最高）" }
+    errors: ["ERR_OUT_OF_RANGE", "ERR_ACCESS_LOCKED"]
+    example_req:
+      - { hex: "D7", lbl: "EV_INFO", cls: "b-pid" }
+      - { hex: "00", lbl: "Rsv", cls: "b-fill" }
+      - { hex: "00 00", lbl: "Ev=0", cls: "b-addr" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+      - { hex: "4C", lbl: "DAQ|STIM|ConDAQ", cls: "b-data" }
+      - { hex: "FF", lbl: "NoLimit", cls: "b-data" }
+      - { hex: "0B", lbl: "Len=11", cls: "b-data" }
+      - { hex: "05", lbl: "Cycle=5", cls: "b-data" }
+      - { hex: "06", lbl: "Unit=1ms", cls: "b-data" }
+      - { hex: "FF", lbl: "Prio=FF", cls: "b-data" }
+    example_note: "返回 Cycle=5, Unit=6(1ms) 即 5ms 事件通道，NAME_LENGTH=11；紧接着发一条 UPLOAD(11) 即可读出通道名如 'VZC_5ms_Ev0'。"
+    pitfall: "事件名称字符串末尾规定不带 '\\0' 结束符，不要把 UPLOAD 返回的 11 字节当成 C 字符串直接打印越界。"
+    related: ["UPLOAD", "GET_DAQ_PROCESSOR_INFO", "SET_DAQ_LIST_MODE"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.4.12 [R1]"
+
+  - pid: "0xD6"
+    name: "FREE_DAQ"
+    group: "DAQ"
+    support: "mandatory"
+    version: "1.0"
+    summary: "释放全部动态分配的 DAQ 列表、ODT 与 ODT Entry 内存池，作为每次动态 DAQ 重配序列的强制第一步。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xD6" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+    errors: ["ERR_ACCESS_LOCKED", "ERR_CMD_UNKNOWN"]
+    example_req:
+      - { hex: "D6", lbl: "FREE_DAQ", cls: "b-pid" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+    example_note: "动态 DAQ 四步曲固定顺序：FREE_DAQ -> ALLOC_DAQ -> ALLOC_ODT -> ALLOC_ODT_ENTRY。"
+    pitfall: "执行 FREE_DAQ 会立即停掉并清除此前所有动态 DAQ 配置（但不会影响 MIN_DAQ 个预定义列表）。"
+    related: ["ALLOC_DAQ", "ALLOC_ODT", "ALLOC_ODT_ENTRY"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.4.16 [R1][R4]"
+
+  - pid: "0xD5"
+    name: "ALLOC_DAQ"
+    group: "DAQ"
+    support: "mandatory"
+    version: "1.0"
+    summary: "在动态 DAQ 内存池中申请指定数量的 DAQ 列表控制块，必须紧跟在 FREE_DAQ 之后调用。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xD5" }
+      - { pos: "1", type: "BYTE", name: "Reserved", desc: "0x00" }
+      - { pos: "2..3", type: "WORD", name: "DAQ_COUNT", desc: "需要动态分配的 DAQ 列表个数" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+    errors: ["ERR_MEMORY_OVERFLOW", "ERR_SEQUENCE", "ERR_ACCESS_LOCKED"]
+    example_req:
+      - { hex: "D5", lbl: "ALLOC_DAQ", cls: "b-pid" }
+      - { hex: "00", lbl: "Rsv", cls: "b-fill" }
+      - { hex: "02 00", lbl: "Count=2", cls: "b-data" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+    example_note: "为 VZC-1 动态申请 2 个 DAQ 列表（例如 List 0 跑 5ms 电流电压，List 1 跑 20ms 温度状态）。"
+    pitfall: "如果在 ALLOC_ODT 或 ALLOC_ODT_ENTRY 之后再发 ALLOC_DAQ 而中间未发 FREE_DAQ，从站必须返回 ERR_SEQUENCE (0x29)。"
+    related: ["FREE_DAQ", "ALLOC_ODT"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.4.17 [R1][R4]"
+
+  - pid: "0xD4"
+    name: "ALLOC_ODT"
+    group: "DAQ"
+    support: "mandatory"
+    version: "1.0"
+    summary: "为指定的动态 DAQ 列表分配若干条 ODT（对象描述符表）槽位，必须在 ALLOC_DAQ 之后调用。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xD4" }
+      - { pos: "1", type: "BYTE", name: "Reserved", desc: "0x00" }
+      - { pos: "2..3", type: "WORD", name: "DAQ_LIST_NUMBER", desc: "目标列表号 [MIN_DAQ..MIN_DAQ+DAQ_COUNT-1]" }
+      - { pos: "4", type: "BYTE", name: "ODT_COUNT", desc: "为该列表分配的 ODT 数量" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+    errors: ["ERR_OUT_OF_RANGE", "ERR_MEMORY_OVERFLOW", "ERR_SEQUENCE", "ERR_ACCESS_LOCKED"]
+    example_req:
+      - { hex: "D4", lbl: "ALLOC_ODT", cls: "b-pid" }
+      - { hex: "00", lbl: "Rsv", cls: "b-fill" }
+      - { hex: "00 00", lbl: "DAQ=0", cls: "b-addr" }
+      - { hex: "03", lbl: "ODTs=3", cls: "b-data" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+    example_note: "为 DAQ 0 分配 3 个 ODT（ODT 0..2），经典 CAN 下最多可承载约 3+7+7=17 字节测量变量。"
+    pitfall: "必须先为所有需要使用的 DAQ 列表完成 ALLOC_ODT，再进入 ALLOC_ODT_ENTRY 阶段，不可来回穿插，否则报 ERR_SEQUENCE！"
+    related: ["ALLOC_DAQ", "ALLOC_ODT_ENTRY"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.4.18 [R1][R4]"
+
+  - pid: "0xD3"
+    name: "ALLOC_ODT_ENTRY"
+    group: "DAQ"
+    support: "mandatory"
+    version: "1.0"
+    summary: "为指定 DAQ 列表的某条 ODT 分配具体数量的数据条目（ODT Entry），完成动态 DAQ 骨架构建。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xD3" }
+      - { pos: "1", type: "BYTE", name: "Reserved", desc: "0x00" }
+      - { pos: "2..3", type: "WORD", name: "DAQ_LIST_NUMBER", desc: "目标列表号" }
+      - { pos: "4", type: "BYTE", name: "ODT_NUMBER", desc: "目标 ODT 号 [0..ODT_COUNT-1]" }
+      - { pos: "5", type: "BYTE", name: "ODT_ENTRIES_COUNT", desc: "分配条目数" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+    errors: ["ERR_OUT_OF_RANGE", "ERR_MEMORY_OVERFLOW", "ERR_SEQUENCE", "ERR_ACCESS_LOCKED"]
+    example_req:
+      - { hex: "D3", lbl: "ALLOC_ENT", cls: "b-pid" }
+      - { hex: "00", lbl: "Rsv", cls: "b-fill" }
+      - { hex: "00 00", lbl: "DAQ=0", cls: "b-addr" }
+      - { hex: "00", lbl: "ODT=0", cls: "b-data" }
+      - { hex: "03", lbl: "3 Entries", cls: "b-data" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+    example_note: "当一次观测信号过多导致动态 RAM 池耗尽时，本命令会返回 ERR_MEMORY_OVERFLOW (0x30)——即 CANape 常见“Too many measurement signals”报错根源。"
+    pitfall: "Entry 数量最好按实际信号数精确分配，虚分配多余空 Entry 会浪费有限的动态 DAQ 池并拉低单次测量容量上限。"
+    related: ["ALLOC_ODT", "SET_DAQ_PTR", "WRITE_DAQ"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.4.19 [R1][R4]"
+
+  - pid: "0xC7"
+    name: "WRITE_DAQ_MULTIPLE"
+    group: "DAQ"
+    support: "optional"
+    version: "1.1"
+    summary: "在单帧 CTO 内一次性向同一 ODT 连续写入多条（NoDAQ 条）信号地址映射，大幅减少 CAN-FD/以太网下海量信号的 DAQ 建表时间。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xC7" }
+      - { pos: "1", type: "BYTE", name: "NoDAQ", desc: "本帧携带的 DAQ 条目数 n（每个条目占 8 字节，要求 MAX_CTO >= 10）" }
+      - { pos: "2..9", type: "STRUCT[8B]", name: "Entry 1", desc: "Byte2 BIT_OFFSET, Byte3 Size, Byte4..7 Address(DWORD), Byte8 AddrExt, Byte9 Dummy(对齐)" }
+      - { pos: "10..n*8+1", type: "STRUCT[]", name: "Entry 2..n", desc: "依次按 8 字节结构紧凑排列（注意末尾也必须保留 Dummy 对齐字节）" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+    errors: ["ERR_OUT_OF_RANGE", "ERR_WRITE_PROTECTED", "ERR_CMD_SYNTAX", "ERR_ACCESS_LOCKED"]
+    example_req:
+      - { hex: "C7", lbl: "WR_MULTI", cls: "b-pid" }
+      - { hex: "02", lbl: "NoDAQ=2", cls: "b-data" }
+      - { hex: "FF 04 10 20 00 70 00 00", lbl: "Entry1(4B)", cls: "b-addr" }
+      - { hex: "FF 02 14 20 00 70 00 00", lbl: "Entry2(2B)", cls: "b-data" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+    example_note: "在 MAX_CTO=64 的 CAN-FD 上，一条 WRITE_DAQ_MULTIPLE 最多一次写入 (64-2)//8 = 7 个信号条目，建表速度提升 7 倍。"
+    pitfall: "注意其字段排布与 WRITE_DAQ 不同：Address 在条目内偏移 +2..+5（DWORD 对齐），AddrExt 在 +6，+7 为 Dummy！且严禁跨 ODT 边界写入。"
+    related: ["WRITE_DAQ", "SET_DAQ_PTR"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.4.6 [R1]"
+
+  - pid: "0xC5"
+    name: "DTO_CTR_PROPERTIES"
+    group: "DAQ"
+    support: "optional"
+    version: "1.3"
+    summary: "查询或配置指定事件通道的 DTO 序列计数器（CTR）与闭环 STIM/DAQ 计数器回环校验属性（用于丢包检测与旁路同步）。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xC5" }
+      - { pos: "1", type: "BYTE", name: "MODIFIER", desc: "bit0 MODIFY_RELATED_EVENT, bit1 MODIFY_DAQ_MODE, bit2 MODIFY_STIM_MODE（置 1 才修改，0=仅查询）" }
+      - { pos: "2..3", type: "WORD", name: "Event Channel Number", desc: "目标事件通道" }
+      - { pos: "4..5", type: "WORD", name: "Related Event Channel", desc: "关联事件通道号" }
+      - { pos: "6", type: "BYTE", name: "MODE", desc: "bit0 DAQ_MODE(0插本通道CTR / 1复制STIM CTR), bit1 STIM_MODE(0不检查 / 1严格校验CTR)" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+      - { pos: "1", type: "BYTE", name: "PROPERTIES", desc: "各特性 PRESENT 与 FIXED 能力位图" }
+      - { pos: "2..3", type: "WORD", name: "Current Related Event", desc: "当前关联事件通道号" }
+      - { pos: "4", type: "BYTE", name: "MODE", desc: "生效后的 DAQ_MODE / STIM_MODE" }
+    errors: ["ERR_OUT_OF_RANGE", "ERR_MODE_NOT_VALID", "ERR_ACCESS_LOCKED"]
+    example_req:
+      - { hex: "C5", lbl: "DTO_CTR", cls: "b-pid" }
+      - { hex: "00", lbl: "QueryOnly", cls: "b-data" }
+      - { hex: "00 00", lbl: "Ev=0", cls: "b-addr" }
+      - { hex: "00 00", lbl: "Rel=0", cls: "b-fill" }
+      - { hex: "00", lbl: "Mode=0", cls: "b-fill" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+      - { hex: "90", lbl: "EVT_CTR|DAQ_CTR", cls: "b-data" }
+      - { hex: "00 00", lbl: "Rel=0", cls: "b-fill" }
+      - { hex: "00", lbl: "Mode=0", cls: "b-data" }
+    example_note: "在 Rapid Prototyping（快速原型旁路 STIM）中，ECU 把收到的 STIM CTR 复制回下一拍 DAQ DTO，使上位机能精准闭环匹配激励与响应样本。"
+    pitfall: "只有当 SET_DAQ_LIST_MODE 开启 DTO_CTR 位且该事件通道支持 CTR 时，DTO 报文头里才会多出 1 字节 CTR 字段（挤占 1 字节信号空间）。"
+    related: ["SET_DAQ_LIST_MODE", "GET_DAQ_EVENT_INFO"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.4.13 [R1]"
+
+
+  # ==================== PGM: Non-Volatile Memory Programming (11 cmds) ====================
+  - pid: "0xD2"
+    name: "PROGRAM_START"
+    group: "PGM"
+    support: "mandatory"
+    version: "1.0"
+    summary: "宣告进入非易失存储器（Flash）刷写会话，返回刷写专用的通信参数（MAX_CTO_PGM / MAX_BS_PGM / MIN_ST_PGM / QUEUE_SIZE_PGM）。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xD2" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+      - { pos: "1", type: "BYTE", name: "Reserved", desc: "0x00" }
+      - { pos: "2", type: "BYTE", name: "COMM_MODE_PGM", desc: "bit0 MASTER_BLOCK_MODE, bit1 INTERLEAVED, bit6 SLAVE_BLOCK_MODE" }
+      - { pos: "3", type: "BYTE", name: "MAX_CTO_PGM", desc: "刷写模式下的最大 CTO 长度" }
+      - { pos: "4", type: "BYTE", name: "MAX_BS_PGM", desc: "刷写块传输最大连续包数" }
+      - { pos: "5", type: "BYTE", name: "MIN_ST_PGM", desc: "刷写块传输最小间隔（单位 100us）" }
+      - { pos: "6", type: "BYTE", name: "QUEUE_SIZE_PGM", desc: "Interleaved 模式队列深度" }
+    errors: ["ERR_GENERIC", "ERR_ACCESS_LOCKED", "ERR_DAQ_ACTIVE"]
+    example_req:
+      - { hex: "D2", lbl: "PGM_START", cls: "b-pid" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+      - { hex: "00", lbl: "Rsv", cls: "b-fill" }
+      - { hex: "01", lbl: "BlockMode", cls: "b-data" }
+      - { hex: "40", lbl: "CTO=64", cls: "b-addr" }
+      - { hex: "10", lbl: "BS=16", cls: "b-data" }
+      - { hex: "02", lbl: "ST=0.2ms", cls: "b-data" }
+      - { hex: "00", lbl: "Q=0", cls: "b-fill" }
+    example_note: "在调用 PROGRAM_CLEAR / PROGRAM 前必须先 PROGRAM_START；若 ECU 处于车辆行驶等非安全状态，从站应拒绝并返回 ERR_GENERIC (0x31)。"
+    pitfall: "进入 PGM 状态后，DAQ 采集会被强制停止或拒绝，且非刷写类命令（除 SET_MTA/UPLOAD/BUILD_CHECKSUM 等）大多返回 ERR_PGM_ACTIVE (0x12)。"
+    related: ["PROGRAM_CLEAR", "PROGRAM", "PROGRAM_RESET", "GET_PGM_PROCESSOR_INFO"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.5.1 [R1][R4]"
+
+  - pid: "0xD1"
+    name: "PROGRAM_CLEAR"
+    group: "PGM"
+    support: "mandatory"
+    version: "1.0"
+    summary: "在 Flash 编程前擦除指定地址区间（绝对模式）或指定功能区（功能模式，如全部标定区/代码区）。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xD1" }
+      - { pos: "1", type: "BYTE", name: "Mode", desc: "0x00=Absolute Access（按当前 MTA + Clear Range 擦除物理扇区）；0x01=Functional Access（按位图擦除逻辑区）" }
+      - { pos: "2..3", type: "WORD", name: "Reserved", desc: "0x0000" }
+      - { pos: "4..7", type: "DWORD", name: "Clear Range", desc: "Mode 0: 擦除字节长度；Mode 1: bit0 标定区, bit1 代码区, bit2 NVRAM, bit8..31 用户自定义" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF（Flash 擦除较慢时从站可先异步发送 0xFD 0x05 EV_CMD_PENDING 保活）" }
+    errors: ["ERR_PGM_ACTIVE", "ERR_OUT_OF_RANGE", "ERR_ACCESS_DENIED", "ERR_GENERIC"]
+    example_req:
+      - { hex: "D1", lbl: "PGM_CLEAR", cls: "b-pid" }
+      - { hex: "00", lbl: "AbsMode", cls: "b-data" }
+      - { hex: "00 00", lbl: "Rsv", cls: "b-fill" }
+      - { hex: "00 00 01 00", lbl: "Len=64KB", cls: "b-addr" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+    example_note: "先 SET_MTA 指向 Flash 扇区首地址，再发 PROGRAM_CLEAR 擦除 64KB；物理扇区较大耗时数百毫秒时需依赖 EV_CMD_PENDING 防止主站超时。"
+    pitfall: "多扇区擦除必须严格遵守 GET_SECTOR_INFO 给出的 Clear Sequence Number 顺序，不能倒序擦写！"
+    related: ["PROGRAM_START", "PROGRAM", "GET_SECTOR_INFO"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.5.2 [R1]"
+
+  - pid: "0xD0"
+    name: "PROGRAM"
+    group: "PGM"
+    support: "mandatory"
+    version: "1.0"
+    summary: "向已擦除的非易失存储器（Flash）写入数据块（支持单帧或与 PROGRAM_NEXT 配合的 Block Mode）；n=0 表示当前内存段编程结束。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xD0" }
+      - { pos: "1", type: "BYTE", name: "n (Number of elements)", desc: "元素个数 [AG]；n=0 表示本段编程收尾（如写完最后半页补齐对齐填充）" }
+      - { pos: "2..MAX_CTO_PGM-1", type: "ELEMENT[]", name: "Data Elements", desc: "待烧写数据（AG=4 时 Byte2..3 对齐填充）" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF（Block 模式下在最后一包 PROGRAM_NEXT 写入完成并校验后回复）" }
+    errors: ["ERR_OUT_OF_RANGE", "ERR_SEQUENCE", "ERR_WRITE_PROTECTED", "ERR_GENERIC"]
+    example_req:
+      - { hex: "D0", lbl: "PROGRAM", cls: "b-pid" }
+      - { hex: "04", lbl: "n=4B", cls: "b-data" }
+      - { hex: "AA BB CC DD", lbl: "FlashData", cls: "b-addr" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+    example_note: "当一段 Flash 写完但不足 Flash 物理编程页大小（如 256B Page/32B Burst）时，主站必须再发一条 D0 00（n=0）通知从站将缓冲尾页冲刷落盘。"
+    pitfall: "忘记发 n=0 的 PROGRAM 收尾包，会导致最后几十字节一直留在 RAM 编程缓存里没真正写进 Flash！"
+    related: ["PROGRAM_NEXT", "PROGRAM_MAX", "PROGRAM_RESET"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.5.3 [R1][R4]"
+
+  - pid: "0xCF"
+    name: "PROGRAM_RESET"
+    group: "PGM"
+    support: "mandatory"
+    version: "1.0"
+    summary: "宣告整个非易失刷写流程结束，使从站断开 XCP 连接并通常触发 ECU 硬件复位以运行新固件/新标定数据。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xCF" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF（可选：由于从站可能立即硬件复位，规范允许无响应，主站均视作进入 DISCONNECTED）" }
+    errors: ["ERR_PGM_ACTIVE", "ERR_GENERIC"]
+    example_req:
+      - { hex: "CF", lbl: "PGM_RESET", cls: "b-pid" }
+    example_res:
+      - { hex: "FF", lbl: "RES(可选)", cls: "b-res" }
+    example_note: "完整刷写闭环最后一步：PROGRAM_VERIFY 通过 -> PROGRAM_RESET -> ECU 复位重启 -> 上位机等待 500ms 后重新发 CONNECT。"
+    pitfall: "上位机不能强依赖 PROGRAM_RESET 一定要收到 0xFF 才继续，因为很多 Bootloader 收到 CF 后会直接执行软复位来不及回帧。"
+    related: ["PROGRAM_START", "PROGRAM_VERIFY"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.5.4 [R1]"
+
+  - pid: "0xCE"
+    name: "GET_PGM_PROCESSOR_INFO"
+    group: "PGM"
+    support: "optional"
+    version: "1.0"
+    summary: "获取从站 Flash 编程处理器（PGM）的全局属性（绝对/功能模式、压缩、加密、非顺序编程支持）与总扇区数 MAX_SECTOR。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xCE" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+      - { pos: "1", type: "BYTE", name: "PGM_PROPERTIES", desc: "bit0 ABS_MODE, bit1 FUNC_MODE, bit3:2 COMP_REQ/SUP, bit5:4 ENC_REQ/SUP, bit7:6 NON_SEQ_REQ/SUP" }
+      - { pos: "2", type: "BYTE", name: "MAX_SECTOR", desc: "可用 Flash 物理扇区总数" }
+    errors: ["ERR_ACCESS_LOCKED", "ERR_CMD_UNKNOWN"]
+    example_req:
+      - { hex: "CE", lbl: "PGM_INFO", cls: "b-pid" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+      - { hex: "01", lbl: "ABS_MODE", cls: "b-data" }
+      - { hex: "08", lbl: "8 Sectors", cls: "b-data" }
+    example_note: "返回 PGM_PROPERTIES=0x01, MAX_SECTOR=8，表明从站采用绝对地址刷写、无需压缩加密、共管理 8 个可刷写扇区。"
+    pitfall: "若 ENCRYPTION_REQUIRED 或 COMPRESSION_REQUIRED 为 1，则编程前必须先发送 PROGRAM_FORMAT，否则 PROGRAM 会返回 ERR_SEQUENCE。"
+    related: ["GET_SECTOR_INFO", "PROGRAM_FORMAT"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.5.5 [R1]"
+
+  - pid: "0xCD"
+    name: "GET_SECTOR_INFO"
+    group: "PGM"
+    support: "optional"
+    version: "1.0"
+    summary: "按 Mode 查询指定 Flash 扇区的起始地址（Mode 0）、字节长度（Mode 1）、擦写顺序号或扇区名长度（Mode 2）。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xCD" }
+      - { pos: "1", type: "BYTE", name: "Mode", desc: "0=起始地址, 1=扇区长度[B], 2=扇区名称长度(并置 MTA)" }
+      - { pos: "2", type: "BYTE", name: "SECTOR_NUMBER", desc: "扇区索引 [0..MAX_SECTOR-1]" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+      - { pos: "1..7", type: "VARIES", name: "Sector Payload", desc: "Mode 0/1: Byte1=ClearSeq, Byte2=ProgSeq, Byte3=Method, Byte4..7=StartAddr/Len(DWORD)；Mode 2: Byte1=NameLen" }
+    errors: ["ERR_OUT_OF_RANGE", "ERR_ACCESS_LOCKED"]
+    example_req:
+      - { hex: "CD", lbl: "SEC_INFO", cls: "b-pid" }
+      - { hex: "00", lbl: "Mode=Addr", cls: "b-data" }
+      - { hex: "00", lbl: "Sec=0", cls: "b-addr" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+      - { hex: "00", lbl: "ClrSeq=0", cls: "b-data" }
+      - { hex: "01", lbl: "PrgSeq=1", cls: "b-data" }
+      - { hex: "00", lbl: "Method=0", cls: "b-fill" }
+      - { hex: "00 00 04 80", lbl: "0x80040000", cls: "b-addr" }
+    example_note: "返回扇区 0 位于 0x80040000，擦除序号 0、编程序号 1。"
+    pitfall: "Mode 0/1 中的 ClearSeq 与 ProgSeq 在多扇区联合刷写时可能存在依赖顺序，上位机不可忽视。"
+    related: ["GET_PGM_PROCESSOR_INFO", "PROGRAM_CLEAR"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.5.6 [R1]"
+
+  - pid: "0xCC"
+    name: "PROGRAM_PREPARE"
+    group: "PGM"
+    support: "optional"
+    version: "1.0"
+    summary: "通知从站即将向当前 MTA 指向的 RAM 区域下载 Flash 驱动代码（Flash Driver/Kernel），参数为待下载代码长度。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xCC" }
+      - { pos: "1", type: "BYTE", name: "Reserved", desc: "0x00" }
+      - { pos: "2..3", type: "WORD", name: "Codesize [AG]", desc: "待下载的 Flash 驱动代码大小" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF（准备就绪，主站随后用 DOWNLOAD 写入驱动，再将 MTA 指回入口并调用 PROGRAM_START）" }
+    errors: ["ERR_GENERIC", "ERR_ACCESS_LOCKED", "ERR_OUT_OF_RANGE"]
+    example_req:
+      - { hex: "CC", lbl: "PGM_PREP", cls: "b-pid" }
+      - { hex: "00", lbl: "Rsv", cls: "b-fill" }
+      - { hex: "00 08", lbl: "Size=2048", cls: "b-data" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+    example_note: "高安全 ECU 出厂 ROM 中通常不固化 Flash 擦写例程以防意外篡改，需先通过 SET_MTA + PROGRAM_PREPARE + DOWNLOAD 把擦写算法注入 RAM，再 PROGRAM_START。"
+    pitfall: "下载完 Flash 驱动后调用 PROGRAM_START 前，别忘了再次 SET_MTA 指向驱动入口地址（规范要求）！"
+    related: ["PROGRAM_START", "SET_MTA", "DOWNLOAD"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.5.7 [R1]"
+
+  - pid: "0xCB"
+    name: "PROGRAM_FORMAT"
+    group: "PGM"
+    support: "optional"
+    version: "1.0"
+    summary: "在连续编程序列开始时声明后续数据的压缩算法、加密算法、编程顺序与寻址模式（绝对物理地址 vs 功能流模式）。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xCB" }
+      - { pos: "1", type: "BYTE", name: "Compression Method", desc: "0x00=未压缩，0x80..0xFF=厂商自定义" }
+      - { pos: "2", type: "BYTE", name: "Encryption Method", desc: "0x00=未加密，0x80..0xFF=厂商自定义" }
+      - { pos: "3", type: "BYTE", name: "Programming Method", desc: "0x00=顺序编程，0x80..0xFF=厂商自定义" }
+      - { pos: "4", type: "BYTE", name: "Access Method", desc: "0x00=Absolute（物理地址）；0x01=Functional（MTA 作块序列计数器）" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+    errors: ["ERR_SEQUENCE", "ERR_MODE_NOT_VALID", "ERR_PGM_ACTIVE"]
+    example_req:
+      - { hex: "CB", lbl: "PGM_FMT", cls: "b-pid" }
+      - { hex: "00", lbl: "NoComp", cls: "b-fill" }
+      - { hex: "81", lbl: "Enc=0x81", cls: "b-data" }
+      - { hex: "00", lbl: "Seq=0", cls: "b-fill" }
+      - { hex: "00", lbl: "AbsAddr", cls: "b-data" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+    example_note: "主站从 A2L 的 IF_DATA XCP 节读取加密/压缩编码后，通过 PROGRAM_FORMAT 告知从站应选用哪种解密/解压器。"
+    pitfall: "每次发 SET_MTA 切段都会打断当前格式上下文，新段若仍需加密/压缩必须重新发 PROGRAM_FORMAT。"
+    related: ["PROGRAM", "GET_PGM_PROCESSOR_INFO"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.5.8 [R1]"
+
+  - pid: "0xCA"
+    name: "PROGRAM_NEXT"
+    group: "PGM"
+    support: "optional"
+    version: "1.0"
+    summary: "刷写 Block Mode 下的后续数据包，接续 PROGRAM 发送剩余待烧写数据，并通过剩余元素数校验丢包。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xCA" }
+      - { pos: "1", type: "BYTE", name: "n (Remaining elements)", desc: "包括本帧在内还剩余的编程元素数" }
+      - { pos: "2..MAX_CTO_PGM-1", type: "ELEMENT[]", name: "Data Elements", desc: "续传烧写数据（AG=4 时 Byte2..3 对齐填充）" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF（仅当最后一包完成时回复；序号不匹配则立刻回 0xFE 0x29 <期望剩余数>）" }
+    errors: ["ERR_SEQUENCE", "ERR_WRITE_PROTECTED", "ERR_GENERIC"]
+    example_req:
+      - { hex: "CA", lbl: "PGM_NEXT", cls: "b-pid" }
+      - { hex: "30", lbl: "Remain=48", cls: "b-data" }
+      - { hex: "12 34 56 78 ...", lbl: "FlashData", cls: "b-addr" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+    example_note: "与 DOWNLOAD_NEXT 完全对称，唯一区别是它把数据烧进 Flash 且受 MAX_CTO_PGM / MAX_BS_PGM / MIN_ST_PGM 约束。"
+    pitfall: "注意 PROGRAM_START 返回的 MIN_ST_PGM 常比普通通信 MIN_ST 更大，因为 Flash 页编程需要等待时间。"
+    related: ["PROGRAM", "PROGRAM_START"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.5.9 [R1]"
+
+  - pid: "0xC9"
+    name: "PROGRAM_MAX"
+    group: "PGM"
+    support: "optional"
+    version: "1.0"
+    summary: "固定满帧 Flash 烧写（省去长度字节），把整帧有效字节全部烧写到 MTA 并后移。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xC9" }
+      - { pos: "AG..MAX_CTO_PGM-1", type: "ELEMENT[]", name: "Data Elements", desc: "固定 (MAX_CTO_PGM/AG - 1) 个元素" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+    errors: ["ERR_SEQUENCE", "ERR_WRITE_PROTECTED", "ERR_GENERIC"]
+    example_req:
+      - { hex: "C9", lbl: "PGM_MAX", cls: "b-pid" }
+      - { hex: "11 22 33 44 55 66 77", lbl: "7B Fixed", cls: "b-addr" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+    example_note: "经典 CAN（MAX_CTO_PGM=8）下用 PROGRAM_MAX 每次可多塞 1 个有效数据字节（7B vs 6B）。"
+    pitfall: "不得在 PROGRAM + PROGRAM_NEXT 的 Block Mode 序列中途混入 PROGRAM_MAX。"
+    related: ["PROGRAM", "DOWNLOAD_MAX"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.5.10 [R1]"
+
+  - pid: "0xC8"
+    name: "PROGRAM_VERIFY"
+    group: "PGM"
+    support: "optional"
+    version: "1.0"
+    summary: "在 Flash 烧写结束后触发从站内部完整性校验（Mode 0），或下发主站侧计算好的 CRC/签名值由从站比对（Mode 1）。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xC8" }
+      - { pos: "1", type: "BYTE", name: "Verification Mode", desc: "0x00=请求启动内部校验例程；0x01=下发校验值给从站验证" }
+      - { pos: "2..3", type: "WORD", name: "Verification Type", desc: "0x0001 标定区, 0x0002 代码区, 0x0004 全 Flash, 0x0100..0xFF00 用户自定义" }
+      - { pos: "4..7", type: "DWORD", name: "Verification Value", desc: "Mode 1 时携带的校验码（如 32 位 CRC）；Mode 0 填 0" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF（校验通过；若校验失败返回 0xFE 0x32 ERR_VERIFY）" }
+    errors: ["ERR_VERIFY", "ERR_OUT_OF_RANGE", "ERR_GENERIC"]
+    example_req:
+      - { hex: "C8", lbl: "PGM_VFY", cls: "b-pid" }
+      - { hex: "01", lbl: "SendVal", cls: "b-data" }
+      - { hex: "01 00", lbl: "CalArea", cls: "b-data" }
+      - { hex: "A1 B2 C3 D4", lbl: "CRC32", cls: "b-addr" }
+    example_res:
+      - { hex: "FF", lbl: "RES(Valid)", cls: "b-res" }
+    example_note: "下发标定区 CRC32=0xD4C3B2A1 由从站核验，确认无误后再发送 PROGRAM_RESET 激活新数据。"
+    pitfall: "若返回 ERR_VERIFY (0x32) 属于 S3 严重错误，切勿直接复位或上电运行半残固件，应重新擦除并重刷！"
+    related: ["PROGRAM", "PROGRAM_RESET", "BUILD_CHECKSUM"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.5.11 [R1]"
+
+  # ==================== TIME: Time Correlation (1 cmd) ====================
+  - pid: "0xC6"
+    name: "TIME_CORRELATION_PROPERTIES"
+    group: "TIME"
+    support: "optional"
+    version: "1.3"
+    summary: "配置或查询高级多时钟时间关联特性（扩展响应格式、Time Sync Bridge 跨总线桥接、逻辑时钟簇 Cluster ID 与时钟拓扑信息）。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xC6" }
+      - { pos: "1", type: "BYTE", name: "SET_PROPERTIES", desc: "bit1:0 RESPONSE_FMT(0不改,1/2启用扩展), bit3:2 TIME_SYNC_BRIDGE(0不改,1开,2关), bit4 SET_CLUSTER_ID" }
+      - { pos: "2", type: "BYTE", name: "GET_PROPERTIES_REQUEST", desc: "bit0 GET_CLK_INFO（置 1 则将 MTA 设为可观测时钟详情数据块首址供 UPLOAD）" }
+      - { pos: "3", type: "BYTE", name: "Reserved", desc: "0x00" }
+      - { pos: "4..5", type: "WORD", name: "CLUSTER_ID", desc: "逻辑时间簇 ID（SET_CLUSTER_ID=1 时生效，用于过滤组播锁存命令）" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+      - { pos: "1", type: "BYTE", name: "SLAVE_CONFIG", desc: "当前生效的 RESPONSE_FMT / DAQ_TS_RELATION / TIME_SYNC_BRIDGE" }
+      - { pos: "2", type: "BYTE", name: "OBSERVABLE_CLOCKS", desc: "XCP 从站时钟、Grandmaster 同步时钟、ECU 时钟的可读与可观测状态" }
+      - { pos: "3", type: "BYTE", name: "SYNC_STATE", desc: "当前时钟同步/校频（Syntonized/Synchronized）状态" }
+      - { pos: "4", type: "BYTE", name: "CLOCK_INFO", desc: "指示哪些时钟具备详细描述块" }
+      - { pos: "5", type: "BYTE", name: "Reserved", desc: "0x00" }
+      - { pos: "6..7", type: "WORD", name: "CLUSTER_ID", desc: "当前生效的 Cluster ID" }
+    errors: ["ERR_OUT_OF_RANGE", "ERR_TIMECORR_STATE_CHANGE", "ERR_CMD_UNKNOWN"]
+    example_req:
+      - { hex: "C6", lbl: "TIME_PROP", cls: "b-pid" }
+      - { hex: "12", lbl: "Clus|Fmt=2", cls: "b-data" }
+      - { hex: "01", lbl: "GetClkInfo", cls: "b-data" }
+      - { hex: "00", lbl: "Rsv", cls: "b-fill" }
+      - { hex: "01 00", lbl: "Cluster=1", cls: "b-addr" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+      - { hex: "02", lbl: "Fmt=2", cls: "b-data" }
+      - { hex: "04", lbl: "GM_Sync", cls: "b-data" }
+      - { hex: "01", lbl: "Synced", cls: "b-data" }
+      - { hex: "03", lbl: "ClkInfo=3", cls: "b-data" }
+      - { hex: "00", lbl: "Rsv", cls: "b-fill" }
+      - { hex: "01 00", lbl: "Cluster=1", cls: "b-addr" }
+    example_note: "多域控联合测量（如 CAN-FD + 以太网 gPTP 时钟对齐）前，上位机先发 C6 开启扩展格式并绑定 Cluster ID=1，之后就能用组播 GET_DAQ_CLOCK_MULTICAST 做亚微秒级对齐。"
+    pitfall: "当 MAX_CTO=8 时即使启用高级时间关联，GET_DAQ_CLOCK 仍必须回退到兼容格式（8 字节塞不下多时钟扩展负载）。"
+    related: ["GET_DAQ_CLOCK", "TRANSPORT_LAYER_CMD", "UPLOAD"]
+    spec_ref: "ASAM MCD-1 XCP §7.5.6.1 [R1][R4]"
+
+  # ==================== L1: XCP 1.4/1.5 Extended Level-1 Commands (0xC0 + Sub, 3 cmds) ====================
+  - pid: "0xC0 0x00"
+    name: "GET_VERSION"
+    group: "L1"
+    support: "optional"
+    version: "1.4"
+    summary: "获取精确到主/次版本号（Major + Minor）的协议层与当前传输层版本，弥补 CONNECT 仅返回主版本号的不足。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xC0（Level-1 扩展命令前缀）" }
+      - { pos: "1", type: "BYTE", name: "Sub-command", desc: "固定 0x00 (GET_VERSION)" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+      - { pos: "1", type: "BYTE", name: "Reserved", desc: "0x00（对齐保留）" }
+      - { pos: "2", type: "BYTE", name: "Protocol Major", desc: "协议层主版本号（如 0x01）" }
+      - { pos: "3", type: "BYTE", name: "Protocol Minor", desc: "协议层次版本号（如 0x05 代表 XCP 1.5）" }
+      - { pos: "4", type: "BYTE", name: "Transport Major", desc: "当前传输层主版本号（如 0x01）" }
+      - { pos: "5", type: "BYTE", name: "Transport Minor", desc: "当前传输层次版本号（如 0x04）" }
+    errors: ["ERR_CMD_UNKNOWN", "ERR_SUBCMD_UNKNOWN"]
+    example_req:
+      - { hex: "C0", lbl: "L1_EXT", cls: "b-pid" }
+      - { hex: "00", lbl: "GET_VER", cls: "b-data" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+      - { hex: "00", lbl: "Rsv", cls: "b-fill" }
+      - { hex: "01 05", lbl: "Proto 1.5", cls: "b-data" }
+      - { hex: "01 04", lbl: "Trans 1.4", cls: "b-data" }
+    example_note: "XCP 1.4 引入 0xC0 前缀后，上位机可通过 C0 00 精确区分从站是 1.3、1.4 还是 1.5，从而决定能否使用 Packed DAQ。"
+    pitfall: "早期 XCP 1.0~1.3 从站不认识 0xC0 前缀会返回 ERR_CMD_UNKNOWN (0x20)；上位机应优雅降级为读取 CONNECT 返回的粗略主版本。"
+    related: ["CONNECT", "SET_DAQ_PACKED_MODE"]
+    spec_ref: "ASAM MCD-1 XCP V1.4/V1.5 & Vector XCP Book §1.3 [R1][R4]"
+
+  - pid: "0xC0 0x01"
+    name: "SET_DAQ_PACKED_MODE"
+    group: "L1"
+    support: "optional"
+    version: "1.4"
+    summary: "为指定 DAQ 列表配置打包模式（Packed DAQ）：将多个高频连续采样样本聚合到一个 DTO 中并共用单个时间戳，极大降低 10kHz~100kHz 采样的协议开销。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xC0" }
+      - { pos: "1", type: "BYTE", name: "Sub-command", desc: "固定 0x01 (SET_DAQ_PACKED_MODE)" }
+      - { pos: "2..3", type: "WORD", name: "DAQ_LIST_NUMBER", desc: "目标 DAQ 列表号" }
+      - { pos: "4", type: "BYTE", name: "DAQ_PACKED_MODE", desc: "0=不打包(常规); 1=Element-grouped(按信号分组); 2=Event-grouped(按事件帧分组)" }
+      - { pos: "5", type: "BYTE", name: "DPM_TIMESTAMP_MODE", desc: "打包模式下仅保留 1 个时间戳（如 bit0=0 末样本时间戳, 1 首样本时间戳；仅 Mode!=0 时有效）" }
+      - { pos: "6..7", type: "WORD", name: "DPM_SAMPLE_COUNT", desc: "单个 DTO 内打包的连续样本数 [2..65535]" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+    errors: ["ERR_CMD_UNKNOWN", "ERR_SUBCMD_UNKNOWN", "ERR_OUT_OF_RANGE", "ERR_MODE_NOT_VALID", "ERR_DAQ_CONFIG"]
+    example_req:
+      - { hex: "C0", lbl: "L1_EXT", cls: "b-pid" }
+      - { hex: "01", lbl: "SET_PACK", cls: "b-data" }
+      - { hex: "00 00", lbl: "DAQ=0", cls: "b-addr" }
+      - { hex: "01", lbl: "ElemGrp", cls: "b-data" }
+      - { hex: "00", lbl: "LastTS", cls: "b-data" }
+      - { hex: "0A 00", lbl: "Samples=10", cls: "b-data" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+    example_note: "在电机FOC 20kHz 电流环采样中，将 10 个连续样本（DPM_SAMPLE_COUNT=10）打包成 1 个以太网/CAN-FD DTO 发出，包头与时间戳开销直接降至 1/10。"
+    pitfall: "Packed DAQ 要求单个样本周期恒定，上位机按单个时间戳与采样周期推算其余 N-1 个样本的时间；若事件周期抖动大则不能开打包模式。"
+    related: ["GET_DAQ_PACKED_MODE", "GET_VERSION", "SET_DAQ_LIST_MODE"]
+    spec_ref: "ASAM MCD-1 XCP V1.4/V1.5 & Vector XCP Book §1.3 [R1][R4]"
+
+  - pid: "0xC0 0x02"
+    name: "GET_DAQ_PACKED_MODE"
+    group: "L1"
+    support: "optional"
+    version: "1.4"
+    summary: "查询指定 DAQ 列表当前是否启用了 Packed DAQ 打包模式及其时间戳编码与打包样本数。"
+    req_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "固定 0xC0" }
+      - { pos: "1", type: "BYTE", name: "Sub-command", desc: "固定 0x02 (GET_DAQ_PACKED_MODE)" }
+      - { pos: "2..3", type: "WORD", name: "DAQ_LIST_NUMBER", desc: "目标 DAQ 列表号" }
+    res_fields:
+      - { pos: "0", type: "BYTE", name: "PID", desc: "0xFF" }
+      - { pos: "1", type: "BYTE", name: "Reserved", desc: "0x00" }
+      - { pos: "2", type: "BYTE", name: "DAQ_PACKED_MODE", desc: "0=未打包；1=Element-grouped；2=Event-grouped" }
+      - { pos: "3", type: "BYTE", name: "DPM_TIMESTAMP_MODE", desc: "（仅 Mode=1/2 时返回）时间戳放置模式" }
+      - { pos: "4..5", type: "WORD", name: "DPM_SAMPLE_COUNT", desc: "（仅 Mode=1/2 时返回）单 DTO 打包样本数" }
+    errors: ["ERR_CMD_UNKNOWN", "ERR_SUBCMD_UNKNOWN", "ERR_OUT_OF_RANGE"]
+    example_req:
+      - { hex: "C0", lbl: "L1_EXT", cls: "b-pid" }
+      - { hex: "02", lbl: "GET_PACK", cls: "b-data" }
+      - { hex: "00 00", lbl: "DAQ=0", cls: "b-addr" }
+    example_res:
+      - { hex: "FF", lbl: "RES", cls: "b-res" }
+      - { hex: "00", lbl: "Rsv", cls: "b-fill" }
+      - { hex: "01", lbl: "ElemGrp", cls: "b-data" }
+      - { hex: "00", lbl: "LastTS", cls: "b-data" }
+      - { hex: "0A 00", lbl: "Samples=10", cls: "b-data" }
+    example_note: "当 DAQ_PACKED_MODE=0 时，从站只回 3 个字节（FF 00 00）；启用打包后回 6 个字节携带完整参数。"
+    pitfall: "切勿在 DAQ_PACKED_MODE=0 时去读取响应帧的 Byte3..5，因为未打包模式下短响应只有 3 字节。"
+    related: ["SET_DAQ_PACKED_MODE", "GET_DAQ_LIST_MODE"]
+    spec_ref: "ASAM MCD-1 XCP V1.4/V1.5 & Vector XCP Book §1.3 [R1][R4]"

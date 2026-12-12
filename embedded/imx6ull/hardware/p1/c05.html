@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>1.5 电感与磁珠：储能和滤波不是一回事 | 第一篇 · 电学与器件基础 | i.MX6ULL 学习手册</title>
+<meta name="description" content="从 v=L·di/dt 推到饱和电流、DCR、DCDC 纹波计算，并区分电感与磁珠；用板上 L2 2.2µH、L1/L3 4.7µH、以太网 220R 磁珠的真实数值算一遍。">
+<link rel="stylesheet" href="../../assets/style.css">
+<link rel="stylesheet" href="../../assets/book.css">
+<link rel="stylesheet" href="../../assets/mobile.css">
+</head><body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+  <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+  <div class="spacer"></div>
+  <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home" href="../../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+
+<div class="shell">
+  <aside id="sidebar"><div class="vol-h">第一篇 · 电学与器件基础</div><ol id="sideList"></ol><div class="vol-nav" id="volNav"></div></aside>
+  <main class="doc book">
+    <div class="ch-meta"><span class="lv">第一篇 · 电学基础</span><span class="sep">/</span>第 5 章<span class="sep">/</span>约 50 分钟</div>
+    <h1>电感与磁珠：储能和滤波不是一回事</h1>
+    <p class="lede">电感是「电流的惯性」：电流不能突变，想变就得加电压。DCDC 靠它储能做转换，磁珠靠它把高频噪声变成热。两者外形常常一样（都是黑色小方块），但<b>一个是储能器件，一个是耗能器件</b>，混用会直接炸机。这一章把 v=L·di/dt 讲到「纹波该多大、饱和电流够不够」。</p>
+
+    <div class="goals">
+      <h4>读完这一章，你应该能</h4>
+      <ol>
+        <li>写出 v=L·di/dt 与 E=½LI²，解释「电感电流不能突变」</li>
+        <li>看懂三个关键参数：I<sub>sat</sub>（饱和）、I<sub>rms</sub>（温升）、DCR（直流电阻）</li>
+        <li>用 ΔI = V<sub>out</sub>(1−D)/(L·f) 算出 DCDC 的纹波电流与峰值电流</li>
+        <li>说清磁珠为什么不能当 DCDC 电感、电感为什么不能当磁珠</li>
+        <li>用本板 L2 2.2µH、L1/L3 4.7µH、以太网 220R 磁珠验证</li>
+      </ol>
+    </div>
+
+    <h2><span class="n">1.5.1</span>电流的惯性：v = L·di/dt</h2>
+    <p>电感的定义式：<b>v = L · di/dt</b>。含义是：<b>电感中的电流不能突变</b>。想让电流变化，必须在它两端加电压；变化越快（di/dt 越大），需要的电压越高。</p>
+    <p>这解释了三个现象：</p>
+    <ul>
+      <li><b>断开电感瞬间</b>会产生很高的反向电压（di/dt 极大），所以继电器、蜂鸣器、电机都要加续流二极管；DCDC 里则由低侧 MOS 或肖特基承担续流。</li>
+      <li><b>电感对直流是短路</b>（di/dt=0，电压为零，只剩 DCR），对交流阻抗随频率上升。</li>
+      <li><b>储能 E = ½LI²</b>：DCDC 每一周期把能量从电感搬到输出，电感量越大、电流越大，能搬的越多。</li>
+    </ul>
+    <p>阻抗：<b>|Z<sub>L</sub>| = 2πfL</b>。算两个数：4.7µH 在 500kHz 是 14.8Ω，在 100Hz 只有 3mΩ——<b>同一个器件，低频几乎透明，高频才是「墙」</b>。这就是电感能「通直流、阻交流」的原因。</p>
+
+    <h2><span class="n">1.5.2</span>三个参数：饱和、温升、DCR</h2>
+    <table>
+      <thead><tr><th>参数</th><th>含义</th><th>超了会怎样</th></tr></thead>
+      <tbody>
+        <tr><td class="nm">I<sub>sat</sub></td><td>磁芯饱和电流：电感量掉到标称 70%（或 90%）时的直流电流</td><td>电感量骤降 → 纹波暴涨、峰值电流失控、DCDC 过流保护甚至烧 MOS</td></tr>
+        <tr><td class="nm">I<sub>rms</sub></td><td>温升电流：使线圈温度上升 40°C（常见判据）的电流</td><td>线圈过热、绝缘老化、DCR 上升、效率下降</td></tr>
+        <tr><td class="nm">DCR</td><td>直流电阻（mΩ 级）</td><td>I²R 损耗：2A 通过 50mΩ 就是 0.2W，效率与温升都受影响</td></tr>
+      </tbody>
+    </table>
+    <p>选型判据：<b>峰值电流 &lt; I<sub>sat</sub> 的 80%；有效电流 &lt; I<sub>rms</sub> 的 80%</b>。只看电感量不看这两个，是新手最典型的错误——「4.7µH 一样的啊」，可一个是 1A 饱和、一个是 5A 饱和。</p>
+
+    <h2><span class="n">1.5.3</span>DCDC 电感怎么算：纹波与峰值</h2>
+    <p>Buck 电路在开关导通期间，电感电流线性上升；关断期间线性下降。纹波（峰峰值）近似：</p>
+    <p style="text-align:center">ΔI = V<sub>out</sub> × (1 − D) / (L × f)，其中 D = V<sub>out</sub>/V<sub>in</sub></p>
+    <p>算本板 U8（TMI3113，输出 DCDC_3V3）这一路，取 L2 = 2.2µH、f = 1MHz、V<sub>in</sub>=5V、V<sub>out</sub>=3.32V：</p>
+    <ul>
+      <li>D = 3.32/5 = 0.664，1−D = 0.336；</li>
+      <li>ΔI = 3.32×0.336/(2.2µH×1MHz) = 1.115/2.2 ≈ <b>0.51A</b>；</li>
+      <li>若负载 1A，峰值 I<sub>pk</sub> = 1 + 0.51/2 ≈ <b>1.26A</b>，谷值 0.74A。</li>
+    </ul>
+    <p>所以这颗电感的 I<sub>sat</sub> 至少要 >1.6A（1.26/0.8），I<sub>rms</sub> 要 >1A。选 4.7µH 的话 ΔI 降到 0.24A，峰值 1.12A，余量更大，但电感体积/成本上升——<b>电感量与纹波是反比关系</b>，这是设计时最直接的取舍。</p>
+    <p>再看反馈：图里 R64=100K、R66=22K，注释写「#R1/R2=4.5」「0.6V」，即 V<sub>out</sub>=0.6×(1+100/22)=<b>3.33V</b>。这与 1.2 章用 DCJ5060 反推出的 0.768V 是<b>两颗不同的芯片、两个不同的基准</b>——读图时必须逐颗查，不能跨芯片套用。</p>
+
+    <figure class="fig">
+      <img src="../../assets/img/sch/core_p1_ind.png" alt="CORE V2.0 第 1 页 L2 2.2µH 与反馈网络" loading="lazy">
+      <figcaption><b>图 1-6</b>　CORE V2.0 第 1 页原图：<b>L2 = 2.2µH</b> 是 U8（TMI3113）的储能电感；反馈 <b>R64 100K / R66 22K</b>，图上直接标了「0.6V」与「#R1/R2=4.5」；C107 22pF 是前馈电容；C89 22µF + C90 104 是输出电容；R65 50Ω + Q4 2SK3018 是<b>掉电放电</b>回路（DISCHG_EN 拉高时把 3.3V 迅速泄掉，防止二次上电时序错乱）。<a class="zoom" href="../../assets/img/sch/core_p1_ind.png" target="_blank" rel="noopener">原图 ↗</a></figcaption>
+    </figure>
+
+    <h2><span class="n">1.5.4</span>磁珠：看起来像电感，其实是「高频电阻」</h2>
+    <p>磁珠（ferrite bead）是铁氧体材料做的小元件，等效为「小电感 + 一个随频率上升的电阻」。它的标法是在某个频率下的阻抗，例如 <b>220Ω@100MHz</b>。关键差别：</p>
+    <table>
+      <thead><tr><th>对比项</th><th>功率电感</th><th>磁珠</th></tr></thead>
+      <tbody>
+        <tr><td class="nm">目的</td><td>储能、传递能量</td><td>吸收高频噪声，转成热</td></tr>
+        <tr><td class="nm">直流电阻</td><td>几十 mΩ，要小</td><td>几十 mΩ–几 Ω</td></tr>
+        <tr><td class="nm">饱和</td><td>有明确 I<sub>sat</sub>，必须留余量</td><td>也会饱和，但通常电流很小</td></tr>
+        <tr><td class="nm">能当 DCDC 电感吗</td><td>能</td><td><b>不能</b>：阻抗特性不对、损耗大、饱和后失效</td></tr>
+      </tbody>
+    </table>
+    <p>本板 MINI p3 的以太网供电就用了磁珠：<b>L3 220R@100MHz + C13 10µF</b>，给 PHY 的模拟电源做「π 型滤波」。它的作用是拦住开关噪声进 PHY，不是储能。若把它换成 4.7µH 功率电感，滤波效果反而变差（低频阻抗不够、Q 值不合适）。</p>
+    <p>反过来说，把磁珠当 DCDC 电感用，会立刻出问题：磁珠的饱和电流通常只有几十~几百 mA，DCDC 的峰值电流一上去就饱和，电感量塌到接近 0，纹波电流暴涨，MOS 过流。</p>
+
+    <h2><span class="n">1.5.5</span>续流与反向电动势：为什么必须有「泄放路径」</h2>
+    <p>回忆 v=L·di/dt：如果电流必须在极短时间内归零（比如关断 MOS、拔掉继电器），di/dt 极大，电感会产生极高的反向电压，击穿驱动管。解决方案是给它一条<b>续流通路</b>：</p>
+    <ul>
+      <li><b>Buck（同步整流）</b>：低侧 MOS 在关断期间导通，电感电流经它续流。</li>
+      <li><b>非同步 Buck</b>：用肖特基二极管续流（板上 SS34 就是这类角色之一）。</li>
+      <li><b>继电器/蜂鸣器/电机</b>：线圈并联续流二极管（方向反接），把能量泄回电源。</li>
+    </ul>
+    <p>本板蜂鸣器由 Q1（SS8550 PNP）驱动，属于「小功率、可听声」场景，续流要求不高；但如果你自己加继电器，务必加 1N4148/SS34 级别的续流管，否则三极管会被反向电压打穿。</p>
+
+    <h2><span class="n">1.5.6</span>怎么测：LCR、DCR 与「饱和验证」</h2>
+      <ol class="steps">
+        <li><b>测电感量</b>：LCR 表在 100kHz（或手册指定频率）测。注意测试电流很小，测出来的是「小信号电感」，不代表大电流下还有这么多。</li>
+        <li><b>测 DCR</b>：万用表四线/电阻档，读数通常是几十 mΩ。这个值直接进 I²R 损耗计算。</li>
+        <li><b>验证饱和</b>：给电感加直流偏置（电源 + 限流电阻 + 电流表），逐步加大电流并测电感量；当电感量掉到 70% 时那个电流就是实际 I<sub>sat</sub>。没有专用仪器时，可用「DCDC 满载 + 示波器看纹波是否突然变大」间接判断。</li>
+      </ol>
+    <p>现场排查的一个信号：<b>DCDC 满载时纹波突然变大、效率骤降、电感发烫</b>——优先怀疑电感饱和（选型电流不够）或磁芯破损。</p>
+
+    <div class="demo">
+      <div class="dh"><b>DCDC 纹波 / 峰值电流计算器</b><span>输入 Vin/Vout/L/f/负载，算 ΔI、峰值与所需 Isat</span></div>
+      <div class="db">
+        <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:10px">
+          <div><div style="font-size:12px;color:#9fb0c7">Vin <b id="vinv" style="color:#5ff1ef">5.0</b> V</div><input id="vin" type="range" min="2" max="24" step="0.1" value="5" style="width:100%;accent-color:#5ff1ef"></div>
+          <div><div style="font-size:12px;color:#9fb0c7">Vout <b id="voutv" style="color:#5ff1ef">3.32</b> V</div><input id="vout" type="range" min="0.6" max="20" step="0.01" value="3.32" style="width:100%;accent-color:#5ff1ef"></div>
+          <div><div style="font-size:12px;color:#9fb0c7">L <b id="lv" style="color:#5ff1ef">2.2</b> µH</div><input id="l" type="range" min="0.5" max="22" step="0.1" value="2.2" style="width:100%;accent-color:#5ff1ef"></div>
+          <div><div style="font-size:12px;color:#9fb0c7">f <b id="fv" style="color:#5ff1ef">1000</b> kHz</div><input id="f" type="range" min="100" max="3000" step="10" value="1000" style="width:100%;accent-color:#5ff1ef"></div>
+          <div><div style="font-size:12px;color:#9fb0c7">负载 <b id="iov" style="color:#5ff1ef">1.0</b> A</div><input id="io" type="range" min="0.1" max="5" step="0.05" value="1" style="width:100%;accent-color:#5ff1ef"></div>
+        </div>
+        <div id="lOut" style="margin-top:14px;padding:14px 16px;border-radius:12px;border:1px solid rgba(95,241,239,.3);background:rgba(95,241,239,.06);font-size:13.5px;line-height:2;color:#cfdcf7"></div>
+      </div>
+    </div>
+
+    <h2><span class="n">1.5.7</span>五个设计误区</h2>
+    <ol>
+      <li><b>只看电感量，不看 I<sub>sat</sub>。</b>同样的 4.7µH，饱和电流可能差 5 倍。</li>
+      <li><b>把磁珠当电感用。</b>磁珠是耗能器件，不能储能，饱和电流极小。</li>
+      <li><b>用 LCR 小信号测值判断大电流性能。</b>小信号电感 ≠ 满载电感。</li>
+      <li><b>忘算 DCR 损耗。</b>2A 过 50mΩ 就是 0.2W，效率与温升都要算。</li>
+      <li><b>电感靠近高阻节点/晶振。</b>漏磁会耦合噪声，尤其是非屏蔽绕线电感。</li>
+    </ol>
+
+    <h3>练习（答案在折叠里）</h3>
+    <details class="quiz"><summary>1. 4.7µH 在 500kHz 的阻抗？在 100Hz 呢？</summary><div class="ans">2π×500k×4.7µ≈14.8Ω；2π×100×4.7µ≈3mΩ。</div></details>
+    <details class="quiz"><summary>2. Vin=5V、Vout=3.3V、L=4.7µH、f=1MHz，ΔI 多少？</summary><div class="ans">D=0.66，ΔI=3.3×0.34/(4.7µ×1M)≈0.239A。</div></details>
+    <details class="quiz"><summary>3. 上题负载 1A，峰值电流多少？I<sub>sat</sub> 至少选多少？</summary><div class="ans">峰值≈1.12A；按 80% 判据 I<sub>sat</sub> ≥ 1.4A。</div></details>
+    <details class="quiz"><summary>4. 为什么磁珠不能替代 DCDC 电感？</summary><div class="ans">磁珠是高频耗能元件，饱和电流小、不能有效储能，饱和后电感量塌陷，会导致纹波失控。</div></details>
+    <details class="quiz"><summary>5. 电感 DCR 50mΩ、电流 2A，损耗多少？</summary><div class="ans">I²R=4×0.05=0.2W，占输出功率的比例要计入效率。</div></details>
+    <details class="quiz"><summary>6. 继电器线圈不加续流二极管会怎样？</summary><div class="ans">关断瞬间 di/dt 极大，线圈产生高压反向尖峰，击穿驱动三极管/MOS。</div></details>
+
+    <div class="ch-nav"><a href="c04.html"><span>上一章</span><b>← 1.4 电容</b></a>
+      <a class="nx" id="chNavNext" href="c06.html"><span>下一章</span><b>1.6 二极管家族 →</b></a></div>
+  </main>
+</div>
+<script src="../../assets/parts.js"></script><script src="../../assets/part.js"></script>
+<script>
+renderPart('p1','c05.html');
+(function(){
+  function calc(){
+    var vin=+document.getElementById('vin').value, vout=+document.getElementById('vout').value;
+    var l=+document.getElementById('l').value*1e-6, f=+document.getElementById('f').value*1e3;
+    var io=+document.getElementById('io').value;
+    document.getElementById('vinv').textContent=vin.toFixed(1);
+    document.getElementById('voutv').textContent=vout.toFixed(2);
+    document.getElementById('lv').textContent=(l*1e6).toFixed(1);
+    document.getElementById('fv').textContent=(f/1e3).toFixed(0);
+    document.getElementById('iov').textContent=io.toFixed(2);
+    var D=vout/vin, dI=vout*(1-D)/(l*f), ipk=io+dI/2, isat=ipk/0.8;
+    var ccm = dI/2 < io;
+    document.getElementById('lOut').innerHTML=
+      '<b style="color:#eaf3ff;font-size:15px">占空比 D='+D.toFixed(3)+'　ΔI='+(dI*1000).toFixed(0)+' mA　峰值='+ipk.toFixed(2)+' A</b><br>'+
+      '所需 I<sub>sat</sub> ≥ '+isat.toFixed(2)+' A（按 80% 余量）<br>'+
+      '模式：'+(ccm?'<span style="color:#9df3c2">CCM（连续导通，纹波相对负载较小）</span>':'<span style="color:#ffd27a">DCM（断续导通，轻载时纹波占比大、环路可能不稳）</span>')+
+      '<br><span style="color:#6f7f9c;font-size:11.5px">ΔI 与 L、f 成反比；想减小纹波就加大 L 或提高 f，但两者都带来体积/损耗代价。</span>';
+  }
+  ['vin','vout','l','f','io'].forEach(function(id){document.getElementById(id).addEventListener('input',calc)});
+  calc();
+})();
+</script>
+</body></html>

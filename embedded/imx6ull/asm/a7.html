@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>第 07 章 · C 与汇编互调：四条约束和两个别省 | i.MX6ULL 学习手册</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/doc-compat.css">
+<link rel="stylesheet" href="../assets/mobile.css">
+<link rel="stylesheet" href="../assets/asm.css">
+</head><body style="--acc:#03d6b4">
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+    <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+    <div class="spacer"></div>
+    <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home hide-sm" href="index.html">☰ 汇编目录</a>
+  <a class="home" href="../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+  <aside id="sidebar">
+    <div class="vol-h">手写 ARM 汇编 · 10 篇</div>
+    <ol>
+      <li><a href="index.html"><span class="no">⌂</span><span>路口目录<span class="sub">篇目总览与读法</span></span></a></li>
+      <li><a href="a0.html"><span class="no">00</span><span>为什么非写不可<span class="sub">三个真实场景，和一笔成本账</span></span></a></li>
+      <li><a href="a1.html"><span class="no">01</span><span>最小可跑：工具链与第一条指令<span class="sub">编、链接、反汇编，看到自己写的字节</span></span></a></li>
+      <li><a href="a2.html"><span class="no">02</span><span>寄存器与立即数：那道 8 位旋转墙<span class="sub">16 个寄存器、APSR、4096 种立即数</span></span></a></li>
+      <li><a href="a3.html"><span class="no">03</span><span>寻址与栈：地址是怎么算出来的<span class="sub">四种寻址、批量搬运、满递减栈</span></span></a></li>
+      <li><a href="a4.html"><span class="no">04</span><span>函数调用与 AAPCS：lr 为什么必须保<span class="sub">传参、返回、保存责任、栈帧布局</span></span></a></li>
+      <li><a href="a5.html"><span class="no">05</span><span>条件码与分支：两套门，别走错<span class="sub">cmp 的本质、14 个条件、IT 块</span></span></a></li>
+      <li><a href="a6.html"><span class="no">06</span><span>位操作：配置一个寄存器的标准三行<span class="sub">bic/orr/bfi，掩码怎么造出来</span></span></a></li>
+      <li><a href="a7.html" class="active"><span class="no">07</span><span>C 与汇编互调：四条约束和两个别省<span class="sub">内联汇编、volatile、memory clobber</span></span></a></li>
+      <li><a href="a8.html"><span class="no">08</span><span>裸机第一条：在这块板子上点灯<span class="sub">关狗、开钟、配脚、定方向</span></span></a></li>
+      <li><a href="a9.html"><span class="no">09</span><span>二十道练习清单<span class="sub">A/B/C 三档，每题都写了验收法</span></span></a></li>
+    </ol>
+    <div class="vol-nav"><a href="../hardware/index.html">硬件入口</a><a href="../juan/index.html">十四卷总览</a></div>
+  </aside>
+  <main class="doc">
+    <div class="doc-kicker">汇编练习 · i.MX6ULL / Cortex-A7 <span>·</span> 第 07 章</div>
+    <div class="ch-head">
+      <h1>C 与汇编互调：四条约束和两个别省</h1>
+      <div class="ch-meta"><span class="hot">第 07 章</span><span>约 24 分钟</span><span>◆ 可选读</span></div>
+    </div>
+<h2 id="s1">日常真正用到的，只有两种</h2>
+<ol>
+<li><b>内联汇编</b>（<code>asm volatile("...")</code>）：在 C 里插几条指令，用来做屏障、读特殊寄存器、执行协处理器指令。</li>
+<li><b>外部汇编函数</b>（<code>.S</code> 文件 + <code>extern</code> 声明）：整个函数用汇编写，比如上下文切换、启动 stub、极短的热路径。</li>
+</ol>
+<p>这两种都受同一套规则约束：<b>AAPCS</b>。C 侧不知道你在里面干了什么，只相信你守约。</p>
+<h2 id="s2">内联汇编的四种约束</h2>
+<pre class="asm"><code>asm volatile ("指令模板" : 输出 : 输入 : 破坏列表);</code></pre>
+<table class="regtbl"><thead><tr><th>约束</th><th>含义</th><th>例子</th></tr></thead><tbody><tr><td class="nm"><code>"r"</code></td><td>输入：放进任意通用寄存器</td><td class="nm"><code>asm("mov %0, %1" : "=r"(a) : "r"(b))</code></td></tr><tr><td class="nm"><code>"=r"</code></td><td>输出：只写、任意通用寄存器</td><td class="nm"><code>asm("mov %0, #1" : "=r"(a))</code></td></tr><tr><td class="nm"><code>"+r"</code></td><td>输入兼输出（读写）</td><td class="nm"><code>asm("add %0, %0, #1" : "+r"(a))</code></td></tr><tr><td class="nm"><code>"m"</code></td><td>内存操作数</td><td class="nm"><code>asm("str %0, %1" :: "r"(v), "m"(buf))</code></td></tr><tr><td class="nm"><code>"I"</code></td><td>立即数（编译期常量）</td><td class="nm"><code>asm("mov %0, %1" : "=r"(a) : "I"(3))</code></td></tr></tbody></table>
+<p>模板里的 <code>%0</code>、<code>%1</code> 是占位符，按「输出在前、输入在后」编号。修饰符：<code>%0</code> 可以加 <code>w</code>（16 位视图）、<code>b</code>（8 位视图）、<code>=</code>（只写）、<code>+</code>（读写）。</p>
+<pre class="asm"><code>static inline unsigned read_cpsr(void)
+{
+    unsigned v;
+    asm volatile ("mrs %0, cpsr" : "=r"(v));
+    return v;
+}
+
+static inline void write_sctlr(unsigned v)
+{
+    asm volatile ("mcr p15, 0, %0, c1, c0, 0" :: "r"(v) : "memory");
+}</code></pre>
+<h2 id="s3">两个「别省」：<code>volatile</code> 与 <code>"memory"</code></h2>
+<p><b>省掉 <code>volatile</code></b>：编译器认为这段代码没有副作用、输出也没人用，直接删掉，或者提到循环外。</p>
+<pre class="asm"><code><span class="c">/* 反例：这条会被优化掉 */</span>
+asm("mov r0, r0");
+
+<span class="c">/* 正确：空转也要留着 */</span>
+asm volatile ("mov r0, r0");</code></pre>
+<p><b>省掉 <code>"memory"</code> clobber</b>：编译器不知道你改了内存，会继续用寄存器里缓存的旧值。</p>
+<pre class="asm"><code>int flag = 0;
+asm volatile ("str %0, [%1]" :: "r"(1), "r"(&amp;flag));   /* 没写 : "memory" */
+while (!flag) { }<span class="c">                                       /* 编译器把 flag 缓存进寄存器 → 死循环 */</span></code></pre>
+<p>加上 <code>: "memory"</code> 后，编译器每次都会重新从内存读。<b>这就是「为什么延迟循环、写寄存器后要加 memory」的全部原因</b>，不是玄学。</p>
+<p>同样，编译器可能把相邻的两次 <code>str</code> 重排（因为它看不出顺序有意义），加 <code>"memory"</code> 也能拦住。</p>
+<h2 id="s4">屏障指令：四种，别混用</h2>
+<table class="regtbl"><thead><tr><th>指令</th><th>保证</th><th>典型场景</th></tr></thead><tbody><tr><td class="nm"><code>dmb</code></td><td>数据访存顺序（读写不越界）</td><td>环形缓冲区、DMA 描述符</td></tr><tr><td class="nm"><code>dsb</code></td><td>访存完成（等到真正落地）</td><td>改页表后、写外设配置后</td></tr><tr><td class="nm"><code>isb</code></td><td>指令流水线冲刷（后续指令按新状态取）</td><td>改 CPSR/SCTLR、跳转后</td></tr><tr><td class="nm"><code>sev/wfe</code></td><td>事件唤醒</td><td>多核、低功耗等待</td></tr></tbody></table>
+<p>写外设寄存器的标准组合：</p>
+<pre class="asm"><code>writel(v, base + REG);
+<span class="k">dsb</span>();<span class="c">          /* 等写真正到达外设，再继续 */</span></code></pre>
+<p>改系统控制寄存器（MMU、cache、异常向量基址）的标准组合：</p>
+<pre class="asm"><code>asm volatile ("mcr p15, 0, %0, c1, c0, 0" :: "r"(v));
+<span class="k">isb</span>();<span class="c">          /* 必须：否则后面的指令可能仍按旧状态执行 */</span></code></pre>
+<p><b><code>dsb</code> 与 <code>isb</code> 不能互换</b>：<code>dsb</code> 等的是数据访问，<code>isb</code> 冲的是流水线。启用 MMU 那段代码里两个都要，顺序是 <code>dsb</code> → <code>isb</code>。</p>
+<h2 id="s5"><code>.S</code> 文件里写函数：三条纪律</h2>
+<p><b>纪律一：符号名与 C 一致，不需要修饰（C++ 才需要 <code>extern "C"</code>）</b></p>
+<pre class="asm"><code>    .global my_delay
+    .type   my_delay, %function
+my_delay:
+    <span class="k">subs</span> r0, r0, <span class="hl">#1</span>
+    <span class="k">bne</span>  my_delay
+    <span class="k">bx</span>   lr
+    .size   my_delay, . - my_delay</code></pre>
+<p><code>.type</code> 与 <code>.size</code> 不是必须，但加上以后链接器/调试器能正确识别函数边界，<code>objdump</code> 的分节也更好看。</p>
+<p><b>纪律二：遵守 AAPCS，尤其是「被调用者保存」</b></p>
+<p>改过 <code>r4</code>–<code>r11</code> 必须恢复：</p>
+<pre class="asm"><code>    <span class="k">push</span> {r4-r7, lr}
+    ...
+    <span class="k">pop</span>  {r4-r7, lr}
+    <span class="k">bx</span>   lr</code></pre>
+<p><b>纪律三：Thumb 函数要标 <code>.thumb_func</code></b></p>
+<pre class="asm"><code>    .thumb
+    .global my_func
+    .thumb_func
+my_func:
+    ...</code></pre>
+<p>不标的话，链接器按 ARM 态生成 <code>bl</code>，跳过去发现是 Thumb 代码，立刻异常。</p>
+<h2 id="s6">反过来：汇编调 C</h2>
+<pre class="asm"><code>    .global _start
+_start:
+    <span class="k">ldr</span>  sp, =stack_top
+    <span class="k">bl</span>   c_main<span class="c">          @ 参数在 r0-r3 里给，返回值在 r0</span>
+    b    .</code></pre>
+<p>三条注意：</p>
+<ol>
+<li>调用前 <code>sp</code> 必须 8 字节对齐。</li>
+<li>被调函数返回后 <code>r0</code>–<code>r3</code> 里是垃圾，别指望。</li>
+<li>如果 C 函数可能抛异常/用栈很多，栈空间要留足（裸机上通常几百字节起步）。</li>
+</ol>
+<h2 id="s7">性能对比：一段 C 与它的 -O0 / -O2</h2>
+<pre class="asm"><code>unsigned sum_arr(const unsigned *p, int n)
+{
+    unsigned s = 0;
+    for (int i = 0; i &lt; n; i++) s += p[i];
+    return s;
+}</code></pre>
+<p><code>-O0</code> 会在栈上给 <code>i</code> 和 <code>s</code> 各开一格，每轮都 <code>ldr/str</code> 一次栈——慢，但你能看懂每一行。</p>
+<p><code>-O2</code> 会用寄存器 + 后索引的 <code>ldr</code>：</p>
+<pre class="asm"><code>    <span class="k">mov</span>  r2, <span class="hl">#0</span>
+    <span class="k">cmp</span>  r1, <span class="hl">#0</span>
+    bxle lr
+1:  ldr  r3, [r0], <span class="hl">#4</span>
+    <span class="k">add</span>  r2, r2, r3
+    <span class="k">subs</span> r1, r1, <span class="hl">#1</span>
+    <span class="k">bne</span>  1b
+    <span class="k">mov</span>  r0, r2
+    <span class="k">bx</span>   lr</code></pre>
+<p>七条指令搞定循环。<b>手写要追平这个，需要你自己想到后索引 + <code>subs</code> 融合</b>。这也是为什么说「手写不一定更快」——但你能看懂它快在哪。</p>
+<h2 id="s8">本篇验收</h2>
+<ul>
+<li>能写出读 CPSR 的内联汇编，并说明为什么用 <code>"=r"</code>。</li>
+<li>能解释「不加 <code>"memory"</code> 为什么会死循环」，并能说出编译器到底缓存了什么。</li>
+<li>能区分 <code>dsb</code> 与 <code>isb</code>，并说出启用 MMU 时的顺序。</li>
+<li>能在 <code>.S</code> 文件里写一个守 AAPCS 的函数（push/pop 对称、<code>bx lr</code> 收尾）。</li>
+<li>能解释 <code>.thumb_func</code> 不加会发生什么。</li>
+</ul>
+<h2 id="s9">下一篇</h2>
+<p>到这里，「指令层」的知识已经齐了。08 篇把它们全部压到板子上：关看门狗、开时钟、配引脚、定方向、翻转——纯汇编点一个灯。这一篇是整条路的验收，也是所有外设配置的模板。</p>
+<div class="pager">
+      <a href="a6.html"><span>上一篇</span><b>← 06 位操作：配置一个寄存器的标准三行</b></a>
+      <a href="index.html"><span>目录</span><b>篇目总览</b></a>
+      <a class="nx" href="a8.html"><span>下一篇</span><b>08 裸机第一条：在这块板子上点灯 →</b></a>
+    </div>
+  </main>
+</div>
+<script src="../assets/asm-tools.js"></script>
+</body>
+</html>

@@ -1,0 +1,23 @@
+@startuml
+skinparam backgroundColor #0D1726
+skinparam shadowing false
+title p03 · CYT2BL 多镜像 Flash 布局、双 Bank A/B 切换与防半砖架构图
+
+package "① 固化与引导区 (SFlash / Boot)" as Z0 { }
+package "② Code Flash 双 Bank 对称布局" as Z1 { }
+package "③ 完整性封印与断电回滚闭环" as Z2 { }
+package "④ 链接脚本（.ld）与镜像验收 3 大铁律" as Z3 { }
+component "SFlash TOC2 (0x1700_7C00)\n存 CM0+ 入口地址、公钥哈希\n与 TOC2_FLAGS 启动参数" as N0
+component "CM0+ 安全引导/SROM 代理\n唯一合法擦写 Flash 与翻转 Bank\n受 MPU/SMPU 保护防篡改" as N1
+component "SRAM 隔离切分 (含 NOLOAD)\nCM0+ 栈 | 共享握手 | CM4 栈\n末 6KB 留给 Boot 严禁占用!" as N2
+component "Active Bank (0x1000_0000 视图)\nCM0+ App + CM4F App (1024B 对齐)\n正常运行中只读；末尾保留 16B Seal" as N3
+component "Inactive Bank (0x1200_0000 视图)\nOTA 流式下载写入新镜像\n先写载荷 → 算 SHA/签名 → 最后写 Seal!" as N4
+component "16-Byte Seal 原子封印\n只有全部验签通过才最后写入\n断电写一半 → Seal 缺失 → 拒切!" as N5
+component "Work Flash 升级状态机\n记录 TRIAL / CONFIRMED / ROLLBACK\n两段确认防新固件起不来变砖" as N6
+component "硬件 Bank Swap + $11 01\n翻转 BANK_MAP 重启切入新 Bank\n首次启动自检通过后永久确认" as N7
+component "铁律① 向量表严格 1024B 对齐\n且 .data LMA 在 Flash、VMA 在 SRAM\n" as N8
+component "铁律② 绝不把共享区放进 .bss\n必须标 NOLOAD 防 CM4 二次清零\n" as N9
+component "铁律③ 刷写末尾绕开 Seal 封印\n最后一步写 Seal 实现原子生效!\n" as N10
+
+note bottom : 断电防砖核心思想：写入全程不破坏当前运行 Bank，且只有完整验签+原子封印后才触发硬件切换！
+@enduml

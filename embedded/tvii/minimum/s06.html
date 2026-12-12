@@ -1,0 +1,616 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="CPU 和 OS 从上电、DeepSleep、Hibernate 醒来后怎样一步步恢复？（三个逐步动画）"><title>s06 启动与休眠唤醒全过程 | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="../chip/deep.css"><link rel="stylesheet" href="s06.css"><script src="s06.js" defer></script><link rel="stylesheet" href="../shared/v3-stage.css"><script src="../shared/v3-stage.js" defer></script><script src="wave4-min-v3.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script></head>
+<body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录"><header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ 最小系统目录</a><a class="home" href="../index.html">⌂ 总目录</a></header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label><div class="shell"><aside id="sidebar" aria-label="最小系统专题 · 7 章"><div class="vol-h">最小系统专题 · 7 章</div><ol>
+<li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li><li><a href="s00.html"><span class="no">00</span><span>最小系统边界与依赖</span></a></li><li><a href="s01.html"><span class="no">01</span><span>上电、复位和启动链</span></a></li><li><a href="s02.html"><span class="no">02</span><span>时钟树全链路</span></a></li><li><a href="s03.html"><span class="no">03</span><span>内存映射与 MemMap</span></a></li><li><a href="s04.html"><span class="no">04</span><span>中断与异常</span></a></li><li><a href="s05.html"><span class="no">05</span><span>最小 AUTOSAR 初始化</span></a></li><li><a href="s06.html" class="active" aria-current="page"><span class="no">06</span><span>启动与休眠唤醒全过程</span></a></li></ol><div class="vol-nav"><a href="../index.html">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">最小子系统 · 06</div><h1>启动与休眠唤醒全过程：CPU 和 OS 是怎样恢复的</h1>
+<p class="lede">从上电那一刻到第一个任务运行，再到整颗芯片睡着、被一个引脚电平叫醒、操作系统若无其事地接着跑——本篇把每一步拆开：此刻是谁在执行、执行的是哪一行代码、芯片里哪些部件开着、哪些关着、寄存器里装的是什么。三个可以一步一步点着走的动画，配合时序图和流程图，从零讲到能自己排查。</p>
+<div class="notice"><strong>适用范围：</strong>芯片行为来自公开的原厂资料（CYT2BL Datasheet、Body Entry Architecture TRM、Registers TRM，版本和页码见文末）；CPU 的压栈、异常返回、WFI 等属于 Arm Cortex-M 架构的公开行为；AUTOSAR 流程以 Classic Platform R22-11 的 ECU State Manager 与 MCU Driver 规范为准。课堂板 HB-1 <span class="ev board">假想板卡</span> 据一份真实原理图改写；所有地址、频率、任务名、唤醒源名、时长都是 <span class="ev hyp">假想示例</span>。代码一律是 <strong>不可直接执行</strong> 的伪代码：供应商 MCAL 与 OS 的内部实现千差万别，凡是依赖实现的地方都标了 <span class="ev todo">待核实</span>。没有做任何编译、下载或实板测量。</div>
+
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#v3-s06-microscope">🔬 00 V3 显微镜：冷启动 ↔ 双核 DeepSleep 休眠 ↔ 唤醒重锁 PLL 双循环剧场</a></li>
+<li><a href="#why">本篇解决什么问题</a></li>
+<li><a href="#basics">先修小课：CPU 怎样“记住自己做到哪”</a></li>
+<li><a href="#lab-stack-h">动画一：中断来了，硬件替你压栈</a></li>
+<li><a href="#map">一张总图：两条主线</a></li>
+<li><a href="#boot">启动全过程：从没电到第一个任务</a></li>
+<li><a href="#lab-boot-h">动画二：启动逐步执行器</a></li>
+<li><a href="#decide">决定睡觉：谁说了算</a></li>
+<li><a href="#enter">进入 DeepSleep：最后几条指令</a></li>
+<li><a href="#asleep">睡着时芯片里是什么样</a></li>
+<li><a href="#wake">唤醒：从引脚电平到 WFI 的下一条</a></li>
+<li><a href="#lab-sleep-h">动画三：休眠—唤醒逐步执行器</a></li>
+<li><a href="#two-ways">关不关中断：两种走法</a></li>
+<li><a href="#restore">软件恢复：时钟、驱动、验证、解锁</a></li>
+<li><a href="#os-resume">OS 为什么不用重启，OS 的时间怎么办</a></li>
+<li><a href="#hib">对照：Hibernate 唤醒等于再启动一次</a></li>
+<li><a href="#dual">两个核一起睡、一起醒</a></li>
+<li><a href="#hb1">课堂板 HB-1：三种唤醒源走一遍</a></li>
+<li><a href="#calc">纸面算例：时间与地址</a></li>
+<li><a href="#debug">常见坑与排障</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#sources">来源与边界</a></li>
+</ol></nav>
+
+
+<h2 id="v3-s06-microscope">零、全生命周期显微镜：上电启动、双核深睡与唤醒重锁 PLL 无缝双循环剧场</h2>
+<div class="v3-hero-badges">
+  <span class="v3-pill">🔬 启动↔休眠↔唤醒双循环显微镜</span>
+  <span class="v3-pill">⚡ 4 套无缝闭环/Hibernate差异/醒后忘PLL/Pending秒醒剧本</span>
+  <span class="v3-pill">📐 UML 图解（可放大）</span>
+  <span class="v3-pill warn">🛡 休眠与唤醒代码逐行审计器</span>
+</div>
+<div class="v3-analogy-grid">
+  <div class="v3-card"><strong>1. DeepSleep 从 WFI 续跑</strong><span>保留 SRAM 与寄存器上下文，醒来接着执行 WFI 下一条指令！而 Hibernate 掉电 SRAM，醒来等同冷复位重跑！</span></div>
+  <div class="v3-card"><strong>2. 双核全睡才算真深睡</strong><span>CYT2BL 必须 CM4 与 CM0+ 经 IPC 协同进入 DeepSleep！只睡 CM4、副核还醒着会导致整片漏电 18mA！</span></div>
+  <div class="v3-card"><strong>3. 睡前清 Pending 防秒弹</strong><span>关掉 1ms SysTick 并清干净外设与 NVIC 挂起中断再执行 __WFI()，否则 0 微秒立刻弹醒根本睡不着！</span></div>
+  <div class="v3-card"><strong>4. 醒来第一件事重锁 PLL</strong><span>DeepSleep 时硬件自动关断 PLL！醒来默认退回 8 MHz IMO，必须立即重锁 ECO+PLL 再恢复高速通信！</span></div>
+</div>
+
+<div id="s06-lifecycle-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ① · 上电冷启动 → RUN → 双核 DeepSleep → 唤醒验真与重锁 PLL 双循环显微镜</h3>
+    <span class="ev ds">CYT2BL Arch TRM Power &amp; Reset · 配套下方指令级动画</span>
+  </div>
+  <div class="v3-controls">
+    <label for="s06-sc" style="color:#9cb8d4;font-size:.88rem">生命轨剧本：</label>
+    <select id="s06-sc">
+      <option value="ok">✅ 完整双循环：冷启→160M RUN → 双核协同 DeepSleep → 唤醒从 WFI 续跑并重锁 PLL</option>
+      <option value="hib_vs_ds">⚠ 对比剧本：误把 Hibernate 当 DeepSleep → SRAM 掉电全丢，醒来走冷复位且须解 FREEZE_IO！</option>
+      <option value="wake_no_pll">💥 惨案 2：DeepSleep 醒来漏重锁并分发 PLL → 一直跑 8MHz IMO，CAN/定时全飘！</option>
+      <option value="pending_wfi">💥 惨案 3：进 WFI 前没关 SysTick/没清 NVIC Pending → 0 微秒立刻弹醒永远假睡！</option>
+    </select>
+    <button type="button" id="s06-auto" class="v3-btn primary">▶ 自动慢放全生命周期</button>
+    <button type="button" id="s06-next" class="v3-btn">下一拍 →</button>
+    <button type="button" id="s06-reset" class="v3-btn">重置</button>
+  </div>
+  <div class="v3-svg-stage" aria-label="🔬 实验 ① · 上电冷启动 → RUN → 双核 DeepSleep → 唤醒验真与重锁 PLL 双循环显微镜">
+    <svg viewBox="0 -8 680 180" width="680" height="180" role="img" aria-label="🔬 实验 ① · 上电冷启动 → RUN → 双核 DeepSleep → 唤醒验真与重锁 PLL 双循环显微镜">
+      <defs><marker id="s06m-cy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#3DDBD9"/></marker></defs>
+      <path id="w-s6-1" d="M 186 86 L 246 86" fill="none" stroke="#60A5FA" stroke-width="2.8" class="v3-wire idle" marker-end="url(#s06m-cy)"/>
+      <path id="w-s6-2" d="M 436 86 L 494 86" fill="none" stroke="#3DDBD9" stroke-width="2.8" class="v3-wire idle" marker-end="url(#s06m-cy)"/>
+      <path id="w-s6-3" d="M 580 130 L 580 154 L 340 154 L 340 130" fill="none" stroke="#34D399" stroke-width="2.8" class="v3-wire idle" marker-end="url(#s06m-cy)"/>
+      <g id="b-s6-boot"><rect x="14" y="36" width="172" height="94" rx="10" fill="#13253A" stroke="#60A5FA" stroke-width="1.6"/><text x="100" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#93C5FD">冷启动 → RUN</text><text x="100" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">ROM→CM0+→CM4→OS</text><text x="100" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">160MHz 全速运转</text></g>
+      <g id="b-s6-sleep"><rect x="248" y="36" width="188" height="94" rx="10" fill="#102C32" stroke="#3DDBD9" stroke-width="1.6"/><text x="342" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#3DDBD9">双核 DeepSleep</text><text x="342" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">清 Pending + IPC 联合</text><text x="342" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">PLL 关 · SRAM0 保持</text></g>
+      <g id="b-s6-wake"><rect x="496" y="36" width="170" height="94" rx="10" fill="#132F26" stroke="#34D399" stroke-width="1.6"/><text x="581" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#6EE7B7">唤醒恢复 RUN</text><text x="581" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">从 WFI 下条指令续跑</text><text x="581" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">第一时间重锁 PLL!</text></g>
+      <g id="s06-orb" class="v3-orb" style="opacity:0">
+        <rect x="-56" y="-13" width="112" height="26" rx="13" fill="#156B70" stroke="#8FE3C5" stroke-width="2"/>
+        <text id="s06-orb-txt" x="0" y="4" text-anchor="middle" font-size="10.5" font-weight="700" font-family="Consolas,monospace" fill="#FFFFFF">待命</text>
+      </g>
+    </svg>
+    <small id="s06-svg-cap" class="v3-svg-caption">待命</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="s06-m-phase"><small>系统阶段</small><strong>—</strong></div>
+    <div class="v3-metric" id="s06-m-core"><small>双核上下文</small><strong>—</strong></div>
+    <div class="v3-metric" id="s06-m-clk"><small>时钟与保持</small><strong>—</strong></div>
+    <div class="v3-metric" id="s06-m-wake"><small>唤醒与恢复</small><strong>—</strong></div>
+  </div>
+  <div id="s06-verdict" class="v3-verdict"></div>
+</div>
+
+<div id="s06-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🛡 实验 ② · DeepSleep / Hibernate 睡前清场与醒后重锁时钟逐行审计器</h3>
+    <div style="display:flex;gap:.4rem;flex-wrap:wrap">
+      <button type="button" class="v3-btn primary" data-audit-mode="good">✅ 合规标杆配置</button>
+      <button type="button" class="v3-btn danger" data-audit-mode="bad">💥 高危排雷反例</button>
+    </div>
+  </div>
+  <div class="v3-audit-grid">
+    <div class="v3-audit-list" data-audit-list></div>
+    <div class="v3-verdict" data-audit-detail>点击左侧任一行配置/代码，查看逐行工程裁决。</div>
+  </div>
+</div>
+
+<div class="v3-diagram-grid">
+  <figure class="v3-diagram-card">
+    <img src="diagrams/v3-s06-lifecycle.svg" alt="CYT2BL 冷启动 → RUN ↔ DeepSleep / Hibernate 全生命周期双循环图" loading="lazy">
+    <figcaption>
+      <span><strong>高清 PlantUML 图解：</strong>CYT2BL 冷启动 → RUN ↔ DeepSleep / Hibernate 全生命周期双循环图</span>
+      <span class="v3-diagram-actions">
+        <button type="button" class="v3-btn primary" data-v3-zoom-src="diagrams/v3-s06-lifecycle.svg" data-v3-zoom-title="CYT2BL 冷启动 → RUN ↔ DeepSleep / Hibernate 全生命周期双循环图">🔍 180% 放大查看</button>
+        <a class="v3-btn" href="diagrams/v3-s06-lifecycle.puml" download style="text-decoration:none">⬇ .puml 源码</a>
+      </span>
+    </figcaption>
+  </figure>
+</div>
+
+
+<h2 id="why">一、本篇解决什么问题</h2>
+<p>设想课堂板 HB-1 <span class="ev board">假想板卡</span> 装在车上。熄火、锁车以后，车身总线安静下来，MCU 要把自己的电流压到微安级；可一旦本地唤醒线有了动作、或者总线上来了一帧唤醒报文，SBC 会把 <code>SBC_INT_N</code>（P2.1）拉低，MCU 必须在几毫秒内醒来、恢复通信、该干什么干什么。</p>
+<p>第一次做这件事的人通常会有这样一串疑问：</p>
+<ul>
+<li>芯片“睡着”以后，程序是停了还是没了？醒来是从 <code>main</code> 重新开始，还是从睡着的地方接着走？</li>
+<li>操作系统里那么多任务、那么多定时器，醒来以后需要重新 <code>StartOS</code> 吗？</li>
+<li>睡前跑在 120 MHz 的 PLL 上，醒来时 CPU 用的是什么时钟？串口为什么乱码？</li>
+<li>醒来后第一条执行的到底是中断处理函数，还是 <code>WFI</code> 后面那条指令？</li>
+<li>为什么有的方案醒来等于复位，有的不是？</li>
+</ul>
+<p>回答这些问题只需要三块知识：<strong>CPU 的寄存器与栈</strong>（它是怎样“记住”自己做到哪的）、<strong>芯片的电源模式</strong>（睡着时哪些东西断电、哪些东西保持）、<strong>AUTOSAR 的 EcuM 睡眠流程</strong>（软件按什么顺序把系统放倒、再扶起来）。本篇先用最少的篇幅把第一块讲透，然后沿着“上电 → 运行 → 睡 → 醒 → 运行”这条线，每一站都停下来看三样东西：<strong>谁在执行</strong>、<strong>执行哪一行</strong>、<strong>硬件是什么状态</strong>。</p>
+<p>先把结论放在最前面，后面每一节都是在证明它：</p>
+<div class="warnbox"><strong>一句话结论：</strong>从 <strong>DeepSleep</strong> 醒来不是复位。CPU 停在 <code>WFI</code> 这条指令上，所有寄存器和 SRAM 原样保持；醒来后它从 <code>WFI</code> 的下一条指令接着执行（如果中断开着，先去中断处理函数转一圈再回来）。操作系统从来没有“停止”过，它只是在调用 <code>Mcu_SetMode</code> 的那个任务里等了很久。需要软件恢复的是<strong>时钟</strong>（PLL、晶体）、<strong>失去状态的外设</strong>和<strong>系统时间</strong>。而从 <strong>Hibernate</strong> 醒来则是一次真正的复位，一切从头再来。</div>
+<p>本篇和其他章节的关系：启动链的芯片细节在 <a href="s01.html">s01 上电、复位和启动链</a> 和 <a href="../chip/c04.html">c04 复位与启动</a>，时钟在 <a href="s02.html">s02</a> 和 <a href="../chip/c05.html#lowpower">c05 第“进出 DeepSleep”节</a>，电源模式的电气参数在 <a href="../chip/c14.html">c14 电源与低功耗</a>，EcuM 的接口逐项对照在 <a href="../autosar/a14.html">a14 电源模式、唤醒和看门狗</a> 与 <a href="../autosar/a01.html">a01 配置与初始化</a>。本篇不重复那些表格，而是把它们串成一条可以“逐指令”跟踪的线。</p>
+
+<h2 id="basics">二、先修小课：CPU 怎样“记住自己做到哪”</h2>
+<h3>2.1 CPU 只会做一件事：取指—执行</h3>
+<p>不管多复杂的程序，CPU 每一刻都只在重复一个动作：按 <strong>PC</strong>（Program Counter，程序计数器）里的地址去存储器取一条指令，执行它，然后让 PC 指向下一条（或者指令要求跳到别处）。所以 <strong>“程序执行到哪了”这件事，完全由 PC 这一个寄存器记录</strong>。只要 PC 和其他几个寄存器不丢，CPU 就能接着干。</p>
+<p>Cortex-M 内核里和“执行位置”有关的寄存器有这几个，下面会反复出现：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>寄存器</th><th>一句话</th><th>打个比方</th></tr></thead><tbody>
+<tr><td><code>PC</code></td><td>下一条要执行的指令地址</td><td>书签：读到哪一页</td></tr>
+<tr><td><code>SP</code></td><td>栈顶地址。Cortex-M 有两个：主栈 <code>MSP</code>、进程栈 <code>PSP</code>，同一时刻只用一个</td><td>一摞草稿纸最上面那张的位置</td></tr>
+<tr><td><code>LR</code></td><td>函数调用时存“回来的地址”；进中断时存一个特殊值 <code>EXC_RETURN</code></td><td>夹在书里的“看完回到这里”字条</td></tr>
+<tr><td><code>xPSR</code></td><td>状态：运算标志、当前异常号（IPSR）、Thumb 状态位</td><td>当前心情和身份</td></tr>
+<tr><td><code>R0–R12</code></td><td>通用寄存器，放正在算的数</td><td>手里拿着的东西</td></tr>
+<tr><td><code>PRIMASK</code></td><td>置 1 时屏蔽所有可配置优先级的中断</td><td>“请勿打扰”牌子</td></tr>
+<tr><td><code>CONTROL</code></td><td>线程模式用 MSP 还是 PSP、是否特权、浮点上下文是否活跃</td><td>工作服的款式</td></tr>
+</tbody></table></div>
+
+<h3>2.2 栈：一摞草稿纸</h3>
+<p>栈是 SRAM 里的一段区域，规则是“后放的先拿”。Cortex-M 的栈从高地址往低地址长：压一个字，SP 减 4，把数写到新的 SP 处；弹一个字，从 SP 处读出，SP 加 4。函数调用时，编译器会把要保留的寄存器（比如 <code>R4–R11</code> 和返回地址 <code>LR</code>）压栈，返回前再弹出。所以 <strong>一个函数“执行到一半”的全部现场 = 寄存器 + 它在栈上的那几格</strong>。</p>
+<p>在有操作系统的系统里，每个任务都有自己的一块栈（OS 让线程模式使用 <code>PSP</code>，切换任务时就是把 <code>PSP</code> 换成另一个任务的栈顶）；中断和 OS 内核则使用 <code>MSP</code>。这一点在后面解释“OS 为什么不用重启”时很关键：<strong>所有任务的“执行到一半”，都以栈内容的形式躺在 SRAM 里</strong>。</p>
+
+<h3>2.3 中断来了：硬件自动压栈 8 个字</h3>
+<p>中断（Arm 叫“异常”）可以在任何两条指令之间插进来。被打断的代码事先并不知道，它没机会自己保存现场，所以 Cortex-M 的硬件替它做：</p>
+<ol>
+<li><strong>压栈</strong>：把 <code>R0、R1、R2、R3、R12、LR、PC、xPSR</code> 共 8 个字（32 字节）压到被打断代码当时使用的栈上（任务用 PSP 就压到 PSP）。其中压进去的 <code>PC</code> 就是“回来以后接着执行的地址”。如果被打断的代码用过浮点单元，Cortex-M4F 还要多压 <code>S0–S15</code> 和 <code>FPSCR</code>，一共 26 个字（可以延迟压栈，称为 lazy stacking）。</li>
+<li><strong>取向量</strong>：从向量表里取出这个中断对应的处理函数地址，装进 PC。</li>
+<li><strong>换身份</strong>：进入“处理模式”，此后一律用 MSP；<code>IPSR</code> 写入异常号；<code>LR</code> 装入一个特殊值 <code>EXC_RETURN</code>，例如 <code>0xFFFF_FFFD</code> 表示“将来返回线程模式、用 PSP、没有浮点帧”，<code>0xFFFF_FFF9</code> 表示“返回线程模式、用 MSP”，<code>0xFFFF_FFF1</code> 表示“返回处理模式”（中断嵌套）。带浮点帧时对应的值把第 4 位清零，如 <code>0xFFFF_FFED</code>。</li>
+<li>处理函数执行。它自己要用 <code>R4–R11</code> 的话，由编译器生成的代码另外压栈。</li>
+<li><strong>返回</strong>：处理函数末尾执行 <code>BX LR</code>。由于 LR 里是 <code>EXC_RETURN</code> 这个“不可能的地址”，硬件就知道这是异常返回：从对应的栈里弹出那 8 个字，PC 回到被打断处。</li>
+</ol>
+<p>这里有个要点：Cortex-M0+（Armv6-M）没有浮点单元，只有 <code>F1/F9/FD</code> 三种 <code>EXC_RETURN</code>；Cortex-M4F（Armv7E-M）多了带浮点帧的几种。HardFault 排查时先看 LR 的值判断用的是哪个栈，再到那个栈里找压进去的 PC，就是这个道理（<a href="../chip/c07.html#exceptions">c07 第六节</a>）。</p>
+
+<h3>2.4 WFI：原地睡着</h3>
+<p><code>WFI</code>（Wait For Interrupt）是一条普通指令。它的意思是：“我没事干了，把我的时钟停掉，等到有中断来再叫我。”执行它的时候 CPU <strong>没有</strong>把寄存器存到哪里去——根本不需要，因为寄存器就在内核里，只要内核还有电，里面的值就不会变。PC 此时已经指向 <code>WFI</code> 的下一条指令。</p>
+<p>CPU 睡多深，由 Arm 定义的系统控制寄存器 <code>SCR</code> 的 <code>SLEEPDEEP</code> 位决定：0 表示普通睡眠（只停 CPU 时钟），1 表示深睡（交给芯片的电源管理去关更多东西）。在 CYT2BL 上，两个核各有自己的 <code>SCR</code>（<code>CM0P_SCS_SCR</code>、<code>CM4_SCS_SCR</code>），<strong>两个核都深睡，整颗芯片才进入 DeepSleep</strong>（D3 §17.2.2，第 215 页）<span class="ev ds">原厂手册</span>。</p>
+<p>还有一个初学者常常想不到的细节：<strong>即使 <code>PRIMASK = 1</code>（中断被屏蔽），一个挂起的中断依然能把 WFI 叫醒</strong>，只是 CPU 醒来后不会立刻进入处理函数，而是先执行 WFI 的下一条，等软件把 <code>PRIMASK</code> 清零时才进入处理函数。这是 Arm 架构对 WFI 唤醒条件的规定，后面“两种走法”整节都建立在它上面。</p>
+<p>数据手册给 DeepSleep 的电流规格时，条件里写着“CM0+, CM4: Retained”（D1 SID61A，第 145 页）<span class="ev ds">原厂手册</span>：两颗 CPU 的状态在 DeepSleep 中是保持的。这就是“睡着的 CPU 记得自己做到哪”的硬件依据。</p>
+
+<section class="stepper" id="lab-stack" tabindex="0" aria-labelledby="lab-stack-h">
+<h3 id="lab-stack-h">动画一：中断来了，硬件替你压栈</h3>
+<p>按“下一步”或键盘 → 键。左边是任务栈（PSP）所在的 SRAM，地址从上往下变小，红线是当前 SP；右边是寄存器。所有地址和数值都是 <span class="ev hyp">假想示例</span>。</p>
+<div class="st-ctrl"><button type="button" data-act="prev">◀ 上一步</button><button type="button" data-act="next">下一步 ▶</button><button type="button" data-act="reset">⟲ 从头</button><span class="st-pos" aria-live="polite"></span></div>
+<div class="stk-wrap"><div class="stk-mem" aria-label="栈内存视图"></div><div><div class="st-regs" aria-label="寄存器"></div><div class="st-note" aria-live="polite"></div></div></div>
+<noscript><div class="calc">纸面版（脚本关闭时）：
+① 任务在线程模式运行，用 PSP = 0x0804_2F80。
+② 中断到达，NVIC 决定抢占。
+③ 硬件把 R0,R1,R2,R3,R12,LR,PC,xPSR 压到 0x0804_2F60–0x0804_2F7C，PSP = 0x0804_2F60。
+④ PC ← 向量表入口；LR ← 0xFFFF_FFFD；切到处理模式，用 MSP。
+⑤ ISR 执行。
+⑥ BX LR，硬件识别 EXC_RETURN。
+⑦ 弹出 8 个字，PSP = 0x0804_2F80，PC = 0x1008_3A10，任务继续。</div></noscript>
+</section>
+
+<h2 id="map">三、一张总图：两条主线</h2>
+<p>下面这张图是全篇的地图。左边是“冷启动”这条线，只在上电、复位以及 Hibernate 唤醒时走；中间是“运行—睡眠—唤醒”的循环，这是 DeepSleep 走的线，不经过复位向量。</p>
+<figure class="diagram inline-svg" role="img" aria-label="总流程图：上电或复位进入 ROM 引导、Flash 引导、CM0+ 启动、CM4 启动、EcuM 和 OS 启动，进入 RUN。RUN 经 BswM 决定睡眠进入 GoSleep、Halt、WFI 到 DeepSleep；唤醒事件让 CPU 从 WFI 下一条继续，经 WakeupRestart 和唤醒验证回到 RUN 或再次睡眠。Hibernate 唤醒和其他复位回到最左边的上电起点。">
+<svg viewBox="0 0 880 400" xmlns="http://www.w3.org/2000/svg"><defs><marker id="m6a" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#70d5d0"/></marker><marker id="m6b" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#f2c18b"/></marker><marker id="m6c" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#ff9f9f"/></marker></defs>
+<g font-size="13" fill="#e2eaf2">
+<text x="20" y="24" fill="#aabbd0">冷启动线（复位向量）</text>
+<rect x="20" y="36" width="190" height="34" rx="8" fill="none" stroke="#ff9f9f"/><text x="34" y="58">上电 / XRES / 内部复位</text>
+<rect x="20" y="86" width="190" height="34" rx="8" fill="none" stroke="#8da0b7"/><text x="34" y="108">ROM 引导 → Flash 引导</text>
+<rect x="20" y="136" width="190" height="34" rx="8" fill="none" stroke="#8da0b7"/><text x="34" y="158">CM0+ 启动代码 → 放 CM4</text>
+<rect x="20" y="186" width="190" height="34" rx="8" fill="none" stroke="#8da0b7"/><text x="34" y="208">CM4 启动代码 → main</text>
+<rect x="20" y="236" width="190" height="34" rx="8" fill="none" stroke="#8da0b7"/><text x="34" y="258">EcuM_Init → StartOS</text>
+<path d="M115,70 V84" stroke="#70d5d0" marker-end="url(#m6a)"/><path d="M115,120 V134" stroke="#70d5d0" marker-end="url(#m6a)"/><path d="M115,170 V184" stroke="#70d5d0" marker-end="url(#m6a)"/><path d="M115,220 V234" stroke="#70d5d0" marker-end="url(#m6a)"/>
+<path d="M210,253 H300" stroke="#70d5d0" marker-end="url(#m6a)"/>
+<rect x="300" y="226" width="150" height="54" rx="27" fill="none" stroke="#a6e36f" stroke-width="2"/><text x="352" y="250" fill="#c9f29e">RUN</text><text x="318" y="270" fill="#aabbd0">任务、主函数运行</text>
+<text x="480" y="24" fill="#aabbd0">DeepSleep 循环（不经过复位向量）</text>
+<rect x="500" y="40" width="190" height="34" rx="8" fill="none" stroke="#70d5d0"/><text x="512" y="62">BswM 决定睡：GoDownHaltPoll</text>
+<rect x="500" y="90" width="190" height="34" rx="8" fill="none" stroke="#70d5d0"/><text x="512" y="112">GoSleep：开唤醒源、占资源</text>
+<rect x="500" y="140" width="190" height="34" rx="8" fill="none" stroke="#70d5d0"/><text x="512" y="162">Halt：Mcu_SetMode → WFI</text>
+<rect x="720" y="140" width="140" height="34" rx="8" fill="none" stroke="#b9c8ff" stroke-dasharray="5 3"/><text x="738" y="162">DeepSleep</text>
+<rect x="720" y="226" width="140" height="54" rx="8" fill="none" stroke="#f2c18b"/><text x="732" y="248">CPU 从 WFI 的</text><text x="732" y="268">下一条继续</text>
+<rect x="500" y="236" width="190" height="34" rx="8" fill="none" stroke="#70d5d0"/><text x="512" y="258">WakeupRestart：恢复时钟驱动</text>
+<rect x="500" y="300" width="190" height="34" rx="8" fill="none" stroke="#70d5d0"/><text x="512" y="322">唤醒验证（EcuM_MainFunction）</text>
+<path d="M450,240 Q470,57 498,57" stroke="#70d5d0" fill="none" marker-end="url(#m6a)"/>
+<path d="M595,74 V88" stroke="#70d5d0" marker-end="url(#m6a)"/><path d="M595,124 V138" stroke="#70d5d0" marker-end="url(#m6a)"/>
+<path d="M690,157 H718" stroke="#70d5d0" marker-end="url(#m6a)"/>
+<path d="M790,174 V224" stroke="#f2c18b" marker-end="url(#m6b)"/><text x="798" y="204" fill="#f2c18b">唤醒事件</text>
+<path d="M720,253 H692" stroke="#f2c18b" marker-end="url(#m6b)"/>
+<path d="M595,270 V298" stroke="#70d5d0" marker-end="url(#m6a)"/>
+<path d="M500,317 Q400,317 380,282" stroke="#a6e36f" fill="none" marker-end="url(#m6a)"/><text x="360" y="340" fill="#c9f29e">验证通过 → RUN</text>
+<path d="M690,317 Q760,317 760,60 L692,57" stroke="#aabbd0" fill="none" stroke-dasharray="4 3" marker-end="url(#m6a)"/><text x="700" y="345" fill="#aabbd0">超时（EXPIRED）→ 再睡</text>
+<path d="M860,157 Q875,380 115,380 L115,72" stroke="#ff9f9f" fill="none" stroke-dasharray="6 4" marker-end="url(#m6c)"/><text x="300" y="372" fill="#ff9f9f">Hibernate 唤醒 / 看门狗等复位：回到冷启动线</text>
+</g></svg>
+<figcaption>图 1：全篇路线图（简化图；据 D3 第 17 章、AUTOSAR SWS ECU State Manager §7.5 整理）。实线为正常流向，红色虚线表示任何复位都回到最左边。</figcaption></figure>
+<p>读图要点只有一条：<strong>DeepSleep 循环里没有任何一个框指向“复位向量”</strong>。从 <code>WFI</code> 出来的箭头直接接到 WakeupRestart，也就是同一个函数调用链的下一行。</p>
+
+<h2 id="boot">四、启动全过程：从没电到第一个任务</h2>
+<p>启动可以分成五棒接力。每一棒交接时，都有一个非常具体的“交接物”：一个电平、一个地址、一个寄存器值。下面按棒次走一遍，每一棒都回答三个问题。</p>
+<figure class="diagram inline-svg" role="img" aria-label="启动泳道图：硬件泳道从上电到 XRES 释放和 IMO 起振；CM0+ 泳道执行 ROM 引导、Flash 引导、用户启动代码、写 CM4 向量表基址和电源控制；CM4 泳道在被释放后执行启动代码、main、EcuM_Init、StartOS，最后进入任务。">
+<svg viewBox="0 0 880 250" xmlns="http://www.w3.org/2000/svg"><defs><marker id="m6d" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#f2c18b"/></marker></defs>
+<g font-size="12.5" fill="#e2eaf2">
+<text x="10" y="44" fill="#aabbd0">硬件</text><text x="10" y="114" fill="#aabbd0">CM0+</text><text x="10" y="194" fill="#aabbd0">CM4F</text>
+<line x1="60" y1="70" x2="870" y2="70" stroke="#2a3a50"/><line x1="60" y1="150" x2="870" y2="150" stroke="#2a3a50"/>
+<rect x="64" y="24" width="150" height="34" rx="6" fill="none" stroke="#ff9f9f"/><text x="74" y="45">3.3 V 上升，XRES 低</text>
+<rect x="220" y="24" width="140" height="34" rx="6" fill="none" stroke="#ff9f9f"/><text x="230" y="45">释放，IMO 起振</text>
+<rect x="364" y="92" width="96" height="40" rx="6" fill="none" stroke="#8da0b7"/><text x="374" y="116">ROM 引导</text>
+<rect x="464" y="92" width="96" height="40" rx="6" fill="none" stroke="#8da0b7"/><text x="472" y="116">Flash 引导</text>
+<rect x="564" y="92" width="150" height="40" rx="6" fill="none" stroke="#70d5d0"/><text x="572" y="110">Reset_Handler</text><text x="572" y="126" fill="#aabbd0">.data/.bss，main</text>
+<rect x="718" y="92" width="150" height="40" rx="6" fill="none" stroke="#70d5d0"/><text x="726" y="110">写 CM4 向量表基址</text><text x="726" y="126" fill="#aabbd0">PWR_CTL = ENABLED</text>
+<path d="M793,132 V168" stroke="#f2c18b" marker-end="url(#m6d)"/><text x="800" y="158" fill="#f2c18b">放行</text>
+<rect x="590" y="170" width="120" height="40" rx="6" fill="none" stroke="#a6e36f"/><text x="598" y="188">CM4 启动代码</text><text x="598" y="204" fill="#aabbd0">VTOR/FPU/段</text>
+<rect x="714" y="170" width="74" height="40" rx="6" fill="none" stroke="#a6e36f"/><text x="720" y="194">main</text>
+<rect x="792" y="170" width="78" height="40" rx="6" fill="none" stroke="#a6e36f"/><text x="798" y="188">EcuM_Init</text><text x="798" y="204" fill="#aabbd0">→ StartOS</text>
+<text x="64" y="236" fill="#aabbd0">示意，不按比例。SID70 释放到 Active 约 265 µs；ROM、Flash 引导的上限见 SID80A/81A；晶体与 PLL 由 Mcu 驱动在 EcuM_Init 里才打开。</text>
+</g></svg>
+<figcaption>图 2：启动泳道（简化图；据 D3 §8 的启动描述、D1 表 30–31 时间参数和 c02/c04 整理）。</figcaption></figure>
+
+<h3>4.1 第一棒：硬件——还没有任何指令</h3>
+<p><strong>谁在执行：</strong>没有人。<strong>硬件状态：</strong>SBC 把 3.3 V 送到 VDDD、VDDIO_2、VDDA，片内稳压器产生内核电压；同时 SBC 把 <code>XRES_L</code> 拉低，芯片处于复位。<strong>交接物：</strong><code>XRES_L</code> 的上升沿。</p>
+<p>释放后，芯片要先让内部电路稳定、IMO（约 8 MHz 的内部振荡器）起振，数据手册给出“释放到 Active”约 265 µs（SID70，不含启动代码）<span class="ev ds">原厂手册</span>。这时 <strong>晶体还没开</strong>：复位后的系统时钟默认就是 IMO（Flash 引导交给用户代码时的时钟由 TOC2_FLAGS.CLOCK_CONFIG 决定，也可能是 25/50 MHz，见 <a href="s02.html">s02</a>，本算例按 8 MHz），ROM 和 Flash 引导都不依赖晶体（c04 第 5 节）。所以“晶体坏了，程序还能跑到 main”是完全正常的。</p>
+
+<h3>4.2 第二棒：CM0+ 执行原厂引导</h3>
+<p><strong>谁在执行：</strong>CM0+，执行芯片自带的 ROM 代码，然后是 Supervisory Flash（SFlash）里的原厂 Flash 引导。<strong>CM4 在干什么：</strong>被按在复位里，一条指令也没执行。<strong>硬件状态：</strong>IMO 供钟，Flash 可读，SRAM 可用。</p>
+<p>ROM 引导应用出厂校准、检查保护状态；Flash 引导读取应用目录、配置调试口，然后把 CM0+ 的向量表基址指向用户镜像，并像一次复位那样<strong>从向量表取两个字</strong>：第 0 个字装进 SP，第 1 个字装进 PC。这两段的最长耗时在数据手册 SID80A（ROM 引导）和 SID81A（Flash 引导）给出，条件以原表为准 <span class="ev ds">原厂手册</span>。</p>
+<p>请记住“向量表前两个字”这件事：<strong>CPU 在执行第一条用户指令之前，就已经有了一个栈</strong>。这也是为什么启动代码可以直接调用函数——SP 是硬件装好的。</p>
+
+<h3>4.3 第三棒：CM0+ 用户启动代码</h3>
+<p><strong>谁在执行：</strong>CM0+，执行你的镜像里的复位处理函数。按顺序做这些事：</p>
+<ol>
+<li><strong>关中断</strong>（<code>cpsid i</code>，置 PRIMASK）：C 环境还没准备好，中断处理函数里用到的全局变量还是随机值。</li>
+<li><strong>处理看门狗</strong>：WDT 复位后就在计数（<a href="../chip/c15.html#wdt">c15</a>），拷贝大段数据前要按设计喂一次或重新配置。</li>
+<li><strong>拷 .data、清 .bss</strong>：有初值的全局变量，初值存在 Flash 里，要逐字拷到 SRAM；没写初值的全局变量按 C 语言规定必须为 0，所以整段清零。链接脚本给出这几段的起止地址（<a href="s03.html">s03</a>）。</li>
+<li><strong>最基本的系统设置</strong>，然后调用 CM0+ 的 <code>main</code>。</li>
+<li><strong>放出 CM4</strong>：写 <code>CPUSS_CM4_VECTOR_TABLE_BASE</code>（0x4020_0200，要求 1 KB 对齐）告诉硬件 CM4 的向量表在哪；再写 <code>CPUSS_CM4_PWR_CTL</code>（0x4020_1200），高 16 位是键值 <code>0x05FA</code>，低 2 位 3 = ENABLED（D2 §5.1.13、§5.1.28，<a href="../chip/c02.html#cm4-ctrl">c02 第五节</a>）<span class="ev ds">原厂手册</span>。</li>
+</ol>
+
+<h3>4.4 第四棒：CM4 启动代码</h3>
+<p><strong>谁在执行：</strong>CM4。它离开复位时，硬件从 <code>CPUSS_CM4_VECTOR_TABLE_BASE</code> 指的地址取 SP 和 PC——又是“向量表前两个字”。启动代码随后：把自己的 <code>VTOR</code> 设成同一张表（以后中断才能找到入口）；打开浮点单元的访问权限（否则第一条浮点指令就进 UsageFault）；做 CM4 自己的 .data/.bss；调用 <code>main</code>。</p>
+
+<h3>4.5 第五棒：EcuM 和 OS</h3>
+<p><strong>谁在执行：</strong>CM4，先在启动代码的栈上执行 EcuM，然后 OS 接管。AUTOSAR 系统里 <code>main</code> 通常只有一句 <code>EcuM_Init()</code>，而且这个函数<strong>不返回</strong>（服务号 0x01，见 R22-11 SWS EcuM 第 113 页）<span class="ev ds">原厂手册</span>。EcuM_Init 依次：</p>
+<ul>
+<li>调用 <code>EcuM_AL_DriverInitZero</code>（0x31）做最早的初始化，例如 Det；</li>
+<li>选择配置集，调用 <code>EcuM_AL_DriverInitOne</code>（0x33）：其中 <code>Mcu_Init</code>、<code>Mcu_InitClock</code> 打开晶体、启动 PLL；</li>
+<li>注意 <code>Mcu_InitClock</code>“启动锁定过程后立即返回，不等锁定”（SWS_Mcu_00138），所以集成代码要轮询 <code>Mcu_GetPllStatus</code> 直到 <code>MCU_PLL_LOCKED</code>，再调用 <code>Mcu_DistributePllClock</code>——锁定前调用它会直接返回 <code>E_NOT_OK</code>（SWS_Mcu_00142）；</li>
+<li>Port 等驱动初始化，最后 <code>StartOS</code>。</li>
+</ul>
+<p><code>StartOS</code> 也不返回。它初始化内核数据、启动 OS 时基、开中断，然后做一件关键的事：<strong>把 CPU 切换到第一个就绪任务</strong>——具体就是把 PSP 设成那个任务的栈顶，然后通过一次“异常返回”跳进任务入口。从此 CPU 绝大部分时间都在任务或中断里，再也不会回到 <code>main</code>。初始化任务里调用 <code>EcuM_StartupTwo</code>（0x1A），完成 SchM、BswM 等需要 OS 的初始化（<a href="../autosar/a01.html#postos">a01 第七节</a>）。</p>
+<p>整个启动过程中，CPU 一共有三次“靠向量表找入口”：CM0+ 经原厂引导一次、CM4 被放行一次；此外每次中断都要查表找处理函数。<strong>DeepSleep 唤醒不在这张清单上</strong>——这就是本篇后半部分的主题。</p>
+
+<section class="stepper" id="lab-boot" tabindex="0" aria-labelledby="lab-boot-h">
+<h3 id="lab-boot-h">动画二：启动逐步执行器</h3>
+<p>左边是伪代码（<strong>不可直接执行</strong>），高亮行是当前这一步在执行的代码；右边是芯片框图，绿色是正在执行指令的部件，青色是在工作的部件；下面是寄存器和时间轴。可以点按钮，也可以聚焦本框后用 ← → 键。地址、频率均为 <span class="ev hyp">假想示例</span>。</p>
+<div class="st-ctrl"><button type="button" data-act="prev">◀ 上一步</button><button type="button" data-act="next">下一步 ▶</button><button type="button" data-act="play">▶ 自动播放</button><button type="button" data-act="reset">⟲ 从头</button><span class="st-pos" aria-live="polite"></span></div>
+<div class="st-grid"><pre class="st-code" aria-label="伪代码"></pre><div class="st-chip"></div></div>
+<div class="st-regs" aria-label="寄存器面板"></div>
+<div class="st-tl" aria-hidden="true"></div>
+<div class="st-note" aria-live="polite"></div>
+<noscript><div class="calc">纸面版（脚本关闭时）：
+1  上电，XRES 低：没有指令执行。
+2  XRES 释放约 265 µs 后进入 Active，IMO 供钟（CLK_HF0 = 8 MHz；交接时钟以 CLOCK_CONFIG 为准）。
+3  CM0+ 执行 ROM 引导；CM4 处于复位。
+4  Flash 引导：读应用目录、配调试口。
+5  VTOR ← 0x1000_0000；SP ← 表[0]=0x0801_0000；PC ← 表[1]。
+6  关中断 → 看门狗 → 拷 .data / 清 .bss → main_cm0。
+7  写 CM4 向量表基址；PWR_CTL = 0x05FA_0003，CM4 被放行。
+8  CM4：SP ← 0x0807_8000，PC ← Reset_Handler_CM4；设 VTOR、开 FPU、段初始化。
+9  main → EcuM_Init → DriverInitZero/One → Mcu_InitClock → 等锁定 → DistributePllClock（CLK_HF0 = 120 MHz）。
+10 StartOS → 初始化任务 EcuM_StartupTwo → 周期任务运行。</div></noscript>
+</section>
+
+<h2 id="decide">五、决定睡觉：谁说了算</h2>
+<p>启动完成后系统在 RUN 里转。什么时候睡，不是某个驱动自己决定的，而是一条明确的“责任链”。在 R22-11 里，这条链是：</p>
+<figure class="diagram inline-svg" role="img" aria-label="睡眠决策时序图：ComM 报告所有通道无通信，EcuM 报告无 RUN 请求，BswM 规则判定后调用 EcuM_SelectShutdownTarget 选择 SLEEP，再调用 EcuM_GoDownHaltPoll；EcuM 执行 GoSleep 和 Halt，调用 Mcu_SetMode。">
+<svg viewBox="0 0 880 300" xmlns="http://www.w3.org/2000/svg"><defs><marker id="m6e" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#70d5d0"/></marker></defs>
+<g font-size="12.5" fill="#e2eaf2">
+<text x="40" y="24">ComM / CanSM</text><text x="230" y="24">BswM</text><text x="420" y="24">EcuM</text><text x="610" y="24">Os</text><text x="770" y="24">Mcu</text>
+<line x1="80" y1="34" x2="80" y2="290" stroke="#3b5573" stroke-dasharray="4 4"/><line x1="250" y1="34" x2="250" y2="290" stroke="#3b5573" stroke-dasharray="4 4"/><line x1="440" y1="34" x2="440" y2="290" stroke="#3b5573" stroke-dasharray="4 4"/><line x1="620" y1="34" x2="620" y2="290" stroke="#3b5573" stroke-dasharray="4 4"/><line x1="790" y1="34" x2="790" y2="290" stroke="#3b5573" stroke-dasharray="4 4"/>
+<path d="M80,54 H246" stroke="#70d5d0" marker-end="url(#m6e)"/><text x="90" y="48">所有通道 NO_COMMUNICATION</text>
+<path d="M440,80 H254" stroke="#70d5d0" marker-end="url(#m6e)"/><text x="270" y="74">无 RUN 请求</text>
+<rect x="200" y="92" width="100" height="26" rx="4" fill="none" stroke="#a6e36f"/><text x="208" y="110">规则判定为真</text>
+<path d="M250,136 H436" stroke="#70d5d0" marker-end="url(#m6e)"/><text x="260" y="130">EcuM_SelectShutdownTarget(SLEEP, 模式)</text>
+<path d="M250,166 H436" stroke="#70d5d0" marker-end="url(#m6e)"/><text x="260" y="160">EcuM_GoDownHaltPoll(用户)</text>
+<rect x="446" y="176" width="150" height="22" rx="4" fill="none" stroke="#8da0b7"/><text x="452" y="192">GoSleep：开唤醒源</text>
+<path d="M440,216 H616" stroke="#70d5d0" marker-end="url(#m6e)"/><text x="450" y="210">GetResource(RES_AUTOSAR_ECUM)</text>
+<path d="M440,246 H616" stroke="#70d5d0" marker-end="url(#m6e)"/><text x="450" y="240">关中断（或关部分中断源）</text>
+<path d="M440,276 H786" stroke="#70d5d0" marker-end="url(#m6e)"/><text x="450" y="270">Mcu_SetMode(深睡模式)  ……直到唤醒才返回</text>
+</g></svg>
+<figcaption>图 3：睡眠决策与进入（简化图；据 SWS ECU State Manager §7.5 图 7.10、7.11、7.12 整理；规则内容为 <span class="ev hyp">假想示例</span>）。</figcaption></figure>
+<p>几个要点，都来自 R22-11 的 EcuM 规范 <span class="ev ds">原厂手册</span>：</p>
+<ul>
+<li><strong>R22-11 用 <code>EcuM_GoDownHaltPoll</code></strong>（服务号 0x2C，第 112 页），不是旧版本里的 <code>EcuM_GoSleep</code>/<code>EcuM_GoHalt</code>。调用前必须先用 <code>EcuM_SelectShutdownTarget</code>（0x06）选好目标 <code>ECUM_STATE_SLEEP</code> 和睡眠模式（§7.5，第 56–58 页）。</li>
+<li>它的返回值说明写得很直白：<strong>“如果关机目标是 SLEEP，调用成功返回时，ECU 已经离开了睡眠”</strong>。也就是说，这是一个会“卡住很久再返回”的同步函数。</li>
+<li><strong>睡眠对 OS 是透明的</strong>：进入 SLEEP 阶段时 EcuM 不关闭 OS（SWS_EcuM_02951，第 58 页）。这一条就是“醒来不用重启 OS”的规范依据。</li>
+<li>谁来调用它？规范说“通常是 BswM，也可以是某个 SW-C”。在 BswM 里，它通常写成规则的动作列表：条件是“所有 ComM 通道无通信 且 无 RUN 请求”，动作是“选目标 → GoDownHaltPoll”。具体规则是集成者配置的，本篇的规则只是 <span class="ev hyp">假想示例</span>。</li>
+</ul>
+<p>“由哪个任务来调用”很重要：<strong>那个任务就是睡眠期间“停在半路”的任务</strong>。它的栈里压着 BswM → EcuM → Mcu 一路下来的调用帧，醒来以后这些帧一层层返回。</p>
+
+<h2 id="enter">六、进入 DeepSleep：最后几条指令</h2>
+<h3>6.1 GoSleep：给唤醒铺路</h3>
+<p>EcuM 先通知 BswM 当前唤醒状态为 NONE，然后对本次睡眠模式需要的每个唤醒源调用 <code>EcuM_EnableWakeupSources</code>（0x3F，集成代码里的 callout）——这是在“打开叫醒自己的门”：把 P2.1 的下降沿中断打开、把 MCWDT 设好匹配值、让 CAN 收发器进入可被总线唤醒的待机模式（SWS_EcuM_02389）。</p>
+<p>然后 EcuM 占用资源 <code>RES_AUTOSAR_ECUM_&lt;核号&gt;</code>（SWS_EcuM_03010，图 7.11）。OS 的资源采用“优先级天花板”：占用资源的任务被临时提到该资源的天花板优先级，同核上优先级不高于天花板的任务都无法抢占它（<a href="../autosar/a09.html#resource">a09 第七节</a>）。效果就是 <strong>“调度器在这个核上被锁住”</strong>：其他任务不会在睡眠前后这段敏感时间里跑起来。</p>
+
+<h3>6.2 Halt：把 CPU 停下</h3>
+<p>Halt 序列（§7.5.2，图 7.12）：可选地调用 <code>EcuM_GenerateRamHash</code>（0x40）算一个 RAM 校验值，然后调用 <code>Mcu_SetMode</code>（0x08）进入配置好的深睡模式。MCU 规范对这个函数有两句话必须记住 <span class="ev ds">原厂手册</span>：</p>
+<ul>
+<li>SWS_Mcu_00147：“对 CPU 掉电模式，<code>Mcu_SetMode</code> <strong>在完成唤醒后才返回</strong>。”</li>
+<li>注释（第 33 页）：“<code>Mcu_SetMode</code> 假定调用者<strong>已经关掉所有中断</strong>；实现必须保证不丢失唤醒中断，例如在真正进入掉电模式之前检查是否已经有挂起的唤醒中断。”</li>
+</ul>
+
+<h3>6.3 Mcu_SetMode 内部：芯片要求的条件</h3>
+<p>Mcu 驱动内部怎么写，是供应商的事 <span class="ev todo">待核实</span>；但它必须满足 CYT2BL 的硬件条件。把 D3 表 17-3（第 221 页）和 §17.2.2（第 215 页）翻译成步骤，就是下面这段伪代码 <span class="ev ds">原厂手册</span>：</p>
+<div class="calc">/* 概念伪代码，不可直接执行：只表示 CYT2BL 进入 DeepSleep 前后硬件要求的顺序 */
+if (PLL 以 ECO 为参考) {          // D3 表 17-3：进入前必须改成 ECO 直通、IMO 直通或 IMO+PLL
+    CLK_HF0 切回 IMO;  关 PLL;      // 课堂板的 PLL 参考是 16 MHz 晶体，所以必须走这一步
+}
+停外设：串口、SPI 等停在帧边界，关 CLK_SCB；确认没有 Flash 擦写、没有 P-DMA 活动
+while (PWR_CTL.LPM_READY == 0) { }  // 否则先进 Sleep，就绪后硬件自动转 DeepSleep
+SCR.SLEEPDEEP = 1;                 // 两个核都要设
+(void)读回最后一次写入的地址;        // D3 表 17-3 注：确保写操作已经完成
+__DSB();
+__WFI();                           // ← CPU 停在这里
+SCR.SLEEPDEEP = 0;                 // ← 醒来从这里继续（PC 本来就指着这一行）</div>
+<p>几个容易被忽略的细节：</p>
+<ul>
+<li><strong>为什么要把 PLL 从晶体上切下来？</strong>DeepSleep 会关掉所有高速时钟源（IMO、ECO、PLL）。TRM 明确要求以 ECO 为参考的 PLL 在进入前改接（D3 表 17-3）。课堂板 HB-1 的 PLL 参考是 16 MHz 晶体（<a href="../chip/c05.html#board">c05</a>），所以睡前 CLK_HF0 必须先回到 IMO。这也意味着：<strong>醒来那一刻 CPU 跑在 8 MHz 的 IMO 上，而不是 120 MHz</strong>。</li>
+<li><strong>LPM_READY</strong>：<code>PWR_CTL</code>（0x4026_1000）第 5 位。在 XRES、Hibernate 唤醒等之后，低功耗电路需要一段时间准备好；没准备好时请求 DeepSleep 只会进 Sleep（D3 第 215 页，<a href="../chip/c14.html#deep">c14</a>）。</li>
+<li><strong>调试器连着就进不了真正的 DeepSleep</strong>：进入请求会被替换成 Sleep，电源和时钟都不变，唤醒时间也变成 Sleep 的唤醒时间，非保持寄存器也不会被复位（D3 §17.3.6，第 225 页）。在调试器下观察到的唤醒行为，不能直接当成量产行为。</li>
+<li><strong>WFI 之前那一次“读回”</strong>：写操作可能还在总线缓冲里，读一次同一地址能确保它真的落地，否则可能“刚设好的唤醒配置还没生效芯片就睡了”。</li>
+</ul>
+
+<h2 id="asleep">七、睡着时芯片里是什么样</h2>
+<p>两颗核都执行了 WFI 且都设了 SLEEPDEEP，芯片在约 2.5 µs 内进入 DeepSleep（SID65，IMO 已运行且所有 HFCLK 根不低于 8 MHz 时）<span class="ev ds">原厂手册</span>。此刻：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>部件</th><th>Active</th><th>Sleep</th><th>DeepSleep</th><th>Hibernate</th></tr></thead><tbody>
+<tr><td>CPU 执行指令</td><td>是</td><td>否（时钟停，状态在）</td><td>否（状态保持）</td><td>否（状态丢失）</td></tr>
+<tr><td>CPU 寄存器（PC、SP…）</td><td>—</td><td>保持</td><td>保持（SID61A “CM0+, CM4: Retained”）</td><td>丢失</td></tr>
+<tr><td>供电</td><td>Active 稳压器</td><td>Active 稳压器</td><td>DeepSleep 稳压器</td><td>两者都关</td></tr>
+<tr><td>高速时钟 IMO/ECO/PLL</td><td>开</td><td>开</td><td>全关</td><td>全关</td></tr>
+<tr><td>ILO0、WDT</td><td>开</td><td>开</td><td>开</td><td>开（WDT 可唤醒）</td></tr>
+<tr><td>MCWDT、事件发生器</td><td>开</td><td>开</td><td>开</td><td>不可用</td></tr>
+<tr><td>SRAM</td><td>可用</td><td>可用</td><td>按 32 KB 块选择保持</td><td>丢失</td></tr>
+<tr><td>CAN、SCB（SPI/UART）、TCPWM、ADC</td><td>工作</td><td>工作</td><td>停止；非保持状态醒来时被复位</td><td>停止</td></tr>
+<tr><td>GPIO</td><td>工作</td><td>工作</td><td>输出冻结；引脚中断仍能唤醒</td><td>冻结，醒后软件解冻</td></tr>
+<tr><td>唤醒后从哪里执行</td><td>—</td><td>中断，然后 WFI 下一条</td><td>中断，然后 WFI 下一条</td><td>复位向量</td></tr>
+</tbody></table></div>
+<p class="source">据 D3 表 17-1、§17.2.2–17.2.3、表 17-4（第 214–216、224 页），D1 SID61A（第 145 页）。SRAM 保持粒度见 D3 第 215 页 <span class="ev ds">原厂手册</span>。</p>
+<p>把这张表和第二节连起来看就清楚了：<strong>CPU 的“书签”（PC）和“草稿纸”（栈，在 SRAM 里）在 DeepSleep 中都还在</strong>，只是没有时钟让它翻页。</p>
+<h3>7.1 OS 时基停了意味着什么</h3>
+<p>OS 的系统计数器通常由 SysTick 或一个 TCPWM 计数器驱动，二者都依赖高速时钟，DeepSleep 下都停走 <span class="ev todo">待核实</span>（具体用哪个硬件作 OS 时基是供应商 OS 的选择）。后果是：<strong>对 OS 来说，睡眠期间的时间“不存在”</strong>。睡前计数器是 52 310，睡一小时醒来还是 52 310，然后接着数 52 311。所有 Alarm、超时、任务周期都“平移”了一小时。这通常就是我们想要的——没有一大堆超时在醒来的瞬间同时到期——但凡是需要“真实时间”的功能（比如累计停车时长），就要用 DeepSleep 下仍在走的东西来量，第十二节细讲。</p>
+<h3>7.2 看门狗还在跑</h3>
+<p>WDT 由 ILO0 计数，DeepSleep 下照常工作。如果睡眠时长超过 WDT 的上限，芯片会被看门狗复位，而那就是一次冷启动了。所以要么在睡前把 WDT 配置成适合睡眠的超时，要么用 MCWDT/WDT 中断定时醒来喂狗（<a href="../chip/c15.html#wdt">c15</a>、<a href="../autosar/a05.html">a05</a>）。课堂板还有 SBC 的外部看门狗，它在 SBC 的低功耗模式下如何工作要看器件资料 <span class="ev todo">待核实</span>。</p>
+
+<h2 id="wake">八、唤醒：从引脚电平到 WFI 的下一条</h2>
+<p>这是全篇的核心。我们用课堂板最典型的一种唤醒——SBC 拉低 <code>SBC_INT_N</code>——按时间顺序走，时间尺度从纳秒一直跨到毫秒。</p>
+<figure class="diagram inline-svg" role="img" aria-label="唤醒时间线：T0 引脚电平变化；纳秒级 GPIO 中断挂起，WIC 发出唤醒请求；约 10 到 20 微秒内稳压器切回、IMO 起振、非保持状态复位、GPIO 解冻、CPU 退出低功耗；之后软件恢复：几十微秒到几毫秒内重启晶体和 PLL；随后驱动重新初始化，唤醒验证可能持续数十到上百毫秒。">
+<svg viewBox="0 0 880 300" xmlns="http://www.w3.org/2000/svg"><defs><marker id="m6f" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#aabbd0"/></marker></defs>
+<g font-size="12.5" fill="#e2eaf2">
+<path d="M30,60 H860" stroke="#aabbd0" marker-end="url(#m6f)"/>
+<text x="30" y="44" fill="#aabbd0">T0</text><text x="150" y="44" fill="#aabbd0">~ns</text><text x="300" y="44" fill="#aabbd0">~10–20 µs</text><text x="480" y="44" fill="#aabbd0">~60 µs … 数 ms</text><text x="700" y="44" fill="#aabbd0">数十～上百 ms</text>
+<line x1="30" y1="54" x2="30" y2="66" stroke="#aabbd0"/><line x1="140" y1="54" x2="140" y2="66" stroke="#aabbd0"/><line x1="290" y1="54" x2="290" y2="66" stroke="#aabbd0"/><line x1="470" y1="54" x2="470" y2="66" stroke="#aabbd0"/><line x1="690" y1="54" x2="690" y2="66" stroke="#aabbd0"/>
+<rect x="30" y="80" width="105" height="70" rx="6" fill="none" stroke="#f2c18b"/><text x="38" y="100">① 外部事件</text><text x="38" y="120" fill="#aabbd0">SBC 拉低</text><text x="38" y="138" fill="#aabbd0">SBC_INT_N</text>
+<rect x="140" y="80" width="145" height="70" rx="6" fill="none" stroke="#f2c18b"/><text x="148" y="100">② 中断挂起</text><text x="148" y="120" fill="#aabbd0">GPIO 端口 2 → #23</text><text x="148" y="138" fill="#aabbd0">WIC → 唤醒请求</text>
+<rect x="290" y="80" width="175" height="70" rx="6" fill="none" stroke="#b9c8ff"/><text x="298" y="100">③ 硬件唤醒序列</text><text x="298" y="120" fill="#aabbd0">稳压器切回、IMO 起振</text><text x="298" y="138" fill="#aabbd0">复位非保持态、解冻 GPIO</text>
+<rect x="290" y="160" width="175" height="50" rx="6" fill="none" stroke="#a6e36f"/><text x="298" y="180">④ CPU 继续执行</text><text x="298" y="198" fill="#aabbd0">CLK_HF0 = IMO 8 MHz</text>
+<rect x="470" y="80" width="215" height="70" rx="6" fill="none" stroke="#70d5d0"/><text x="478" y="100">⑤ 软件恢复时钟</text><text x="478" y="120" fill="#aabbd0">晶体重新起振（ms 级）</text><text x="478" y="138" fill="#aabbd0">PLL 锁定（SID63B ≈ 60 µs）</text>
+<rect x="470" y="160" width="215" height="50" rx="6" fill="none" stroke="#70d5d0"/><text x="478" y="180">⑥ 驱动重新初始化</text><text x="478" y="198" fill="#aabbd0">Spi、Can、CanTrcv、Icu…</text>
+<rect x="690" y="80" width="170" height="70" rx="6" fill="none" stroke="#a6e36f"/><text x="698" y="100">⑦ 唤醒验证</text><text x="698" y="120" fill="#aabbd0">PENDING →</text><text x="698" y="138" fill="#aabbd0">VALIDATED / EXPIRED</text>
+<rect x="690" y="160" width="170" height="50" rx="6" fill="none" stroke="#a6e36f"/><text x="698" y="180">⑧ BswM / ComM</text><text x="698" y="198" fill="#aabbd0">回到 RUN</text>
+<text x="30" y="250" fill="#aabbd0">时间轴为对数示意。③ 的时间来自 D1 SID63/63C（8 MHz IMO，SRAM/Flash 执行；低温可再加 20 µs）；⑤ 的 PLL 数字是“从 8 MHz IMO 锁到 96 MHz”的条件，</text>
+<text x="30" y="270" fill="#aabbd0">课堂板以 16 MHz 晶体为参考，还要加上晶体起振时间（D1 表 52，按晶体频率在约 1–10 ms 之间，16 MHz 的值待核实）。⑦ 的时长由配置决定。</text>
+</g></svg>
+<figcaption>图 4：DeepSleep 唤醒时间线（简化图；据 D3 表 17-4、D1 表 30–31 与表 52、SWS ECU State Manager §7.5.4–7.6.4 整理）。</figcaption></figure>
+
+<h3>8.1 ① 外部事件（T0）</h3>
+<p>SBC 检测到总线唤醒或本地唤醒，把 <code>SBC_INT_N</code>（P2.1，47 kΩ 上拉）拉低 <span class="ev board">假想板卡</span>。<strong>谁在执行：</strong>MCU 里没有任何指令在执行。</p>
+<h3>8.2 ② 中断挂起与唤醒请求（纳秒级）</h3>
+<p>P2.1 的下降沿让 GPIO 端口 2 的中断标志置位，这是系统中断 #23。数据手册 Table 18 把 GPIO 端口中断标为 DeepSleep 下可用，§22.9 也说明 DeepSleep 期间所有 I/O 的引脚中断都有效（<a href="../chip/c07.html#hb1">c07 第八节</a>）<span class="ev ds">原厂手册</span>。</p>
+<p>此时 NVIC 没有时钟，替它值班的是 <strong>WIC</strong>（唤醒中断控制器）：它只做一件事——发现一条被允许唤醒的中断线挂起了，就向电源管理（SRSS）发出唤醒请求。前提有二：该系统中断在“负责唤醒的那颗 CPU”上是启用的；进入低功耗前没有遗留未清的中断标志（否则芯片会刚睡下就醒）。只要有一颗 CPU 被唤醒，器件就整体退出 DeepSleep（D3 §12.2）。</p>
+<h3>8.3 ③ 硬件唤醒序列（约 10–20 µs）</h3>
+<p>D3 表 17-4（第 224 页）把 DeepSleep → Active 写成四步 <span class="ev ds">原厂手册</span>：</p>
+<ol>
+<li>IMO 和时钟打开（Active 稳压器接回供电）；</li>
+<li>非保持的状态被复位；</li>
+<li>GPIO 解冻；</li>
+<li>CPU 退出低功耗模式，执行中断。</li>
+</ol>
+<p>数据手册给出从唤醒中断到执行代码的时间：用 8 MHz IMO 时，在 SRAM 中执行约 10 µs（SID63），在 Flash 中执行约 20 µs（SID63C）；低温（−5 °C 到 −40 °C）时最多再加 20 µs（第 145–147 页）<span class="ev ds">原厂手册</span>。表 17-4 还有一句：“器件回到进入 DeepSleep 时的配置”——时钟选择、分频等<strong>配置寄存器</strong>是保持的（c05 第“进出 DeepSleep”节有寄存器级说明）。但对课堂板来说，睡前已经把 CLK_HF0 切回了 IMO、关了 PLL，所以“回到进入时的配置”恰恰就是“IMO 8 MHz”。</p>
+<h3>8.4 ④ CPU 继续执行：不是复位！</h3>
+<p>CPU 的时钟一恢复，它要做的就是 Arm 架构规定的事：如果有可以被处理的挂起中断（优先级够高、且 <code>PRIMASK = 0</code>），先进入中断（第二节的压栈过程），否则<strong>直接执行 PC 指向的指令——也就是 WFI 的下一条</strong>。</p>
+<p>请注意这里<strong>没有</strong>发生的事情：没有去读向量表的第 0、1 个字，没有重新初始化 SP，没有执行 Reset_Handler，没有拷 .data。PC、SP、所有通用寄存器、PRIMASK、CONTROL 都是睡前的值；SRAM 里每个任务的栈、OS 的就绪队列、每个模块的全局变量都原封不动（前提是这些数据所在的 SRAM 块被配置为保持）。这就是“恢复”的全部秘密：<strong>硬件什么都没丢，所以软件什么都不用找回</strong>。</p>
+<p>EcuM 规范在讲唤醒验证时有一个脚注，说得非常准确：“唤醒事件发生时，ECU 从睡眠中醒来，执行在 MCU 驱动的 <code>Mcu_SetMode</code> 服务里恢复。实际上，最先执行的代码可能是一个 ISR（例如唤醒 ISR），这取决于硬件和驱动实现。”（§7.6.4 脚注 7，第 67 页）<span class="ev ds">原厂手册</span> 下一节就是讲这个“可能”。</p>
+
+<section class="stepper" id="lab-sleep" tabindex="0" aria-labelledby="lab-sleep-h">
+<h3 id="lab-sleep-h">动画三：休眠—唤醒逐步执行器</h3>
+<p>先选唤醒源和“睡前关不关中断”，再一步步点。左边伪代码（<strong>不可直接执行</strong>）的高亮行就是此刻 CPU 正在执行的地方；右边框图里虚线框表示“断了时钟但内容保持”，橙色是事件；寄存器面板里变化的格子会被框出来。所有名称和数值为 <span class="ev hyp">假想示例</span>。</p>
+<div class="st-ctrl"><label for="sl-src">唤醒源</label><select id="sl-src"><option value="gpio">SBC_INT_N（P2.1）</option><option value="mcwdt">MCWDT 定时</option><option value="can">CANB 总线（收发器拉低 RXD）</option></select>
+<label for="sl-pm">睡前中断</label><select id="sl-pm"><option value="1">方案 A：关（PRIMASK = 1）</option><option value="0">方案 B：开（PRIMASK = 0）</option></select></div>
+<div class="st-ctrl"><button type="button" data-act="prev">◀ 上一步</button><button type="button" data-act="next">下一步 ▶</button><button type="button" data-act="play">▶ 自动播放</button><button type="button" data-act="reset">⟲ 从头</button><span class="st-pos" aria-live="polite"></span></div>
+<div class="st-grid"><pre class="st-code" aria-label="伪代码"></pre><div class="st-chip"></div></div>
+<div class="st-regs" aria-label="寄存器面板"></div>
+<div class="st-tl" aria-hidden="true"></div>
+<div class="st-note" aria-live="polite"></div>
+<noscript><div class="calc">纸面版（脚本关闭时，唤醒源 = SBC_INT_N，方案 A）：
+1  BswM 动作：EcuM_SelectShutdownTarget → EcuM_GoDownHaltPoll（调用它的任务从此“停住”）。
+2  GoSleep：唤醒状态 NONE；开唤醒源；GetResource(RES_AUTOSAR_ECUM_0)。
+3  Halt：GenerateRamHash；DisableAllInterrupts（PRIMASK=1）；Mcu_SetMode(深睡)。
+4  Mcu 内部：CLK_HF0 切回 IMO、关 PLL；停外设；等 LPM_READY；SLEEPDEEP=1；读回；DSB；WFI。
+5  两核都深睡 → 约 2.5 µs 进入 DeepSleep；OS 计数器停在 52 310。
+6  SBC 拉低 P2.1 → 端口 2 中断挂起 → WIC 唤醒请求。
+7  约 10–20 µs：稳压器切回、IMO 起振、复位非保持态、解冻 GPIO。
+8  CPU 从 WFI 下一条继续（PRIMASK=1，ISR 暂不进入）；清 SLEEPDEEP；Mcu_SetMode 返回。
+9  Halt 收尾：CheckRamHash。WakeupRestart：Mcu_SetMode(正常)；EnableAllInterrupts。
+10 挂起的 ISR 立刻进入：清标志 → EcuM_CheckWakeup → EcuM_SetWakeupEvent(WK_SBC) → 返回。
+11 GetPendingWakeupEvents；DisableWakeupSources；AL_DriverRestart（晶体、PLL、驱动）。
+12 ReleaseResource → GoDownHaltPoll 返回 E_OK；OS 计数器 52 311。
+13 EcuM_MainFunction 验证：读 SBC 状态确认 → ValidateWakeupEvent → ComM → BswM → RUN。
+方案 B 的差别：第 8 步之前先进入 ISR，ISR 返回到 WFI 下一条。</div></noscript>
+</section>
+
+<h2 id="two-ways">九、关不关中断：两种走法</h2>
+<p>醒来以后先执行 ISR 还是先执行 WFI 的下一条，只取决于一件事：<strong>执行 WFI 时 PRIMASK 是不是 1</strong>（更一般地说，挂起的中断此刻能不能被处理）。两种写法在实际软件里都存在。</p>
+<figure class="diagram inline-svg" role="img" aria-label="两种走法对比：方案 A 关中断进入 WFI，醒来后先执行 WFI 下一条、Mcu_SetMode 返回、恢复正常模式，直到开中断时才进入唤醒 ISR；方案 B 开着中断进入 WFI，醒来后先进入唤醒 ISR，ISR 返回到 WFI 下一条。">
+<svg viewBox="0 0 880 250" xmlns="http://www.w3.org/2000/svg"><defs><marker id="m6g" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#70d5d0"/></marker></defs>
+<g font-size="12.5" fill="#e2eaf2">
+<text x="16" y="40" fill="#f2c18b">方案 A</text><text x="16" y="58" fill="#aabbd0">PRIMASK=1</text>
+<rect x="100" y="24" width="90" height="40" rx="6" fill="none" stroke="#b9c8ff" stroke-dasharray="5 3"/><text x="112" y="48">WFI 睡</text>
+<rect x="210" y="24" width="120" height="40" rx="6" fill="none" stroke="#a6e36f"/><text x="218" y="42">WFI 下一条</text><text x="218" y="58" fill="#aabbd0">（ISR 还挂着）</text>
+<rect x="350" y="24" width="140" height="40" rx="6" fill="none" stroke="#70d5d0"/><text x="358" y="42">SetMode 返回</text><text x="358" y="58" fill="#aabbd0">恢复正常模式</text>
+<rect x="510" y="24" width="130" height="40" rx="6" fill="none" stroke="#70d5d0"/><text x="518" y="48">开中断</text>
+<rect x="660" y="24" width="100" height="40" rx="6" fill="none" stroke="#f2c18b"/><text x="668" y="48">唤醒 ISR</text>
+<rect x="780" y="24" width="90" height="40" rx="6" fill="none" stroke="#70d5d0"/><text x="788" y="48">继续恢复</text>
+<path d="M190,44 H208" stroke="#70d5d0" marker-end="url(#m6g)"/><path d="M330,44 H348" stroke="#70d5d0" marker-end="url(#m6g)"/><path d="M490,44 H508" stroke="#70d5d0" marker-end="url(#m6g)"/><path d="M640,44 H658" stroke="#70d5d0" marker-end="url(#m6g)"/><path d="M760,44 H778" stroke="#70d5d0" marker-end="url(#m6g)"/>
+<text x="16" y="140" fill="#f2c18b">方案 B</text><text x="16" y="158" fill="#aabbd0">PRIMASK=0</text>
+<rect x="100" y="124" width="90" height="40" rx="6" fill="none" stroke="#b9c8ff" stroke-dasharray="5 3"/><text x="112" y="148">WFI 睡</text>
+<rect x="210" y="124" width="120" height="40" rx="6" fill="none" stroke="#f2c18b"/><text x="218" y="142">唤醒 ISR</text><text x="218" y="158" fill="#aabbd0">时钟还是 IMO</text>
+<rect x="350" y="124" width="140" height="40" rx="6" fill="none" stroke="#a6e36f"/><text x="358" y="142">返回 WFI 下一条</text><text x="358" y="158" fill="#aabbd0">硬件出栈</text>
+<rect x="510" y="124" width="130" height="40" rx="6" fill="none" stroke="#70d5d0"/><text x="518" y="148">SetMode 返回</text>
+<rect x="660" y="124" width="210" height="40" rx="6" fill="none" stroke="#70d5d0"/><text x="668" y="148">WakeupRestart，继续恢复</text>
+<path d="M190,144 H208" stroke="#70d5d0" marker-end="url(#m6g)"/><path d="M330,144 H348" stroke="#70d5d0" marker-end="url(#m6g)"/><path d="M490,144 H508" stroke="#70d5d0" marker-end="url(#m6g)"/><path d="M640,144 H658" stroke="#70d5d0" marker-end="url(#m6g)"/>
+<text x="16" y="210" fill="#aabbd0">两种走法最后到达同一状态：唤醒事件已被 EcuM_SetWakeupEvent 记下，Mcu_SetMode 已返回，WakeupRestart 继续。差别在于 ISR 运行时的时钟和上下文。</text>
+</g></svg>
+<figcaption>图 5：PRIMASK 决定唤醒后的执行顺序（简化图；Arm Cortex-M 的 WFI 唤醒规则 + SWS ECU State Manager 图 7.12、7.14）。</figcaption></figure>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>比较项</th><th>方案 A：关中断再 WFI</th><th>方案 B：开着中断 WFI</th></tr></thead><tbody>
+<tr><td>与规范的对应</td><td>符合 MCU 规范的注释“调用 Mcu_SetMode 前中断已关”</td><td>与 EcuM 规范图 7.12 的画法一致：HALT 后直接是中断，ISR 里调用 EcuM_CheckWakeup</td></tr>
+<tr><td>会不会漏掉唤醒</td><td>不会：从关中断到 WFI 之间来的中断只会挂起，WFI 看到挂起就不睡或立即醒</td><td>有风险：若中断恰好在设 SLEEPDEEP 之后、WFI 之前到来并被处理掉，WFI 可能睡下去等下一个中断——实现必须专门防范</td></tr>
+<tr><td>ISR 运行时的时钟</td><td>可以安排在时钟恢复之后（开中断前先恢复）</td><td>一定是 IMO 8 MHz；ISR 里不能做依赖 PLL 频率的事</td></tr>
+<tr><td>谁先知道“为什么醒”</td><td>Mcu_SetMode 返回时还不知道，开中断后 ISR 才记下唤醒源</td><td>Mcu_SetMode 返回时唤醒源已记下</td></tr>
+<tr><td>EcuM 图 7.12 中的 “Activate PLL()”</td><td>放在 WakeupRestart / DriverRestart 里</td><td>集成代码可以在唤醒检查的钩子里先把 PLL 拉起来</td></tr>
+</tbody></table></div>
+<p>方案 A 能“不漏唤醒”，完全靠第二节最后那条 Arm 规则：<strong>PRIMASK 挡住的是“进入处理函数”，挡不住“把 WFI 叫醒”</strong>。如果在关中断之后、WFI 之前唤醒中断已经挂起，WFI 会立即返回，相当于“睡了 0 秒”，软件接着走唤醒流程，什么都不会丢。至于某个供应商 Mcu 驱动用的是哪一种，以及它在 <code>Mcu_SetMode</code> 内部是否自己再关一次中断，要查它的说明 <span class="ev todo">待核实</span>。</p>
+<p>顺便澄清 OS 的三对中断屏蔽服务：<code>DisableAllInterrupts</code>/<code>EnableAllInterrupts</code> 屏蔽所有中断，在 Cortex-M 上通常用 PRIMASK 实现；<code>SuspendOSInterrupts</code> 只屏蔽二类（受 OS 管理的）中断，在 M4 上通常用 BASEPRI 实现。<strong>BASEPRI 挡住的中断同样能把 WFI 叫醒</strong>，规则与 PRIMASK 一样；而 CM0+ 没有 BASEPRI（<a href="../autosar/a09.html#lock">a09 第五节</a>）。具体用哪个寄存器是 OS 移植层的实现 <span class="ev todo">待核实</span>。</p>
+
+<h2 id="restore">十、软件恢复：时钟、驱动、验证、解锁</h2>
+<p>CPU 回来了，OS 也在，但芯片的“外围”还不是睡前的样子。R22-11 用 WakeupRestart 序列（§7.5.5，表 7.6、图 7.14，第 62–63 页）把这些事排了顺序 <span class="ev ds">原厂手册</span>：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>#</th><th>动作</th><th>为什么</th><th>课堂板上具体是什么（<span class="ev hyp">假想示例</span>）</th></tr></thead><tbody>
+<tr><td>1</td><td>恢复 MCU 正常模式：<code>Mcu_SetMode(EcuMNormalMcuModeRef)</code></td><td>深睡模式是一种 Mcu 模式，醒来要切回正常模式</td><td>清理睡前的低功耗设置</td></tr>
+<tr><td>2</td><td>开中断，读挂起的唤醒源 <code>EcuM_GetPendingWakeupEvents</code></td><td>知道是谁把自己叫醒的</td><td>读到 WK_SBC</td></tr>
+<tr><td>3</td><td><code>EcuM_DisableWakeupSources</code>（0x44）</td><td>关掉已经触发的那个唤醒源，其他的保持开着，以便之后仍能被叫醒</td><td>关 P2.1 的唤醒用法，P14.1 和 MCWDT 仍保留</td></tr>
+<tr><td>4</td><td><code>EcuM_AL_DriverRestart</code>（0x45）</td><td>重新初始化需要重启的驱动；带唤醒源的驱动在这里检查自己是不是唤醒原因</td><td>晶体 → PLL → Spi → Can/CanTrcv → Icu</td></tr>
+<tr><td>5</td><td><code>ReleaseResource(RES_AUTOSAR_ECUM_&lt;核号&gt;)</code></td><td>“解锁调度器”，从此其他任务又能运行</td><td>周期任务恢复</td></tr>
+</tbody></table></div>
+<h3>10.1 时钟：最慢、最容易被忘的一步</h3>
+<p>课堂板睡前把 CLK_HF0 切回了 IMO 并关掉了 PLL，晶体也随着 DeepSleep 停振。所以 DriverRestart（或集成代码里任何合适的位置）必须重做启动时那三步：</p>
+<div class="calc">/* 概念伪代码，不可直接执行 */
+Mcu_InitClock(CLK_120M);                       // 打开晶体、配 PLL；不等锁定就返回（SWS_Mcu_00138）
+while (Mcu_GetPllStatus() != MCU_PLL_LOCKED) { }  // 晶体起振 + PLL 锁定，可能是毫秒级
+Mcu_DistributePllClock();                      // 锁定前调用返回 E_NOT_OK（SWS_Mcu_00142）</div>
+<p>为什么要强调“晶体起振”？数据手册给出的 DeepSleep 唤醒时间 SID63B（约 60 µs）是“用 PLL 从 8 MHz IMO 生成 96 MHz”的条件；课堂板的 PLL 以 16 MHz 晶体为参考，还要等晶体起振，表 52 给出的起振时间按晶体频率在约 1 ms（33 MHz）到 10 ms（4 MHz）之间，16 MHz 晶体的实际值要结合晶体匹配测试 <span class="ev todo">待核实</span>。如果系统对唤醒延迟很敏感，另一种取舍是让 PLL 以 IMO 为参考，这样不必在睡前切走 PLL；代价是时钟精度不如晶体（CAN 位时序对时钟精度有要求，见 <a href="../chip/c08.html">c08</a>）。</p>
+<p>另一个容易踩的坑：<strong>Mcu 驱动的 <code>Mcu_SetMode</code> 返回时有没有自动恢复 PLL？</strong>有的实现会在返回前自己恢复，有的留给 EcuM 集成代码。两边都做不会出错但浪费时间；两边都不做，系统就会在 8 MHz 上“慢 15 倍”地跑下去——串口乱码、CAN 位时间全错，但程序看起来“醒了”。这件事必须查供应商说明并在实板上量一次 CLK_HF0 <span class="ev todo">待核实</span>（<a href="../chip/c05.html#verify">c05 怎样证明外设拿到的频率</a>）。</p>
+<h3>10.2 外设：非保持部分要重新配</h3>
+<p>D3 表 17-4 说唤醒时“非保持状态被复位”。哪些寄存器属于非保持，要看 D2 每个寄存器的保持属性；常见的结论是高速外设（CAN、SCB 的工作状态、TCPWM、ADC、P-DMA 的部分状态）需要按“睡前关掉、醒来重开”处理（<a href="../chip/c14.html#wake-restore">c14 醒来之后的恢复清单</a>）。SCB 在 DeepSleep 前后还有专门要求：进入前关 CLK_SCB，醒来后等 PLL 稳定再开，否则可能在错误频率下收发（D3 第 402、409、441 页）<span class="ev ds">原厂手册</span>。</p>
+<h3>10.3 唤醒验证：醒了不等于该醒</h3>
+<p>总线上的一个毛刺也可能让收发器拉低 RXD。所以 EcuM 把每个唤醒源分成四个状态：NONE → PENDING（检测到但未验证）→ VALIDATED（验证通过）或 EXPIRED（验证超时）（SWS_EcuM_04091，图 7.15，第 64–65 页）。WakeupRestart 结束后，EcuM 在 <code>EcuM_MainFunction</code> 里做验证（SWS_EcuM_02539）：对需要验证的源调用 <code>EcuM_StartWakeupSources</code>，周期调用 <code>EcuM_CheckValidation</code>，驱动确认后调用 <code>EcuM_ValidateWakeupEvent</code>（0x14），接着 ComM 收到 <code>ComM_EcuM_WakeUpIndication</code>，BswM 收到 VALIDATED，把系统带回 RUN。若超时仍未验证，状态变成 EXPIRED，EcuM 调用 <code>EcuM_StopWakeupSources</code>，BswM 通常会再次调用 <code>EcuM_GoDownHaltPoll</code> 回去睡（图 7.16，第 68 页；SWS_EcuM_04149）<span class="ev ds">原厂手册</span>。</p>
+<p>规范还提醒了一个时序陷阱：WakeupRestart 结束后 SchM 已经在运行，<code>EcuM_MainFunction</code> 可能在某个通信栈还没重新初始化完时就开始验证它的唤醒源；集成者应该用 BswM 的模式把这段时间挡住（§7.6.4 实现提示，第 67 页）。</p>
+
+<h2 id="os-resume">十一、OS 为什么不用重启，OS 的时间怎么办</h2>
+<h3>11.1 一次“很长的函数调用”</h3>
+<p>把视角放到“调用 <code>EcuM_GoDownHaltPoll</code> 的那个任务”上。它的栈（某块 PSP 区域）里依次压着：任务函数 → BswM 动作 → <code>EcuM_GoDownHaltPoll</code> → Halt → <code>Mcu_SetMode</code> 的调用帧。CPU 在 <code>Mcu_SetMode</code> 里的 WFI 上停了一小时，醒来后执行下一条、返回、再返回……最后 <code>EcuM_GoDownHaltPoll</code> 返回 <code>E_OK</code>，任务接着执行下一行。<strong>对这个任务来说，这一小时和一次耗时 1 µs 的函数调用没有任何区别</strong>，只是返回得晚了一点。</p>
+<p>其他任务呢？它们在睡前要么处于就绪态、要么处于等待态，它们的上下文都保存在各自的栈和 OS 的任务控制块里，躺在 SRAM 中。资源释放后，调度器按优先级把它们一个个切回来，就像任何一次普通的任务切换。OS 的就绪队列、事件、Alarm 表、资源占用记录也都在 SRAM 里。所以：</p>
+<ul>
+<li>不需要再次调用 <code>StartOS</code>——而且也不能，OS 已经在运行；</li>
+<li>不需要重新创建任务，不需要重新装向量表；</li>
+<li>需要保证的只有一件事：<strong>这些数据所在的 SRAM 块在 DeepSleep 中被配置为保持</strong>（D3 第 215 页：按 32 KB 块配置）。如果链接布局把某个任务栈放在了一个不保持的块上，醒来时它就是随机值——典型现象是“唤醒后偶发 HardFault”。</li>
+</ul>
+<h3>11.2 OS 时间“少了一小时”</h3>
+<p>第七节说过，OS 时基在 DeepSleep 中停走，计数器从睡前的值接着数。对大多数功能这正是期望的：任务周期继续均匀，不会有成百上千个超时在醒来瞬间一起到期。但有三类需求需要真实时间：</p>
+<ol>
+<li><strong>“睡了多久”本身是业务数据</strong>（例如停车时长）：用 DeepSleep 中仍在走的计时器来量——MCWDT 或 RTC。课堂板没有 32.768 kHz 晶体，只能用 ILO0，精度约 ±5%（D1 SID320 范围 31.1296–34.4064 kHz）<span class="ev ds">原厂手册</span>，必要时用 IMO 或晶体做校准（<a href="../chip/c15.html#wdt">c15</a>）。</li>
+<li><strong>EcuM 闹钟</strong>（Alarm Clock，以秒为单位）：规范要求在 Halt 序列里把 Gpt 置于睡眠模式、启用定时唤醒通道，靠多次定时唤醒累计出 1 秒再给 EcuM 时钟加 1（§7.8.2.2，第 76 页）。</li>
+<li><strong>需要把 OS 计数器“补齐”</strong>：例如某个 Alarm 必须按真实时间到期。标准 OS 接口里，软件计数器可以用 <code>IncrementCounter</code> 推进，但对硬件计数器做补偿属于 OS 移植层的能力，各家做法不同 <span class="ev todo">待核实</span>。一般思路是：睡前读 MCWDT/RTC，醒后再读，换算成 OS 节拍差，在“补偿”和“不补偿”之间按业务需要选择，并且考虑补偿瞬间可能有大量 Alarm 同时到期。</li>
+</ol>
+
+<h2 id="hib">十二、对照：Hibernate 唤醒等于再启动一次</h2>
+<p>Hibernate 是“外部电源还在、但芯片内部几乎全关”的模式：Active 和 DeepSleep 稳压器都关闭，GPIO 冻结，SRAM 不保持（D3 §17.2.3，第 216 页）<span class="ev ds">原厂手册</span>。它的唤醒是“经由复位进入 Active”：稳压器和基准重新上升、低压逻辑全部复位、IMO 起振、CPU 开始执行——从复位向量开始，也就是第四节的整条启动链，ROM 引导、Flash 引导、启动代码、EcuM_Init、StartOS，一样不少（D3 表 17-4）。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>问题</th><th>DeepSleep 唤醒</th><th>Hibernate 唤醒</th></tr></thead><tbody>
+<tr><td>CPU 从哪里开始</td><td>（ISR，然后）WFI 的下一条</td><td>复位向量：ROM 引导 → … → main</td></tr>
+<tr><td>OS</td><td>一直在运行，不重启</td><td>重新 StartOS</td></tr>
+<tr><td>SRAM</td><td>保持块内容有效</td><td>全部无效</td></tr>
+<tr><td>怎样知道“刚才睡过”</td><td>Mcu_SetMode 返回了，EcuM 的唤醒事件</td><td>复位原因寄存器 + 睡前写入的 <code>PWR_HIBERNATE.TOKEN</code> 和 <code>PWR_HIB_DATA</code>（只有它们和 RTC、备份寄存器跨 Hibernate 保留）</td></tr>
+<tr><td>GPIO</td><td>自动解冻</td><td>必须由软件解锁并清 FREEZE，之前引脚保持睡前状态</td></tr>
+<tr><td>在 AUTOSAR 里属于</td><td>SLEEP 关机目标</td><td>本质是 OFF 路径：<code>Mcu_SetMode</code> 不会返回（<a href="../autosar/a14.html#chip">a14 第九节</a>）</td></tr>
+<tr><td>课堂板上能被什么叫醒</td><td>P2.1、P14.1 引脚中断、MCWDT、WDT 等</td><td>只有 RTC 闹钟和 WDT：64-LQFP 上唯一的 Hibernate 唤醒脚 P23.7 被调试口 TDI 占用（<a href="../chip/c14.html#board">c14</a>）</td></tr>
+</tbody></table></div>
+<p>“醒来等于复位”也解释了 Hibernate 的一个隐患：如果软件没有在启动早期检查复位原因和 TOKEN，就会把一次 Hibernate 唤醒当成普通上电处理。而 EcuM 规范本身也规定：睡眠中发生硬件复位或电源循环，ECU 应在 STARTUP 阶段重新启动（SWS_EcuM_04001，第 62 页）。</p>
+
+<h2 id="dual">十三、两个核一起睡、一起醒</h2>
+<p>CYT2BL 有两个核，DeepSleep 是“整颗芯片”的状态，所以规则只有一条：<strong>两个核都设了 SLEEPDEEP 并执行 WFI，芯片才进入 DeepSleep</strong>。只要有一个核还醒着，另一个核的“深睡”就只是它自己停了时钟（D3 §17.2.2）<span class="ev ds">原厂手册</span>。</p>
+<p>课堂板的假想分工是 CM4 跑 AUTOSAR、CM0+ 只做少量系统服务（<a href="../chip/c02.html#hb1">c02 第十节</a>）。睡眠流程中两核的配合通常是 <span class="ev hyp">假想示例</span>：</p>
+<ol>
+<li>CM4 的 EcuM 决定睡；经 IPC 通知 CM0+“准备深睡”（<a href="../chip/c02.html#ipc">c02 IPC</a>）。</li>
+<li>CM0+ 确认没有 Flash 擦写（TRM 要求 CM0+ 进入 DeepSleep 前不能有挂起的 Flash 操作），设 SLEEPDEEP，WFI。</li>
+<li>CM4 在自己的 <code>Mcu_SetMode</code> 里 WFI。此时芯片进入 DeepSleep。</li>
+<li>唤醒中断只需在一颗核上使能（通常是负责 EcuM 的 CM4）。器件整体醒来后，<strong>两个核各自从自己的 WFI 下一条继续</strong>：没有被中断叫醒的那颗核，会发现自己也离开了深睡吗？这取决于它的唤醒条件——它的 WFI 只在它自己有中断（或事件）时返回。所以常见做法是 CM4 醒来后经 IPC 中断把 CM0+ 叫起来，或者 CM0+ 本来就用一个会周期唤醒的中断 <span class="ev todo">待核实</span>。</li>
+</ol>
+<p>多核 AUTOSAR 系统里，EcuM 规范为每个核保留一个 <code>RES_AUTOSAR_ECUM</code> 资源，并在 §7.9.7 描述“从核 SLEEP”的协作（第 95 页）；RAM 校验只在主 EcuM 上做（SWS_EcuM_02863）。两核之间的锁用 OS 自旋锁，底层借助 IPC（<a href="../autosar/a09.html#multicore">a09 第九节</a>）。</p>
+
+<h2 id="hb1">十四、课堂板 HB-1：三种唤醒源走一遍</h2>
+<p>把前面的内容落到课堂板上 <span class="ev board">假想板卡</span>，三种唤醒源的路径如下。唤醒源名称、验证时长均为 <span class="ev hyp">假想示例</span>。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>唤醒源</th><th>硬件路径</th><th>DeepSleep 下谁在值班</th><th>ISR 做什么</th><th>验证</th><th>恢复时特别注意</th></tr></thead><tbody>
+<tr><td>WK_SBC：SBC_INT_N</td><td>SBC → P2.1（47 kΩ 上拉）→ GPIO 端口 2 → 系统中断 #23 → CM4 的某根 IRQ</td><td>GPIO 引脚中断检测、WIC、SBC</td><td>清 GPIO_PRT2 中断标志（写 1 清）；EcuM_CheckWakeup</td><td>恢复 Spi 后经 SPI4 片选 0 读 SBC 状态，确认唤醒原因</td><td>SPI 依赖 PLL 时钟：必须先恢复时钟再读 SBC</td></tr>
+<tr><td>WK_TIMER：MCWDT</td><td>ILO0 → MCWDT 匹配 → MCWDT 中断</td><td>ILO0、MCWDT</td><td>清 MCWDT 中断；EcuM_CheckWakeup</td><td>通常不需验证，直接 VALIDATED</td><td>醒来测一次电池电压（AI_VBAT），无事则 BswM 让系统再睡；注意 ILO ±5% 带来的周期误差</td></tr>
+<tr><td>WK_CANB：CANB 总线</td><td>总线唤醒图样 → 待机中的收发器拉低 RXD → P14.1 → GPIO 端口 14 → 系统中断 #35</td><td>收发器（片外）、GPIO 引脚中断</td><td>清 GPIO_PRT14 中断标志；EcuM_CheckWakeup</td><td>引脚切回 CAN 功能、CanTrcv 到正常模式后，100 ms 内收到有效报文才 VALIDATED</td><td>CAN 控制器 DeepSleep 下无时钟，自己听不到报文；位时序依赖精确时钟，恢复 PLL 后再启动 CAN</td></tr>
+</tbody></table></div>
+<p>有了这张表，可以回到动画三，把三种唤醒源和两种方案各走一遍，对照“醒来后第一条执行的是哪一行”和“那时 CLK_HF0 是多少”。</p>
+<div class="board-card"><h3>一页纸速记：五个“谁”</h3>
+<ul>
+<li><strong>谁决定睡：</strong>BswM 按规则（通常是“所有通信通道无请求且无 RUN 请求”）调用 <code>EcuM_SelectShutdownTarget</code> 和 <code>EcuM_GoDownHaltPoll</code>。调用它的任务就是睡眠期间“停在半路”的那个任务。</li>
+<li><strong>谁让 CPU 停下：</strong>Mcu 驱动在 <code>Mcu_SetMode</code> 里设 SLEEPDEEP、执行 WFI；芯片要等两颗核都深睡才真正进入 DeepSleep。</li>
+<li><strong>谁在睡眠中值班：</strong>DeepSleep 稳压器、ILO0、WDT/MCWDT、GPIO 引脚中断检测、WIC，以及片外的 SBC 和收发器。</li>
+<li><strong>谁让 CPU 回来：</strong>WIC 发现被允许的中断挂起 → SRSS 执行唤醒序列（约 10–20 µs）→ CPU 从 WFI 的下一条（或先进 ISR）继续。不是复位，不读复位向量。</li>
+<li><strong>谁把系统扶起来：</strong>EcuM 的 WakeupRestart（恢复 Mcu 模式、关已触发的唤醒源、DriverRestart 恢复晶体/PLL/外设、释放资源），再由 EcuM_MainFunction 做唤醒验证，ComM/BswM 回到 RUN。OS 全程在运行，不需要重启；它的时间在睡眠中停走。</li>
+</ul>
+<p>记住这五个“谁”，遇到任何唤醒问题都能先问一句：问题出在哪个“谁”的职责里？再去拿那一层的证据。</p></div>
+
+<h2 id="calc">十五、纸面算例：把时间和地址算清楚</h2>
+<h3>算例 1：从 SBC 拉低引脚到能读 SBC 状态，要多久</h3>
+<p>条件全部是 <span class="ev hyp">假想示例</span>：代码在 Flash 中执行；方案 A；晶体起振按 2 ms 估计（实际值待晶体匹配测试）；PLL 锁定按 60 µs 估计；SPI 等驱动重新初始化共 150 µs（在 120 MHz 下）；读 SBC 状态一次 SPI 传输 20 µs。</p>
+<div class="calc">硬件唤醒（Flash 执行，SID63C）          ≈   20 µs   （低温最多再 +20 µs）
+WFI 下一条 → Halt 收尾 → 开中断 → ISR   ≈   30 µs   （IMO 8 MHz 下几百条指令）
+晶体起振                                 ≈ 2000 µs   ← 主导项
+PLL 锁定                                 ≈   60 µs
+驱动重新初始化                           ≈  150 µs
+读 SBC 状态（验证）                      ≈   20 µs
+──────────────────────────────────────────────────
+合计                                     ≈ 2.3 ms</div>
+<p>结论：在这个假想条件下，九成以上的时间花在等晶体上。如果需求是“1 ms 内响应”，要么让 PLL 改用 IMO 作参考（睡前就不必切走 PLL，醒来只等锁定），要么把对时延敏感的第一步放到 IMO 时钟下完成（例如先用 8 MHz 发起 SPI 读取，SPI 时钟按 IMO 重新算），再在后台恢复晶体。两种做法各有代价，必须写进设计说明。</p>
+<h3>算例 2：哪些 SRAM 块必须保持</h3>
+<p>SRAM 从 0x0800_0000 开始，按 32 KB（0x8000）一块配置保持（D3 第 215 页）。假想链接布局：CM0+ 数据和栈在 0x0800_0800–0x0800_FFFF，OS 内核数据和任务栈在 0x0804_0000–0x0804_7FFF，CM4 主栈顶在 0x0807_8000（向下长，最多 4 KB；避开 SRAM 末尾会被原厂固件改写的区域，见 a08）。</p>
+<div class="calc">块号 = (地址 − 0x0800_0000) ÷ 0x8000
+0x0800_0800–0x0800_FFFF → 块 0、块 1
+0x0804_0000–0x0804_7FFF → 块 8
+0x0807_7000–0x0807_8000 → 块 14
+⇒ 至少保持块 0、1、8、14；其余未用的块可以不保持以省电流。
+   漏掉块 8：任务栈和 OS 就绪队列醒来变随机值 → “唤醒后偶发 HardFault”。</div>
+<h3>算例 3：OS 计数器差了多少</h3>
+<p>OS 节拍 1 ms <span class="ev hyp">假想示例</span>，睡前计数器 52 310；用 MCWDT（ILO0 计数）测得睡眠 117 965 000 个 ILO 周期。按标称 32.768 kHz 换算为 3600 s；按 ILO0 的 ±5% 范围（31.1296–34.4064 kHz），真实睡眠时长在 3428.6–3789.5 s 之间。若业务需要补偿，最多要补 3 789 474 个节拍，且误差可达约 ±180 s；需要更准就要在 Active 下用晶体校准 ILO（c15）。</p>
+
+<h2 id="debug">十六、常见坑与排障</h2>
+<p>唤醒问题最难的地方在于“看起来醒了”。下面每一行都按“症状 → 先拿什么证据 → 下一步”排列。读寄存器时请注意：有些中断状态寄存器是写 1 清零的，只读不写才不会破坏现场。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>症状</th><th>先拿的证据</th><th>常见原因与下一步</th></tr></thead><tbody>
+<tr><td>唤醒后串口乱码、CAN 发不出或全是错误帧</td><td>读 CLK_HF0 的源选择和 PLL 锁定状态；用一个 GPIO 翻转或时钟输出量实际频率</td><td>时钟没恢复，系统还在 8 MHz IMO 上。查 <code>Mcu_SetMode</code> 返回后有没有执行 InitClock → 等锁定 → DistributePllClock；查 SCB/CAN 是否在 PLL 稳定前就被重新打开</td></tr>
+<tr><td>唤醒后所有 OS 定时“晚了”，或者计时类业务少算了睡眠时长</td><td>比较睡前、醒后 OS 计数器与 MCWDT/RTC 读数</td><td>OS 时基在 DeepSleep 中停走，这是正常行为。需要真实时间的功能改用 MCWDT/RTC 计量，或按 OS 移植层能力做补偿（第十一节）</td></tr>
+<tr><td>刚进入睡眠就立刻醒来，反复循环</td><td>睡前读各唤醒源的中断标志；看 EcuM 唤醒状态是否一直 EXPIRED</td><td>有遗留未清的中断标志（WIC 立刻再次唤醒）；或某个源一直有效（电平型）；或验证总是失败导致“醒—验证失败—睡”。先清标志再 WFI；检查唤醒源是否在 EcuM_DisableWakeupSources 后被正确关掉</td></tr>
+<tr><td>唤醒后很快 HardFault，且位置不固定</td><td>HardFault 里看 LR（EXC_RETURN）定位栈，取出压栈的 PC；查 SRAM 保持配置与链接布局</td><td>某段数据（常见是任务栈、OS 数据或 DMA 描述符）放在了 DeepSleep 不保持的 SRAM 块；或外设非保持状态被复位后驱动仍按旧状态访问。核对 32 KB 块保持设置与 .map 文件</td></tr>
+<tr><td>连着调试器测，电流降不下来，唤醒行为也和量产不一样</td><td>读 <code>PWR_CTL.DEBUG_SESSION</code>、<code>POWER_MODE</code></td><td>调试会话存在时 DeepSleep 被替换为 Sleep，非保持寄存器也不复位（D3 第 225 页）。断开调试器测，结论中注明测量条件</td></tr>
+<tr><td>偶尔“醒不来”，必须等看门狗复位</td><td>复位原因寄存器；睡前唤醒源配置；WFI 前是否关中断</td><td>唤醒中断在 WFI 之前被处理掉（方案 B 的竞态），或唤醒源没有在负责唤醒的核上启用；也可能是睡眠时长超过 WDT 上限。改为方案 A，或在 WFI 前检查挂起状态；复核 WDT 配置</td></tr>
+<tr><td>唤醒 ISR 里读 SBC 状态失败</td><td>ISR 执行时的 CLK_HF0；SPI 驱动状态</td><td>方案 B 下 ISR 跑在 IMO 上，SPI 驱动还没重新初始化。把 SBC 读取移到 DriverRestart 之后的验证流程里</td></tr>
+<tr><td>Mcu_SetMode 根本没睡就返回</td><td><code>PWR_CTL.LPM_READY</code>；挂起中断</td><td>LPM_READY = 0 时只能进 Sleep；或者关中断之后已有挂起中断（方案 A 下这是正确行为：不漏唤醒）</td></tr>
+<tr><td>CANB 总线有报文却没唤醒</td><td>收发器模式（STB 引脚电平）；P14.1 的 HSIOM 是否切成 GPIO 并开了中断</td><td>睡前没有把收发器置于可唤醒的待机模式，或 P14.1 仍复用为 CAN RX（引脚中断未使能）。STB 极性以收发器手册为准 <span class="ev todo">待核实</span></td></tr>
+<tr><td>Hibernate 醒来后程序像冷启动一样跑，丢了睡前状态</td><td>复位原因、<code>PWR_HIBERNATE.TOKEN</code>、<code>PWR_HIB_DATA</code></td><td>这是 Hibernate 的本性：唤醒即复位，SRAM 不保持。在启动早期读 TOKEN 区分“冷启动”和“从 Hibernate 回来”，需要跨越的数据放在 PWR_HIB_DATA 或备份寄存器</td></tr>
+</tbody></table></div>
+
+<h2 id="quiz">十七、自测</h2>
+<div class="quiz">
+<details><summary>1. DeepSleep 唤醒后，CPU 会不会重新读向量表的第 0、1 个字？</summary><p>不会。那是复位时才做的事。DeepSleep 中 CPU 状态保持（D1 SID61A），醒来后要么先进中断（读的是向量表里那个中断的入口，不是第 0、1 个字），要么直接执行 WFI 的下一条。只有 Hibernate 唤醒或其他复位才会从向量表取初始 SP 和复位入口。</p></details>
+<details><summary>2. 睡前关了中断（PRIMASK = 1），为什么还能被中断叫醒？叫醒后先执行什么？</summary><p>Arm 规定挂起的中断能把 WFI 叫醒，与 PRIMASK 无关；PRIMASK 只决定能不能进入处理函数。所以 CPU 先执行 WFI 的下一条，等软件开中断时，挂起的唤醒 ISR 才运行。</p></details>
+<details><summary>3. 课堂板醒来那一刻 CPU 跑在多快的时钟上？为什么？</summary><p>8 MHz 的 IMO。DeepSleep 关闭所有高速时钟，而且 TRM 要求以 ECO 为参考的 PLL 在进入前改接；课堂板的 PLL 参考是 16 MHz 晶体，睡前已把 CLK_HF0 切回 IMO。晶体和 PLL 要由软件在 WakeupRestart/DriverRestart 中重新打开并等锁定。</p></details>
+<details><summary>4. 为什么 DeepSleep 唤醒后不需要再次调用 StartOS？</summary><p>睡眠对 OS 是透明的（SWS_EcuM_02951）：OS 从未停止，所有任务上下文、就绪队列和内核数据都在保持的 SRAM 与 CPU 寄存器里。调用 EcuM_GoDownHaltPoll 的任务只是经历了一次很长的函数调用。真正需要恢复的是时钟、非保持外设和（按需）系统时间。</p></details>
+<details><summary>5. 睡了 1 小时，OS 的 1 ms 计数器醒来后是多少？这会带来什么问题？</summary><p>如果 OS 时基依赖高速时钟或 CPU 时钟，计数器在 DeepSleep 中停走，醒来接着从睡前的值往上数，“少了”1 小时（3 600 000 个节拍）。周期任务不受影响，但需要真实时间的功能必须用 MCWDT/RTC 计量或做补偿，补偿方式依 OS 移植层而定。</p></details>
+<details><summary>6. 方案 B（开着中断 WFI）有什么风险？</summary><p>唤醒中断可能在设好 SLEEPDEEP 之后、执行 WFI 之前到来并被处理掉，于是 WFI 睡下去等下一个中断，这次唤醒被“吃掉”。实现必须在 WFI 前检查挂起状态或采用关中断的写法。此外 ISR 运行在 IMO 上，不能做依赖 PLL 频率的操作。</p></details>
+<details><summary>7. 唤醒后 EcuM_GoDownHaltPoll 返回 E_OK，是否意味着系统已经回到 RUN？</summary><p>不是。返回只表示 ECU 已离开睡眠、WakeupRestart 完成、调度恢复。唤醒源此时通常是 PENDING，还要经 EcuM_MainFunction 验证；验证通过后 ComM/BswM 才把系统带回 RUN，超时则变 EXPIRED 并可能再次睡眠。</p></details>
+<details><summary>8. 课堂板的 Hibernate 为什么只能靠 RTC 或 WDT 唤醒？这对启动代码有什么要求？</summary><p>64-LQFP 上唯一的 Hibernate 唤醒脚 P23.7 被调试口 TDI 占用，SBC_INT_N 等接在普通 GPIO 上，Hibernate 下无效。Hibernate 唤醒等于复位，启动代码要在早期读复位原因和 PWR_HIBERNATE.TOKEN，区分冷启动和 Hibernate 返回，并由软件解冻 I/O。</p></details>
+</div>
+
+<h2 id="sources">十八、来源与边界</h2>
+<p class="source">Infineon CYT2BL Datasheet 002-28876 Rev. *J：特性 p.2（唤醒支持）；§3.2.3 时钟源 p.14；Table 18 外设中断与唤醒能力；Table 30 SID61A、SID65、SID63/63A/63B/63C/63D（DeepSleep 电流与模式转换时间）pp.145–147；SID70、SID80A、SID81A（复位释放、ROM 引导、Flash 引导时间）pp.146–147；Table 51 SID320、Table 52 ECO 起振 pp.194–195。<span class="ev ds">原厂手册</span></p>
+<p class="source">TRAVEO T2G Body Entry Architecture TRM 002-19314 Rev. *J：§12.1–12.2 中断与 WIC；§17.2.1–17.2.3 功耗模式 pp.214–216；表 17-3 低功耗模式转换 p.221；表 17-4 唤醒序列与 §17.3.4 内部复位 p.224；§17.3.6 调试器影响 p.225；SCB 在 DeepSleep 前后的时钟要求 pp.402、409、441。Registers TRM 002-29852 Rev. *E：CPUSS_CM4_VECTOR_TABLE_BASE §5.1.13 p.716、CPUSS_CM4_PWR_CTL §5.1.28 p.731（经 c02 引用）；PWR_CTL、PWR_HIBERNATE §26.8 pp.1659–1672（经 c14 引用）。<span class="ev ds">原厂手册</span></p>
+<p class="source">AUTOSAR CP R22-11：<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_ECUStateManager.pdf">SWS ECU State Manager</a> §7.5 SLEEP 阶段 pp.56–63（图 7.10–7.14、表 7.6，SWS_EcuM_02389、02951、03010、02863、02961、02963、04001、02539、04148–04150）；§7.6.2–7.6.4 唤醒源状态与验证 pp.64–68（SWS_EcuM_04091、图 7.15、7.16、脚注 7）；§7.8.2 EcuM 时钟 p.76；§7.9.7 多核睡眠 p.95；API：EcuM_GoDownHaltPoll p.112、EcuM_Init/StartupTwo p.113、SelectShutdownTarget p.118、CheckWakeup p.122、SetWakeupEvent p.130、ValidateWakeupEvent p.131、callout pp.133–143。<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_MCUDriver.pdf">SWS MCU Driver</a>：Mcu_InitClock SWS_Mcu_00137/00138 p.27；Mcu_DistributePllClock SWS_Mcu_00140–00142 p.28；Mcu_GetPllStatus p.29；Mcu_SetMode SWS_Mcu_00147 与注释 pp.32–33。页码为 PDF 页码。<span class="ev ds">原厂手册</span></p>
+<p class="source">Arm Cortex-M 架构行为（异常进入时压栈 8 个字/浮点扩展帧、EXC_RETURN 编码、WFI 唤醒条件与 PRIMASK/BASEPRI 的关系、SCR.SLEEPDEEP）属于 Armv6-M / Armv7-M 架构参考手册中的公开内容；本文未逐条标注其章节号 <span class="ev todo">待核实</span>。</p>
+<p class="source">边界：课堂板 HB-1 <span class="ev board">假想板卡</span> 据一份真实原理图改写，已去除身份信息。全部地址（向量表、栈顶）、频率（120 MHz）、OS 节拍（1 ms）、唤醒源名、验证超时（100 ms）、睡眠时长与计数器数值都是 <span class="ev hyp">假想示例</span>。以下内容依供应商实现，均 <span class="ev todo">待核实</span>：Mcu_SetMode 内部步骤与是否自动恢复 PLL；OS 时基所用硬件与睡眠补偿能力；OS 中断屏蔽在 Cortex-M 上用 PRIMASK 还是 BASEPRI；EcuM 集成代码中唤醒检查钩子的实现；双核唤醒时从核的唤醒方式；16 MHz 晶体的实际起振时间；SBC 与 CAN 收发器的低功耗与唤醒行为。本文没有执行任何编译、生成、下载或实板测量。</p>
+<div class="pager"><a href="s05.html">← 最小 AUTOSAR 初始化</a><a class="nx" href="index.html">返回最小系统目录 →</a></div></main></div></body></html>

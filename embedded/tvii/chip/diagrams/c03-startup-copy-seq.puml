@@ -1,0 +1,41 @@
+@startuml
+skinparam backgroundColor white
+skinparam defaultFontName "Microsoft YaHei"
+skinparam defaultFontSize 14
+skinparam shadowing false
+skinparam sequence {
+  ArrowColor #1D5D66
+  LifeLineBorderColor #6E95B0
+  LifeLineBackgroundColor #F4F7FB
+  ParticipantBorderColor #6E95B0
+  ParticipantBackgroundColor #EAF4FB
+  ParticipantFontColor #142B42
+  BoxBorderColor #C2D1E0
+  BoxBackgroundColor #F8FBFD
+}
+title 变量 counter = 7 与 errors 的一生（编译 → 链接 → 启动 → 运行）
+
+participant "源码 (.c)\nint counter=7;\nint errors;" as SRC
+participant "链接器 (.ld)\n分配 LMA 与 VMA" as LD
+participant "Code Flash (LMA)\n断电不丢 · 只读原稿" as FLASH
+participant "启动汇编\nReset_Handler" as BOOT
+participant "SRAM (VMA)\n可写工作副本 + ECC" as SRAM
+participant "main() 运行期\ncounter++" as MAIN
+
+SRC -> LD : 编译器分入 .data 与 .bss 输入段
+LD -> FLASH : 把初值原稿 07 00 00 00 放入 LMA (0x01000400)
+LD -> SRAM : 仅登记 VMA 地址\ncounter@0x02000020 / errors@0x02000030
+note over FLASH, SRAM : 烧录完成后：Flash 里有 7，SRAM 此时断电为空/随机！
+
+== 冷上电复位 (POR) ==
+BOOT -> SRAM : ① 32 位全字写刷清 SRAM\n（建立合法 32+7 位 ECC，严禁先读或用栈！）
+BOOT -> FLASH : ② 按复制表读取 LMA 原稿 (07 00 00 00)
+FLASH --> BOOT : 返回初值 7
+BOOT -> SRAM : ③ 写入 .data VMA (0x02000020 = 7)
+BOOT -> SRAM : ④ 按清零表把 .bss VMA (0x02000030) 清为 0
+
+== 进入 C 世界 ==
+BOOT -> MAIN : 跳转到 main()
+MAIN -> SRAM : 读 counter → 7；加 1 写回 → 8
+note right of FLASH : Flash 原稿始终保持 7\n下次冷启动可再次还原！
+@enduml

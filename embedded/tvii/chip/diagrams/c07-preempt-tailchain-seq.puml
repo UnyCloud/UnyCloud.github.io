@@ -1,0 +1,20 @@
+@startuml c07-preempt-tailchain-seq
+!theme plain
+skinparam backgroundColor #0D1726
+skinparam defaultFontColor #EDF6FF
+title NVIC 抢占压栈、咬尾切换与 ACTLR 精确 BusFault 破案时序图
+
+participant "main() 任务" as MAIN
+participant "NVIC 硬件" as NVIC
+participant "CAN_ISR (Prio=5)" as CAN
+participant "FAULT_ISR (Prio=1)" as FLT
+
+MAIN -> NVIC : CAN 接收中断到来
+NVIC -> CAN : 自动压栈 8 寄存器 (12 拍) → 进 CAN_ISR
+CAN -> NVIC : 高优先 Prio=1 (1 < 5) 突然抢占！
+NVIC -> FLT : 二次压栈 8 字 → 插队执行 FAULT_ISR
+FLT -> NVIC : 清标志 + Dummy Read + BX LR
+NVIC -> CAN : 弹回第 2 帧，无缝续跑 CAN_ISR
+note over CAN : 若此时另有同级 Prio=5 挂起 → 直接咬尾(6拍)省掉弹栈再压栈!
+CAN -> MAIN : 清标志 + __DSB() + BX LR → 弹第 1 帧恢复 main() ✓
+@enduml

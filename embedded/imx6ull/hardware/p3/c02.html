@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>3.2 核心板第 1 页：六路电源逐个算 | 第三篇 · 逐页读真实原理图 | i.MX6ULL 学习手册</title>
+<meta name="description" content="CORE p1 六个电源区块：SNVS 3.3V、CSI 2.8V、ARM/SOC 1.35V、VDD_HIGH 3.3V、LVDDR3 1.35V、NVCC_SD 3.27/1.81V；含 EN 延时与 DISCHG_EN 放电电路。">
+<link rel="stylesheet" href="../../assets/style.css">
+<link rel="stylesheet" href="../../assets/book.css">
+<link rel="stylesheet" href="../../assets/mobile.css">
+</head><body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+  <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+  <div class="spacer"></div>
+  <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home" href="../../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+
+<div class="shell">
+  <aside id="sidebar"><div class="vol-h">第三篇 · 逐页读真实原理图</div><ol id="sideList"></ol><div class="vol-nav" id="volNav"></div></aside>
+  <main class="doc book">
+    <div class="ch-meta"><span class="lv">第三篇 · 读图</span><span class="sep">/</span>第 2 章<span class="sep">/</span>约 55 分钟</div>
+    <h1>核心板第 1 页：六路电源逐个算</h1>
+    <p class="lede">CORE p1 是整块核心板的「心脏页」：六个红字区块把 DC5V / DCDC_3V3 拆成 SNVS 3.3V、CSI 2.8V、ARM/SOC 1.35V、VDD_HIGH 3.3V、LVDDR3 1.35V、NVCC_SD 3.27/1.81V。这一页读完，你就知道每一路为什么是这个电压、反馈电阻怎么取值、使能与放电怎么配合。</p>
+
+    <figure class="fig sch"><div class="scroller"><img loading="lazy" src="../../assets/img/sch/core_p1_rails.png" alt="CORE p1 上部：SNVS、NVCC_CSI、ARM/SOC 三个电源区块"><a class="zoom" href="../../assets/img/sch/core_p1_rails.png" target="_blank" rel="noopener">新窗口打开</a></div><figcaption>CORE p1 上半页原图裁切：左 <b>SNVS</b>（U7 ME6209A33，DC5V→SNVS_3V3，TP4）、中 <b>NVCC_CSI</b>（U12 XC6206P282MR，DCDC_3V3→VCC_CSI，TP8）、右 <b>ARM/SOC</b>（U6 MT3420B + L1 2.2µH + R56 124K/R61 100K，0.6V，EN 由 DCDC_3V3_PG 经 R60 10K/C85 104 延时）。下半页还有 VDD_HIGH（U8）、LVDDR3（U11）、NVCC_SD（U9）。</figcaption></figure>
+
+    <div class="goals">
+      <h4>读完这一章，你应该能</h4>
+      <ol>
+        <li>说出六路电源各自的输入、输出、电流等级与「为什么用它」</li>
+        <li>用 V<sub>out</sub>=V<sub>ref</sub>(1+R<sub>1</sub>/R<sub>2</sub>) 核对每一路，并与图上的 <b>#R1/R2</b> 备注对上</li>
+        <li>算出 EN 脚 RC 的延时常数，解释上电时序为什么要错开</li>
+        <li>看懂 DISCHG_EN + 2SK3018 + 50R 的快速放电电路，知道它解决什么</li>
+        <li>解释 SD 电源为什么能在 3.27V 与 1.81V 之间切换</li>
+      </ol>
+    </div>
+
+    <h2><span class="n">3.2.1</span>六路一览：谁给谁供电</h2>
+    <table>
+      <thead><tr><th>区块</th><th>芯片</th><th>输入</th><th>输出</th><th>为什么</th></tr></thead>
+      <tbody>
+        <tr><td class="nm">SNVS</td><td>U7 ME6209A33M3G</td><td>DC5V</td><td>SNVS_3V3 → VDD_SNVS_3V3</td><td>常电、低 I<sub>q</sub>，RTC/唤醒不能断</td></tr>
+        <tr><td class="nm">NVCC_CSI</td><td>U12 XC6206P282MR</td><td>DCDC_3V3</td><td>VCC_CSI 2.8V</td><td>摄像头模块要 2.8V（模拟/IO）</td></tr>
+        <tr><td class="nm">ARM/SOC</td><td>U6 MT3420B + L1</td><td>DC5V</td><td>VDD_ARM_SOC_IN 1.35V</td><td>内核大电流，必须 DCDC</td></tr>
+        <tr><td class="nm">VDD_HIGH</td><td>U8 TMI3113 + L2</td><td>DCDC_3V3</td><td>VDD_HIGH 3.3V</td><td>内部高压域，独立 LDO/DCDC 隔离噪声</td></tr>
+        <tr><td class="nm">LVDDR3</td><td>U11 MT3420B + L3</td><td>DC5V</td><td>DRAM_1V35</td><td>DDR3L 1.35V，大电流、低纹波</td></tr>
+        <tr><td class="nm">NVCC_SD</td><td>U9 TMI6050</td><td>DCDC_3V3</td><td>3.27V / 1.81V 可切</td><td>SD 3.0 高速模式要 1.8V 信号</td></tr>
+      </tbody>
+    </table>
+    <p>注意两个「看起来重复」的地方：<b>VDD_HIGH 是 3.3V，NVCC_CSI 是 2.8V</b>，都从 DCDC_3V3 再降一次。为什么不用 DCDC_3V3 直供？因为 SoC 内部这些域对噪声敏感（尤其 CSI 模拟前端），单独一级 LDO 能把开关纹波再压 40–60dB。</p>
+
+    <h2><span class="n">3.2.2</span>SNVS：唯一不能断电的一路</h2>
+    <p>U7 是 ME6209A33M3G（SOT-23-3，3.3V 固定输出）。输入 DC5V，输出 SNVS_3V3，经 TP4 与 VDD_SNVS_3V3 相连。这一路的关键词是<b>Always-On</b>：</p>
+    <ul>
+      <li>它给 SoC 的 SNVS 域（RTC、唤醒、掉电检测）供电，主电源断了也要活着；</li>
+      <li>所以选 LDO 而不是 DCDC：LDO 没有开关噪声、不需要电感、静态电流可做到 µA 级；</li>
+      <li>C86 104 + C87 22µF 是输入/输出去耦（22µF 负责负载跳变，104 负责高频）。</li>
+    </ul>
+    <p>算一下它的耗散：若 DC5V=5V、负载 30mA：P=(5−3.3)×0.03=51mW，SOT-23 温升约 13°C——完全可接受。这就是「小电流 + 低压差 → 用 LDO」的典型。</p>
+
+    <h2><span class="n">3.2.3</span>NVCC_CSI：为什么摄像头要 2.8V</h2>
+    <p>U12 是 XC6206P282MR，输出 2.8V 给 VCC_CSI（TP8）。原因：多数 CMOS 图像传感器（OV5640 等）的 <b>AVDD 是 2.8V 模拟电源</b>，IO 可以是 1.8/2.8/3.3V，但模拟域必须 2.8V 左右以保证动态范围。给 3.3V 会超规格、图像噪点变大；给 1.8V 则驱动不足。</p>
+    <p>C108 104 + C88 10µF：输入去耦 + 输出储能。XC6206 的 I<sub>q</sub> 只有约 1µA，适合常开；它的压差约 0.25V@100mA，所以 3.3→2.8V（0.5V 压差）刚好够。</p>
+    <p><b>陷阱</b>：若把 U12 换成 3.3V 版本（XC6206P332），摄像头的模拟域就工作在 3.3V——短期能出图，长期信噪比下降、发热增加。</p>
+
+    <h2><span class="n">3.2.4</span>ARM/SOC 与 LVDDR3：两片 MT3420B</h2>
+    <p>U6（ARM/SOC）与 U11（LVDDR3）是同一型号 MT3420B，都是「DC5V 输入、1.35V 输出、外置 2.2µH」的同步 Buck。区别只在反馈网络与电流能力：</p>
+    <p style="text-align:center">V<sub>out</sub> = 0.6 × (1 + R<sub>top</sub>/R<sub>bottom</sub>)</p>
+    <p>U6：R56 124K / R61 100K → 0.6×(1+1.24)=<b>1.344V</b>；图上备注 <b>#R1/R2=1.25</b>，对应 0.6×2.25=<b>1.35V</b>。两个值差 0.5%，属于「按 E96 取整后与目标值的正常偏差」。</p>
+    <p>U11：R78 124K / R81 100K，同样 1.35V。两路分开是因为 <b>ARM 内核与 DDR 需要独立调节/独立去耦</b>：内核负载跳变剧烈，DDR 对纹波敏感，共用一路会互相干扰。</p>
+    <p><b>EN 与时序</b>：U6 的 EN 不是直接接 3.3V，而是由 <b>DCDC_3V3_PG</b> 经 R60 10K 上拉、C85 104 到地。时间常数 τ=10k×0.1µF=<b>1ms</b>，EN 上升到阈值约 2.2τ≈2.2ms。这段延时保证「3.3V 稳定之后，才允许 1.35V 起来」——顺序错了，SoC 的 IO 会先于内核得电，产生闩锁风险。</p>
+
+    <h2><span class="n">3.2.5</span>VDD_HIGH：TMI3113 与它的 0.6V 基准</h2>
+    <p>U8（TMI3113）输入 DCDC_3V3、输出 VDD_HIGH 3.3V。反馈 R64 100K / R66 22K，图上直接标了 <b>0.6V</b> 与 <b>#R1/R2=4.5</b>：0.6×5.5=<b>3.3V</b>。旁边的 C89 22µF + C90 104 是输出电容组合。</p>
+    <p>为什么 3.3V 进、3.3V 出还要 DC-DC？因为 SoC 的 VDD_HIGH 需要「独立的一路」，不能和板上其他 3.3V 负载共享（否则 USB、以太网的噪声会灌进 SoC）。这一级相当于「再稳压 + 隔离」。</p>
+
+    <h2><span class="n">3.2.6</span>NVCC_SD：唯一会「变电压」的一路</h2>
+    <p>U9 是 TMI6050（注意不是常见的 TMI6030），基准 <b>0.8V</b>，反馈 R68 68K / R73 22K：</p>
+    <p style="text-align:center">0.8×(1+68/22)=0.8×4.09=<b>3.27V</b>　（图上备注 #SD1_VSELECT=0: R1/R2=3.09: 3.27V）</p>
+    <p>当 <b>SD1_VSELECT=1</b> 时，Q5（2SK3018）导通，把 R69 47K 并入下分压，比值降到 1.26：</p>
+    <p style="text-align:center">0.8×(1+1.26)=<b>1.81V</b>　（备注 #SD1_VSELECT=1: R1/R2=1.26: 1.81V）</p>
+    <p>这正是 SD 3.0 的规范要求：初始化用 3.3V，切到高速模式后信号电平降到 1.8V。<b>同一组引脚、两种电平</b>，靠一颗 MOS + 一个 GPIO 完成切换。R75 100K 是 Q5 栅极的下拉，保证 VSELECT 悬空时默认 3.3V（图上注明 Default:3.3V）。</p>
+
+    <h2><span class="n">3.2.7</span>DISCHG_EN 与 50R：为什么要「主动放电」</h2>
+    <p>每一路输出旁都有一组 <b>R59/R65/R80/R74 = 50R + Q2/Q4/Q6/Q7（2SK3018）</b>，栅极由 <b>DISCHG_EN</b> 控制。作用：</p>
+    <ul>
+      <li><b>快速关断</b>：DCDC 关掉后，输出电容上的电荷不会立刻消失（负载很轻时可能维持几十毫秒）。若此时重新上电，电压不确定，SoC 可能进入异常状态。</li>
+      <li><b>保证时序干净</b>：关机时让 1.35V 先于 3.3V 掉到 0，避免 IO 先失电、内核仍在工作的「反向供电」。</li>
+      <li><b>50R 的取值</b>：3.3V/50Ω=66mA，1.35V/50Ω=27mA，既能在几毫秒内把 22µF 放到 0.3V 以下（τ=50Ω×22µF≈1.1ms，3τ≈3.3ms），又不会因电流过大损坏 MOS。</li>
+    </ul>
+    <p>注意放电管接在<b>输出与地之间</b>，不是接在反馈脚上——接错位置会改变环路工作点，输出反而不稳。</p>
+
+    <h2><span class="n">3.2.8</span>0Ω 跳线与测试点：图纸上的「可调项」</h2>
+    <p>本页的 <b>R71 0R、R77 0R、R82 0R、R83 0R、R84 0R、R86 0R</b> 都是可拆的短接：用于隔离某一路做电流测量、或者切换供电路径。<b>TP3（SOC_IN）、TP4（SNVS_3V3）、TP5（DC3V3）、TP6（VCC_SD）、TP7（VCC_DDR）、TP8（VCC_CSI）</b> 则是给万用表/示波器的探点。</p>
+    <p>调试习惯：<b>上电第一件事量 TP4</b>（SNVS 必须有 3.3V，否则整板不启动）；<b>第二件事量 TP3</b>（1.35V 内核）；<b>第三件事量 TP7</b>（1.35V DDR）。三个点都对，再去看时钟与复位。</p>
+
+    <div class="demo">
+      <div class="dh"><b>六路电源反算器</b><span>选一路，改 R1/R2 与 Vref，看输出并与图上标注对照</span></div>
+      <div class="db">
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px">
+          <div><div style="font-size:12px;color:#9fb0c7">选择电源</div>
+            <select id="rail" style="width:100%;background:#0a1020;color:#5ff1ef;border:1px solid #2a3a55;border-radius:8px;padding:6px">
+              <option value="1.344,124,100,0.6">U6 ARM/SOC（124K/100K）</option>
+              <option value="1.344,124,100,0.6">U11 LVDDR3（124K/100K）</option>
+              <option value="3.33,100,22,0.6">U8 VDD_HIGH（100K/22K）</option>
+              <option value="3.27,68,22,0.8">U9 NVCC_SD 3.3V（68K/22K）</option>
+              <option value="1.81,68,54,0.8">U9 NVCC_SD 1.8V（Q5 并入后）</option>
+              <option value="3.32,49.9,15,0.768">MINI U4 3.3V（49.9K/15K）</option>
+            </select>
+          </div>
+          <div><div style="font-size:12px;color:#9fb0c7">V<sub>ref</sub> <b id="vn" style="color:#5ff1ef">0.6</b> V</div><input id="vr" type="range" min="0.5" max="0.9" step="0.002" value="0.6" style="width:100%;accent-color:#5ff1ef"></div>
+          <div><div style="font-size:12px;color:#9fb0c7">R<sub>top</sub> <b id="rn" style="color:#5ff1ef">124</b> kΩ</div><input id="r1" type="range" min="10" max="150" step="0.1" value="124" style="width:100%;accent-color:#5ff1ef"></div>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:10px">
+          <div><div style="font-size:12px;color:#9fb0c7">R<sub>bottom</sub> <b id="bn" style="color:#5ff1ef">100</b> kΩ</div><input id="r2" type="range" min="5" max="150" step="0.1" value="100" style="width:100%;accent-color:#5ff1ef"></div>
+          <div><div style="font-size:12px;color:#9fb0c7">EN 延时 R/C（10K + 104）<b id="tn" style="color:#5ff1ef">1.0</b> ms</div><input id="rc" type="range" min="0" max="100" step="1" value="100" style="width:100%;accent-color:#5ff1ef"></div>
+        </div>
+        <div id="pOut" style="margin-top:14px;padding:14px 16px;border-radius:12px;border:1px solid rgba(95,241,239,.3);background:rgba(95,241,239,.06);font-size:13.5px;line-height:2;color:#cfdcf7"></div>
+      </div>
+    </div>
+
+    <h2><span class="n">3.2.9</span>这一页最容易被画错的三处</h2>
+    <ol>
+      <li><b>EN 直接接 3.3V</b>：上电瞬间 1.35V 与 3.3V 同时起来，SoC 的 IO 先得电、内核后得电，可能闩锁。正确做法是 EN 由上一级的 PG 经 RC 延时。</li>
+      <li><b>反馈电阻接到输出电容之后</b>：反馈必须从「负载端」而不是「电感端」取，否则走线电感会让环路不稳。</li>
+      <li><b>SD 电源切换用 GPIO 直接驱动 Q5 栅极</b>：栅极要串电阻/下拉（本板 R75 100K），否则悬空时输出可能停在中间电压，SD 卡识别失败。</li>
+    </ol>
+
+    <h3>练习（答案在折叠里）</h3>
+    <details class="quiz"><summary>1. U6 的 R56/R61 是 124K/100K、V<sub>ref</sub>=0.6V，输出多少？</summary><div class="ans">0.6×(1+1.24)=1.344V ≈1.35V。</div></details>
+    <details class="quiz"><summary>2. U9 在 VSELECT=1 时为什么变 1.81V？</summary><div class="ans">Q5 导通把 R69 47K 并入下分压，比值从 3.09 降到 1.26，0.8×2.26≈1.81V。</div></details>
+    <details class="quiz"><summary>3. EN 的 R60 10K + C85 104 延时多少？</summary><div class="ans">τ=1ms，到阈值约 2.2ms。</div></details>
+    <details class="quiz"><summary>4. DISCHG_EN 的 50R + 22µF 放电时间常数？</summary><div class="ans">τ=50×22µF≈1.1ms，3τ≈3.3ms 基本放到 0。</div></details>
+    <details class="quiz"><summary>5. 为什么 VDD_HIGH 要单独一级 3.3V？</summary><div class="ans">隔离其他 3.3V 负载的噪声，给 SoC 内部高压域一个干净电源。</div></details>
+    <details class="quiz"><summary>6. 上电先量哪个测试点？</summary><div class="ans">TP4（SNVS 3.3V）；没有它整板不启动。其次 TP3（内核 1.35V）、TP7（DDR 1.35V）。</div></details>
+
+    <div class="ch-nav">
+      <a href="c01.html"><span>上一章</span><b>← 3.1 图纸怎么读</b></a>
+      <a class="nx" id="chNavNext" href="c03.html"><span>下一章</span><b>3.3 核心板第 2 页：SoC 电源脚 →</b></a>
+    </div>
+  </main>
+</div>
+
+<script src="../../assets/parts.js"></script>
+<script src="../../assets/part.js"></script>
+<script>
+renderPart('p3','c02.html');
+(function(){
+  var map={};
+  function setFromSel(){
+    var v=document.getElementById('rail').value.split(',');
+    document.getElementById('vr').value=v[3];
+    document.getElementById('r1').value=v[1];
+    document.getElementById('r2').value=v[2];
+    calc();
+  }
+  function calc(){
+    var vr=+document.getElementById('vr').value, r1=+document.getElementById('r1').value, r2=+document.getElementById('r2').value;
+    var rc=+document.getElementById('rc').value;
+    document.getElementById('vn').textContent=vr.toFixed(3);
+    document.getElementById('rn').textContent=r1.toFixed(1);
+    document.getElementById('bn').textContent=r2.toFixed(1);
+    var vo=vr*(1+r1/r2), tau=10*rc/1000*1000;
+    document.getElementById('tn').textContent=(10*rc/1000).toFixed(2);
+    document.getElementById('pOut').innerHTML=
+      '<b style="color:#eaf3ff;font-size:15px">V<sub>out</sub> = '+vr.toFixed(3)+'×(1+'+r1.toFixed(1)+'/'+r2.toFixed(1)+') = <b style="color:#5ff1ef">'+vo.toFixed(2)+' V</b></b><br>'+
+      '比值 R1/R2 = '+(r1/r2).toFixed(2)+'　分压电流 ≈ '+(vr/r2*1000).toFixed(1)+' µA（不影响效率，但越大越易受噪声）<br>'+
+      'EN 延时：R=10K、C='+rc+'×1nF → τ='+(10*rc/1000).toFixed(2)+' ms，达阈值约 '+(2.2*10*rc/1000).toFixed(1)+' ms<br>'+
+      '<span style="color:#6f7f9c;font-size:11.5px">与图上 #R1/R2 备注对照：U6/U11=1.25、U8=4.5、U9=3.09（3.3V）/1.26（1.8V）。</span>';
+  }
+  document.getElementById('rail').addEventListener('change',setFromSel);
+  ['vr','r1','r2','rc'].forEach(function(id){document.getElementById(id).addEventListener('input',calc)});
+  setFromSel();
+})();
+</script>
+</body>
+</html>
+

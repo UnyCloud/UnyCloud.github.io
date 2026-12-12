@@ -1,0 +1,43 @@
+@startuml
+!include _style.puml
+title PGM 状态机与扇区约束 (VZC-1)
+
+state "LOCKED 资源0x10" as LK
+state "UNLOCKED" as UL
+state "PGM_ACTIVE DAQ已停" as AC
+state "ERASED 全0xFF" as ER
+state "PROGRAMMING 页缓存256B" as PG
+state "FLUSHED n=0落盘" as FU
+state "VERIFIED" as VF
+state "VERIFY_FAIL 0x32" as VX
+state "REBOOT" as RB
+
+[*] --> LK
+LK --> UL : UNLOCK
+UL --> AC : PROGRAM_START
+AC --> ER : PROGRAM_CLEAR
+ER --> PG : PROGRAM
+PG --> FU : PROGRAM n=0
+FU --> VF : CRC一致
+FU --> VX : CRC不符
+VX --> ER : 重擦重刷
+VF --> RB : PROGRAM_RESET
+RB --> [*]
+
+note right of VF
+  **GET_SECTOR_INFO 规划表**
+  |= 扇区 |= 起始 |= 长度 |= Clr |= Prg |
+  | S0 | 0x80080000 | 64K | 0 | 1 |
+  | S1 | 0x80090000 | 256K | 1 | 0 |
+  | S2 | 0x800D0000 | 256K | 2 | 2 |
+end note
+
+note right of RB
+  **约束**
+  - 先擦后写 ClearSeq升序
+  - 起始地址256B页对齐
+  - 尾页不足用0xFF补齐
+  - 未解锁START: 0x25
+  - 未擦即写: 0x29
+end note
+@enduml

@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="1 对 4 扇出、driving 防重入锁存与调用栈深度可视化对比（满足 MISRA 17.2 零递归）"><title>o03 多节点路由与异步驱动 | TRAVEO T2G 学习手册</title>
+<link rel="stylesheet" href="../manual/manual.css">
+<link rel="stylesheet" href="../chip/deep.css">
+<link rel="stylesheet" href="ota.css">
+<script src="o03.js" defer></script>
+<link rel="stylesheet" href="../shared/nav.css">
+<script src="../shared/nav.js" defer></script>
+  <link rel="stylesheet" href="../shared/v3-stage.css"/>
+</head>
+<body style="--acc:#3ddbd9">
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+  <div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div>
+  <div class="spacer"></div>
+  <label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label>
+  <a class="home hide-sm" href="index.html">☰ OTA 专题</a>
+  <a class="home" href="../index.html">⌂ 总目录</a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+<aside id="sidebar" aria-label="车载 OTA 与刷写专题 · 6 章">
+  <div class="vol-h">车载 OTA 与刷写 · 6 章</div>
+  <ol>
+    <li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li>
+    <li><a href="o00.html"><span class="no">o00</span><span>OTA 全景与硬件舞台</span></a></li>
+    <li><a href="o01.html"><span class="no">o01</span><span>UDS 刷写与主状态机</span></a></li>
+    <li><a href="o02.html"><span class="no">o02</span><span>流式解包与传输保护</span></a></li>
+    <li><a href="o03.html" class="active" aria-current="page"><span class="no">o03</span><span>多节点路由与异步驱动</span></a></li>
+    <li><a href="o04.html"><span class="no">o04</span><span>CYT2BL 双 Bank 烧写</span></a></li>
+    <li><a href="o05.html"><span class="no">o05</span><span>中止排空与掉电排障</span></a></li>
+  </ol>
+  <div class="vol-nav"><a href="../index.html">全书总目录</a></div>
+</aside>
+
+<main class="doc">
+<div class="doc-kicker">第 7 卷 · 车载 OTA 与双 Bank 刷写 · o03</div>
+<h1>o03 · 多节点路由、扇出与防递归驱动：<em>1 份包怎么喂饱 4 个芯片还不爆栈？</em></h1>
+<p class="lede">拆清“传输块 / 解析项 / 节点作业”三个完全不同的层次；看懂下载路由器怎么用配置表把 1 份从节点镜像 <strong>1 对 4 顺序扇出</strong>；最重要的是掌握车规嵌入式最高频的架构绝活——<strong>用 <code>driving</code> 标志锁存同步回调</strong>，同一套代码既完美适配同步测试桩，又丝滑驱动异步真硬件，调用栈深度恒定绝不递归（满足 MISRA-C Rule 17.2）！</p>
+
+<div class="notice"><strong>证据与脱敏说明：</strong>本篇的下载路由器（DownloadRouter）、1 对 4 扇出路由表、计划执行器（JobRunner）及防重入驱动循环均为脱敏后的教学通用软件架构模式 <span class="ev hyp">假想示例</span>，适用于所有一主带多从的车规 MCU OTA 系统。</div>
+
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+  <li><a href="#three">一、大白话理解：别把“块 / 项 / 作业”混为一谈！</a></li>
+  <li><a href="#fanout">二、路由表与 1 对 4 扇出（省掉 75% 传输流量）</a></li>
+  <li><a href="#reentry">三、专家必考神技：为什么同步回调会爆栈？<code>driving</code> 如何救命？</a></li>
+  <li><a href="#lab">四、交互实验室：Drive 调度器与调用栈深度动画机</a></li>
+  <li><a href="#plan">五、JobRunner 计划执行器与 3 种故障汇总策略</a></li>
+  <li><a href="#quiz">六、闯关自测</a></li>
+</ol></nav>
+
+
+
+<div class="v3-intro-banner" id="o03-router-microscope-sec">
+  <span class="v3-badge">V3 显微镜标杆 · 大白话 → 车载量产级 OTA 专家</span>
+  <h2>🔬 V3 显微镜实验室：多节点扇出路由与 driving 零递归防重入显微镜</h2>
+  <p>直观对比“有 driving 标志（栈深恒定 O(1)）”与“无保护同步回调爆栈”，吃透 1 对 4 锚点扇出与位图聚合！</p>
+</div>
+
+<div id="o03-router-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🧪 V3 显微镜 ① · o03 一对多扇出路由、三类失败策略与 driving 防递归</h3>
+    <div class="v3-controls">
+      <select class="v3-select" id="v3o03-sc" aria-label="选择 OTA 实战剧本">
+          <option value="ok">✅ 合规架构：1 对 4 扇出 + driving=1 展平栈深 + 三策略精准收口</option>
+          <option value="stack_boom">💥 惨案 1：删除 driving 护栏，快速/桩节点同步回调递归 12 层当场爆栈</option>
+          <option value="late_cb">💥 惨案 2：无 jobToken 代次护盾，旧会话迟到 Done 污染全新升级</option>
+          <option value="skip_fail">⚠ 惨案 3：4 锚点扇出吞掉锚点 3 的失败回执，导致车上 3 新 1 旧版本分裂</option>
+      </select>
+      <button type="button" class="v3-btn primary" id="v3o03-auto">▶ 自动慢放扇出与锁存</button>
+      <button type="button" class="v3-btn" id="v3o03-next">⏭ 下一步</button>
+      <button type="button" class="v3-btn" id="v3o03-reset">↺ 重置</button>
+    </div>
+  </div>
+  <div class="v3-microscope-stage">
+    <svg class="v3-stage-svg" viewBox="0 0 680 185" role="img" aria-label="o03 一对多扇出路由、三类失败策略与 driving 防递归">
+      <rect width="680" height="185" rx="10" fill="#0B131E"/>
+          <path id="w-o3-1" class="v3-wire" d="M 166 86 L 270 86" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="218" y="76" fill="#8FB0D0" font-size="10.5" text-anchor="middle">Target→节点掩码</text>
+          <path id="w-o3-2" class="v3-wire" d="M 410 86 L 514 86" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="462" y="76" fill="#8FB0D0" font-size="10.5" text-anchor="middle">并行下发+防递归</text>
+          <path id="w-o3-3" class="v3-wire" d="M 584 124 L 584 156 L 96 156 L 96 124" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="340" y="148" fill="#8FB0D0" font-size="10.5" text-anchor="middle">全员回执+代次核验返回上层</text>
+          <g id="b-o3-rt" class="v3-box"><rect x="26" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#2EC4B6" stroke-width="1.8"/><text x="96" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">DownloadRouter</text><text x="96" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">1 对 4 扇出路由表</text></g>
+          <g id="b-o3-drv" class="v3-box"><rect x="270" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#4CC9F0" stroke-width="1.8"/><text x="340" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">JobRunner 推进器</text><text x="340" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">driving=1 防重入</text></g>
+          <g id="b-o3-node" class="v3-box"><rect x="514" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#F7B801" stroke-width="1.8"/><text x="584" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">统一 7 接口节点</text><text x="584" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">位图聚合+三策略</text></g>
+      <g id="v3o03-orb" class="v3-orb" style="opacity:0">
+        <rect x="-76" y="-14" width="152" height="28" rx="14" fill="#1B3B5A" stroke="#7DE8F8" stroke-width="1.6"/>
+        <text id="v3o03-orb-txt" x="0" y="4" fill="#E6F1FF" font-size="11" font-weight="700" text-anchor="middle">准备就绪</text>
+      </g>
+    </svg>
+    <small id="v3o03-svg-cap" class="v3-svg-caption">点击“自动慢放”或切换实战剧本，联动下方深度 OTA 沙盒一起演练。</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="v3o03-m-route"><small>路由模式</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3o03-m-fanout"><small>扇出成员</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3o03-m-stack"><small>调用栈深度</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3o03-m-policy"><small>失败策略</small><strong>—</strong></div>
+  </div>
+  <div id="v3o03-verdict" class="v3-verdict">提示：切换不同惨案剧本，直观对比合规架构与量产 OTA 高危坑点。</div>
+</div>
+
+<div id="o03-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🛡 V3 审计 ② · 逐行 OTA 工程审计器（合规做法 vs 血泪反例）</h3>
+    <div style="display:flex;gap:.4rem;flex-wrap:wrap">
+      <button type="button" class="v3-btn primary" data-audit-mode="good">✅ 合规标杆配置</button>
+      <button type="button" class="v3-btn danger" data-audit-mode="bad">💥 高危排雷反例</button>
+    </div>
+  </div>
+  <div class="v3-audit-grid">
+    <div class="v3-audit-list" data-audit-list></div>
+    <div class="v3-verdict" data-audit-detail>点击左侧任一行设计/代码，查看逐行量产裁决。</div>
+  </div>
+</div>
+
+<div class="v3-diagram-grid">
+  <figure class="v3-diagram-card">
+    <img src="diagrams/v3-o03-router.svg" alt="o03 一对多扇出路由、三类失败策略与 driving 防递归" loading="lazy">
+    <figcaption>
+      <span><strong>高清 PlantUML 图解：</strong>o03 一对多扇出路由、三类失败策略与 driving 防递归</span>
+      <span class="v3-diagram-actions">
+        <button type="button" class="v3-btn primary" data-v3-zoom-src="diagrams/v3-o03-router.svg" data-v3-zoom-title="o03 一对多扇出路由、三类失败策略与 driving 防递归">🔍 180% 放大查看</button>
+        <a class="v3-btn" href="diagrams/v3-o03-router.puml" download style="text-decoration:none">⬇ .puml 源码</a>
+      </span>
+    </figcaption>
+  </figure>
+</div>
+
+
+<h2 id="three">一、大白话理解：别把“块 / 项 / 作业”混为一谈！</h2>
+<div class="ota-analogy">
+  <span class="tag">大白话秒懂</span>
+  <p>把刷写想象成一家中央厨房给 4 个分店送食材：</p>
+  <p>🚚 <strong>第 1 层：传输块（UDS <code>$36</code> Block）</strong> = 货车送来的一整箱货（4093 B），车到了要卸完才能签收一张 <code>$76</code> 回执。<br>
+  🍱 <strong>第 2 层：解析项（Parser Item）</strong> = 拆箱后掏出来的一盘盘菜：比如“上一家分店收尾（<code>END</code>）”、“下一批菜开始（<code>START</code>）”、“2000 B 有效菜品（<code>DATA</code>）”。<strong>一箱货里可以掏出好几盘菜！</strong><br>
+  🛵 <strong>第 3 层：节点作业（Node Job）</strong> = 把同一盘菜派外卖员依次送给 4 家同品牌分店（从节点 1 → 2 → 3 → 4）。<strong>一盘菜可能触发 4 次节点写入作业！</strong></p>
+  <p>三层之间不是 1:1，而是 <strong>1 个传输块 → 多个解析项 → 多个节点作业</strong>！谁来管这层嵌套翻译？就是 <strong>DownloadRouter（下载路由器）</strong>！</p>
+</div>
+
+<h2 id="fanout">二、路由表与 1 对 4 扇出（省掉 75% 传输流量）</h2>
+<p>假如车身四角装了 4 个完全同型号的无线定位从节点（左前 / 右前 / 左后 / 右后），它们跑的固件二进制一模一样！如果在升级包里存 4 份相同固件，不仅包体积暴涨、CAN 总线刷写时间翻 4 倍，还容易出错。路由器用一张<strong>静态配置路由表</strong>完美解决：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>L3 里的目标键 <code>{targetMcu, imageType}</code></th><th>路由目标节点列表</th><th>模式</th><th>写盘顺序</th></tr></thead><tbody>
+  <tr><td><code>{MASTER, APP}</code></td><td><code>[Node_Master]</code></td><td>单播（1 对 1）</td><td>主控非活动 Bank</td></tr>
+  <tr><td><code>{MASTER, TUNING}</code></td><td><code>[Node_Master]</code></td><td>单播（1 对 1）</td><td>主控标定区</td></tr>
+  <tr><td><code>{COPROC_A, APP}</code></td><td><code>[Node_BLE]</code></td><td>单播（1 对 1）</td><td>蓝牙协处理器</td></tr>
+  <tr><td><code>{SLAVE_ANCHOR, APP}</code></td><td><code>[Node_S1, Node_S2, Node_S3, Node_S4]</code></td><td><strong>扇出（1 对 4）</strong></td><td>同一段切片依次写 S1 → S2 → S3 → S4</td></tr>
+</tbody></table></div>
+
+<p><strong>极度关键的缓冲生命周期细节：</strong>路由器收到 <code>$36</code> 数据时，必须把当前块的载荷（最多 4093 B）<strong>先拷贝到路由器自有的一块私有块缓冲（<code>blockBuf</code>）</strong>里！为什么？因为 AUTOSAR Dcm 的输入缓冲在你返回 <code>DCM_E_PENDING</code> 后，底层指针随时可能被复用或只在回调期间有效；而且 1 对 4 扇出如果采用异步 SPI 传输，可能要耗几十毫秒，只有放进 <code>blockBuf</code>，4 个节点轮流零拷贝切片读取才绝对安全！</p>
+
+<h2 id="reentry">三、专家必考神技：为什么同步回调会爆栈？<code>driving</code> 如何救命？</h2>
+<p>在真实车规开发里，底层节点驱动有两种极端性格：</p>
+<ul>
+  <li><strong>异步性格（真硬件）</strong>：你调用 <code>Node_Write()</code>，它只把数据丢给 SPI/Flash DMA 就立刻返回“已受理”，过了 3 毫秒硬件发完中断，再异步调你的回调 <code>OnJobDone(OK)</code>。</li>
+  <li><strong>同步性格（主机单元测试桩 / 内存直写驱动）</strong>：你刚调用 <code>Node_Write()</code>，它在函数还没 <code>return</code> 之前，就<strong>当场同步调用了 <code>OnJobDone(OK)</code></strong>！</li>
+</ul>
+<p>如果傻傻地在 <code>OnJobDone()</code> 里直接调用 <code>Drive()</code> 去写下一个节点，一旦碰到同步驱动就会发生恐怖的<strong>函数互相递归</strong>：<code>Drive → Write(S1) → OnJobDone → Drive → Write(S2) → OnJobDone → Drive → ...</code>！一块 <code>$36</code> 要是拆出 50 个小操作，函数栈叠 100 层直接把嵌入式几 KB 的栈空间砸穿死机，而且严重违反车规静态检查铁律 <strong>MISRA-C:2012 Rule 17.2（严禁直接或间接递归）</strong>！</p>
+
+<figure class="diagram inline-svg" role="img" aria-label="双栏 UML 时序对比图：左侧展示同步回调被 driving 标志锁存，OnJobDone 看到 driving 为 TRUE 只写 doneLatched 就立刻 return，由外层 Drive 的 while 循环迭代推进，调用栈深度恒定；右侧展示异步硬件回调时 Drive 先返回释放 CPU，几毫秒后硬件完成调用 OnJobDone 看到 driving 为 FALSE 才重新唤醒 Drive">
+<svg viewBox="0 0 880 330" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="d3a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#70d5d0"/></marker>
+    <marker id="d3g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#8fe3c5"/></marker>
+    <marker id="d3w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#f2c18b"/></marker>
+  </defs>
+  <rect width="880" height="330" fill="#0d1726" rx="8"/>
+  <g font-size="11.5" fill="#e6f0f8">
+    
+    <rect x="14" y="14" width="416" height="302" rx="10" fill="#102033" stroke="#8fe3c5" stroke-width="1.6"/>
+    <text x="222" y="36" text-anchor="middle" font-weight="700" fill="#a8f5d9">场景 A：同步回调（driving 锁存，绝不递归！）</text>
+
+    <rect x="34" y="48" width="110" height="28" rx="5" fill="#163544" stroke="#3ddbd9"/><text x="89" y="66" text-anchor="middle" font-weight="700">Drive() 循环</text>
+    <rect x="176" y="48" width="102" height="28" rx="5" fill="#232c4c" stroke="#b9c8ff"/><text x="227" y="66" text-anchor="middle" font-weight="700">同步 Node</text>
+    <rect x="304" y="48" width="112" height="28" rx="5" fill="#2b2638" stroke="#f2c18b"/><text x="360" y="66" text-anchor="middle" font-weight="700">OnJobDone()</text>
+
+    <line x1="89" y1="76" x2="89" y2="296" stroke="#364e6b" stroke-dasharray="4 4"/>
+    <line x1="227" y1="76" x2="227" y2="296" stroke="#364e6b" stroke-dasharray="4 4"/>
+    <line x1="360" y1="76" x2="360" y2="296" stroke="#364e6b" stroke-dasharray="4 4"/>
+
+    <rect x="34" y="88" width="120" height="22" rx="4" fill="#163b36"/><text x="94" y="103" text-anchor="middle" font-size="10.5" fill="#9df0d2">置 driving = TRUE</text>
+    <line x1="89" y1="126" x2="225" y2="126" stroke="#70d5d0" stroke-width="1.6" marker-end="url(#d3a)"/><text x="157" y="120" text-anchor="middle" font-size="10.5">1. Write(S1)</text>
+    <line x1="227" y1="150" x2="358" y2="150" stroke="#f2c18b" stroke-width="1.6" marker-end="url(#d3w)"/><text x="292" y="144" text-anchor="middle" font-size="10.5">2. 同栈立刻回调!</text>
+    <rect x="292" y="160" width="130" height="36" rx="5" fill="#322719" stroke="#f2c18b"/>
+    <text x="357" y="175" text-anchor="middle" font-size="10" fill="#ffe1bd">见 driving == TRUE!</text>
+    <text x="357" y="190" text-anchor="middle" font-size="10" fill="#ffe1bd">只写 doneLatched 返回</text>
+    <line x1="358" y1="208" x2="91" y2="208" stroke="#8fe3c5" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#d3g)"/><text x="225" y="203" text-anchor="middle" font-size="10.5" fill="#9df0d2">3. 干净退栈回到 while 循环！</text>
+    <line x1="89" y1="240" x2="225" y2="240" stroke="#70d5d0" stroke-width="1.6" marker-end="url(#d3a)"/><text x="157" y="234" text-anchor="middle" font-size="10.5">4. 下一轮 Write(S2)</text>
+    <rect x="34" y="264" width="380" height="36" rx="6" fill="#132d2d" stroke="#8fe3c5"/>
+    <text x="224" y="286" text-anchor="middle" font-size="11" fill="#c7fae7">★ 栈深永远锁死在 3 层，跑 10000 步也绝不溢出！</text>
+
+    
+    <rect x="448" y="14" width="418" height="302" rx="10" fill="#102033" stroke="#72c8ff" stroke-width="1.6"/>
+    <text x="657" y="36" text-anchor="middle" font-weight="700" fill="#b3e1ff">场景 B：异步硬件（退栈让出 CPU，回调再唤醒）</text>
+
+    <rect x="466" y="48" width="110" height="28" rx="5" fill="#163544" stroke="#3ddbd9"/><text x="521" y="66" text-anchor="middle" font-weight="700">Drive() 循环</text>
+    <rect x="608" y="48" width="106" height="28" rx="5" fill="#232c4c" stroke="#b9c8ff"/><text x="661" y="66" text-anchor="middle" font-weight="700">真硬件 SPI/Flash</text>
+    <rect x="740" y="48" width="112" height="28" rx="5" fill="#2b2638" stroke="#f2c18b"/><text x="796" y="66" text-anchor="middle" font-weight="700">OnJobDone()</text>
+
+    <line x1="521" y1="76" x2="521" y2="296" stroke="#364e6b" stroke-dasharray="4 4"/>
+    <line x1="661" y1="76" x2="661" y2="296" stroke="#364e6b" stroke-dasharray="4 4"/>
+    <line x1="796" y1="76" x2="796" y2="296" stroke="#364e6b" stroke-dasharray="4 4"/>
+
+    <line x1="521" y1="104" x2="659" y2="104" stroke="#70d5d0" stroke-width="1.6" marker-end="url(#d3a)"/><text x="590" y="98" text-anchor="middle" font-size="10.5">1. Write(S1) 启动 DMA</text>
+    <line x1="659" y1="126" x2="523" y2="126" stroke="#70d5d0" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#d3a)"/><text x="591" y="121" text-anchor="middle" font-size="10.5">2. 返回 PENDING</text>
+    <rect x="462" y="138" width="150" height="24" rx="4" fill="#172d44" stroke="#72c8ff"/><text x="537" y="154" text-anchor="middle" font-size="10" fill="#b3e1ff">置 driving=FALSE，退栈！</text>
+    <text x="661" y="182" text-anchor="middle" font-size="10.5" fill="#8ea7c2">... 3 ms 后硬件烧写完毕 ...</text>
+    <line x1="661" y1="202" x2="794" y2="202" stroke="#f2c18b" stroke-width="1.6" marker-end="url(#d3w)"/><text x="727" y="196" text-anchor="middle" font-size="10.5">3. 异步回调完成</text>
+    <line x1="794" y1="232" x2="523" y2="232" stroke="#8fe3c5" stroke-width="1.8" marker-end="url(#d3g)"/><text x="658" y="226" text-anchor="middle" font-size="10.5" fill="#a8f5d9">4. 见 driving == FALSE → 唤醒 Drive() 写 S2！</text>
+    <rect x="466" y="264" width="386" height="36" rx="6" fill="#13263d" stroke="#72c8ff"/>
+    <text x="659" y="286" text-anchor="middle" font-size="11" fill="#cce9ff">★ 同一份源码，不写 #ifdef，通吃同步测试与异步硬件！</text>
+  </g>
+</svg>
+<figcaption>图 1：同步回调锁存（左）与异步回调唤醒（右）UML 双时序对比图 <span class="ev hyp">假想示例</span>。把这套机制同时放进 <code>DownloadRouter</code> 和 <code>JobRunner</code>，整条调用链永远零递归！</figcaption>
+</figure>
+
+<h2 id="lab">四、交互实验室：Drive 调度器与调用栈深度动画机</h2>
+<section class="lab ota-lab" id="lab-o03" aria-labelledby="lab-o03-h">
+  <h3 id="lab-o03-h">交互实验室 4：亲眼对比“爆栈递归” vs “<code>driving</code> 防重入” + 1 对 4 扇出！</h3>
+  <p>任务：把同一份 L3 有效数据切片依次扇出写给 <strong>从节点 S1 → S2 → S3 → S4</strong>。先试 <strong>“❌ 无保护（同步递归）”</strong> 连点推进一步，盯着右边“调用栈深度”一路爆红；再切到 <strong>“✅ 带 driving 锁存（同步）”</strong> 或 <strong>“✅ 异步真硬件”</strong>，对比栈深稳如泰山的神奇效果！</p>
+  <div class="ota-ctrl">
+    <button type="button" id="o3-m-naive" class="bad">❌ 无保护（同步递归爆栈）</button>
+    <button type="button" id="o3-m-sync" class="pri active">✅ driving 锁存（同步安全）</button>
+    <button type="button" id="o3-m-async" class="pri">✅ 异步真硬件（退栈等待）</button>
+    <button type="button" id="o3-m-fail" class="warn">⚡ S2 写入故障（中途拦截）</button>
+    <button type="button" id="o3-step" class="pri">推进微步 ▶</button>
+    <button type="button" id="o3-irq" class="warn" disabled>🔔 触发硬件异步完成回调</button>
+    <button type="button" id="o3-reset">⟲ 重置实验</button>
+  </div>
+  <div class="ota-grid-eq">
+    <div>
+      <div class="ota-stage" id="o3-stage"></div>
+      <div class="ota-badges" id="o3-kv"></div>
+    </div>
+    <div>
+      <div style="font-size:13px;color:#9bb6d1;margin-bottom:5px;font-weight:700">实时 CPU 函数调用栈（越往上栈越深！）</div>
+      <div class="stack-box" id="o3-stack" aria-label="函数调用栈可视化"></div>
+      <div class="ota-explain" id="o3-note" style="margin-top:10px" aria-live="polite"></div>
+    </div>
+  </div>
+</section>
+
+<h2 id="plan">五、JobRunner 计划执行器与 3 种故障汇总策略</h2>
+<p>除了下载阶段走 <code>DownloadRouter</code>，准备（FF00）、验签（FF01）和激活（$11 01）这三个阶段都需要按固定顺序让多个节点干活——这就是 <strong>JobRunner（计划执行器）</strong> 的舞台！一份 <code>Plan</code> 就是一个步骤数组，每步指定“谁干、干什么动作、失败怎么办”：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>汇总策略</th><th>大白话行为</th><th>典型使用场景</th></tr></thead><tbody>
+  <tr><td><code>ABORT_PLAN</code></td><td>只要这一步失败，后面步骤全部不跑，立刻向上报错</td><td><strong>FF00 擦除准备</strong>：主控擦除失败了，没必要再擦从节点</td></tr>
+  <tr><td><code>CONTINUE_COLLECT</code></td><td>这一步不通过（NOK）先记小本本，继续跑完剩下步骤，最后汇总最严重结果</td><td><strong>FF01 全车验签</strong>：哪怕 2 号从节点校验不通过，也把 3、4 号都验完，方便诊断仪一次定位全部坏节点</td></tr>
+  <tr><td><code>SKIP_REST</code></td><td>这一步结果已决定大局，直接跳过后续步骤按当前结果结束</td><td><strong>条件可选步骤</strong>：某些车型未选配外围模块时跳过后续动作</td></tr>
+</tbody></table></div>
+
+<h2 id="quiz">六、闯关自测</h2>
+<div class="quiz">
+  <details><summary>问题 1：为什么路由器必须把 <code>$36</code> 数据拷贝到自己的 <code>blockBuf</code>，而不是直接把 Dcm 的指针传给异步 SPI 驱动？</summary>
+    <p>因为异步扇出可能需要几十毫秒才把 4 个从节点全写完，期间 <code>DownloadRouter_SubmitBlock</code> 早已向 Dcm 返回了 <code>PENDING</code>。如果直接借用 Dcm 瞬时栈/回调指针，后续访问就会踩野内存！拷贝进 <code>blockBuf</code>（仅 4 KB）就能保证整块异步期间指针稳如磐石，4 个从节点再对 <code>blockBuf</code> 做零拷贝切片。</p>
+  </details>
+  <details><summary>问题 2：在 <code>driving == TRUE</code> 时，同步回调 <code>OnJobDone</code> 做了什么？为什么这能消除递归？</summary>
+    <p>它绝不再次调用 <code>Drive()</code>，仅仅把完成状态与结果写进结构体里的锁存变量（<code>doneLatched = TRUE; latchedResult = res;</code>），然后立刻 <code>return</code>！调用栈迅速弹回外层的 <code>while</code> 循环，由 <code>while</code> 循环读出锁存结果推进下一步——把“递归”彻底改造成了“循环”！</p>
+  </details>
+</div>
+
+<div class="pager">
+  <a href="o02.html"><span>上一章</span><b>← o02 流式解包与传输保护</b></a>
+  <a class="nx" href="o04.html"><span>下一章</span><b>o04 CYT2BL 双 Bank 烧写 →</b></a>
+</div>
+</main>
+</div>
+<script src="../shared/v3-stage.js" defer></script>
+<script src="wave6-v3.js" defer></script>
+</body>
+</html>

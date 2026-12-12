@@ -1,0 +1,493 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Csm、CryIf、Crypto Driver 与软硬件后端怎样分层？"><title>a07 密码与 HSM | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="deep.css"><script src="a07.js" defer></script><link rel="stylesheet" href="../shared/v3-stage.css"><script src="../shared/v3-stage.js" defer></script><script src="wave3b-v3.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script></head>
+<body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录"><header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ AUTOSAR 专题</a><a class="home" href="../index.html">⌂ 全书总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell"><aside id="sidebar" aria-label="AUTOSAR 与芯片专题"><div class="vol-h">AUTOSAR 与芯片 · 16 章</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li><li><a href="a00.html"><span class="no">a00</span><span>AUTOSAR 是什么</span></a></li><li><a href="a01.html"><span class="no">a01</span><span>配置与初始化</span></a></li><li><a href="a02.html"><span class="no">a02</span><span>时钟与引脚</span></a></li><li><a href="a03.html"><span class="no">a03</span><span>CAN 通信栈</span></a></li><li><a href="a04.html"><span class="no">a04</span><span>定时、PWM 和模拟输入</span></a></li><li><a href="a05.html"><span class="no">a05</span><span>非易失存储与看门狗</span></a></li><li><a href="a06.html"><span class="no">a06</span><span>诊断与通信</span></a></li><li><a href="a07.html" class="active" aria-current="page"><span class="no">a07</span><span>密码与 HSM</span></a></li><li><a href="a08.html"><span class="no">a08</span><span>内存分段与 MemMap</span></a></li><li><a href="a09.html"><span class="no">a09</span><span>OS、中断与临界区</span></a></li><li><a href="a10.html"><span class="no">a10</span><span>SPI、串行外设与片选</span></a></li><li><a href="a11.html"><span class="no">a11</span><span>CAN 网络状态与收发器</span></a></li><li><a href="a12.html"><span class="no">a12</span><span>LIN 和其他通信</span></a></li><li><a href="a13.html"><span class="no">a13</span><span>诊断、错误与运行监测</span></a></li><li><a href="a14.html"><span class="no">a14</span><span>电源模式、唤醒和看门狗</span></a></li><li><a href="a15.html"><span class="no">a15</span><span>硬件相关扩展与测试</span></a></li></ol><div class="vol-nav"><a href="../index.html">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">AUTOSAR 与芯片 · a07</div><h1>密码与 HSM：服务、作业、通道与后端是四件事</h1>
+<p class="lede">应用说一句“给这帧报文算个 MAC”，背后要经过 Csm 的作业与队列、CryIf 的通道路由、某个 Crypto Driver 对象的状态机，最后才落到软件算法库或片内 HSM 固件上。在 CYT2BL 上，硬件加密引擎只归安全主机 CM0+ 使用，CM4 上的“硬件加密驱动”其实是一个经 IPC 收发请求的客户端。本篇把这几层逐一拆开：每层管什么、接口长什么样、同步和异步各自在哪里等待、密钥为什么只以“编号”出现在配置里，最后用课堂板 HB-1 讨论片外安全元件该以什么身份接进来。</p>
+<div class="notice"><strong>证据范围：</strong>标准内容以 AUTOSAR Classic Platform R22-11 为准：Crypto Service Manager（文档 ID 402，337 页）、Crypto Interface（806，52 页）、Crypto Driver（807，125 页），以及分层架构说明（文档 ID 53）。API 签名、服务号、同步属性和可重入性逐条照规范第 8 章抄录，页码为规范 PDF 页。芯片事实来自 Infineon Datasheet 002-28876 Rev. *J 与架构 TRM 002-19314 Rev. *J 第 27 章，细节见 <a href="../chip/c17.html#crypto">c17 加密引擎与 HSM</a>。课堂板 HB-1 是据一份真实原理图改写的<span class="ev board">假想板卡</span>；文中的作业名、通道划分、队列深度、优先级和耗时都是<span class="ev hyp">假想示例</span>。HSM 固件提供哪些服务、通过哪些 IPC 通道交互，属于原厂固件与供应商驱动的实现，标为<span class="ev todo">待核实</span>。本篇<strong>不提供</strong>任何密钥写入、密钥导出、生命周期迁移或安全启动配置的可执行步骤。</div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#v3-a07-microscope">🔬 00 V3 显微镜：Csm → CryIf → Crypto → CM0+ HSM 信任链与封印槽剧场</a></li>
+<li><a href="#why">本篇解决什么问题</a></li>
+<li><a href="#concept">一句话概念与资料</a></li>
+<li><a href="#layers">分层位置：谁调用谁</a></li>
+<li><a href="#job">作业结构与配置引用链</a></li>
+<li><a href="#api">标准接口表</a></li>
+<li><a href="#state">作业状态机与操作模式</a></li>
+<li><a href="#sync">同步、异步、队列与优先级</a></li>
+<li><a href="#key">密钥与密钥元素</a></li>
+<li><a href="#errors">错误分类与返回值</a></li>
+<li><a href="#chip">落到 CYT2BL：加密引擎、HSM 固件与 IPC</a></li>
+<li><a href="#hb1">课堂板 HB-1：片内 HSM 与片外安全元件怎样接入</a></li>
+<li><a href="#vendor">标准与供应商实现的边界</a></li>
+<li><a href="#lab">交互实验：作业调用序列检查器</a></li>
+<li><a href="#calc">纸面算例：同步阻塞、异步时延与队列深度</a></li>
+<li><a href="#debug">排障：症状 → 证据 → 下一步</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#sources">来源与边界</a></li>
+</ol></nav>
+
+
+<h2 id="v3-a07-microscope">零、密码与 HSM 显微镜：密钥隔离、流式异步验签与 16B Seal 封印槽剧场</h2>
+<div class="v3-hero-badges">
+  <span class="v3-pill">🔬 Csm→CryIf→Crypto→HSM 显微镜</span>
+  <span class="v3-pill">⚡ 4 套验签封印/漏SetValid/踩Seal槽/同步卡死剧本</span>
+  <span class="v3-pill">📐 UML 图解（可放大）</span>
+  <span class="v3-pill warn">🛡 密码与密钥逐行审计器</span>
+</div>
+<div class="v3-analogy-grid">
+  <div class="v3-card"><strong>1. 应用只拿 KeyId 票据</strong><span>业务层全程只传整数 KeyId 与 JobId，私钥与根密钥锁死在受 SMPU 隔离的 CM0+ HSM 安全区永不出库！</span></div>
+  <div class="v3-card"><strong>2. 装完密钥必须盖章 Valid</strong><span>Csm_KeyElementSet 只是写草稿，忘调 Csm_KeySetValid 会让后续每次验签秒回 KEY_NOT_VALID！</span></div>
+  <div class="v3-card"><strong>3. 首页必绕 16B 封印槽</strong><span>OTA 刷写首页 512B 时前 16B 必须跳过保持 0xFF 擦除态，专留给验签 PASS 后由 HSM 写入安全启动 Seal！</span></div>
+  <div class="v3-card"><strong>4. 大镜像用流式异步验签</strong><span>2 MB 固件不能同步死等 1.5 秒！用 START→UPDATE(分片)→FINISH 异步 Job，不卡 Dcm 也不卡喂狗！</span></div>
+</div>
+
+<div id="a07-crypto-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ① · Csm → CryIf → Crypto → CM0+ HSM 异步验签与 16B Seal 封印显微镜</h3>
+    <span class="ev ds">AUTOSAR R22-11 Csm / CryIf / Crypto SWS · CYT2BL HSM</span>
+  </div>
+  <div class="v3-controls">
+    <label for="a07-sc" style="color:#9cb8d4;font-size:.88rem">安全链剧本：</label>
+    <select id="a07-sc">
+      <option value="ok">✅ 正常信任链：Csm 传 KeyId → IPC 交 CM0+ HSM 硬件验签 → PASS → 写 16B Seal → 准切 Bank</option>
+      <option value="key_invalid">💥 惨案 1：写入公钥后忘调 Csm_KeySetValid → 每次验签当场报错 CRYPTO_E_KEY_NOT_VALID！</option>
+      <option value="seal_overwrite">💥 惨案 2：首页 512B 刷写没跳过前 16B 封印槽 → 验签过了但 HSM 写 Seal 时因非擦除态失败！</option>
+      <option value="sync_block">💥 惨案 3：10ms 任务里同步死等 2MB 验签 1.5 秒 → Dcm 发不出 0x78 且喂狗超时直接重启！</option>
+    </select>
+    <button type="button" id="a07-auto" class="v3-btn primary">▶ 自动慢放安全链</button>
+    <button type="button" id="a07-next" class="v3-btn">下一拍 →</button>
+    <button type="button" id="a07-reset" class="v3-btn">重置</button>
+  </div>
+  <div class="v3-svg-stage" aria-label="🔬 实验 ① · Csm → CryIf → Crypto → CM0+ HSM 异步验签与 16B Seal 封印显微镜">
+    <svg viewBox="0 -8 680 180" width="680" height="180" role="img" aria-label="🔬 实验 ① · Csm → CryIf → Crypto → CM0+ HSM 异步验签与 16B Seal 封印显微镜">
+      <defs><marker id="a07m-cy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#3DDBD9"/></marker></defs>
+      <path id="w-a7-1" d="M 186 86 L 246 86" fill="none" stroke="#60A5FA" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a07m-cy)"/>
+      <path id="w-a7-2" d="M 436 86 L 494 86" fill="none" stroke="#3DDBD9" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a07m-cy)"/>
+      <path id="w-a7-3" d="M 580 130 L 580 154 L 100 154 L 100 130" fill="none" stroke="#34D399" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a07m-cy)"/>
+      <g id="b-a7-csm"><rect x="14" y="36" width="172" height="94" rx="10" fill="#13253A" stroke="#60A5FA" stroke-width="1.6"/><text x="100" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#93C5FD">Csm 服务层</text><text x="100" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">JobId + KeyId 队列</text><text x="100" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">START/UPDATE/FINISH</text></g>
+      <g id="b-a7-cry"><rect x="248" y="36" width="188" height="94" rx="10" fill="#102C32" stroke="#3DDBD9" stroke-width="1.6"/><text x="342" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#3DDBD9">CryIf + Crypto</text><text x="342" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">路由到 CM0+ IPC</text><text x="342" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">验签不占 Flash 锁!</text></g>
+      <g id="b-a7-hsm"><rect x="496" y="36" width="170" height="94" rx="10" fill="#132F26" stroke="#34D399" stroke-width="1.6"/><text x="581" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#6EE7B7">CM0+ HSM 安全域</text><text x="581" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">硬件 CRYPTO + 私钥库</text><text x="581" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">PASS → 写 16B Seal</text></g>
+      <g id="a07-orb" class="v3-orb" style="opacity:0">
+        <rect x="-56" y="-13" width="112" height="26" rx="13" fill="#156B70" stroke="#8FE3C5" stroke-width="2"/>
+        <text id="a07-orb-txt" x="0" y="4" text-anchor="middle" font-size="10.5" font-weight="700" font-family="Consolas,monospace" fill="#FFFFFF">待命</text>
+      </g>
+    </svg>
+    <small id="a07-svg-cap" class="v3-svg-caption">待命</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="a07-m-csm"><small>CSM Job 状态</small><strong>—</strong></div>
+    <div class="v3-metric" id="a07-m-key"><small>Key 状态</small><strong>—</strong></div>
+    <div class="v3-metric" id="a07-m-hsm"><small>HSM 运算域</small><strong>—</strong></div>
+    <div class="v3-metric" id="a07-m-seal"><small>16B 封印/切 Bank</small><strong>—</strong></div>
+  </div>
+  <div id="a07-verdict" class="v3-verdict"></div>
+</div>
+
+<div id="a07-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🛡 实验 ② · CSM 密钥激活、异步流式验签与安全红线逐行审计器</h3>
+    <div style="display:flex;gap:.4rem;flex-wrap:wrap">
+      <button type="button" class="v3-btn primary" data-audit-mode="good">✅ 合规标杆配置</button>
+      <button type="button" class="v3-btn danger" data-audit-mode="bad">💥 高危排雷反例</button>
+    </div>
+  </div>
+  <div class="v3-audit-grid">
+    <div class="v3-audit-list" data-audit-list></div>
+    <div class="v3-verdict" data-audit-detail>点击左侧任一行配置/代码，查看逐行工程裁决。</div>
+  </div>
+</div>
+
+<div class="v3-diagram-grid">
+  <figure class="v3-diagram-card">
+    <img src="diagrams/v3-a07-crypto-hsm.svg" alt="AUTOSAR Csm→CryIf→Crypto 跨核 IPC 至 CM0+ HSM 验签封印架构图" loading="lazy">
+    <figcaption>
+      <span><strong>高清 PlantUML 图解：</strong>AUTOSAR Csm→CryIf→Crypto 跨核 IPC 至 CM0+ HSM 验签封印架构图</span>
+      <span class="v3-diagram-actions">
+        <button type="button" class="v3-btn primary" data-v3-zoom-src="diagrams/v3-a07-crypto-hsm.svg" data-v3-zoom-title="AUTOSAR Csm→CryIf→Crypto 跨核 IPC 至 CM0+ HSM 验签封印架构图">🔍 180% 放大查看</button>
+        <a class="v3-btn" href="diagrams/v3-a07-crypto-hsm.puml" download style="text-decoration:none">⬇ .puml 源码</a>
+      </span>
+    </figcaption>
+  </figure>
+</div>
+
+
+<h2 id="why">一、本篇解决什么问题</h2>
+<p>课堂板 HB-1 用的 CYT2BL3CAS 带 HSM 硬件选项（订货号第 7 位为 C，见 <a href="../chip/c17.html#crypto">c17 第七节</a>），SPI4 总线上还挂着一颗片外安全元件（CS2 = SEL2，复位脚 SE_RST_N 接 P11.0）。<span class="ev board">假想板卡</span>设想一个练习任务：</p>
+<ol>
+<li>CANB 上有若干帧需要附带消息认证码（MAC）：发送前生成，接收后校验；</li>
+<li>启动完成后，校验存放在片内 Flash 某处的一段标定数据的数字签名，签名公钥由安全固件持有；</li>
+<li>运行中给一段诊断日志算哈希，结果连同日志一起存到外部 SPI NOR；</li>
+<li>偶尔需要一个真随机数，用于与外部设备的挑战—应答。</li>
+</ol>
+<p class="ev-line"><span class="ev hyp">假想示例</span> 以上需求为本站虚构，不描述任何产品的安全方案。</p>
+<p>做这个练习的人常遇到四种现象，本篇各节会逐一给出原因：</p>
+<ul>
+<li><strong>现象 A：</strong><code>Csm_MacGenerate</code> 返回 <code>E_OK</code>，可是配置的回调一直没被调用，MAC 输出缓冲也没变化。可能是这个作业被配成异步，而 <code>Csm_MainFunction</code> 或驱动的主函数没有被调度；也可能是调用时只给了 <code>CRYPTO_OPERATIONMODE_START</code>，作业还停在“等待更多输入”的状态。</li>
+<li><strong>现象 B：</strong>负载一高，MAC 生成偶尔返回 <code>CRYPTO_E_BUSY</code>。同步作业遇到驱动对象正忙时规范要求直接拒绝，不排队；异步作业也可能因为队列满被拒。</li>
+<li><strong>现象 C：</strong><code>Csm_MacVerify</code> 返回 <code>E_OK</code>，应用就把报文当成可信的了——这是本篇最想纠正的误解。返回值只说明“请求被成功处理”，校验是否通过在另一个输出 <code>verifyPtr</code> 里。</li>
+<li><strong>现象 D：</strong>调试器连上以后，原本正常的 MAC 作业开始返回 <code>CRYPTO_E_KEY_NOT_AVAILABLE</code>。规范里这个码就是为“密钥曾经写好、但当前无法访问（例如调试器连接时被禁用）”准备的。</li>
+</ul>
+<p>要回答“为什么”，先得分清四个对象：<strong>服务</strong>（要做什么：MAC、签名、哈希、随机数……）、<strong>作业</strong>（一次服务的配置实例：用哪个原语、哪把密钥、同步还是异步、优先级多少）、<strong>通道</strong>（作业被送到哪个驱动对象）、<strong>后端</strong>（真正执行的是软件库还是硬件/固件）。这四者在配置时由引用串起来，运行时由 <code>Crypto_JobType</code> 这一个结构体带着走完全程。</p>
+
+<h2 id="concept">二、一句话概念与资料</h2>
+<p><strong>一句话：</strong>Csm 把应用的密码请求变成“作业”，按优先级排队后交给 CryIf；CryIf 只做转发，按作业所属队列引用的通道找到唯一的 Crypto Driver 对象；驱动对象一次只处理一个作业，同步作业在调用者的上下文里算完返回，异步作业先受理、算完再沿 <code>Crypto → CryIf → Csm → 应用</code> 逐层回调。密钥始终存放在驱动里，上层只持有密钥的编号。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>资料</th><th>版本 / 文档 ID</th><th>本篇用到的章节（PDF 页）</th></tr></thead><tbody>
+<tr><td>Specification of Crypto Service Manager</td><td>R22-11 / ID 402，337 页</td><td>§7.1 架构（第 18–20 页）；§7.2 通用行为与状态机（第 20–24 页）；§7.2.2.3 密钥管理与密钥元素表（第 30–32 页）；§7.2.2.4 输入输出重定向（第 32–33 页）；§7.3 错误（第 34–35 页）；§8.2 类型（第 37–49 页）；§8.3 API（第 50–91 页）；§10 配置（第 166 页起）</td></tr>
+<tr><td>Specification of Crypto Interface</td><td>R22-11 / ID 806，52 页</td><td>§7 功能（第 14–16 页）；§8.3 API（第 19–43 页）</td></tr>
+<tr><td>Specification of Crypto Driver</td><td>R22-11 / ID 807，125 页</td><td>§7.1 预配置与能力（第 15–19 页）；§7.2 通用行为、状态机、队列（第 19–24 页）；§7.2.4 密钥管理与访问权（第 25–27 页）；§8.3 API（第 44–80 页）；§10 配置（第 83 页起）</td></tr>
+<tr><td>Layered Software Architecture</td><td>R22-11 / ID 53</td><td>页脚第 38 页（MCAL 中的 Crypto Drivers）、第 46 页（Crypto HW Abstraction，含经 SPI 的外部加密驱动）、第 47 页（Crypto Services）</td></tr>
+<tr><td>CYT2BL Datasheet / 架构 TRM</td><td>002-28876 Rev. *J / 002-19314 Rev. *J</td><td>Datasheet 表 1（第 9 页）eSHE/HSM 由单独固件提供；§3.1.6（第 12 页）加密引擎能力；架构 TRM §27（第 566–568 页）</td></tr>
+</tbody></table></div>
+<p>几个术语先分清，否则后面的接口表读不懂：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>术语</th><th>含义</th><th>出现在哪一层</th></tr></thead><tbody>
+<tr><td>原语（primitive）</td><td>一种服务加上算法族、模式、次算法族的组合，例如“MacGenerate + AES + CMAC”。驱动在预配置中声明自己支持哪些原语</td><td>Csm 配置 <code>CsmPrimitives</code>；驱动配置 <code>CryptoPrimitive</code></td></tr>
+<tr><td>作业（job）</td><td>“已配置的密码原语的一个实例”（SWS_Csm_00941）：引用一个原语、一把密钥、一个队列，带优先级和处理方式</td><td>Csm 配置 <code>CsmJob</code>；运行时结构 <code>Crypto_JobType</code></td></tr>
+<tr><td>驱动对象（Crypto Driver Object）</td><td>一个独立的加密“设备”实例，可以是一块硬件加速器，也可以是一段软件；它是通道的终点，一次只处理一个作业（SWS_Crypto_00014）</td><td>驱动配置 <code>CryptoDriverObject</code></td></tr>
+<tr><td>通道（channel）</td><td>CryIf 中把 Csm 队列连到某个驱动对象的配置项</td><td>CryIf 配置 <code>CryIfChannel</code></td></tr>
+<tr><td>密钥 / 密钥元素</td><td>密钥由一个或多个元素组成：密钥材料、初始向量、种子、算法选择等，每个元素有编号和读写权限</td><td>Csm <code>CsmKey</code> → CryIf <code>CryIfKey</code> → 驱动 <code>CryptoKey</code> / <code>CryptoKeyElement</code></td></tr>
+<tr><td>处理方式</td><td><code>CRYPTO_PROCESSING_SYNC</code> 或 <code>CRYPTO_PROCESSING_ASYNC</code>，按作业静态配置</td><td><code>CsmProcessingMode</code></td></tr>
+<tr><td>操作模式</td><td>START / UPDATE / FINISH 三个标志位，可以组合；SINGLECALL 就是三者同时置位</td><td><code>Crypto_OperationModeType</code></td></tr>
+</tbody></table></div>
+<p>分层说明把这些模块放在三个位置：Csm 在服务层（Crypto Services），CryIf 在 ECU 抽象层的“加密硬件抽象”（Crypto HW Abstraction），Crypto Driver 在 MCAL 的“加密驱动”组——页脚第 38 页写明它是“片上加密设备（如 SHE 或 HSM）的驱动”。同一份说明第 46 页的示意图还画出一个“外部加密驱动（External Crypto Driver）”，它位于加密硬件抽象层，下面经 SPI Handler/Driver 访问片外器件——这正是 HB-1 安全元件的一种接法，第十一节展开。</p>
+
+<h2 id="layers">三、分层位置：谁调用谁</h2>
+<p>先看全景。下图把 HB-1 上可能出现的三种后端画在一起：片内 HSM（经 IPC 到 CM0+）、CM4 上的软件算法库、经 SPI 的片外安全元件。实线是请求方向，橙色虚线是异步完成后的回调方向。</p>
+<figure class="diagram inline-svg" role="img" aria-label="加密服务分层与调用图：应用或 BSW 客户端调用 Csm 服务接口；Csm 按作业所属队列把作业交给 CryIf；CryIf 按通道转发给 HSM 加密驱动的对象 0、对象 1，或软件加密驱动的对象 2；HSM 加密驱动在 CM4 上作为 IPC 客户端，把请求发给 CM0+ 上的 HSM 固件，固件使用加密引擎；软件驱动在 CM4 上直接调用算法库；另有一条虚线路径：外部加密驱动经 Spi 访问片外安全元件；异步完成时回调沿 Crypto、CryIf、Csm 逐层向上">
+<svg viewBox="0 0 900 500" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="k1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#70d5d0"/></marker><marker id="k2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#f2c18b"/></marker></defs>
+<g font-size="13" fill="#e2eaf2">
+<rect x="260" y="12" width="380" height="42" rx="8" fill="#1c2a44" stroke="#b9c8ff"/><text x="450" y="38" text-anchor="middle">应用 SWC / BSW 客户端（经 RTE 或直接调用）</text>
+<rect x="260" y="90" width="380" height="58" rx="8" fill="#16304a" stroke="#70d5d0"/><text x="450" y="113" text-anchor="middle" font-weight="bold">Csm（服务层）</text><text x="450" y="133" text-anchor="middle" font-size="12">作业 · 优先级队列 · Csm_MainFunction · 回调</text>
+<rect x="260" y="184" width="380" height="58" rx="8" fill="#16304a" stroke="#70d5d0"/><text x="450" y="207" text-anchor="middle" font-weight="bold">CryIf（加密硬件抽象层）</text><text x="450" y="227" text-anchor="middle" font-size="12">纯转发：通道 → 驱动对象；密钥编号映射</text>
+<rect x="40" y="280" width="300" height="58" rx="8" fill="#101d30" stroke="#4d6a8a"/><text x="190" y="303" text-anchor="middle" font-weight="bold">HSM 加密驱动（CM4，MCAL）</text><text x="190" y="323" text-anchor="middle" font-size="12">对象 0（同步）· 对象 1（异步）· IPC 客户端</text>
+<rect x="380" y="280" width="220" height="58" rx="8" fill="#101d30" stroke="#4d6a8a"/><text x="490" y="303" text-anchor="middle" font-weight="bold">软件加密驱动（CM4）</text><text x="490" y="323" text-anchor="middle" font-size="12">对象 2 · 算法库</text>
+<rect x="640" y="280" width="230" height="58" rx="8" fill="#101d30" stroke="#4d6a8a" stroke-dasharray="5 4"/><text x="755" y="303" text-anchor="middle" font-weight="bold">外部加密驱动（可选）</text><text x="755" y="323" text-anchor="middle" font-size="12">加密硬件抽象层，下接 Spi</text>
+<rect x="40" y="380" width="300" height="58" rx="8" fill="#2a1f12" stroke="#f2c18b"/><text x="190" y="403" text-anchor="middle" font-weight="bold">CM0+：HSM 固件</text><text x="190" y="423" text-anchor="middle" font-size="12">服务 · 受保护密钥存储 · 加密引擎</text>
+<rect x="640" y="380" width="230" height="58" rx="8" fill="#2a1f12" stroke="#f2c18b" stroke-dasharray="5 4"/><text x="755" y="403" text-anchor="middle" font-weight="bold">片外安全元件</text><text x="755" y="423" text-anchor="middle" font-size="12">SCB4 · CS2 · SE_RST_N</text>
+<line x1="450" y1="54" x2="450" y2="88" stroke="#70d5d0" marker-end="url(#k1)"/><text x="458" y="76" font-size="12" fill="#70d5d0">Csm_MacGenerate(jobId, …)</text>
+<line x1="450" y1="148" x2="450" y2="182" stroke="#70d5d0" marker-end="url(#k1)"/><text x="458" y="170" font-size="12" fill="#70d5d0">CryIf_ProcessJob(channelId, job)</text>
+<line x1="330" y1="242" x2="230" y2="278" stroke="#70d5d0" marker-end="url(#k1)"/><text x="180" y="262" font-size="12" fill="#70d5d0">Crypto_ProcessJob(objectId, job)</text>
+<line x1="470" y1="242" x2="490" y2="278" stroke="#70d5d0" marker-end="url(#k1)"/>
+<line x1="600" y1="242" x2="720" y2="278" stroke="#70d5d0" stroke-dasharray="5 4" marker-end="url(#k1)"/>
+<line x1="190" y1="338" x2="190" y2="378" stroke="#70d5d0" marker-end="url(#k1)"/><text x="198" y="363" font-size="12" fill="#70d5d0">IPC 请求 / 完成中断</text>
+<line x1="755" y1="338" x2="755" y2="378" stroke="#70d5d0" stroke-dasharray="5 4" marker-end="url(#k1)"/><text x="763" y="363" font-size="12" fill="#70d5d0">Spi 序列</text>
+<path d="M120,280 C120,230 230,210 258,205" fill="none" stroke="#f2c18b" stroke-dasharray="6 4" marker-end="url(#k2)"/><text x="40" y="236" font-size="12" fill="#f2c18b">CryIf_CallbackNotification</text>
+<path d="M642,213 C700,200 700,130 642,122" fill="none" stroke="#f2c18b" stroke-dasharray="6 4" marker-end="url(#k2)"/><text x="660" y="168" font-size="12" fill="#f2c18b">Csm_CallbackNotification</text>
+<path d="M262,112 C200,100 200,45 258,35" fill="none" stroke="#f2c18b" stroke-dasharray="6 4" marker-end="url(#k2)"/><text x="40" y="78" font-size="12" fill="#f2c18b">应用回调（作业配置）</text>
+<text x="450" y="470" text-anchor="middle" font-size="12" fill="#9fb3c8">实线：请求；橙色虚线：异步完成回调；灰色虚线框：可选的片外路径</text>
+</g></svg>
+<figcaption>图 1：加密服务分层与调用（简化图）。模块位置依据分层说明页脚第 38、46、47 页；CYT2BL 上 HSM 驱动经 IPC 交给 CM0+ 的说法依据架构 TRM 第 566、568 页。对象编号与同步/异步划分为<span class="ev hyp">假想示例</span>。</figcaption>
+</figure>
+<p>从图里能读出四条规矩，每条都有规范出处：</p>
+<ul>
+<li><strong>每个 ECU 只有一个 Csm 和一个 CryIf</strong>，但 CryIf 下面可以挂多个驱动，每个驱动可以有多个驱动对象（Crypto Driver 第 15 页）。硬件和软件后端是<em>并列</em>关系，不是先软件后硬件的串联。</li>
+<li><strong>CryIf 是“纯转发组件”</strong>：多分区系统中它“在原调用者的上下文里转发调用”，不关心执行上下文（SWS_CryIf_00144、00145，第 14 页）。所以作业在哪个核、哪个任务里被处理，取决于 Csm 和驱动，而不是 CryIf。</li>
+<li><strong>多个驱动并存时，名字必须区分</strong>：文件名、API 名和公开参数要带供应商编号和 API 中缀，格式为 <code>Crypto_&lt;vi&gt;_&lt;ai&gt;</code>（SWS_Crypto_00012，第 19 页）。所以在一个工程里看到两套前缀不同的 <code>Crypto_*_ProcessJob</code>，是规范要求的结果。</li>
+<li><strong>密钥只在驱动里</strong>：“密钥总是位于加密驱动本身，Csm 只使用对它的引用”（Csm 第 19 页）。Csm 配置里只有密钥编号和引用链，看不到密钥材料。</li>
+</ul>
+<p>还有一个容易忽略的点：Csm 的 API 分成两类。<strong>作业式 API</strong>（Hash、Mac、Encrypt、Signature、Random 等，以及带 <code>Job</code> 前缀的密钥管理服务）把参数打包进 <code>Crypto_JobType</code>，可同步可异步；<strong>直接式 API</strong>（主要是密钥管理，如 <code>Csm_KeyElementSet</code>、<code>Csm_KeySetValid</code>）与 CryIf、驱动的同名函数一一对应，<strong>只能同步调用</strong>，Csm 把参数原样传下去（第 19 页）。Csm 的脚注说这是历史原因：异步执行的需求是后来才认识到的，于是部分密钥管理服务同时存在直接式和作业式两种形式。</p>
+
+<h2 id="job">四、作业结构与配置引用链</h2>
+<p>运行时贯穿三层的是 <code>Crypto_JobType</code>（Csm 第 42–43 页）。它的主要成员如下：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>成员</th><th>类型</th><th>含义与谁来写</th></tr></thead><tbody>
+<tr><td><code>jobId</code></td><td><code>uint32</code></td><td>作业标识，来自配置</td></tr>
+<tr><td><code>jobState</code></td><td><code>Crypto_JobStateType</code></td><td><code>CRYPTO_JOBSTATE_IDLE</code>（0x00）或 <code>CRYPTO_JOBSTATE_ACTIVE</code>（0x01）；状态迁移在驱动里完成（SWS_Csm_01039 的注释）</td></tr>
+<tr><td><code>jobPrimitiveInputOutput</code></td><td><code>Crypto_JobPrimitiveInputOutputType</code></td><td>Csm 把 API 参数装进来：<code>inputPtr</code>/<code>inputLength</code>、<code>secondaryInputPtr</code>（例如待校验的 MAC）、<code>outputPtr</code>/<code>outputLengthPtr</code>、<code>verifyPtr</code>、<code>mode</code> 等</td></tr>
+<tr><td><code>jobPrimitiveInfo</code></td><td><code>const Crypto_JobPrimitiveInfoType*</code></td><td>常量配置：<code>callbackId</code>、指向原语信息的 <code>primitiveInfo</code>、<code>cryIfKeyId</code>、<code>processingType</code></td></tr>
+<tr><td><code>jobRedirectionInfoRef</code></td><td><code>Crypto_JobRedirectionInfoType*</code></td><td>输入输出是否改为从密钥元素读、往密钥元素写；不用重定向时为 <code>NULL_PTR</code>（SWS_Csm_91015）</td></tr>
+<tr><td><code>cryptoKeyId</code></td><td><code>uint32</code></td><td>驱动侧的密钥编号，由 CryIf 在转发前按映射写入</td></tr>
+</tbody></table></div>
+<p>原语信息 <code>Crypto_PrimitiveInfoType</code> 里有服务枚举 <code>service</code>（<code>Crypto_ServiceInfoType</code>：<code>CRYPTO_HASH</code> 0x00、<code>CRYPTO_MACGENERATE</code> 0x01、<code>CRYPTO_MACVERIFY</code> 0x02、<code>CRYPTO_ENCRYPT</code> 0x03、<code>CRYPTO_DECRYPT</code> 0x04、<code>CRYPTO_AEADENCRYPT</code> 0x05、<code>CRYPTO_AEADDECRYPT</code> 0x06、<code>CRYPTO_SIGNATUREGENERATE</code> 0x07、<code>CRYPTO_SIGNATUREVERIFY</code> 0x08、<code>CRYPTO_RANDOMGENERATE</code> 0x0B……，第 46–47 页）和算法信息 <code>algorithm</code>（算法族、模式、次算法族、密钥长度）。驱动收到作业后，正是靠这两个字段决定调用哪段实现。</p>
+<p>配置时，这些运行时字段来自一条引用链。把它画成表，排查“作业去了哪里”时逐环核对：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>环节</th><th>配置项（标准参数名）</th><th>它决定什么</th></tr></thead><tbody>
+<tr><td>1</td><td><code>CsmJob</code> / <code>CsmJobId</code>、<code>CsmJobPriority</code>、<code>CsmProcessingMode</code></td><td>作业编号；优先级（数值越大越优先，第 175 页）；同步还是异步（第 177 页）</td></tr>
+<tr><td>2</td><td><code>CsmJobPrimitiveRef</code> → <code>CsmPrimitives</code> 下某服务的 <code>…Config</code></td><td>服务、算法族、模式；每项多重性为 1，唯一确定一种组合（Crypto Driver 第 16 页）</td></tr>
+<tr><td>3</td><td><code>CsmJobKeyRef</code> → <code>CsmKey</code> → <code>CsmKeyRef</code> → <code>CryIfKey</code> → <code>CryIfKeyRef</code> → <code>CryptoKey</code></td><td>三层各自的密钥编号怎样对上；驱动里的 <code>CryptoKeyTypeRef</code> 再决定这把密钥有哪些元素</td></tr>
+<tr><td>4</td><td><code>CsmJobQueueRef</code> → <code>CsmQueue</code>（<code>CsmQueueSize</code>、<code>CsmChannelRef</code>）</td><td>作业在 Csm 里排哪条队；队列深度（取值 1 起，第 184 页）；队列连到哪个 CryIf 通道</td></tr>
+<tr><td>5</td><td><code>CryIfChannel</code>（<code>CryIfChannelId</code>、<code>CryIfDriverObjectRef</code>）</td><td>通道终点是哪个驱动对象</td></tr>
+<tr><td>6</td><td><code>CryptoDriverObject</code>（<code>CryptoDriverObjectId</code>、<code>CryptoQueueSize</code>、<code>CryptoPrimitiveRef</code>）</td><td>对象自己的队列深度（0 表示关闭排队，SWS_Crypto_00179）；它支持哪些原语</td></tr>
+<tr><td>7</td><td><code>CsmJobPrimitiveCallbackRef</code> → <code>CsmCallbacks</code>（<code>CsmCallbackFunc</code>）</td><td>异步作业完成后调用哪个应用回调；异步作业必须配回调（SWS_Csm_00032）</td></tr>
+</tbody></table></div>
+<p>第 2 环和第 6 环之间有一个硬约束：作业引用的原语组合，必须被它最终到达的驱动对象所支持——规范要求“在配置层面保证，并至少在运行时检查”（Crypto Driver 第 16 页）。真实项目里常见的一类配置错误就是：把一个 HMAC 作业的队列连到了只声明了 CMAC 能力的硬件对象，生成器没拦住，运行时得到 <code>E_NOT_OK</code>。</p>
+<p>驱动的能力是“预配置”：驱动供应商必须随 BSW 模块描述文件交付一份预配置，列出每个驱动对象支持的原语（第 15 页）。规范给的例子很直白：如果一个对象只预配置了 <code>MacGenerate + AES + CMAC</code>，它就不能做 AES 加密（第 17 页）。超出标准枚举的算法族或模式，用 <code>CryptoPrimitiveAlgorithmFamilyCustom</code> / <code>CryptoPrimitiveAlgorithmModeCustom</code> 声明，编号取 128 到 254 的保留区间（SWS_Crypto_00240）。</p>
+
+<h2 id="api">五、标准接口表</h2>
+<p>下表只列本篇用到的接口，签名、服务号、同步属性和可重入性照 R22-11 第 8 章抄录。“随配置”指规范原文的 “Depends on configuration”，即由作业的 <code>CsmProcessingMode</code> 决定。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>接口与签名</th><th>服务号</th><th>同步性 / 可重入</th><th>要点（页）</th></tr></thead><tbody>
+<tr><td><code>void Csm_Init(const Csm_ConfigType* configPtr)</code></td><td>0x00</td><td>同步 / 不可重入</td><td>不负责初始化 CryIf，CryIf 由其他实体（如 BswM）初始化（第 24、50 页）</td></tr>
+<tr><td><code>Std_ReturnType Csm_Hash(uint32 jobId, Crypto_OperationModeType mode, const uint8* dataPtr, uint32 dataLength, uint8* resultPtr, uint32* resultLengthPtr)</code></td><td>0x5d</td><td>随配置 / 可重入</td><td><code>resultLengthPtr</code> 进时为缓冲容量，出时为实际字节数（第 52 页）</td></tr>
+<tr><td><code>Std_ReturnType Csm_MacGenerate(uint32 jobId, Crypto_OperationModeType mode, const uint8* dataPtr, uint32 dataLength, uint8* macPtr, uint32* macLengthPtr)</code></td><td>0x60</td><td>随配置 / 可重入</td><td>第 53 页</td></tr>
+<tr><td><code>Std_ReturnType Csm_MacVerify(uint32 jobId, Crypto_OperationModeType mode, const uint8* dataPtr, uint32 dataLength, const uint8* macPtr, const uint32 macLength, Crypto_VerifyResultType* verifyPtr)</code></td><td>0x61</td><td>随配置 / 可重入</td><td><strong><code>macLength</code> 的单位是位（BITS）</strong>；校验结论写入 <code>verifyPtr</code>（第 54 页）</td></tr>
+<tr><td><code>Std_ReturnType Csm_SignatureVerify(uint32 jobId, Crypto_OperationModeType mode, const uint8* dataPtr, uint32 dataLength, const uint8* signaturePtr, uint32 signatureLength, Crypto_VerifyResultType* verifyPtr)</code></td><td>0x64</td><td>随配置 / 可重入</td><td><code>signatureLength</code> 单位是字节（第 61 页）</td></tr>
+<tr><td><code>Std_ReturnType Csm_RandomGenerate(uint32 jobId, uint8* resultPtr, uint32* resultLengthPtr)</code></td><td>0x72</td><td>随配置 / 可重入</td><td>没有 <code>mode</code> 参数，Csm 自动按 SINGLECALL 处理（SWS_Csm_01055，第 25 页；第 62 页）</td></tr>
+<tr><td><code>Std_ReturnType Csm_KeyElementSet(uint32 keyId, uint32 keyElementId, const uint8* keyElementPtr, uint32 keyElementLength)</code></td><td>0x78</td><td>同步 / 不可重入</td><td>直接式 API；调用后密钥状态变为无效（第 63 页；Crypto Driver 第 26 页）</td></tr>
+<tr><td><code>Std_ReturnType Csm_KeySetValid(uint32 keyId)</code></td><td>0x67</td><td>同步 / 不可重入</td><td>第 64 页</td></tr>
+<tr><td><code>Std_ReturnType Csm_KeyGetStatus(uint32 keyId, Crypto_KeyStatusType* keyStatusPtr)</code></td><td>0x83</td><td>同步 / 可重入</td><td>返回 <code>CRYPTO_KEYSTATUS_INVALID</code>（0x00）或 <code>CRYPTO_KEYSTATUS_VALID</code>（0x01）（第 66 页）</td></tr>
+<tr><td><code>Std_ReturnType Csm_CancelJob(uint32 job, Crypto_OperationModeType mode)</code></td><td>0x6f</td><td>同步 / 不可重入</td><td><code>mode</code> 不使用；对同步作业调用会报 <code>CSM_E_PROCESSING_MODE</code>（SWS_Csm_01086）；可能返回 <code>CRYPTO_E_JOB_CANCELED</code> 表示“稍后在合适步骤取消”（第 85 页）</td></tr>
+<tr><td><code>void Csm_CallbackNotification(Crypto_JobType* job, Crypto_ResultType result)</code></td><td>0x70</td><td>同步 / 可重入</td><td>由 CryIf 调用；只有 FINISH 位置位时才调用应用回调（SWS_Csm_01044，第 89 页）</td></tr>
+<tr><td><code>void Csm_MainFunction(void)</code></td><td>0x01</td><td>周期调度</td><td>检查队列，把作业交给 CryIf（第 90 页）</td></tr>
+<tr><td><code>Std_ReturnType CryIf_ProcessJob(uint32 channelId, Crypto_JobType* job)</code></td><td>0x03</td><td>随配置 / 可重入</td><td>第 21 页</td></tr>
+<tr><td><code>Std_ReturnType CryIf_CancelJob(uint32 channelId, Crypto_JobType* job)</code></td><td>0x0e</td><td>同步 / 可重入</td><td>第 23 页</td></tr>
+<tr><td><code>void CryIf_CallbackNotification(Crypto_JobType* job, Crypto_ResultType result)</code></td><td>0x0d</td><td>同步 / 不可重入</td><td>由驱动调用（第 43 页）</td></tr>
+<tr><td><code>Std_ReturnType Crypto_ProcessJob(uint32 objectId, Crypto_JobType* job)</code></td><td>0x03</td><td>随配置 / 可重入</td><td>可能返回 <code>CRYPTO_E_BUSY</code>（对象忙或队列满）及各种密钥相关错误（第 46–47 页）</td></tr>
+<tr><td><code>Std_ReturnType Crypto_CancelJob(uint32 objectId, Crypto_JobType* job)</code></td><td>0x0e</td><td>同步 / 可重入，但同一驱动对象除外</td><td>第 53 页</td></tr>
+<tr><td><code>void Crypto_MainFunction(void)</code></td><td>0x0c</td><td>周期调度</td><td>异步作业的实际计算“可以由主函数启动”（SWS_Crypto_00027，第 23 页；第 80 页）</td></tr>
+</tbody></table></div>
+<p>两个单位陷阱值得单独记：<code>Csm_MacVerify</code> 的 <code>macLength</code> 按<strong>位</strong>计，而 <code>Csm_SignatureVerify</code> 的 <code>signatureLength</code> 按<strong>字节</strong>计。截短 MAC（只传输 MAC 的前若干位）是车内报文认证的常见做法，长度以位为单位正是为它准备的；把 32 位截短 MAC 错写成 4，作业会按 4 位比较，几乎总能“碰巧”通过——这类错误在单元测试里不容易暴露。</p>
+<p><code>Crypto_VerifyResultType</code> 只有两个值：<code>CRYPTO_E_VER_OK</code>（0x00，两者一致，规范特意要求它取值 0）和 <code>CRYPTO_E_VER_NOT_OK</code>（第 149 页）。所以“返回 <code>E_OK</code> 并且 <code>*verifyPtr == CRYPTO_E_VER_OK</code>”才是校验通过；只看返回值，就是现象 C。</p>
+
+<h2 id="state">六、作业状态机与操作模式</h2>
+<p>同一个作业可以“一次算完”，也可以“分段喂数据”。这由 <code>mode</code> 参数里的三个标志位决定（<code>Crypto_OperationModeType</code>，Csm 第 149 页）：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>枚举</th><th>值</th><th>含义</th></tr></thead><tbody>
+<tr><td><code>CRYPTO_OPERATIONMODE_START</code></td><td>0x01</td><td>开始：作业状态复位，之前的输入和中间结果全部丢弃</td></tr>
+<tr><td><code>CRYPTO_OPERATIONMODE_UPDATE</code></td><td>0x02</td><td>喂数据，计算中间结果；流式处理时可调用任意多次</td></tr>
+<tr><td><code>CRYPTO_OPERATIONMODE_STREAMSTART</code></td><td>0x03</td><td>START 与 UPDATE 的组合，用于流式处理</td></tr>
+<tr><td><code>CRYPTO_OPERATIONMODE_FINISH</code></td><td>0x04</td><td>收尾：完成计算，结果写入输出缓冲</td></tr>
+<tr><td><code>CRYPTO_OPERATIONMODE_SINGLECALL</code></td><td>0x07</td><td>START、UPDATE、FINISH 按位或，一次调用完成</td></tr>
+</tbody></table></div>
+<p>标志可以组合，组合时按 START → UPDATE → FINISH 的顺序执行（Crypto Driver 第 20 页）。下图是规范状态图（SWS_Crypto_00018 / SWS_Csm_00024）的简化重画，未画错误分支以外的细节：</p>
+<figure class="diagram inline-svg" role="img" aria-label="作业状态机：初始化后为 Idle；带 START 的调用使作业进入 Active；Active 下 UPDATE 继续喂数据，START 复位并重新开始；FINISH 完成计算后回到 Idle；任何内部错误使作业回到 Idle 并丢弃数据；Idle 下不带 START 的调用返回 E_NOT_OK">
+<svg viewBox="0 0 900 330" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="s1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#70d5d0"/></marker><marker id="s2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#ff9f9f"/></marker></defs>
+<g font-size="13" fill="#e2eaf2">
+<circle cx="60" cy="150" r="9" fill="#e2eaf2"/><text x="60" y="185" text-anchor="middle" font-size="12">Crypto_Init</text>
+<line x1="70" y1="150" x2="168" y2="150" stroke="#70d5d0" marker-end="url(#s1)"/>
+<rect x="170" y="110" width="200" height="80" rx="40" fill="#16304a" stroke="#70d5d0"/><text x="270" y="145" text-anchor="middle" font-weight="bold">Idle</text><text x="270" y="166" text-anchor="middle" font-size="12">CRYPTO_JOBSTATE_IDLE</text>
+<rect x="560" y="110" width="220" height="80" rx="40" fill="#16304a" stroke="#70d5d0"/><text x="670" y="145" text-anchor="middle" font-weight="bold">Active</text><text x="670" y="166" text-anchor="middle" font-size="12">CRYPTO_JOBSTATE_ACTIVE</text>
+<path d="M370,130 L558,130" stroke="#70d5d0" marker-end="url(#s1)"/><text x="464" y="120" text-anchor="middle" font-size="12" fill="#70d5d0">START（含 STREAMSTART / SINGLECALL）</text>
+<path d="M558,172 L372,172" stroke="#70d5d0" marker-end="url(#s1)"/><text x="464" y="192" text-anchor="middle" font-size="12" fill="#70d5d0">FINISH 成功：结果写入输出，回到 Idle</text>
+<path d="M640,110 C620,40 720,40 700,108" fill="none" stroke="#70d5d0" marker-end="url(#s1)"/><text x="670" y="36" text-anchor="middle" font-size="12" fill="#70d5d0">UPDATE：继续喂数据</text>
+<path d="M760,120 C860,90 860,210 760,180" fill="none" stroke="#70d5d0" marker-end="url(#s1)"/><text x="845" y="232" text-anchor="middle" font-size="12" fill="#70d5d0">START：丢弃旧数据重来</text>
+<path d="M600,190 C540,280 320,280 280,192" fill="none" stroke="#ff9f9f" stroke-dasharray="6 4" marker-end="url(#s2)"/><text x="440" y="292" text-anchor="middle" font-size="12" fill="#ff9f9f">内部错误：回到 Idle，丢弃输入与中间结果（异步时回调报错）</text>
+<path d="M200,110 C170,40 280,40 250,108" fill="none" stroke="#ff9f9f" stroke-dasharray="6 4" marker-end="url(#s2)"/><text x="225" y="36" text-anchor="middle" font-size="12" fill="#ff9f9f">无 START 的调用 → E_NOT_OK</text>
+</g></svg>
+<figcaption>图 2：作业状态机（简化图）。依据 Crypto Driver SWS_Crypto_00018–00025、00118、00119（第 20–22 页）与 Csm SWS_Csm_00024（第 21–22 页）。</figcaption>
+</figure>
+<p>状态机背后有五条要逐字记住的规则：</p>
+<ol>
+<li><strong>START 会取消同一作业之前的请求</strong>：在 Idle 或 Active 下带 START 调用，之前缓冲的数据全部复位，作业转入 Active 处理新请求（SWS_Crypto_00017、00020）。但规范注明，只有作业<em>没有正在被处理</em>时才能用 START 复位。</li>
+<li><strong>Idle 下不带 START 的调用返回 <code>E_NOT_OK</code></strong>（SWS_Crypto_00118）。只发 UPDATE 或 FINISH、而前面的 START 因为某个错误已经让作业回到 Idle，就会出现“莫名其妙的 E_NOT_OK”。</li>
+<li><strong>START 与 FINISH 同时置位却没有 UPDATE，Csm 直接返回 <code>E_NOT_OK</code></strong>（SWS_Csm_01045）。也就是说 0x05 是非法组合，必须用 0x07。</li>
+<li><strong>流式处理期间，驱动对象被这个作业独占</strong>：“驱动对象等待更多输入，直到进入 Finish 状态；期间不能处理其他作业”（Crypto Driver 第 22 页）。这句话决定了流式作业不宜放在要求低时延的通道上。</li>
+<li><strong>内部错误会把作业打回 Idle 并丢弃全部输入和中间结果</strong>（SWS_Crypto_00025）；异步作业还要以错误码调用回调（SWS_Crypto_00119）。</li>
+</ol>
+<p>Csm 还规定，只有 HASH、MACGENERATE、MACVERIFY、ENCRYPT、DECRYPT、AEAD_ENCRYPT、AEAD_DECRYPT、SIGNATUREGENERATE、SIGNATUREVERIFY 这九种服务支持分段的 START/UPDATE/FINISH；其他服务（随机数、密钥生成与派生、密钥交换等）一律按 SINGLECALL 处理，即使 API 没有 <code>mode</code> 参数（SWS_Csm_01055，第 25 页）。另外，对这九种服务，作业还可以用 <code>Csm_SaveContextJob</code> / <code>Csm_RestoreContextJob</code> 保存、恢复工作区上下文——但只在作业 Active 且当前没有操作正在驱动里执行时才允许（SWS_Csm_91069–91071，第 33–34 页）；上下文不含密钥元素。</p>
+<p>流式处理的典型用途是“数据太大、不能一次放进缓冲”：例如校验一段数百 KB 的标定数据的签名，按 4 KB 一块 UPDATE，最后带签名做 FINISH。分段的代价是驱动对象被长时间占用；对 HB-1 来说，这类作业应走与报文 MAC 不同的驱动对象（第十一节）。</p>
+
+<h2 id="sync">七、同步、异步、队列与优先级</h2>
+<p>作业的处理方式在配置里写死（<code>CsmProcessingMode</code>），运行时不能改。两种方式在每一层的行为如下：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>层</th><th>同步作业</th><th>异步作业</th></tr></thead><tbody>
+<tr><td>Csm</td><td>“立即借助下层计算结果”（SWS_Csm_00035）；返回时结果已在输出缓冲</td><td>只把必要信息交给下层（SWS_Csm_00036）；完成后调用作业配置的回调（SWS_Csm_00039）；需要提供周期调用的 <code>Csm_MainFunction</code>（SWS_Csm_00019）</td></tr>
+<tr><td>驱动</td><td>“在本次函数调用的上下文里同步算出结果”（SWS_Crypto_00026）</td><td>接口函数只把信息交给原语，实际计算可由主函数启动（SWS_Crypto_00027）；完成后调用 <code>CryIf_CallbackNotification</code>（SWS_Crypto_00028）</td></tr>
+<tr><td>驱动对象正忙时</td><td>不排队，返回 <code>CRYPTO_E_BUSY</code>（SWS_Crypto_00034）</td><td>若是 START 且队列未满：入队并返回 <code>E_OK</code>（SWS_Crypto_00033）；队列满：<code>CRYPTO_E_BUSY</code>（SWS_Crypto_00032）</td></tr>
+</tbody></table></div>
+<p>优先级规则分两级：</p>
+<ul>
+<li><strong>Csm 队列</strong>按作业优先级排序，数值越大越优先（<code>CsmJobPriority</code>）。队列满时请求以 <code>CRYPTO_E_BUSY</code> 拒绝（SWS_Csm_00018），并向 Det 报运行时错误 <code>CSM_E_QUEUE_FULL</code>（SWS_Csm_01088）。</li>
+<li><strong>驱动对象队列</strong>同样按优先级排序（SWS_Crypto_00030），深度为 <code>CryptoQueueSize</code>，设为 0 即关闭排队（SWS_Crypto_00179）。只有带 START 的作业会入队；已经 Active 的作业再次调用会被识别出来并“绕过队列”直接处理（SWS_Crypto_00121）。</li>
+</ul>
+<p>同步作业与队列的相互作用是最容易配错的地方。规范的规则是：如果同步作业的优先级<strong>高于</strong>队列中最高的优先级，Csm（以及有队列的驱动）在当前作业完成后、下一次主函数结束前，暂停从队列取新作业（SWS_Csm_00037、SWS_Crypto_00199）；如果同步作业的优先级<strong>低于</strong>队列中最高的优先级，Csm 直接返回 <code>CRYPTO_E_BUSY</code>（SWS_Csm_91007）。规范自己在注释里给了两条配置建议（Csm 第 24 页）：</p>
+<ul>
+<li>想让同步作业连续执行、不被异步作业插队，可以在调用同步作业期间用临界区暂停 Csm 主函数，并考虑关闭驱动对象的排队；</li>
+<li>如果不希望同步作业暂停异步作业的出队，就把同步作业的优先级设得比异步作业低。</li>
+</ul>
+<p>注释里还有一句很实在的提醒：驱动自己可能也有队列，所以“不能总保证应用给出的最高优先级作业下一个被处理”。排查时间问题时，要把 Csm 队列和驱动对象队列分开看。</p>
+<p>并行度由驱动对象数量决定：“有 n 个驱动对象的驱动应能并行处理 n 个作业”，在队列里等待的作业不算在处理中（SWS_Crypto_00117）；Csm 同一作业同一时刻只处理一个实例（SWS_Csm_00016），不同作业可以并行（SWS_Csm_00022）。多分区系统中，Csm 队列在 <code>CsmJobMainFunctionRef</code> 引用的那个主函数里处理（SWS_Csm_91065）——这决定了异步作业在哪个分区、哪个核上被推进。</p>
+<p>回调在什么上下文里执行，规范没有统一规定：驱动可能在主函数里调用 <code>CryIf_CallbackNotification</code>，也可能在完成中断里调用。应用回调因此要按“可能在中断上下文执行”来写——只置标志、拷贝结果，不做耗时操作，不调用不可重入的服务。<span class="ev todo">待核实</span>：所用 HSM 驱动的完成通知是在 IPC 中断里直接回调，还是在主函数里轮询后回调。</p>
+
+<h2 id="key">八、密钥与密钥元素</h2>
+<p>一把密钥由一个或多个<strong>密钥元素</strong>组成：密钥材料本身、初始向量、随机数种子状态、算法选择、SHE 证明值等（SWS_Csm_00954）。元素用编号区分，Csm 第 30–31 页的表（SWS_Csm_01022）给出标准编号，摘录如下：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>服务</th><th>元素名</th><th>编号</th></tr></thead><tbody>
+<tr><td>MAC</td><td><code>CRYPTO_KE_MAC_KEY</code>（密钥材料）／<code>CRYPTO_KE_MAC_PROOF</code>（SHE 证明）</td><td>1 ／ 2</td></tr>
+<tr><td>签名</td><td><code>CRYPTO_KE_SIGNATURE_KEY</code>／<code>CRYPTO_KE_SIGNATURE_CURVETYPE</code></td><td>1 ／ 29</td></tr>
+<tr><td>随机数</td><td><code>CRYPTO_KE_RANDOM_SEED_STATE</code>／<code>CRYPTO_KE_RANDOM_ALGORITHM</code></td><td>3 ／ 4</td></tr>
+<tr><td>加解密 / AEAD</td><td><code>CRYPTO_KE_CIPHER_KEY</code>／<code>CRYPTO_KE_CIPHER_IV</code>／<code>CRYPTO_KE_CIPHER_2NDKEY</code></td><td>1 ／ 5 ／ 7</td></tr>
+<tr><td>密钥交换</td><td><code>CRYPTO_KE_KEYEXCHANGE_SHAREDVALUE</code>／<code>CRYPTO_KE_KEYEXCHANGE_PRIVKEY</code>／<code>CRYPTO_KE_KEYEXCHANGE_ALGORITHM</code></td><td>1 ／ 9 ／ 12</td></tr>
+</tbody></table></div>
+<p>注意“密钥材料”在各种服务里都是编号 1（Crypto Driver 第 27 页：“key material therefore shall always have the keyElementId 1”）。这样设计的用意是让同一把密钥能被不同服务复用：例如用密钥交换生成的共享值（编号 1）直接作为后续加密的密钥。供应商自定义的元素编号建议从 1000 开始（SWS_Csm_00952）。</p>
+<p>每个元素在驱动配置里有读写权限（<code>CryptoKeyElementReadAccess</code> / <code>CryptoKeyElementWriteAccess</code>，第 102 页），读权限取值为：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>读权限</th><th>值</th><th>含义</th></tr></thead><tbody>
+<tr><td><code>CRYPTO_RA_ALLOWED</code></td><td>0x00</td><td>可以以明文读出</td></tr>
+<tr><td><code>CRYPTO_RA_ENCRYPTED</code></td><td>0x01</td><td>只能以加密形式读出（例如 SHE 的 RAM 密钥导出）</td></tr>
+<tr><td><code>CRYPTO_RA_INTERNAL_COPY</code></td><td>0x02</td><td>只能复制到同一驱动内的另一个元素</td></tr>
+<tr><td><code>CRYPTO_RA_DENIED</code></td><td>0x03</td><td>不能从驱动外读取</td></tr>
+</tbody></table></div>
+<p>数值越小权限越大，赋予某个权限也隐含了更大数值所代表的权限（第 25 页的例子）。几条与安全直接相关的规则：</p>
+<ul>
+<li>复制密钥元素时，源元素的权限必须不低于目标元素；源至少要有 <code>CRYPTO_RA_INTERNAL_COPY</code> 才能被复制（SWS_Crypto_00220）。“内部复制”只能在同一驱动对象内进行。</li>
+<li>作业使用自己的密钥时不检查读写权限，但有例外：用重定向把某元素作为加解密输入时，该元素必须是 <code>CRYPTO_RA_ENCRYPTED</code> 或更小的值——规范解释这是为了防止“先加密再解密，把密钥以明文提取出来”（SWS_Crypto_00221 及脚注）。</li>
+<li>密钥有“有效 / 无效”两种状态；用无效密钥的服务返回 <code>CRYPTO_E_KEY_NOT_VALID</code>（SWS_Crypto_00038、00039）。调用 <code>KeyElementSet</code> 会把状态置为无效，正在运行的作业可能用到不一致的密钥——规范明确把“只在没有原语使用该密钥时更换密钥”的责任交给应用（第 26 页）。</li>
+<li>持久化：元素配置 <code>CryptoKeyElementPersist</code> 为真时，调用 <code>KeySetValid</code> 会把密钥永久保存；因为写入耗时，规范建议用作业形式的 <code>CRYPTO_KEYSETVALID</code> 服务（第 27 页）。</li>
+</ul>
+<p>“上层只看到编号”还体现在 SHE 兼容上：规范说明，把密钥和元素映射到 SHE 硬件时，经密钥管理接口的读写必须是加密形式，单个硬件密钥可以放在被多个逻辑密钥引用的元素里（第 26 页）。这也解释了为什么在 MCAL 配置里只看得到“槽位编号”一类的引用——真正的密钥材料从未出现在应用可读的地址空间（<a href="../chip/c17.html#crypto">c17</a> 的同一结论）。</p>
+<div class="warnbox"><strong>边界：</strong>本节只解释密钥在标准里如何被<em>描述</em>和<em>引用</em>。密钥的生成、注入、更新、导出属于受控的产线与安全流程，依赖 HSM 固件提供的专用服务和原厂工具；本站不提供任何相关步骤，也不讨论具体项目的密钥种类与数量。</div>
+
+<h2 id="errors">九、错误分类与返回值</h2>
+<p>加密栈的错误分三处看：开发错误报 Det，运行时错误报 Det（运行时类），服务结果走返回值和回调参数。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>来源</th><th>错误码（值）</th><th>触发条件</th></tr></thead><tbody>
+<tr><td>Csm 开发错误（第 34 页）</td><td><code>CSM_E_PARAM_POINTER</code>（0x01）、<code>CSM_E_PARAM_HANDLE</code>（0x04）、<code>CSM_E_UNINIT</code>（0x05）、<code>CSM_E_INIT_FAILED</code>（0x07）、<code>CSM_E_PROCESSING_MODE</code>（0x08）、<code>CSM_E_SERVICE_TYPE</code>（0x09）</td><td>空指针（且未重定向）、编号越界、未初始化、对同步作业取消、调用的 API 与作业配置的服务类型不符</td></tr>
+<tr><td>Csm 运行时错误（第 35 页）</td><td><code>CSM_E_QUEUE_FULL</code>（0x01）</td><td>作业需要入队但队列已满</td></tr>
+<tr><td>CryIf 开发错误（第 15 页）</td><td><code>CRYIF_E_UNINIT</code>（0x00）、<code>CRYIF_E_INIT_FAILED</code>（0x01）、<code>CRYIF_E_PARAM_POINTER</code>（0x02）、<code>CRYIF_E_PARAM_HANDLE</code>（0x03）、<code>CRYIF_E_PARAM_VALUE</code>（0x04）、<code>CRYIF_E_KEY_SIZE_MISMATCH</code>（0x05）</td><td>CryIf 没有运行时错误、瞬时故障或生产错误</td></tr>
+</tbody></table></div>
+<p>服务结果 <code>Crypto_ResultType</code> 在标准 <code>E_OK</code>（0x00）、<code>E_NOT_OK</code>（0x01）之外扩展了：<code>CRYPTO_E_BUSY</code>（0x02）、<code>CRYPTO_E_ENTROPY_EXHAUSTED</code>（0x04）、<code>CRYPTO_E_KEY_READ_FAIL</code>（0x06）、<code>CRYPTO_E_KEY_WRITE_FAIL</code>（0x07）、<code>CRYPTO_E_KEY_NOT_AVAILABLE</code>（0x08）、<code>CRYPTO_E_KEY_NOT_VALID</code>（0x09）、<code>CRYPTO_E_KEY_SIZE_MISMATCH</code>（0x0A）、<code>CRYPTO_E_JOB_CANCELED</code>（0x0C）、<code>CRYPTO_E_KEY_EMPTY</code>（0x0D）、<code>CRYPTO_E_CUSTOM_ERROR</code>（0x0E）（Csm 第 37 页）。CryIf 第 18 页给了两条很有用的解释：</p>
+<ul>
+<li><code>CRYPTO_E_KEY_NOT_AVAILABLE</code>：密钥<em>曾经被编程过</em>，但此刻无法访问，例如“调试器连接时密钥被禁用”——这就是现象 D 的标准解释。</li>
+<li><code>CRYPTO_E_KEY_EMPTY</code>：引用的密钥从未写入、也没有默认值，对应 SHE 1.1 中“使用未初始化密钥”的错误。</li>
+</ul>
+<p>Csm 和 CryIf 都没有定义生产错误。这意味着“MAC 校验失败”“密钥不可用”之类事件<strong>不会自动变成诊断故障</strong>；需要的话由上层模块或应用决定是否报给 Dem，见 <a href="a13.html">a13 诊断、错误与运行监测</a>。</p>
+
+<h2 id="chip">十、落到 CYT2BL：加密引擎、HSM 固件与 IPC</h2>
+<p>标准只规定“驱动对象”这个抽象；在 CYT2BL 上，它的物理承载有三层，都已在 <a href="../chip/c17.html#crypto">c17 第七节</a>逐条核对过，这里只摘要与 AUTOSAR 对接有关的部分：</p>
+<ul>
+<li><strong>加密引擎（硬件）</strong>：Datasheet §3.1.6（第 12 页）列出 (3)DES、AES、SHA、CRC、伪随机数、真随机数、GCM，以及支持 RSA、ECC 的向量单元；内部存储缓冲 8 KB。它只在 Active / Sleep / LPActive / LPSleep 下工作，DeepSleep 只保留部分寄存器和可选的内部存储（架构 TRM 第 567–568 页）。<span class="ev ds">原厂手册</span></li>
+<li><strong>只归 CM0+ 使用</strong>：架构 TRM 第 566 页写明，在安全系统实现中加密引擎只能由安全主机 CM0+ 访问，其他主机要用加密服务，需通过 IPC 发系统调用请求 CM0+。<span class="ev ds">原厂手册</span></li>
+<li><strong>HSM 是固件</strong>：Datasheet 表 1（第 9 页）写 “eSHE/HSM: By separate firmware”。服务种类、密钥存储、访问控制都由这份固件决定；CYT2BL3CAS 的硬件选项 C 表示 eSHE 与 HSM 都可用（表 60/61，第 206–207 页）。<span class="ev ds">原厂手册</span></li>
+</ul>
+<p>把标准概念和芯片承载对照起来：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>标准概念</th><th>在 CYT2BL 上通常是什么</th><th>与本站其他章节的接口</th></tr></thead><tbody>
+<tr><td>HSM 加密驱动（CM4 上的 MCAL 模块）</td><td>一个 IPC 客户端：把作业描述（或其地址）放进 IPC 结构的数据寄存器，发通知，等待 CM0+ 释放并回送结果</td><td><a href="../chip/c02.html#ipc">c02 IPC 原理</a>、<a href="../chip/c02.html#ipc-regs">IPC 寄存器</a></td></tr>
+<tr><td>驱动对象</td><td>HSM 固件能并行受理的“通道”或会话；数量由固件决定</td><td><span class="ev todo">待核实</span>：所用固件版本支持几个并行请求</td></tr>
+<tr><td>同步作业</td><td>CM4 发请求后在调用者上下文中等待 IPC 释放（轮询或阻塞）</td><td>阻塞时间计入调用任务的执行时间，见第十四节算例</td></tr>
+<tr><td>异步作业</td><td>CM4 发请求即返回；完成由 IPC 中断或主函数轮询发现</td><td>IPC 中断的路由与优先级见 <a href="../chip/c07.html">c07</a>、<a href="a09.html#chip">a09</a></td></tr>
+<tr><td>软件加密驱动</td><td>在 CM4 上直接运行的算法库，不经 IPC</td><td>占用 CM4 计算时间；可与 HSM 驱动并列</td></tr>
+<tr><td>密钥</td><td>存在 HSM 固件的受保护存储中；CM4 侧只有编号</td><td>保护机制见 <a href="../chip/c17.html#units">c17 保护单元</a></td></tr>
+</tbody></table></div>
+<p>由此推出四个在 AUTOSAR 规范里看不到、但在这颗芯片上必须考虑的约束：</p>
+<ol>
+<li><strong>缓冲区必须对安全侧可见。</strong>作业的输入输出以指针传递，最终由 CM0+ 固件或加密引擎（它有自己的 AHB 主接口，直接取操作数）去读写。如果这些缓冲落在 CM4 私有、被 SMPU 限制给其他保护上下文的区域，请求会以总线错误或固件拒绝告终。缓冲放在哪个段，要通过 MemMap 和链接脚本显式安排（<a href="a08.html">a08</a>）。<span class="ev todo">待核实</span>：所用固件对缓冲地址范围、对齐的具体要求。</li>
+<li><strong>异步作业期间缓冲不能动。</strong>这是标准语义（受理只代表“交上去了”），在双核上更具体：CM4 继续运行时，CM0+ 可能正在读写同一块 SRAM。直到回调到来，输入输出缓冲和长度变量都属于加密栈。</li>
+<li><strong>低功耗前要排空作业。</strong>加密引擎不在 DeepSleep 下工作；进入睡眠前若还有异步作业在途，醒来后的状态取决于固件实现。睡眠流程中“谁来确认加密栈空闲”应写进 EcuM / BswM 的睡眠前检查，见 <a href="a14.html#sleep">a14</a>。</li>
+<li><strong>调试状态会影响密钥可用性。</strong>标准给 <code>CRYPTO_E_KEY_NOT_AVAILABLE</code> 举的例子就是调试器连接；芯片侧的生命周期阶段和保护状态也会决定 HSM 是否开放某些服务（<a href="../chip/c17.html#lifecycle">c17 第六节</a>）。实验室里连着调试器测出的“密钥错误”，未必在量产状态下复现，反之亦然。</li>
+</ol>
+<p>加密引擎还有 CRC 能力，P-DMA 也有 CRC 描述符（<a href="../chip/c13.html#mdma">c13</a>）。但 AUTOSAR 的 CRC 库（Crc 模块）不在加密栈里，Csm 也没有 CRC 服务；“用硬件算 CRC”属于 Crc 库或驱动的供应商实现，不要通过 Csm 去找它。</p>
+
+<h2 id="hb1">十一、课堂板 HB-1：片内 HSM 与片外安全元件怎样接入</h2>
+<div class="board-card">
+<h3>11.1 一套假想配置</h3>
+<p>下面是为第一节四个需求构造的配置，<span class="ev hyp">假想示例</span>，不对应任何产品。设计思路是“按时延要求分通道”：报文 MAC 走专用的同步对象，长作业走另一个异步对象，非敏感的哈希走软件。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>作业（假想名）</th><th>服务 / 原语</th><th>处理方式</th><th>优先级</th><th>队列 → 通道 → 驱动对象</th></tr></thead><tbody>
+<tr><td><code>J_MacGen_B</code></td><td>MacGenerate / AES-CMAC</td><td>同步</td><td>30</td><td>Q_FAST → CH_A → HSM 对象 0（<code>CryptoQueueSize</code> = 0）</td></tr>
+<tr><td><code>J_MacVer_B</code></td><td>MacVerify / AES-CMAC</td><td>同步</td><td>30</td><td>Q_FAST → CH_A → HSM 对象 0</td></tr>
+<tr><td><code>J_Rng</code></td><td>RandomGenerate</td><td>同步</td><td>20</td><td>Q_FAST → CH_A → HSM 对象 0</td></tr>
+<tr><td><code>J_SigVer_Cal</code></td><td>SignatureVerify / ECDSA（流式）</td><td>异步</td><td>10</td><td>Q_BULK → CH_B → HSM 对象 1（<code>CryptoQueueSize</code> = 2）</td></tr>
+<tr><td><code>J_Hash_Log</code></td><td>Hash / SHA-256</td><td>异步</td><td>5</td><td>Q_BULK → CH_C → 软件对象 2（<code>CryptoQueueSize</code> = 4）</td></tr>
+</tbody></table></div>
+<p>其余假想参数：Q_FAST 深度 3、Q_BULK 深度 4；<code>Csm_MainFunction</code> 与两个驱动的主函数周期都取 4 ms。</p>
+<p>几个设计选择的理由：</p>
+<ul>
+<li><strong>对象 0 关闭排队</strong>：报文 MAC 是同步作业，规范规定同步作业遇忙不排队（SWS_Crypto_00034），对象队列对它没有意义，关掉还能避免第七节所说“同步作业暂停出队”的连锁反应。</li>
+<li><strong>签名校验走独立对象</strong>：流式签名校验会长时间独占对象（第六节规则 4），若与 MAC 共用对象 0，期间所有报文 MAC 都会得到 <code>CRYPTO_E_BUSY</code>。</li>
+<li><strong>同步作业优先级高于异步</strong>：Q_FAST 和 Q_BULK 是两条独立队列，各连各的通道，所以这里的“30 对 10”不会触发跨队列的暂停规则；如果为了省资源把它们合成一条队列，就要按第七节重新权衡。</li>
+<li><strong>哈希走软件</strong>：日志哈希不需要受保护密钥，放在软件对象上不占 HSM 并行度；代价是 CM4 计算时间。</li>
+</ul>
+</div>
+<h3>11.2 片外安全元件：三种接入方式</h3>
+<p>HB-1 上的安全元件挂在 SPI4（与 SBC、外部 NOR Flash 共用总线），复位由 P11.0（SE_RST_N）控制。分层说明第 46 页给出了一种标准位置：<strong>外部加密驱动</strong>，位于加密硬件抽象层、CryIf 之下，下面调用 SPI Handler/Driver。实际项目里有三种做法：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>方式</th><th>结构</th><th>适合</th><th>代价与风险</th></tr></thead><tbody>
+<tr><td>A. 外部加密驱动</td><td>按 Crypto Driver 接口实现，挂在 CryIf 下；名字带 <code>Crypto_&lt;vi&gt;_&lt;ai&gt;</code> 前缀</td><td>安全元件提供的功能能映射到 Csm 原语（随机数、签名生成、MAC）</td><td>安全元件的命令往往有会话、证书、计数器等概念，未必能塞进“作业 + 密钥元素”模型；每次操作经 SPI 往返，通常只能做异步作业</td></tr>
+<tr><td>B. 复杂驱动（CDD）</td><td>CDD 直接用 Spi、Dio，向上提供自定义的 AUTOSAR 接口</td><td>安全元件承担身份认证、证书存储等“系统级”功能，与 Csm 的原语模型差异大</td><td>上层不能用 Csm 统一调用；CDD 要自己处理 Spi 序列、复位、错误恢复，并说明与其他模块的资源共享</td></tr>
+<tr><td>C. 混合</td><td>CDD 负责传输与会话；少量标准化功能（如随机数）再包一层外部加密驱动</td><td>既要统一接口，又有专有协议</td><td>两条路径共享同一传输层，需要明确仲裁与互斥</td></tr>
+</tbody></table></div>
+<p>不论哪种方式，HB-1 的板级事实都带来同样三个约束：</p>
+<ol>
+<li><strong>SPI4 是共享总线。</strong>安全元件的一次命令—响应可能占用总线数毫秒，期间 SBC 的看门狗服务和外部 NOR 的读写都要排队。Spi 的作业与序列怎样划分、为什么“发命令”和“读响应”不能放进同一个序列，见 <a href="a10.html#hb1">a10 第十一节</a>；SBC 看门狗与 SPI 的冲突见 <a href="a05.html#hb1">a05</a>。</li>
+<li><strong>复位脚也是接口的一部分。</strong>P11.0 由 Dio 控制；谁有权翻转它，就有权中断安全元件的会话。按 <a href="../chip/c17.html#board">c17 第十节</a>的分析，GPIO 端口的保护粒度通常是整个端口，P11 上的其他信号（协处理器 B 的复位、握手线）会和 SE_RST_N 绑在一起。</li>
+<li><strong>传输是明文 SPI。</strong>板上 SPI 线可以被探测；安全元件和 MCU 之间是否需要会话加密或绑定，是系统安全设计问题，不能由“用了安全元件”自动得到。</li>
+</ol>
+<h3>11.3 片内与片外的分工</h3>
+<p><a href="../chip/c17.html#board">c17</a> 已经从芯片角度列过“哪些事更适合片内 HSM、哪些更适合片外安全元件”。放到 AUTOSAR 里，可以再加一条判据：<strong>需要高频、低时延调用的，放在 CryIf 能直达的片内后端；需要独立认证、长期身份、跨更换保持的，放在片外器件，并接受它只能异步、经 SPI 的事实。</strong>HB-1 的假想配置里，报文 MAC、随机数、签名校验都在片内 HSM；安全元件只承担与外部设备的认证（第一节需求 4 的挑战—应答也可以交给它），因此用方式 B 更自然。</p>
+
+<h2 id="vendor">十二、标准与供应商实现的边界</h2>
+<p>加密栈是“标准只规定骨架、供应商决定血肉”的典型。下表列出常见的差异类型和核实方法，不涉及任何具体供应商：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>差异类型</th><th>为什么重要</th><th>怎样核实</th></tr></thead><tbody>
+<tr><td>驱动对象数量与每个对象支持的原语</td><td>决定并行度和作业能否映射成功</td><td>驱动预配置（随 BSW 模块描述交付）与驱动手册</td></tr>
+<tr><td>同步作业的等待方式（忙等、让出 CPU、带超时）</td><td>决定调用任务的阻塞时间与看门狗风险</td><td>驱动手册、实测</td></tr>
+<tr><td>异步完成的通知上下文（中断 / 主函数）</td><td>决定应用回调的编写约束</td><td>驱动手册、IPC 中断配置</td></tr>
+<tr><td>支持的自定义算法族、模式、密钥元素编号（≥1000）</td><td>自定义值不能跨供应商移植</td><td>驱动预配置中的 <code>…Custom</code> 容器</td></tr>
+<tr><td>密钥持久化方式（<code>CryptoKeyNvBlockRef</code>、NvM 块，或固件自有存储）</td><td>决定密钥写入后何时真正生效、断电是否丢失</td><td>驱动手册；R22-11 的驱动 NvBlock 接口见第 77–79 页</td></tr>
+<tr><td>HSM 固件版本与服务列表</td><td>同一芯片不同固件提供的服务可能不同</td><td>原厂固件发布说明；<span class="ev todo">待核实</span></td></tr>
+<tr><td>调试 / 生命周期状态对密钥可用性的影响</td><td>实验室与量产行为可能不同</td><td>固件手册与 c17 的生命周期一节</td></tr>
+<tr><td>是否提供 <code>Csm_CustomService</code> / <code>CustomSync</code> 扩展</td><td>“标准外”的功能可能藏在这里</td><td>Csm / 驱动手册</td></tr>
+</tbody></table></div>
+<p>一个常见的真实情况是：同一个工程里同时存在“硬件驱动”和“软件驱动”两套 Crypto Driver，前缀不同，各自预配置不同的原语。阅读这种配置时，先列出每个驱动对象支持的原语，再逐个作业沿第四节的七环引用链核对，比直接读生成代码快得多。</p>
+
+<h2 id="lab">十三、交互实验：作业调用序列检查器</h2>
+<div class="lab" id="job-lab" hidden>
+<p style="margin-top:4px">按第六、七节的规则，模拟<strong>一个</strong>驱动对象和它的队列。每行写一次调用，格式为 <code>作业名 SYNC|ASYNC 模式 [优先级]</code>，模式用 <code>START</code>、<code>UPDATE</code>、<code>FINISH</code> 以 <code>+</code> 组合，或直接写 <code>SINGLECALL</code>；单独一行 <code>MAIN</code> 表示主函数运行一次（完成正在处理的异步计算并从队列取下一个）。规则简化自 SWS_Crypto_00017–00034、00117–00121 与 SWS_Csm_01045；数值和作业名都是<span class="ev hyp">假想</span>的。</p>
+<div class="lab-row">
+<label for="j-preset">预设场景</label>
+<select id="j-preset">
+<option value="0">1. 同步 MAC 一次完成</option>
+<option value="1">2. 流式签名校验占用对象，同步 MAC 被拒</option>
+<option value="2">3. 异步作业排队直到队列满</option>
+<option value="3">4. 非法模式组合与 Idle 下缺 START</option>
+<option value="4">5. 流式中途重新 START</option>
+</select>
+<label for="j-q">驱动对象队列深度</label><input id="j-q" type="number" min="0" max="8" value="2" style="width:4em">
+<button type="button" id="j-load">载入预设</button>
+</div>
+<div class="lab-row" style="align-items:flex-start">
+<label for="j-seq">调用序列</label>
+<textarea id="j-seq" rows="7" cols="46" spellcheck="false" style="font-family:Consolas,monospace"></textarea>
+<button type="button" id="j-go">逐行推演</button>
+</div>
+<output id="j-out" aria-live="polite"></output>
+</div>
+<noscript><p>脚本关闭时请按以下规则手算：调用模式含 START 且含 FINISH 却不含 UPDATE → <code>E_NOT_OK</code>；作业为 Idle 且不含 START → <code>E_NOT_OK</code>；对象空闲（或正被本作业占用）→ 受理，含 FINISH 时同步作业当场完成并回到 Idle，异步作业返回 <code>E_OK</code>、等下一次主函数完成并回调；不含 FINISH 时作业转为 Active，对象被它独占；对象被其他作业占用时，同步作业 → <code>CRYPTO_E_BUSY</code>，带 START 的异步作业在队列未满时入队并返回 <code>E_OK</code>，队列满 → <code>CRYPTO_E_BUSY</code>。</p></noscript>
+<p>建议先跑预设 2：流式签名校验在 START 之后一直占着对象，此时同步 MAC 无论优先级多高都只能得到 <code>CRYPTO_E_BUSY</code>，这就是第十一节把两者拆到不同对象的原因。再把预设 3 的队列深度从 2 改成 0，观察“关闭排队”后异步作业也被直接拒绝。</p>
+
+<h2 id="calc">十四、纸面算例：同步阻塞、异步时延与队列深度</h2>
+<p>以下所有耗时、周期都是<span class="ev hyp">假想示例</span>，只为演示计算方法；真实数值必须在目标固件版本上实测。</p>
+<h3>14.1 同步 MAC 在调用任务里占多少时间</h3>
+<p>设一次 HSM 同步 MAC 作业的往返时间为：CM4 侧打包与发 IPC 通知 4 µs，CM0+ 侧固件受理与调度 10 µs，加密引擎对一帧数据算 CMAC 6 µs，结果回送与 CM4 侧解包 6 µs，合计</p>
+<div class="calc">t_job = 4 + 10 + 6 + 6 = 26 µs</div>
+<p>CANB 上每 20 ms 有 5 帧需要生成 MAC、7 帧需要校验 MAC。如果这 12 次调用都发生在同一个任务的一次激活里，该任务的执行时间增加</p>
+<div class="calc">12 × 26 µs = 312 µs      （平均占 CM4：312 µs / 20 ms ≈ 1.6 %）</div>
+<p>这 312 µs 是“忙等”：CM4 什么也不做，只是等 CM0+。它要计入该任务的最坏执行时间，并检查是否会推迟更低优先级任务里的看门狗检查点（<a href="a05.html#wdgm">a05 WdgM</a>）。</p>
+<h3>14.2 如果改成异步，时延变成多少</h3>
+<p>异步作业受理后，最坏要等 Csm 主函数把它从队列交给 CryIf，再等驱动发现完成并回调。主函数周期都取 4 ms 时：</p>
+<div class="calc">最好情况 ≈ 26 µs（刚好赶上主函数，完成由中断直接回调）
+最坏情况 ≈ 4 ms（等 Csm 主函数）+ 26 µs + 4 ms（等驱动主函数发现完成）≈ 8.03 ms</div>
+<p>对一帧周期 20 ms 的报文，8 ms 的不确定时延已经吃掉了周期的四成；而同步方式只有 26 µs。这就是 HB-1 配置把报文 MAC 设为同步的原因。反过来，长作业若用同步，会把调用任务阻塞到不可接受的程度。</p>
+<h3>14.3 流式签名校验要多久、占对象多久</h3>
+<p>标定数据 192 KB，按 4 KB 一块喂给异步的流式签名校验作业：1 次 START、48 次 UPDATE、1 次 FINISH（附签名）。规范注明，流式处理时“回调告诉调用者应执行下一次 UPDATE 或 FINISH”（Crypto Driver 第 24 页），所以每一步至少要等一次驱动的完成通知。要注意 Csm 只在 FINISH 置位时才调用应用回调（SWS_Csm_01044），中间步骤的完成怎样让应用知道，取决于 Csm 实现和作业的接口方式<span class="ev todo">待核实</span>。设每 4 KB 的计算 40 µs：</p>
+<div class="calc">步数 = 1 + 48 + 1 = 50
+最好 ≈ 50 × 4 ms        = 200 ms
+最坏 ≈ 50 × (8 ms + 40 µs) ≈ 402 ms
+其间驱动对象 1 被该作业独占（SWS：Finish 之前不能处理其他作业）</div>
+<p>真正用于计算的只有 50 × 40 µs = 2 ms，其余时间都在等调度。若想缩短，可以加大每块的数据量（受缓冲和 SRAM 限制），或让完成通知走中断、在回调里立即提交下一块——后者要确认回调上下文允许调用 Csm 服务。</p>
+<h3>14.4 队列深度</h3>
+<p>Q_BULK 深度 4，设启动阶段同时提交 4 个异步作业（标定签名、日志哈希，以及另外两个假想的数据校验作业）。第 5 个作业到来时，若前面的作业都还没离开 Csm 队列，请求返回 <code>CRYPTO_E_BUSY</code>，同时 Det 收到运行时错误 <code>CSM_E_QUEUE_FULL</code>。队列深度的下限可以按“同一个主函数周期内可能同时到达、且同一条队列上的不同作业数”来估；同一作业不会在队列里出现两次，因为 Csm 同一时刻只处理一个作业的一个实例（SWS_Csm_00016）。</p>
+
+<h2 id="debug">十五、排障：症状 → 证据 → 下一步</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>症状</th><th>先看什么证据</th><th>下一步</th></tr></thead><tbody>
+<tr><td>异步作业返回 <code>E_OK</code>，回调永不到来</td><td>Csm 与驱动的主函数是否被调度；调用时的 <code>mode</code> 是否含 FINISH</td><td>只有 FINISH 置位时 Csm 才调用应用回调（SWS_Csm_01044）；补调度或补 FINISH</td></tr>
+<tr><td>同步 MAC 偶发 <code>CRYPTO_E_BUSY</code></td><td>同一驱动对象上是否有流式或长作业；Csm 队列里是否有更高优先级作业</td><td>拆分驱动对象；按第七节检查同步作业与队列优先级（SWS_Csm_91007）</td></tr>
+<tr><td>MAC 校验“总是通过”</td><td><code>verifyPtr</code> 的值；<code>macLength</code> 是否按位填写</td><td>以 <code>CRYPTO_E_VER_OK</code> 判定；截短 MAC 的长度单位是位</td></tr>
+<tr><td>只发 UPDATE 返回 <code>E_NOT_OK</code></td><td>作业状态是否已回到 Idle（前一次出错或已 FINISH）</td><td>从 START 重新开始（SWS_Crypto_00118）</td></tr>
+<tr><td>传 0x05 作为模式返回 <code>E_NOT_OK</code></td><td>模式位组合</td><td>START+FINISH 必须同时带 UPDATE，用 SINGLECALL（0x07）</td></tr>
+<tr><td>连调试器后 <code>CRYPTO_E_KEY_NOT_AVAILABLE</code></td><td>调试连接状态、生命周期与保护状态</td><td>属预期行为的可能性很大；在不连调试器的条件下复测，查固件手册</td></tr>
+<tr><td><code>CRYPTO_E_KEY_NOT_VALID</code></td><td>是否刚调用过 <code>KeyElementSet</code> 而未 <code>KeySetValid</code></td><td>按密钥管理流程确认状态（<code>Csm_KeyGetStatus</code>）；不在作业运行时更换密钥</td></tr>
+<tr><td>Det 报 <code>CSM_E_SERVICE_TYPE</code></td><td>调用的 API 与作业配置的服务</td><td>例如对配置成 MacVerify 的作业调用了 <code>Csm_MacGenerate</code>；修正作业编号</td></tr>
+<tr><td>Det 报 <code>CSM_E_PROCESSING_MODE</code></td><td>是否对同步作业调用了 <code>Csm_CancelJob</code></td><td>同步作业无法取消，去掉取消调用</td></tr>
+<tr><td>作业路由到错误后端（如本应走 HSM 却走了软件）</td><td>第四节七环引用链，尤其 <code>CsmJobQueueRef</code>、<code>CsmChannelRef</code>、<code>CryIfDriverObjectRef</code></td><td>逐环读生成的配置表；必要时在驱动入口打点确认 <code>objectId</code></td></tr>
+<tr><td>HSM 作业偶发总线错误或被固件拒绝</td><td>输入输出缓冲的地址与所在段；SMPU/PPU 配置</td><td>把缓冲移到对安全侧可见的段（第十节约束 1）</td></tr>
+<tr><td>唤醒后第一个加密作业失败</td><td>睡眠前是否有在途异步作业；加密引擎在 DeepSleep 的保持范围</td><td>睡眠前确认加密栈空闲，醒后按固件要求重新初始化</td></tr>
+</tbody></table></div>
+
+<h2 id="quiz">十六、自测</h2>
+<div class="quiz">
+<details><summary>1. <code>Csm_MacVerify</code> 返回 <code>E_OK</code>，能否据此认为报文可信？</summary><p>不能。返回值只表示请求被成功处理；校验结论在 <code>*verifyPtr</code> 中，只有等于 <code>CRYPTO_E_VER_OK</code>（0x00）才是通过（Csm 第 54、149 页）。</p></details>
+<details><summary>2. 驱动对象正在处理别的作业时，一个同步作业和一个带 START 的异步作业分别得到什么？</summary><p>同步作业不排队，返回 <code>CRYPTO_E_BUSY</code>（SWS_Crypto_00034）；异步作业在队列未满时入队并返回 <code>E_OK</code>（SWS_Crypto_00033），队列满则 <code>CRYPTO_E_BUSY</code>（SWS_Crypto_00032）。<code>CryptoQueueSize</code> 为 0 时没有队列。</p></details>
+<details><summary>3. 为什么流式作业不宜与低时延作业共用一个驱动对象？</summary><p>从 START 到 FINISH 之间，驱动对象一直等待该作业的后续输入，不能处理其他作业（Crypto Driver 第 22 页）。共用时，低时延作业会在整个流式过程中被拒绝或排队。</p></details>
+<details><summary>4. 为什么 Csm 配置里找不到密钥材料？</summary><p>标准规定密钥总是位于加密驱动中，Csm 只持有引用（Csm 第 19 页）；在 CYT2BL 上，HSM 驱动的密钥进一步存放在 CM0+ 固件的受保护存储里，CM4 侧只有编号。</p></details>
+<details><summary>5. CYT2BL 上 CM4 的应用能否直接操作加密引擎寄存器来“加速”MAC？</summary><p>在安全系统实现中不能：加密引擎只能由安全主机 CM0+ 访问，其他主机通过 IPC 系统调用请求服务（架构 TRM 第 566 页）。CM4 上的 HSM 驱动本身就是 IPC 客户端。</p></details>
+<details><summary>6. 片外安全元件可以作为 Crypto Driver 挂到 CryIf 下吗？</summary><p>可以，分层说明第 46 页把“外部加密驱动”画在加密硬件抽象层、经 SPI 访问片外器件；但它是否合适，取决于器件功能能否映射到 Csm 的作业与密钥元素模型。功能偏系统级（身份认证、证书存储）时，用 CDD 往往更自然（第十一节）。</p></details>
+</div>
+
+<h2 id="sources">十七、来源与边界</h2>
+<p class="source">AUTOSAR CP R22-11：<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_CryptoServiceManager.pdf">Crypto Service Manager</a>（§7.1 架构第 18–20 页；§7.2 通用行为、状态机与同步/异步第 20–24 页；§7.2.2.3 密钥元素表第 30–32 页；§7.2.2.4 重定向第 32–33 页；§7.2.2.5 上下文接口第 33–34 页；§7.3 错误第 34–35 页；§8.2 类型第 37–49 页、第 149–150 页；§8.3 API 第 50–91 页；§10 配置第 166 页起）、<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_CryptoInterface.pdf">Crypto Interface</a>（§7 第 14–16 页；§8.2 第 18 页；§8.3 API 第 19–43 页）、<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_CryptoDriver.pdf">Crypto Driver</a>（§7.1 预配置第 15–19 页；§7.2 通用行为、状态机、队列第 19–24 页；§7.2.4 密钥管理第 25–27 页；§8.3 API 第 44–80 页；§10 配置第 83 页起）、<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_EXP_LayeredSoftwareArchitecture.pdf">Layered Software Architecture</a>（页脚第 38、46、47 页）。</p>
+<p class="source">Infineon：CYT2BL Datasheet 002-28876 Rev. *J（表 1 第 9 页；§3.1.6 第 12 页；表 59–61 第 203–207 页）；架构 TRM 002-19314 Rev. *J §27（第 566–568 页）。芯片细节与核对过程见 <a href="../chip/c17.html#source">c17 来源</a>、IPC 见 <a href="../chip/c02.html#sources">c02 来源</a>。</p>
+<p class="source"><strong>边界：</strong>HB-1 是据真实原理图改写的假想板卡；所有作业名、优先级、队列深度、主函数周期、耗时与数据量均为假想示例。HSM 固件的服务列表、并行度、缓冲地址要求、完成通知上下文，以及调试与生命周期状态对密钥可用性的具体影响，标为待核实，以所用固件与驱动的手册为准。本篇不包含任何密钥写入、导出、生命周期迁移或安全启动配置的步骤，未做任何实板验证。</p>
+<div class="pager"><a href="a06.html">← 诊断与通信</a><a class="nx" href="a08.html">内存分段与 MemMap →</a></div></main></div></body></html>

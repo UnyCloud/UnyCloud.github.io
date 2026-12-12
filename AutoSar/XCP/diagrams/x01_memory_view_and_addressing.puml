@@ -1,0 +1,39 @@
+@startuml
+!include _style.puml
+top to bottom direction
+skinparam ranksep 28
+skinparam nodesep 20
+title 图 1-2 · VZC-1 地址空间视图与 40-bit MTA 寻址
+
+rectangle "<b>寻址单元 = ADDRESS_EXTENSION 8 bit + ADDRESS 32 bit</b>\nSET_MTA: F6 00 00 00 20 10 08 80\next = 0x00, addr = 0x80081020 (VzcTorqueLim)" as FMT
+
+rectangle "<b>从站 MTA 解码器</b>\n先按 ext 选视图, 再按 addr 落区\n解码失败回 0xFE 0x22 ERR_OUT_OF_RANGE\nUPLOAD / DOWNLOAD / PROGRAM 后 MTA += n" as DEC
+
+rectangle "<b>ext = 0x00 · 主 CPU 物理视图</b>\n|= 区域 |= 地址 |= 属性 |\n| PFlash 参考页 RP | 0x80080000 起 64 KB | 只读, 段首放 EPK |\n| VzcTorqueLim | 0x80081020 | const float 4 B |\n| Overlay 工作页 WP | 同址硬件重定向 | RAM 实体可写 |\n| 测量变量 VzcMotorSpd | 0x70014820 | int16 2 B |" as V0
+
+rectangle "<b>ext != 0x00 · 工程扩展视图</b>\n|= ext |= 含义 |= 典型 addr |\n| 0x01 | 外部 EEPROM | 0x00000000 起 |\n| 0x02 | 非缓存别名 NC | 0xA0080000 起 |\n| 0x03 | 强制只读 RP | 同 0x8008xxxx |\n| 0x04 | Bank 选择 | 同 addr 不同 Bank |" as V1
+
+rectangle "PFlash 64 KB\n掉电保持 按扇区擦除" as PF
+rectangle "EMEM 或 LMU RAM 64 KB\nOverlay 目标 可逐字节写" as RAM
+rectangle "DSPR 数据 RAM\n测量变量" as DSPR
+rectangle "外部 EEPROM\n经驱动搬运" as EE
+
+FMT --> DEC : 5 字节装入 MTA
+DEC --> V0 : ext = 0x00
+DEC --> V1 : ext 非 0
+V0 --> PF : RP 读
+V0 --> RAM : Overlay 命中读写 WP
+V0 --> DSPR : 测量
+V1 --> EE : ext = 0x01
+V1 --> PF : ext = 0x03 只读
+
+PF -[hidden]right-> RAM
+RAM -[hidden]right-> DSPR
+DSPR -[hidden]right-> EE
+
+legend right
+  0x80xxxxxx 缓存视图 与 0xA0xxxxxx 非缓存视图
+  指向同一物理 Flash, A2L ECU_ADDRESS_EXTENSION
+  必须与上表一致
+endlegend
+@enduml

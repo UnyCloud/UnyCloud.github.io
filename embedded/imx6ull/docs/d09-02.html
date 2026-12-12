@@ -1,0 +1,156 @@
+<!doctype html><html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>阻塞 IO 与等待队列：poll / select / epoll 的驱动侧 · 卷 09 | i.MX6ULL 学习手册</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/viz.css">
+<link rel="stylesheet" href="../assets/iviz.css">
+<link rel="stylesheet" href="../assets/anim2.css">
+<link rel="stylesheet" href="../assets/anim.css">
+<link rel="stylesheet" href="../assets/cpu3.css">
+<link rel="stylesheet" href="../assets/ikit.css">
+<link rel="stylesheet" href="../assets/doc-compat.css">
+<link rel="stylesheet" href="../assets/mobile.css">
+<script src="../assets/readmode.js"></script>
+<script src="../assets/ikit.js" defer></script>
+<script src="../assets/anime.iife.min.js" defer></script>
+<script src="../assets/viz.js" defer></script>
+<script src="../assets/iviz.js" defer></script>
+<script src="../assets/anim2.js" defer></script>
+<script src="../assets/cpu3.js" defer></script>
+<script src="../assets/cpu-cycle.js" defer></script>
+<script src="../assets/catalog.js" defer></script>
+<script src="../assets/sidebar.js" defer></script>
+</head><body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+    <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+    <div class="spacer"></div>
+    <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home hide-sm" href="../juan/j09.html">☰ 本卷目录</a>
+  <a class="home" href="../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+<aside id="sidebar" data-root="../" data-page="docs/d09-02.html"></aside>
+<main class="doc">
+  <div class="doc-kicker">卷 09<span>·</span>驱动体系<span>·</span>09.08</div>
+  <h1>阻塞 IO 与等待队列：poll / select / epoll 的驱动侧</h1>
+  
+  <div class="doc-chips">
+    <span class="hot">★ 一读</span>
+    <span>纯读约 3 小时</span>
+    <span>左侧是本卷目录</span>
+    <span>理论为主 · 实作可跳</span>
+  </div>
+
+<p class="lead"><code>read(fd, buf, n)</code> 卡住的那几百毫秒里，进程并不是「在忙等」，而是<strong>从运行队列里消失了</strong>。把它叫醒的，是另一个上下文里的 <code>wake_up</code>。</p>
+
+<p>这一篇讲清三件事：等待队列的结构、阻塞 read 的完整路径、以及 <code>poll/select/epoll</code> 在驱动侧到底要求你实现什么。</p>
+
+<h2 id="s1">先玩一下：一次阻塞 read 的全过程</h2>
+
+<p>点「自动播放」。注意第 4 步之后进程状态变成 <code>S</code>（可中断睡眠），它不再占 CPU；第 6 步数据到达后，中断上下文只做「唤醒」，不做拷贝。</p>
+
+<div class="ikit" data-type="hop" data-json='{"title":"read 阻塞到返回的六站","badge":"hop","packet":"read()",
+"nodes":[{"n":"应用","s":"read()"},{"n":"VFS","s":"file->read"},{"n":"驱动 read","s":"检查队列"},{"n":"等待队列","s":"睡下"},{"n":"中断","s":"数据到"},{"n":"唤醒","s":"wake_up"}],
+"hops":[
+{"at":"应用","pkt":"read","label":"系统调用入口","note":"此时进程在运行队列里，状态 R。"},
+{"at":"VFS","pkt":"file","label":"按 fd 找到 file 与 f_op","note":"字符设备的 read 指向驱动里注册的那个函数。"},
+{"at":"驱动 read","pkt":"无数据","label":"检查硬件/环形缓冲","note":"没有数据，而且是非阻塞？直接返回 -EAGAIN。"},
+{"at":"等待队列","pkt":"睡下","label":"wait_event_interruptible","note":"把当前进程挂进 wait_queue，状态改 S，然后 schedule() 让出 CPU。"},
+{"at":"中断","pkt":"IRQ","label":"中断上下文收到数据","note":"中断里不能睡，只把数据放进缓冲，然后 wake_up。"},
+{"at":"唤醒","pkt":"wake","label":"wake_up_interruptible","note":"进程回到运行队列，read 重新检查条件，这次有数据，拷贝并返回。"}]}'></div>
+
+<p>这就是「条件 + 队列」的标准范式。所有阻塞型驱动都长这样，区别只在「条件」是什么（有数据？有空间？有事件？）。</p>
+
+<h2 id="s2">一、等待队列的三个角色</h2>
+
+<div class="layers">
+  <div class="ly"><b>wait_queue_head_t</b><span>队列头，驱动里一个静态或动态成员。它保护一张链表和一个自旋锁。</span></div>
+  <div class="ly"><b>wait_queue_entry</b><span>每个等待者一项，内含「当前进程」与唤醒函数。<code>wait_event</code> 系列宏在栈上建它。</span></div>
+  <div class="ly hi"><b>条件</b><span>一个由驱动维护的布尔/计数。等待队列本身不存状态，醒来必须重新判断条件——这是防「虚假唤醒」的关键。</span></div>
+</div>
+
+<p><code>wait_event_interruptible(wq, cond)</code> 展开后就是这张表上的循环：</p>
+
+<pre data-lang="c"><code>for (;;) {
+    prepare_to_wait(&amp;wq, &amp;__wait, TASK_INTERRUPTIBLE);
+    if (cond) break;                 // 条件已满足：不睡
+    if (signal_pending(current)) { ret = -ERESTARTSYS; break; }
+    schedule();                      // 真正让出 CPU
+}
+finish_wait(&amp;wq, &amp;__wait);</code></pre>
+
+<p>三个细节值得记住：<strong>先挂队列再判条件</strong>（否则可能丢唤醒）；<strong>醒来必须重判</strong>（可能被别的等待者抢走）；<strong>区分可中断/不可中断</strong>（前者能被 Ctrl-C 打断，返回 <code>-ERESTARTSYS</code>，VFS 会自动重启系统调用）。</p>
+
+<h2 id="s3">二、poll / select / epoll 要驱动提供什么</h2>
+
+<p>用户态问「这个 fd 现在可读吗」，内核最终会调用驱动 <code>file_operations.poll</code>（或 <code>poll</code> 成员）。驱动要做的事只有两件：</p>
+
+<ol>
+  <li>用 <code>poll_wait(file, &amp;wq, wait)</code> 把「调用者的等待项」挂到你的等待队列上；</li>
+  <li>返回一个位掩码：<code>EPOLLIN | EPOLLRDNORM</code> 表示可读，<code>EPOLLOUT</code> 表示可写。</li>
+</ol>
+
+<p><code>poll_wait</code> 本身<strong>不睡</strong>，它只是登记。睡与醒来由 <code>do_poll</code>/<code>epoll_wait</code> 负责。这个分工是理解 epoll 的关键：epoll 把「登记」这件事做成了一张常驻的表（红黑树 + 就绪链表），于是每次等待不需要把上万个 fd 从头扫一遍。</p>
+
+<table>
+<thead><tr><th>机制</th><th>复杂度</th><th>适用</th><th>触发方式</th></tr></thead>
+<tbody>
+<tr><td><code>select</code></td><td>O(n)，且有 1024 fd 上限</td><td>老代码、少量 fd</td><td>水平触发（每次都要重新扫）</td></tr>
+<tr><td><code>poll</code></td><td>O(n)，无上限</td><td>中等数量、跨平台</td><td>水平触发</td></tr>
+<tr><td><code>epoll</code></td><td>O(1) 取就绪，注册 O(log n)</td><td>大量连接、长期存活</td><td>水平或边沿触发</td></tr>
+</tbody></table>
+
+<h2 id="s4">三、边沿触发（ET）为什么必须读干净</h2>
+
+<p>水平触发（LT）的语义是「只要还有数据，每次 wait 都通知你」。边沿触发（ET）只在<strong>状态发生变化</strong>时通知一次。于是 ET 模式下，如果你只读了一半就回去等，剩下的数据不会再触发通知——程序看起来「卡住」了。</p>
+
+<p>正确做法是：ET 模式下 <code>read</code> 一直读到返回 <code>EAGAIN</code> 为止，并且 fd 必须是非阻塞的。这也是几乎所有高性能网络库的固定套路。</p>
+
+<div class="ikit" data-type="code" data-json='{"title":"驱动侧：read 与 poll 的最小实现","badge":"code",
+"regs":[{"n":"count","v":"0"},{"n":"ret","v":"0"},{"n":"mask","v":"0"}],
+"lines":[
+{"c":"static ssize_t my_read(struct file *f, char __user *buf, size_t n, loff_t *ppos)","set":{"ret":"0"},"note":"入参是用户缓冲；注意 __user 标记，不能直接解引用。"},
+{"c":"  if (wait_event_interruptible(dev->wq, dev->count > 0))","set":{"ret":"-ERESTARTSYS"},"note":"阻塞版：条件不满足就睡。非阻塞时改用 if (!count) return -EAGAIN。"},
+{"c":"    return -ERESTARTSYS;","set":{"ret":"-ERESTARTSYS"},"note":"被信号打断，交给 VFS 决定是否重启。"},
+{"c":"  count = min(n, dev->count); copy_to_user(buf, dev->data, count);","set":{"count":"min(n, 可用)"},"note":"拷贝失败要返回 -EFAULT，不能忽略返回值。"},
+{"c":"  return count;","set":{"ret":"count"},"note":"返回实际字节数，用户态据此判断。"},
+{"c":"static unsigned my_poll(...) { poll_wait(f, &dev->wq, wait); ... }","set":{"mask":"EPOLLIN|EPOLLRDNORM"},"note":"只登记 + 报状态，不睡。"}]}'></div>
+
+<div class="cal warn"><span class="h">误解：阻塞驱动里可以随便 msleep 等硬件</span>中断上下文不能睡，持有自旋锁时不能睡，原子上下文不能睡。判断标准是「当前上下文允许调度吗」——不确定就用 <code>in_interrupt()</code>、<code>in_atomic()</code> 自查，或者干脆把耗时工作丢到工作队列/线程里。</div>
+
+<div class="cal tip"><span class="h">一个立刻能用的观察</span>进程卡在 read 时，<code>cat /proc/&lt;pid&gt;/stack</code>（需 root 与内核配置）或 <code>ps -o stat,wchan</code> 能看到它睡在哪个内核函数上。<code>wchan</code> 显示的符号名，通常就是你驱动里的那个 <code>wait_event</code> 所在函数。</div>
+
+<h2 id="s5">动手（可选）：把「等」做出来</h2>
+
+<div class="cal q"><span class="h">只在 🔧 实作模式展开</span>需要板子；纯读可跳过。</div>
+
+<ol>
+  <li>在字符设备里加一个 <code>wait_queue_head_t</code> 与 <code>int have_data</code>；read 用 <code>wait_event_interruptible</code>。</li>
+  <li>用一个定时器或按键中断把 <code>have_data=1</code> 后 <code>wake_up_interruptible</code>。</li>
+  <li>用户态先 <code>read</code>（会阻塞），再触发按键，观察 read 返回。</li>
+  <li>把 <code>O_NONBLOCK</code> 打开，read 立刻返回 <code>EAGAIN</code>；再用 <code>poll()</code> 等，验证 <code>poll_wait</code> 生效。</li>
+</ol>
+
+<h2 id="s6">离开这一篇，你应该能</h2>
+
+<ul class="qa">
+  <li>画出「条件 + 等待队列 + schedule」的三件套，并解释为什么要先挂队列再判条件。</li>
+  <li>说清 <code>poll_wait</code> 与 <code>schedule</code> 的分工，以及 epoll 比 select 省在哪。</li>
+  <li>解释 ET 模式下为什么必须读到 <code>EAGAIN</code>。</li>
+</ul>
+
+<p>阻塞与唤醒是「慢」设备的基本功。下一篇看另一类总线：它没有地址线，只有四根信号线——SPI。</p>
+
+
+<nav class="pager">
+  <a href="d09-01.html"><span>← 上一篇</span><b>platform 总线模型：probe、匹配、资源与设备树</b></a>
+  <a class="nx" href="d09-03.html"><span>下一篇 →</span><b>SPI 子系统：控制器驱动与设备驱动</b></a>
+</nav>
+<footer class="doc-foot">本篇属于《i.MX6ULL · 从比特到产品》十四卷主线，共 113 篇。左侧是本卷篇目；「动手 / 实作」段落默认折叠，右下角可一键展开。</footer>
+</main>
+</div>
+</body></html>

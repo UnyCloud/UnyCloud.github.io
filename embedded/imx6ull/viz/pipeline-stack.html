@@ -1,0 +1,445 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CPU 流水线与函数调用栈动画台 · i.MX6ULL</title>
+<style>
+*{box-sizing:border-box}
+:root{
+  --bg:#0a0e17; --card:#101726; --line:rgba(110,168,254,.18);
+  --fg:#e6ecfa; --muted:#8ea0c0; --cy:#3ddbd9; --ac:#7c9cff; --ok:#43d6a8; --warn:#ffb85c; --bad:#ff6b7a;
+  --mono:ui-monospace,SFMono-Regular,"Cascadia Mono",Consolas,monospace;
+}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+.wrap{max-width:1060px;margin:0 auto;padding:24px 16px 52px}
+body.in-iframe .wrap{padding:12px 12px 24px}
+body.in-iframe .nav-top{display:none}
+.nav-top{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px}
+a.back{display:inline-block;padding:6px 12px;border:1px solid rgba(110,168,254,.28);border-radius:9px;color:#cfdcf7;text-decoration:none;font-size:12.5px}
+a.back:hover{border-color:var(--cy);color:var(--cy)}
+h1{font-size:22px;margin:0 0 6px}
+.sub{color:var(--muted);font-size:13.5px;margin:0 0 16px}
+.tabs{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}
+.tab{padding:8px 15px;border-radius:10px;border:1px solid var(--line);background:#0c1220;color:var(--muted);cursor:pointer;font:600 13.5px/1 inherit;transition:.15s}
+.tab:hover{border-color:var(--cy);color:#fff}
+.tab.on{background:rgba(61,219,217,.14);border-color:var(--cy);color:#eafcff}
+.pane{display:none}.pane.on{display:block}
+.box{border:1px solid var(--line);border-radius:14px;padding:16px;background:linear-gradient(180deg,rgba(16,23,38,.94),rgba(11,16,28,.96));margin-bottom:14px}
+.btns{display:flex;flex-wrap:wrap;gap:7px;align-items:center}
+.btn{padding:6px 11px;border-radius:8px;border:1px solid rgba(110,168,254,.26);background:rgba(255,255,255,.03);color:#d5e2fa;font:600 12.5px/1.2 inherit;cursor:pointer;transition:.15s}
+.btn:hover{border-color:var(--cy);color:#fff;background:rgba(61,219,217,.1)}
+.btn.on{background:rgba(61,219,217,.18);border-color:var(--cy);color:#fff}
+.btn.bad{border-color:rgba(255,107,122,.45);color:#ffc4cb}
+.btn.bad.on{background:rgba(255,107,122,.22);border-color:var(--bad);color:#fff}
+
+/* Pipeline stages */
+.stages{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin:14px 0}
+.st{border:1px solid var(--line);border-radius:12px;padding:10px;background:#0c1322;min-height:92px;position:relative;transition:.2s}
+.st .nm{font:800 12px/1 var(--mono);color:var(--muted);letter-spacing:.5px}
+.st .zh{font-size:11.5px;color:#6f82a4;margin-left:4px}
+.st .job{margin-top:8px;padding:6px 8px;border-radius:8px;font:700 12px/1.4 var(--mono);color:#fff;min-height:42px;display:flex;align-items:center;justify-content:center;text-align:center;background:rgba(255,255,255,.03);border:1px dashed rgba(255,255,255,.1)}
+.st.active{border-color:var(--cy);box-shadow:0 0 18px rgba(61,219,217,.16)}
+.st.s0 .job{background:rgba(124,156,255,.22);border:1px solid #7c9cff}
+.st.s1 .job{background:rgba(61,219,217,.22);border:1px solid #3ddbd9}
+.st.s2 .job{background:rgba(67,214,168,.22);border:1px solid #43d6a8}
+.st.s3 .job{background:rgba(255,184,92,.22);border:1px solid #ffb85c}
+.st.stall .job{background:rgba(255,107,122,.22);border:1px solid #ff6b7a;color:#ffd0d5}
+.st.flush .job{background:rgba(150,160,180,.15);border:1px dashed #8a95ab;color:#9aa5ba;text-decoration:line-through}
+
+.tbl-wrap{overflow-x:auto;margin-top:12px}
+table.pipe{width:100%;border-collapse:collapse;font:600 12px/1.4 var(--mono)}
+table.pipe th,table.pipe td{border:1px solid rgba(110,168,254,.14);padding:6px 7px;text-align:center;white-space:nowrap}
+table.pipe th{background:#0b1120;color:var(--muted)}
+table.pipe td.ins{text-align:left;color:#dbe7ff;background:#0b1120}
+table.pipe td.now{outline:2px solid #fff;outline-offset:-2px}
+.c-IF{background:rgba(124,156,255,.28);color:#eaf0ff}
+.c-ID{background:rgba(61,219,217,.26);color:#e6ffff}
+.c-EX{background:rgba(67,214,168,.26);color:#e6fff6}
+.c-MEM{background:rgba(255,184,92,.26);color:#fff4e2}
+.c-WB{background:rgba(179,136,255,.28);color:#f3ebff}
+.c-STALL{background:rgba(255,107,122,.28);color:#ffd2d7}
+.c-FLUSH{background:rgba(120,130,150,.18);color:#8f9ab0;text-decoration:line-through}
+
+.narr{margin-top:12px;padding:11px 14px;border-radius:10px;border-left:3px solid var(--cy);background:rgba(61,219,217,.07);font-size:13.5px;color:#dce8ff;min-height:54px}
+.narr b{color:#fff}
+
+/* Stack Lab */
+.stack-grid{display:grid;grid-template-columns:1.15fr 1fr .85fr;gap:12px;margin-top:12px}
+.code-list{list-style:none;margin:0;padding:0;font:500 12.5px/1.6 var(--mono)}
+.code-list li{padding:5px 9px;border-radius:7px;margin-bottom:3px;color:#9eb2d4;border:1px solid transparent;display:flex;gap:8px}
+.code-list li .ln{color:#586a8a;width:36px;flex:none}
+.code-list li.cur{background:rgba(61,219,217,.16);border-color:var(--cy);color:#fff;font-weight:700}
+.code-list li.bug{background:rgba(255,107,122,.2);border-color:var(--bad);color:#ffd6da}
+
+.mem-stack{display:flex;flex-direction:column;gap:5px}
+.slot{display:flex;align-items:center;justify-content:space-between;padding:7px 10px;border-radius:8px;border:1px solid rgba(110,168,254,.16);background:#0c1322;font:600 12px/1.3 var(--mono);transition:.2s}
+.slot .addr{color:#6f83a6;font-size:11px}
+.slot .val{color:#d8e7ff}
+.slot.used{background:rgba(124,156,255,.14);border-color:rgba(124,156,255,.45)}
+.slot.sp{border-color:var(--cy);box-shadow:0 0 12px rgba(61,219,217,.35)}
+.slot.sp::before{content:"SP→";color:var(--cy);font-weight:800;margin-right:6px}
+.slot.freed{opacity:.42;border-style:dashed}
+
+.regs{display:grid;grid-template-columns:1fr;gap:7px}
+.reg{padding:8px 10px;border-radius:9px;border:1px solid var(--line);background:#0c1322;display:flex;justify-content:space-between;align-items:center;font:600 12.5px/1.2 var(--mono);transition:.2s}
+.reg span{color:var(--muted)}
+.reg b{color:#eaf3ff}
+.reg.chg{border-color:var(--warn);background:rgba(255,184,92,.14)}
+.reg.chg b{color:var(--warn)}
+
+@media(max-width:860px){
+  .stages{grid-template-columns:1fr}
+  .stack-grid{grid-template-columns:1fr}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="nav-top">
+    <a class="back" href="index.html">← 互动台目录</a>
+    <a class="back" href="../index.html">⌂ i.MX6ULL 学习站</a>
+    <a class="back" href="../../../index.html">⌂ 知识库</a>
+  </div>
+  <h1>CPU 流水线与函数调用栈动画台</h1>
+  <p class="sub">两个最让新手犯晕的 CPU 动作：一边看指令像洗衣服一样并行进流水线，一边看函数调用时栈指针 SP 与返回地址 LR 怎么压栈出栈。</p>
+
+  <div class="tabs">
+    <button type="button" class="tab on" data-tab="t-pipe">① 五级流水线（顺畅 / 气泡 / 旁路 / 冲刷）</button>
+    <button type="button" class="tab" data-tab="t-stack">② 函数调用栈（SP / LR 动画 + 忘保 LR 死循环现场）</button>
+  </div>
+
+  
+  <div class="pane on" id="t-pipe">
+    <div class="box">
+      <div class="btns" style="margin-bottom:10px">
+        <span style="font-size:12px;color:var(--muted)">切换情景：</span>
+        <button type="button" class="btn on" data-sc="ideal">顺畅流水（4条无依赖）</button>
+        <button type="button" class="btn" data-sc="stall">数据冒险 · 停顿冒泡</button>
+        <button type="button" class="btn" data-sc="fwd">数据冒险 · 开启旁路前递</button>
+        <button type="button" class="btn" data-sc="branch">分支跳转 · 冲刷作废</button>
+      </div>
+      <div class="btns">
+        <button type="button" class="btn" id="pPrev">← 上一拍</button>
+        <button type="button" class="btn on" id="pPlay">▶ 自动播放</button>
+        <button type="button" class="btn" id="pNext">下一拍 →</button>
+        <button type="button" class="btn" id="pReset">↺ 重置</button>
+        <span id="pStat" style="margin-left:auto;font:700 13px/1 var(--mono);color:var(--cy)">第 1 拍</span>
+      </div>
+
+      <div class="stages" id="stageCards"></div>
+      <div class="narr" id="pipeNarr"></div>
+      <div class="tbl-wrap"><table class="pipe" id="pipeTbl"></table></div>
+    </div>
+  </div>
+
+  
+  <div class="pane" id="t-stack">
+    <div class="box">
+      <div class="btns">
+        <button type="button" class="btn" id="sPrev">← 上一步</button>
+        <button type="button" class="btn on" id="sPlay">▶ 自动播放</button>
+        <button type="button" class="btn" id="sNext">下一步 →</button>
+        <button type="button" class="btn" id="sReset">↺ 重置</button>
+        <button type="button" class="btn bad" id="sBugToggle">⚠ 故意忘写 push {lr}（看死循环！）</button>
+        <span id="sStepTxt" style="margin-left:auto;font:700 13px/1 var(--mono);color:var(--cy)">步骤 0</span>
+      </div>
+
+      <div class="stack-grid">
+        <div>
+          <div style="font-size:12px;color:var(--muted);margin-bottom:6px">ARM 汇编代码（main → add_twice → leaf）</div>
+          <ul class="code-list" id="codeList"></ul>
+        </div>
+        <div>
+          <div style="font-size:12px;color:var(--muted);margin-bottom:6px">内存栈（高地址在上，向下生长）</div>
+          <div class="mem-stack" id="memStack"></div>
+        </div>
+        <div>
+          <div style="font-size:12px;color:var(--muted);margin-bottom:6px">CPU 关键寄存器</div>
+          <div class="regs" id="regList"></div>
+        </div>
+      </div>
+
+      <div class="narr" id="stackNarr"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function(){
+  if(window.self !== window.top) document.body.classList.add('in-iframe');
+  function openTab(id){
+    document.querySelectorAll('.tab').forEach(function(x){ x.classList.toggle('on', x.dataset.tab===id); });
+    document.querySelectorAll('.pane').forEach(function(p){ p.classList.toggle('on', p.id===id); });
+  }
+  document.querySelectorAll('.tab').forEach(function(b){
+    b.addEventListener('click', function(){ openTab(b.dataset.tab); });
+  });
+  if(location.hash && document.getElementById(location.hash.slice(1))) openTab(location.hash.slice(1));
+
+  /* ==================== TAB 1: PIPELINE ==================== */
+  var STAGES = [
+    {k:'IF', zh:'取指'},
+    {k:'ID', zh:'译码'},
+    {k:'EX', zh:'执行'},
+    {k:'MEM', zh:'访存'},
+    {k:'WB', zh:'写回'}
+  ];
+  var SCENARIOS = {
+    ideal: {
+      ins: ['I0: ADD R1, R2, R3', 'I1: SUB R4, R5, R6', 'I2: ORR R7, R8, R9', 'I3: MOV R10, #1'],
+      grid: [
+        ['IF','ID','EX','MEM','WB','','',''],
+        ['','IF','ID','EX','MEM','WB','',''],
+        ['','','IF','ID','EX','MEM','WB',''],
+        ['','','','IF','ID','EX','MEM','WB']
+      ],
+      notes: [
+        '第 1 拍：I0 进入 IF（取指），其他 4 个工位还空着。',
+        '第 2 拍：I0 挪到 ID，同时 I1 趁机进入 IF——像洗衣机空出来立刻塞下一桶！',
+        '第 3 拍：3 条指令同时在流水线上跑。',
+        '第 4 拍：4 条指令并行，CPU 几乎满载。',
+        '第 5 拍：<b>I0 写回完成！</b>以后每 1 拍就完工 1 条——4 条只花 8 拍（不流水要 4×5=20 拍）！',
+        '第 6 拍：I1 完成写回，I2 访存，I3 执行。',
+        '第 7 拍：I2 完成写回，I3 访存。',
+        '第 8 拍：全部 4 条完工！流水线没让单条变快，但让<b>吞吐率翻了近 5 倍</b>。'
+      ]
+    },
+    stall: {
+      ins: ['I0: ADD R1, R2, R3  (写R1)', 'I1: SUB R4, R1, #1  (读R1!)', 'I2: MOV R5, #9'],
+      grid: [
+        ['IF','ID','EX','MEM','WB','','','',''],
+        ['','IF','ID','STALL','STALL','EX','MEM','WB',''],
+        ['','','IF','STALL','STALL','ID','EX','MEM','WB']
+      ],
+      notes: [
+        '第 1 拍：I0 开始取指，它最后会改写 R1。',
+        '第 2 拍：I1 开始取指，注意 I1 要读取 R1！',
+        '第 3 拍：I0 刚在 EX 算出新 R1（还没写回寄存器堆），I1 到了 ID 发现 R1 还是旧值！',
+        '第 4 拍：<b style="color:var(--bad)">STALL 气泡！</b>没有旁路硬件时，I1 只能原地干等 I0 走到 WB 写回 R1，后面的 I2 也被堵住。',
+        '第 5 拍：<b style="color:var(--bad)">再等 1 拍气泡！</b>直到这一拍结束 I0 才把新 R1 写进寄存器堆。',
+        '第 6 拍：I1 终于拿到新 R1 进入 EX，I2 恢复流动。',
+        '第 7 拍：I1 访存，I2 执行。',
+        '第 8 拍：I1 写回，白白浪费了 2 个时钟周期。',
+        '第 9 拍：全部完工。点击上方「开启旁路前递」，看现代 CPU 怎么抄近道干掉气泡！'
+      ]
+    },
+    fwd: {
+      ins: ['I0: ADD R1, R2, R3  (写R1)', 'I1: SUB R4, R1, #1  (抄近道拿R1!)', 'I2: MOV R5, #9'],
+      grid: [
+        ['IF','ID','EX','MEM','WB','',''],
+        ['','IF','ID','EX','MEM','WB',''],
+        ['','','IF','ID','EX','MEM','WB']
+      ],
+      notes: [
+        '第 1 拍：I0 取指。',
+        '第 2 拍：I1 取指，I0 译码。',
+        '第 3 拍：I0 在 EX 刚算出新 R1 的结果！',
+        '第 4 拍：<b style="color:var(--ok)">⚡ 旁路前递（Forwarding）生效！</b>硬件拉一根导线直接把 I0 在 EX 算完的新 R1 送进 I1 的 EX 输入口，不等写回，<b>0 气泡！</b>',
+        '第 5 拍：I0 正常写回，I1 访存，I2 执行——比停顿冒泡整整省下 2 拍！',
+        '第 6 拍：I1 写回，I2 访存。',
+        '第 7 拍：全部完工！这就是为什么真实 CPU（包括 Cortex-A7）内部布满了前递旁路。'
+      ]
+    },
+    branch: {
+      ins: ['I0: BNE target (跳转成立!)', 'I1: ADD R1, R1, #1 (猜错)', 'I2: SUB R2, R2, #1 (猜错)', 'I3: target: MOV R0, #7'],
+      grid: [
+        ['IF','ID','EX','MEM','WB','','',''],
+        ['','IF','ID','FLUSH','','','',''],
+        ['','','IF','FLUSH','','','',''],
+        ['','','','IF','ID','EX','MEM','WB']
+      ],
+      notes: [
+        '第 1 拍：I0 是条件跳转，此时 CPU 还不知道跳不跳，先默认往下取。',
+        '第 2 拍：CPU 顺手把紧挨着的 I1 取进流水线。',
+        '第 3 拍：I0 走到 EX 才算出来「条件成立，必须跳去 target！」，但 I1、I2 已经进了流水线！',
+        '第 4 拍：<b style="color:var(--warn)">分支冲刷（Flush）！</b>把还没写回的 I1、I2 统统作废清空，同时从 target 取入真正的 I3。',
+        '第 5 拍：I0 写回，I3 译码——刚才那 2 个周期的取指白干了，这就是分支预测失败的代价。',
+        '第 6 拍：I3 执行。',
+        '第 7 拍：I3 访存。',
+        '第 8 拍：I3 写回完成。所以高频循环里尽量减少不可预测的 if 分支！'
+      ]
+    }
+  };
+
+  var curSc = 'ideal', cycle = 0, pTimer = null;
+  var stageCards = document.getElementById('stageCards');
+  var pipeTbl = document.getElementById('pipeTbl');
+  var pipeNarr = document.getElementById('pipeNarr');
+
+  function paintPipe(){
+    var sc = SCENARIOS[curSc];
+    var total = sc.notes.length;
+    if(cycle >= total) cycle = total - 1;
+    if(cycle < 0) cycle = 0;
+    document.getElementById('pStat').textContent = '第 ' + (cycle + 1) + ' / ' + total + ' 拍';
+    pipeNarr.innerHTML = sc.notes[cycle];
+
+    // Stage cards
+    var inStage = {};
+    sc.grid.forEach(function(row, idx){
+      var cell = row[cycle];
+      if(cell) inStage[cell] = { idx: idx, txt: sc.ins[idx], cell: cell };
+    });
+    stageCards.innerHTML = STAGES.map(function(st){
+      var hit = inStage[st.k];
+      var cls = 'st';
+      var body = '空闲';
+      if(hit){
+        cls += ' active s' + hit.idx;
+        body = hit.txt.split('(')[0].trim();
+      }
+      return '<div class="' + cls + '"><span class="nm">' + st.k + '</span><span class="zh">' + st.zh + '</span><div class="job">' + body + '</div></div>';
+    }).join('');
+
+    // Timeline table
+    var hdr = '<tr><th>指令</th>';
+    for(var c=0;c<total;c++) hdr += '<th' + (c===cycle?' style="color:var(--cy)"':'') + '>T' + (c+1) + '</th>';
+    hdr += '</tr>';
+    var rows = sc.ins.map(function(ins, r){
+      var tds = '<td class="ins">' + ins + '</td>';
+      for(var c=0;c<total;c++){
+        var v = sc.grid[r][c] || '';
+        var cls = v ? ('c-' + v) : '';
+        if(c === cycle) cls += ' now';
+        tds += '<td class="' + cls + '">' + (c <= cycle ? v : '') + '</td>';
+      }
+      return '<tr>' + tds + '</tr>';
+    }).join('');
+    pipeTbl.innerHTML = hdr + rows;
+  }
+
+  document.querySelectorAll('[data-sc]').forEach(function(b){
+    b.addEventListener('click', function(){
+      curSc = b.dataset.sc; cycle = 0;
+      if(pTimer){ clearInterval(pTimer); pTimer = null; document.getElementById('pPlay').textContent = '▶ 自动播放'; }
+      document.querySelectorAll('[data-sc]').forEach(function(x){ x.classList.toggle('on', x===b); });
+      paintPipe();
+    });
+  });
+  document.getElementById('pPrev').onclick = function(){ cycle--; paintPipe(); };
+  document.getElementById('pNext').onclick = function(){ cycle++; paintPipe(); };
+  document.getElementById('pReset').onclick = function(){ cycle = 0; paintPipe(); };
+  document.getElementById('pPlay').onclick = function(){
+    if(pTimer){ clearInterval(pTimer); pTimer = null; this.textContent = '▶ 自动播放'; return; }
+    var sc = SCENARIOS[curSc];
+    if(cycle >= sc.notes.length - 1) cycle = 0;
+    this.textContent = '⏸ 暂停';
+    pTimer = setInterval(function(){
+      if(cycle < SCENARIOS[curSc].notes.length - 1){ cycle++; paintPipe(); }
+      else { clearInterval(pTimer); pTimer = null; document.getElementById('pPlay').textContent = '▶ 自动播放'; }
+    }, 1100);
+  };
+  paintPipe();
+
+  /* ==================== TAB 2: CALL STACK ==================== */
+  var CODE_OK = [
+    {a:'0x1000', t:'main:     MOV R0, #3'},
+    {a:'0x1004', t:'          BL  add_twice   ; LR←0x1008'},
+    {a:'0x1008', t:'          MOV R4, R0      ; 回到main!'},
+    {a:'0x1010', t:'add_twice:PUSH {R4, LR}   ; 保LR和R4'},
+    {a:'0x1014', t:'          MOV R4, R0      ; 存副本=3'},
+    {a:'0x1018', t:'          BL  leaf        ; LR←0x101C'},
+    {a:'0x101C', t:'          ADD R0, R0, R4  ; 6 + 3 = 9'},
+    {a:'0x1020', t:'          POP {R4, PC}    ; 弹回main!'},
+    {a:'0x1030', t:'leaf:     ADD R0, R0, R0  ; 3 + 3 = 6'},
+    {a:'0x1034', t:'          BX  LR          ; 回0x101C'}
+  ];
+  var STEPS_OK = [
+    {ln:0, pc:'0x1000', sp:'0x8000', lr:'0x0000', r0:'3', r4:'99', stack:[], note:'<b>开始：</b>main 把参数 3 放进 R0（AAPCS 规定前 4 个参数用 R0–R3 传），当前栈顶 SP = 0x8000。'},
+    {ln:1, pc:'0x1004', sp:'0x8000', lr:'0x1008', r0:'3', r4:'99', stack:[], note:'<b>BL add_twice：</b>硬件顺手把「下一条地址 0x1008」写进返回寄存器 <b>LR</b>，然后跳进 add_twice。'},
+    {ln:3, pc:'0x1010', sp:'0x7FF8', lr:'0x1008', r0:'3', r4:'99', stack:[{a:'0x7FFC',v:'LR = 0x1008 (回main)'},{a:'0x7FF8',v:'R4 = 99 (旧值)'}], note:'<b>PUSH {R4, LR}：</b>栈向下生长 8 字节（SP: 0x8000→0x7FF8），把 LR 和即将修改的 R4 备份到栈里！'},
+    {ln:4, pc:'0x1014', sp:'0x7FF8', lr:'0x1008', r0:'3', r4:'3',  stack:[{a:'0x7FFC',v:'LR = 0x1008 (回main)'},{a:'0x7FF8',v:'R4 = 99 (旧值)'}], note:'<b>MOV R4, R0：</b>安心把参数 3 存到 R4（因为旧 R4=99 已经安全躺在栈里）。'},
+    {ln:5, pc:'0x1018', sp:'0x7FF8', lr:'0x101C', r0:'3', r4:'3',  stack:[{a:'0x7FFC',v:'LR = 0x1008 (回main)'},{a:'0x7FF8',v:'R4 = 99 (旧值)'}], note:'<b>BL leaf：</b><span style="color:var(--warn)">注意看 LR！</span>它被新地址 0x101C 覆盖了！幸好刚才把 0x1008 压进了栈！'},
+    {ln:8, pc:'0x1030', sp:'0x7FF8', lr:'0x101C', r0:'6', r4:'3',  stack:[{a:'0x7FFC',v:'LR = 0x1008 (回main)'},{a:'0x7FF8',v:'R4 = 99 (旧值)'}], note:'<b>leaf：</b>叶子函数不再调别人，不用压栈，直接算 R0 = 3 + 3 = 6。'},
+    {ln:9, pc:'0x1034', sp:'0x7FF8', lr:'0x101C', r0:'6', r4:'3',  stack:[{a:'0x7FFC',v:'LR = 0x1008 (回main)'},{a:'0x7FF8',v:'R4 = 99 (旧值)'}], note:'<b>BX LR：</b>跳回 LR 指向的 0x101C（add_twice 内部）。'},
+    {ln:6, pc:'0x101C', sp:'0x7FF8', lr:'0x101C', r0:'9', r4:'3',  stack:[{a:'0x7FFC',v:'LR = 0x1008 (回main)'},{a:'0x7FF8',v:'R4 = 99 (旧值)'}], note:'<b>ADD R0, R0, R4：</b>6 + 3 = 9，返回值就放在 R0。'},
+    {ln:7, pc:'0x1020', sp:'0x8000', lr:'0x101C', r0:'9', r4:'99', stack:[{a:'0x7FFC',v:'LR = 0x1008',freed:1},{a:'0x7FF8',v:'R4 = 99',freed:1}], note:'<b>POP {R4, PC}：</b>从栈里还原 R4=99，并把备份的 0x1008 直接弹进 PC！SP 回到 0x8000。'},
+    {ln:2, pc:'0x1008', sp:'0x8000', lr:'0x101C', r0:'9', r4:'99', stack:[], note:'<b style="color:var(--ok)">✓ 完美回到 main！</b>返回值 R0 = 9，且栈指针和 R4 干干净净还原。'}
+  ];
+
+  var CODE_BUG = [
+    {a:'0x1000', t:'main:     MOV R0, #3'},
+    {a:'0x1004', t:'          BL  add_twice   ; LR←0x1008'},
+    {a:'0x1008', t:'          MOV R4, R0      ; 永远回不来了…'},
+    {a:'0x1010', t:'add_twice:; ❌ 忘了 PUSH {LR}!'},
+    {a:'0x1014', t:'          BL  leaf        ; LR被改写成0x1018!'},
+    {a:'0x1018', t:'          BX  LR          ; 跳回0x1018自己!!'},
+    {a:'0x1030', t:'leaf:     ADD R0, R0, R0  ; R0 = 6'},
+    {a:'0x1034', t:'          BX  LR          ; 回0x1018'}
+  ];
+  var STEPS_BUG = [
+    {ln:0, pc:'0x1000', sp:'0x8000', lr:'0x0000', r0:'3', r4:'99', stack:[], note:'main 准备调用 add_twice。'},
+    {ln:1, pc:'0x1004', sp:'0x8000', lr:'0x1008', r0:'3', r4:'99', stack:[], note:'<b>BL add_twice：</b>LR 记住了回家的路 0x1008。'},
+    {ln:3, pc:'0x1010', sp:'0x8000', lr:'0x1008', r0:'3', r4:'99', stack:[], note:'<b style="color:var(--bad)">偷懒没写 PUSH {LR}！</b>0x1008 只孤零零地放在寄存器 LR 里。'},
+    {ln:4, pc:'0x1014', sp:'0x8000', lr:'0x1018', r0:'3', r4:'99', stack:[], note:'<b style="color:var(--bad)">悲剧发生！</b>BL leaf 把 LR 覆盖成了 0x1018，回 main 的地址 0x1008 彻底丢失！'},
+    {ln:6, pc:'0x1030', sp:'0x8000', lr:'0x1018', r0:'6', r4:'99', stack:[], note:'leaf 算完 R0=6。'},
+    {ln:7, pc:'0x1034', sp:'0x8000', lr:'0x1018', r0:'6', r4:'99', stack:[], note:'leaf 执行 BX LR，回到 0x1018。'},
+    {ln:5, pc:'0x1018', sp:'0x8000', lr:'0x1018', r0:'6', r4:'99', stack:[], bug:1, note:'<b style="color:var(--bad)">💥 死循环原地踏步！</b>0x1018 处执行 BX LR，而 LR 里正好是 0x1018——CPU 永远跳回自己这一行，板子彻底卡死！这就是为什么非叶子函数必须保 LR！'}
+  ];
+
+  var sBug = false, sStep = 0, sTimer = null, prevRegs = {};
+  function paintStack(){
+    var code = sBug ? CODE_BUG : CODE_OK;
+    var steps = sBug ? STEPS_BUG : STEPS_OK;
+    if(sStep >= steps.length) sStep = steps.length - 1;
+    if(sStep < 0) sStep = 0;
+    var st = steps[sStep];
+    document.getElementById('sStepTxt').textContent = '步骤 ' + (sStep + 1) + ' / ' + steps.length;
+
+    document.getElementById('codeList').innerHTML = code.map(function(c, i){
+      var cls = (i === st.ln) ? (st.bug ? 'bug' : 'cur') : '';
+      return '<li class="' + cls + '"><span class="ln">' + c.a + '</span><span>' + c.t + '</span></li>';
+    }).join('');
+
+    var slots = [
+      {a:'0x8000', v:'[main 的栈底]', base:1},
+      {a:'0x7FFC', v:'(空闲)'},
+      {a:'0x7FF8', v:'(空闲)'},
+      {a:'0x7FF4', v:'(空闲)'}
+    ];
+    st.stack.forEach(function(item){
+      slots.forEach(function(sl){ if(sl.a === item.a){ sl.v = item.v; sl.used = !item.freed; sl.freed = !!item.freed; } });
+    });
+    document.getElementById('memStack').innerHTML = slots.map(function(sl){
+      var cls = 'slot' + (sl.used ? ' used' : '') + (sl.freed ? ' freed' : '') + (sl.a === st.sp ? ' sp' : '');
+      return '<div class="' + cls + '"><span class="addr">' + sl.a + '</span><span class="val">' + sl.v + '</span></div>';
+    }).join('');
+
+    var regs = [['PC (当前指令)', st.pc], ['SP (栈顶指针)', st.sp], ['LR (返回地址)', st.lr], ['R0 (参数/返回)', st.r0], ['R4 (被调用者保存)', st.r4]];
+    document.getElementById('regList').innerHTML = regs.map(function(r){
+      var chg = prevRegs[r[0]] !== undefined && prevRegs[r[0]] !== r[1];
+      prevRegs[r[0]] = r[1];
+      return '<div class="reg' + (chg ? ' chg' : '') + '"><span>' + r[0] + '</span><b>' + r[1] + '</b></div>';
+    }).join('');
+
+    document.getElementById('stackNarr').innerHTML = st.note;
+  }
+
+  document.getElementById('sPrev').onclick = function(){ sStep--; paintStack(); };
+  document.getElementById('sNext').onclick = function(){ sStep++; paintStack(); };
+  document.getElementById('sReset').onclick = function(){ sStep = 0; prevRegs = {}; paintStack(); };
+  document.getElementById('sBugToggle').onclick = function(){
+    sBug = !sBug; sStep = 0; prevRegs = {};
+    if(sTimer){ clearInterval(sTimer); sTimer = null; document.getElementById('sPlay').textContent = '▶ 自动播放'; }
+    this.classList.toggle('on', sBug);
+    this.textContent = sBug ? '✓ 切回正确版（有 push {lr}）' : '⚠ 故意忘写 push {lr}（看死循环！）';
+    paintStack();
+  };
+  document.getElementById('sPlay').onclick = function(){
+    if(sTimer){ clearInterval(sTimer); sTimer = null; this.textContent = '▶ 自动播放'; return; }
+    var steps = sBug ? STEPS_BUG : STEPS_OK;
+    if(sStep >= steps.length - 1){ sStep = 0; prevRegs = {}; }
+    this.textContent = '⏸ 暂停';
+    sTimer = setInterval(function(){
+      var len = (sBug ? STEPS_BUG : STEPS_OK).length;
+      if(sStep < len - 1){ sStep++; paintStack(); }
+      else { clearInterval(sTimer); sTimer = null; document.getElementById('sPlay').textContent = '▶ 自动播放'; }
+    }, 1250);
+  };
+  paintStack();
+})();
+</script>
+</body>
+</html>

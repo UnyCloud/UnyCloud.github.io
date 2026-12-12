@@ -1,0 +1,355 @@
+<!doctype html><html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="从电源稳定到两个核可执行代码分别经历什么？"><title>s01 上电、复位和启动链 | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="../chip/deep.css"><link rel="stylesheet" href="../shared/v3-stage.css"><link rel="stylesheet" href="startup-lab.css"><script src="../shared/v3-stage.js" defer></script><script src="min-v3.js" defer></script><script src="boot-lab.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script></head><body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录"><header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ 最小系统目录</a><a class="home" href="../index.html">⌂ 总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label><div class="shell"><aside id="sidebar" aria-label="最小系统专题 · 7 章"><div class="vol-h">最小系统专题 · 7 章</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li><li><a href="s00.html"><span class="no">00</span><span>最小系统边界与依赖</span></a></li><li><a href="s01.html" class="active" aria-current="page"><span class="no">01</span><span>上电、复位和启动链</span></a></li><li><a href="s02.html"><span class="no">02</span><span>时钟树全链路</span></a></li><li><a href="s03.html"><span class="no">03</span><span>内存映射与 MemMap</span></a></li><li><a href="s04.html"><span class="no">04</span><span>中断与异常</span></a></li><li><a href="s05.html"><span class="no">05</span><span>最小 AUTOSAR 初始化</span></a></li><li><a href="s06.html"><span class="no">06</span><span>启动与休眠唤醒全过程</span></a></li></ol><div class="vol-nav"><a href="../index.html">全书总目录</a></div></aside><main class="doc"><div class="doc-kicker">最小子系统 · 01</div><h1>从上电到两个核执行<br><em>逐段建立证据</em></h1><p class="lede">“板子通电了”不等于“电源时序、复位和启动镜像都有效”。本篇把复位释放之后、用户代码之前的那段“看不见的时间”拆成 ROM 引导和 Flash 引导两段，讲清每一段读什么、写什么、失败会停在哪里，以及在不改任何保护设置的前提下怎样取证。</p>
+<div class="notice"><strong>阅读边界：</strong>依据 CYT2BL Datasheet 002-28876 Rev. *J（D1）、Registers TRM 002-29852 Rev. *E（D2）、Body Entry Architecture TRM 002-19314 Rev. *J（D3）与 AUTOSAR CP R22-11。课堂板 HB-1 为<span class="ev board">假想板卡</span>，数值例子为<span class="ev hyp">假想示例</span>。本篇只讲读懂与只读观察，不提供修改生命周期、保护状态、TOC2 或擦写 SFlash 的步骤。与 <a href="../chip/c04.html">c04</a>（向量表、链接与启动代码对账）和 <a href="s06.html#boot">s06</a>（启动动画）互补，重复内容只给链接。</div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#v3-s01-microscope">🔬 00 V3 显微镜：BootROM→FlashBoot→CM4 隐形启动剧场</a></li>
+<li><a href="#why">本篇解决什么问题</a></li>
+<li><a href="#concept">一句话概念与资料</a></li>
+<li><a href="#pre">启动前提</a></li>
+<li><a href="#mainline">原厂启动主线</a></li>
+<li><a href="#rom">ROM 引导：芯片自己的第一段代码</a></li>
+<li><a href="#flashboot">Flash 引导：找到并交出用户程序</a></li>
+<li><a href="#timing">时间参数与启动时间预算</a></li>
+<li><a href="#walkthrough">接力赛与分步演示</a></li>
+<li><a href="#reset">复位来源与 RES_CAUSE</a></li>
+<li><a href="#vector">向量表、栈与入口</a></li>
+<li><a href="#cm4">释放 CM4：先区分“放行”和“准备好”</a></li>
+<li><a href="#stops">失败停点与观察方法</a></li>
+<li><a href="#hb1">课堂板 HB-1 实例</a></li>
+<li><a href="#autosar">与 AUTOSAR 的边界</a></li>
+<li><a href="#debug">排障表</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#sources">来源与边界</a></li></ol></nav>
+
+<h2 id="v3-s01-microscope">零、启动显微镜：复位后“看不见的时间”五棒交接剧场</h2>
+<div class="v3-hero-badges">
+  <span class="v3-pill">🔬 BootROM → FlashBoot → CM0+ → CM4 显微镜</span>
+  <span class="v3-pill">⚡ 4 套监听窗口 / TOC2 失败 / CM4 漏 VTOR 剧本</span>
+  <span class="v3-pill">📐 深色 PlantUML 时序图 (180%放大)</span>
+  <span class="v3-pill warn">🛡 只读取证逐行审计器</span>
+</div>
+
+<div id="s01-rom-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ① · 隐形启动链（BootROM → FlashBoot → 双核）显微镜</h3>
+    <span class="ev ds">Datasheet §8 · TRM §11 / §34</span>
+  </div>
+  <div class="v3-controls">
+    <label for="s01-sc" style="color:#9cb8d4;font-size:.88rem">启动剧本：</label>
+    <select id="s01-sc">
+      <option value="ok">✅ 正常全通：ROM → FlashBoot(TOC2/SWD) → CM0+ 设 VTOR → CM4 进 main</option>
+      <option value="listen">⚠ 现象 1：复位立刻暂停停在 SFlash (0x1700_2xxx) → 20ms 调试监听窗口</option>
+      <option value="toc2_bad">💥 惨案 2：镜像入口/TOC2 错 → FlashBoot 空转，只读 IPC_STRUCT2.DATA0 破案！</option>
+      <option value="cm4_novtor">💥 惨案 3：CM0+ 忘设 CM4_VECTOR_TABLE_BASE 直接放行 → CM4 秒跑飞！</option>
+    </select>
+    <button type="button" id="s01-auto" class="v3-btn primary">▶ 自动慢放隐形引导</button>
+    <button type="button" id="s01-next" class="v3-btn">下一棒 →</button>
+    <button type="button" id="s01-reset" class="v3-btn">重置</button>
+  </div>
+  <div class="v3-svg-stage" aria-label="BootROM 到 FlashBoot 到双核启动接力动画">
+    <svg viewBox="0 -6 680 178" width="680" height="178" role="img" aria-label="CYT2BL ROM引导、Flash引导、CM0+、CM4五棒交接动画">
+      <defs><marker id="s01m-cy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#3DDBD9"/></marker></defs>
+      <path id="w-rom-fb" d="M 156 84 L 190 84" fill="none" stroke="#3DDBD9" stroke-width="3" class="v3-wire idle" marker-end="url(#s01m-cy)"/>
+      <path id="w-fb-m0"  d="M 330 84 L 364 84" fill="none" stroke="#F2C18B" stroke-width="3" class="v3-wire idle" marker-end="url(#s01m-cy)"/>
+      <path id="w-m0-m4"  d="M 502 84 L 536 84" fill="none" stroke="#34D399" stroke-width="3" class="v3-wire idle" marker-end="url(#s01m-cy)"/>
+
+      <rect x="14"  y="38" width="142" height="90" rx="9" fill="#102C32" stroke="#3DDBD9" stroke-width="1.6"/>
+      <text x="85"  y="66" text-anchor="middle" font-size="12.5" font-weight="700" fill="#8FE3C5">1. BootROM</text>
+      <text x="85"  y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">0x0000_0000</text>
+      <text x="85"  y="108" text-anchor="middle" font-size="10" fill="#93C5FD">修调 + 生命周期</text>
+
+      <g id="b-fb"><rect x="192" y="38" width="138" height="90" rx="9" fill="#251E15" stroke="#F2C18B" stroke-width="1.6"/>
+        <text x="261" y="66" text-anchor="middle" font-size="12.5" font-weight="700" fill="#F2C18B">2. FlashBoot</text>
+        <text x="261" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">SFlash 0x1700</text>
+        <text x="261" y="108" text-anchor="middle" font-size="10" fill="#E3D0B8">TOC2 + 20ms窗</text></g>
+
+      <rect x="366" y="38" width="136" height="90" rx="9" fill="#1E1736" stroke="#A78BFA" stroke-width="1.6"/>
+      <text x="434" y="66" text-anchor="middle" font-size="12.5" font-weight="700" fill="#C4B5FD">3. CM0+ 用户</text>
+      <text x="434" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">0x1000_0000</text>
+      <text x="434" y="108" text-anchor="middle" font-size="10" fill="#8FE3C5">配 CM4 VTOR</text>
+
+      <rect x="538" y="38" width="128" height="90" rx="9" fill="#132F26" stroke="#34D399" stroke-width="1.6"/>
+      <text x="602" y="66" text-anchor="middle" font-size="12.5" font-weight="700" fill="#6EE7B7">4. CM4 主核</text>
+      <text x="602" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">.data / .bss</text>
+      <text x="602" y="108" text-anchor="middle" font-size="10" fill="#8FE3C5">进入 main() ✓</text>
+
+      <g id="s01-orb" class="v3-orb" style="opacity:0">
+        <rect x="-50" y="-13" width="100" height="26" rx="13" fill="#156B70" stroke="#8FE3C5" stroke-width="2"/>
+        <text id="s01-orb-txt" x="0" y="4" text-anchor="middle" font-size="10.5" font-weight="700" font-family="Consolas,monospace" fill="#FFFFFF">待命</text>
+      </g>
+    </svg>
+    <small id="s01-svg-cap" class="v3-svg-caption">待命</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="s01-m-stage"><small>当前交接棒</small><strong>—</strong></div>
+    <div class="v3-metric" id="s01-m-bootst"><small>只读状态码 / 窗口</small><strong>—</strong></div>
+    <div class="v3-metric" id="s01-m-core"><small>双核状态</small><strong>—</strong></div>
+    <div class="v3-metric" id="s01-m-ver"><small>阶段判定</small><strong>—</strong></div>
+  </div>
+  <div id="s01-verdict" class="v3-verdict"></div>
+</div>
+
+<div id="s01-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ② · 上电启动排障与 CM4 释放逐行审计器</h3>
+    <div class="v3-chip-row" style="margin:0">
+      <button type="button" class="v3-chip danger active" data-audit-mode="broken">❌ 危险做法（3 大变砖/跑飞坑）</button>
+      <button type="button" class="v3-chip" data-audit-mode="fixed">✅ 安全只读取证版</button>
+    </div>
+  </div>
+  <div data-audit-list class="v3-audit-list"></div>
+  <div data-audit-detail class="v3-verdict"></div>
+</div>
+
+<div class="v3-diagram-grid">
+  <article class="v3-diagram-card">
+    <header><strong>PlantUML 时序图 · 复位后五棒隐形交接全景</strong><small>点击 180% 高清放大</small></header>
+    <button type="button" class="v3-diagram-preview" data-v3-zoom-src="diagrams/s01-boot-handoff-seq.svg" data-v3-zoom-title="BootROM 到 FlashBoot 到 CM0+ 与 CM4 启动交接时序图">
+      <img src="diagrams/s01-boot-handoff-seq.svg" width="940" height="360" alt="BootROM 到 FlashBoot 到 CM0+ 与 CM4 启动交接时序图">
+      <span class="v3-zoom-hint">🔍 点击 180% 放大预览</span>
+    </button>
+    <div class="v3-diagram-foot">精准标出芯片 ROM/SFlash 与用户启动代码的分界线。<a href="diagrams/s01-boot-handoff-seq.puml">下载 .puml 源码</a></div>
+  </article>
+</div>
+
+<h2 id="why">一、本篇解决什么问题</h2>
+<p>在课堂板 HB-1 上<span class="ev board">假想板卡</span>，你把一份新编译的镜像烧进片内 Flash，按下复位，调试器显示 CM0+ 停在一个看不懂的地址上，既不是你的 <code>Reset_Handler</code>，也不是 <code>main</code>。这时有三种完全不同的可能：引导程序还没跑完（例如正在等调试器的监听窗口）；引导程序认为你的镜像无效，进入了“空转”分支；或者引导已经把控制权交给了你，但你的启动代码在拷贝数据时出了故障。三种情况的处理方法完全不同，只看“没到 main”是区分不出来的。</p>
+<p>本篇回答四个问题：复位之后芯片自己执行了哪些代码、各做了什么；它们怎样决定从哪里启动用户程序；失败时停在哪里、留下什么记录；以及在 HB-1 上怎样用只读手段把这些记录取出来。</p>
+
+<h2 id="concept">二、一句话概念与资料</h2>
+<p><strong>一句话：</strong>CYT2BL 的任何复位之后，都先由 CM0+ 执行片内 ROM 里的引导代码，再执行 SFlash 里的 Flash 引导代码；Flash 引导读取用户配置表 TOC2，校验用户程序入口，然后通过一次 CM0+ 内核复位把控制权交给用户的 CM0+ 程序，CM4 则由用户的 CM0+ 程序释放。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>资料</th><th>章节与页码</th><th>本篇用途</th></tr></thead><tbody>
+<tr><td>D1 Datasheet</td><td>§8 CPU 启动序列（PDF p26）；表 30（p145–147）；表 31 与图 17 复位时序（p148）</td><td>启动主线与各段最长时间</td></tr>
+<tr><td>D3 Architecture TRM</td><td>§11 BootROM（p164–174，流程图 11-3 在 p173）；§34 Flash boot（p708–726，流程图 34-11 在 p720–721，错误码表 34-3 在 p725–726）；§19 复位（p253–258）</td><td>两段引导的内部流程、失败分支与状态码；复位种类</td></tr>
+<tr><td>D2 Registers TRM</td><td>RES_CAUSE p1698；IPC_STRUCT2 p1040；CPUSS_CM4_VECTOR_TABLE_BASE、CM4_PWR_CTL（§5.1）</td><td>只读证据的地址与位定义</td></tr>
+<tr><td>AUTOSAR R22-11 ECU State Manager</td><td>§7.3（PDF p43–47）</td><td>EcuM 对进入前状态的假设</td></tr></tbody></table></div>
+
+<h2 id="pre">三、启动前提</h2>
+<p>核对完整型号与封装、各相关电源域及推荐工作条件、上电与复位时序、必须的时钟条件、启动镜像与保护状态。外部晶振是不是必需取决于具体启动及运行配置，不能仅凭存在晶振功能推断：两段引导都只用内部 IMO。缺少原理图及适用勘误，或尚未核对对应架构章节时，不猜实际供电连接、复位原因或默认时钟细节。</p>
+<p>XRES_L 的电气要求在 D1 表 31（p148）：输入高门限不低于 0.7 × VDDD，低门限不高于 0.3 × VDDD，片内上拉 7–20 kΩ，有效复位脉宽至少 5 µs，短于 100 ns 的毛刺被滤掉<span class="ev ds">原厂手册</span>。外部电路只要满足这几条，芯片就能可靠地进入并离开复位；HB-1 的阻容与 SBC 驱动怎样满足它们，见 <a href="../chip/c04.html#hb1">c04 第 5 节</a>。</p>
+
+<h2 id="mainline">四、原厂启动主线</h2>
+<p>D1 第 26 页给出的芯片启动过程可简化为：</p>
+<pre><code>1 系统复位（ROM 地址 0x0000_0000）
+2 CM0+ 执行 ROM 引导：应用修调值；按 eFuse 与 SFlash 设置调试访问限制和系统保护；
+  仅在 SECURE 生命周期阶段鉴别 Flash 引导；把控制交给 Flash 引导
+3 CM0+ 执行 Flash 引导（SFlash 0x1700_2000 起）：按 SWD/JTAG 规范配置调试脚；
+  把 CPUSS_CM0_VECTOR_TABLE_BASE 设为用户程序的向量表（默认 Flash 起点 0x1000_0000）；
+  CM0+ 跳到用户的复位处理函数
+4 CM0+ 用户程序：可把自己的向量表移到 SRAM；设置 CPUSS_CM4_VECTOR_TABLE_BASE；
+  释放 CM4；继续执行自己的程序
+5 CM4 直接从 Code Flash 或 SRAM 取指：跳到自己的复位处理函数，执行 CM4 用户程序</code></pre>
+<p>这五步里，第 2、3 步属于芯片，用户无法修改其代码；第 4、5 步属于用户。两者的分界线就是“CM0+ 第一次执行用户向量表里的复位入口”。在这条线之前出问题，能做的只有核对配置（TOC2、镜像位置与格式）和读状态码；在这条线之后出问题，才进入启动代码、链接和 C 环境的范围（<a href="../chip/c04.html#boot">c04</a>）。</p>
+
+<h2 id="rom">五、ROM 引导：芯片自己的第一段代码</h2>
+<p>D3 §11.1 写明：任何类型的复位之后，引导代码都从 CM0+ 上的 ROM 开始执行；引导分为 ROM 引导和 Flash 引导两部分；ROM 引导负责应用生命周期阶段与保护状态，并在启动 Flash 引导前校验其完整性（p164）<span class="ev ds">原厂手册</span>。按流程图 11-3（p173），ROM 引导依次做这些判断：</p>
+<figure class="diagram inline-svg" role="img" aria-label="ROM 引导简化流程：复位后加载初始化数据，检查测试模式，若非 Hibernate 唤醒则校验修调值哈希，再按生命周期决定保护状态，SECURE 阶段鉴别 Flash 引导，失败进入 DEAD，成功则配置保护单元和调试脚后进入 Flash 引导">
+<svg viewBox="0 0 900 400" xmlns="http://www.w3.org/2000/svg" style="width:100%;height:auto">
+<defs><marker id="s01a" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#9fb3c8"/></marker></defs>
+<g font-size="14" fill="#e2eaf2">
+<rect x="20" y="20" width="170" height="44" rx="8" fill="none" stroke="#70d5d0"/><text x="34" y="47">复位（任何类型）</text>
+<rect x="230" y="20" width="200" height="44" rx="8" fill="none" stroke="#70d5d0"/><text x="244" y="47">加载初始化数据与修调</text>
+<rect x="470" y="20" width="190" height="44" rx="8" fill="none" stroke="#70d5d0"/><text x="484" y="47">测试模式？否 → 继续</text>
+<rect x="700" y="20" width="180" height="44" rx="8" fill="none" stroke="#70d5d0"/><text x="714" y="40">非 Hibernate 唤醒时</text><text x="714" y="58">校验修调值哈希</text>
+<path d="M190,42 H228 M430,42 H468 M660,42 H698" stroke="#9fb3c8" marker-end="url(#s01a)"/>
+<rect x="560" y="110" width="320" height="56" rx="8" fill="none" stroke="#f2c18b"/><text x="574" y="134">读 eFuse 生命周期 → 决定保护状态</text><text x="574" y="156" fill="#aabbd0" font-size="13">NORMAL / SECURE；结果写入 CPUSS_PROTECTION</text>
+<path d="M790,64 V108" stroke="#9fb3c8" marker-end="url(#s01a)"/>
+<rect x="190" y="110" width="320" height="56" rx="8" fill="none" stroke="#f2c18b"/><text x="204" y="134">SECURE 阶段：用 eFuse 中的哈希</text><text x="204" y="156" fill="#aabbd0" font-size="13">鉴别 Flash 引导代码（NORMAL 阶段跳过）</text>
+<path d="M558,138 H512" stroke="#9fb3c8" marker-end="url(#s01a)"/>
+<rect x="20" y="210" width="300" height="56" rx="8" fill="none" stroke="#ff9f9f"/><text x="34" y="234">任一检查失败 → 写错误码，</text><text x="34" y="256" fill="#aabbd0" font-size="13">进入 DEAD 或空转（IDLE）</text>
+<path d="M300,166 L200,208" stroke="#ff9f9f" marker-end="url(#s01a)"/>
+<rect x="380" y="210" width="500" height="56" rx="8" fill="none" stroke="#8fe3c5"/><text x="394" y="234">从 SFlash 读 SMPU / PPU / SWPU 配置并写入保护单元；</text><text x="394" y="256" fill="#aabbd0" font-size="13">设置所有主设备的保护上下文；使能系统调用；配置调试脚</text>
+<path d="M420,166 L560,208" stroke="#9fb3c8" marker-end="url(#s01a)"/>
+<rect x="380" y="310" width="500" height="56" rx="8" fill="none" stroke="#8fe3c5"/><text x="394" y="334">进入 Flash 引导（SFlash 中的固定入口）</text><text x="394" y="356" fill="#aabbd0" font-size="13">CM4 此时仍被保持在复位中</text>
+<path d="M630,266 V308" stroke="#9fb3c8" marker-end="url(#s01a)"/>
+</g></svg>
+<figcaption>图 1：ROM 引导简化流程（据 D3 图 11-3 p173 重绘，省略了测试模式与 VIRGIN 等工厂分支）。</figcaption></figure>
+<p>理解 ROM 引导，抓住三件事就够了：</p>
+<ol><li><strong>它决定“调试器能看到什么”。</strong>按保护状态（NORMAL、SECURE、DEAD），ROM 引导对调试访问端口施加限制；限制条件存放在 SFlash（NORMAL，可改）或 eFuse（SECURE、DEAD，不可逆）中（D3 §11.3.5 p171–172）。所以“连不上调试器”不一定是硬件问题，也可能是器件处于限制访问的状态。本教程不涉及如何改变这些状态。</li>
+<li><strong>它也负责 CM4 的入口。</strong>D3 §11.3.2（p165）说明：除 CM0+ 以外的内核上电时都处于复位；当 CM4 被释放时，它同样从 ROM 引导开始执行，ROM 引导通过 <code>CPUSS_IDENTITY</code> 识别出是 CM4，然后直接跳到 <code>CPUSS_CM4_VECTOR_TABLE_BASE</code> 指向的程序，跳过完整引导。因此这两个寄存器必须允许 CM4 在引导中读取——如果保护单元把它们对 CM4 屏蔽了，CM4 一离开复位就会出错<span class="ev ds">原厂手册</span>。</li>
+<li><strong>Hibernate 唤醒走的是同一条路。</strong>从 Hibernate 唤醒等于一次系统引导，只是跳过修调值完整性检查和调试监听窗口（D3 §11.3.7 p172）。这就是 <a href="s06.html#hib">s06 第十二节</a>说“Hibernate 唤醒等于再启动一次”的出处。</li></ol>
+
+<h2 id="flashboot">六、Flash 引导：找到并交出用户程序</h2>
+<p>Flash 引导存放在 SFlash（0x1700_1C00–0x1700_63FF），用户不能改写；其版本号可在 0x1700_2018 读到（D3 §34.3.2 p719）<span class="ev ds">原厂手册</span>。它的任务清单（D3 §34 p708）包括：配置 ROM 引导没有覆盖的硬件；校验 TOC2；按 TOC2 设置 CM0+ 和外设时钟；使能系统调用；配置调试脚并使能调试端口；开监听窗口；校验用户程序结构；可选地鉴别用户程序签名；设置保护上下文；最后启动用户程序，出错则进入 DEAD 分支。按流程图 34-11（p720–721），对最小系统最关键的是下面几步：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>步骤（图中编号）</th><th>做什么</th><th>对你意味着什么</th></tr></thead><tbody>
+<tr><td>设置 SP（2）</td><td>进入时 SP 为 0；Flash 引导在运行时把 SP 设到用户 SRAM 顶端，并初始化它要用的那段 SRAM 的 ECC（p721）</td><td>启动早期 SRAM 顶端已被引导用过；用户代码不能假定那里保留着上次的数据。</td></tr>
+<tr><td>校验 TOC2（5、6）</td><td>TOC2 位于 0x1700_7C00。对象大小在 8–512 字节之间且魔数为 0x01211220 时为 VALID；开头两个字为擦除值时为 ERASED；否则 CORRUPTED（p722）</td><td>ERASED 时使用默认值：第一个用户程序在 0x1000_0000，格式为基本应用格式（CyBAF）。全新芯片通常就是这种情况。</td></tr>
+<tr><td>是否进入内置加载器（8）</td><td>非 SECURE、TOC2 为 VALID 或 ERASED 且未禁用加载器、且 0x1000_0000 起的头两个字都是 0xFFFF_FFFF 时，进入内置 CAN/LIN 加载器（p722）</td><td>Flash 是空的时候，芯片不会“跑飞”，而是在等加载器命令。</td></tr>
+<tr><td>取复位入口并检查范围（9、10）</td><td>从 TOC2 指定的应用地址取复位处理函数地址，检查它是否落在 SRAM、SFlash、Code Flash 或 Work Flash 内（p722–723）</td><td>入口地址指向非法区域时进入 DEAD 分支，而不是硬故障。</td></tr>
+<tr><td>可选鉴别（11–13）</td><td>按 TOC2 标志决定是否验证应用签名</td><td>启用鉴别时启动时间显著变长（见第七节）。</td></tr>
+<tr><td>保护上下文（16）</td><td>ROM 与 Flash 引导运行在 PC = 0，系统调用在 PC = 1；启动用户程序前把 PC 设为 2（p724）</td><td>用户程序永远不是“最高权限”运行的。</td></tr>
+<tr><td>配置调试脚（17、18）</td><td>若调试端口被允许且 TOC2 要求，按 SWJ 方式配置调试脚（p724）</td><td>复位后调试脚由引导配置，不是 GPIO 默认状态。</td></tr>
+<tr><td>监听窗口（19、20）</td><td>非 Hibernate 唤醒时等待一段时间让调试器接管 CM0+，默认 20 ms，可设为 0（p724）</td><td>上电到用户代码的时间里常常有 20 ms 是“在等调试器”。</td></tr>
+<tr><td>测试模式（21）</td><td>若测试模式位被置位，进入 ROM 中的空转循环（p724）</td><td>编程器常利用这一步在用户代码运行前接管芯片。</td></tr>
+<tr><td>启动 CM0+ 应用（24）</td><td>把 CM4 向量表基址设为 0xFFFF_0000；把 CM0+ 向量表基址设为用户向量表；执行一次 CM0+ 内核复位；ROM 引导识别出这是内核复位，直接从用户向量表取 SP 和 PC（p724–725）</td><td>用户的 <code>Reset_Handler</code> 是在一次 CM0+ 内核复位之后开始的；此时 CM4 向量表基址是一个“无效占位值”，必须由用户代码改写后再释放 CM4。</td></tr></tbody></table></div>
+<h3>6.1 读懂 TOC2_FLAGS：把数据手册的测试条件解码出来</h3>
+<p>TOC2 偏移 0x1F8 处的 TOC2_FLAGS 决定了 Flash 引导的几项行为（D3 表 34-8，p733–734）<span class="ev ds">原厂手册</span>：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>位</th><th>字段</th><th>取值含义</th></tr></thead><tbody>
+<tr><td>[1:0]</td><td>CLOCK_CONFIG</td><td>0 = 8 MHz IMO，不用 FLL；1 = 25 MHz（IMO + FLL）；2 = 50 MHz（IMO + FLL）；3 = 沿用 ROM 引导的时钟配置。引导结束后时钟保持不变。</td></tr>
+<tr><td>[4:2]</td><td>LISTEN_WINDOW</td><td>0 = 20 ms（默认）；1 = 10 ms；2 = 1 ms；3 = 0 ms；4 = 100 ms。CLOCK_CONFIG = 3 时按 ROM 引导时钟 100 MHz 计算。</td></tr>
+<tr><td>[6:5]</td><td>SWJ_PINS_CTL</td><td>2 = 引导中把 SWJ 脚配置为调试功能（默认）；0、1、3 = 不配置，并跳过监听窗口。</td></tr>
+<tr><td>[8:7]</td><td>APP_AUTH_CTL</td><td>1 = 不鉴别应用签名；0、2、3 = 鉴别。</td></tr>
+<tr><td>[10:9]</td><td>FB_BOOTLOADER_CTL</td><td>1 = 满足条件时启动内置加载器（默认）；0、2、3 = 禁用。</td></tr></tbody></table></div>
+<p>现在回头解码第七节表里 SID81A 的测试条件 TOC2_FLAGS = 0x2CF：</p>
+<div class="calc">0x2CF = 0b010_1100_1111
+[1:0]  = 0b11  = 3 → 沿用 ROM 引导时钟（即“CM0+ 100 MHz”这一条件的来源）
+[4:2]  = 0b011 = 3 → 监听窗口 0 ms
+[6:5]  = 0b10  = 2 → 引导中配置 SWJ 调试脚
+[8:7]  = 0b01  = 1 → 不鉴别应用
+[10:9] = 0b01  = 1 → 允许内置加载器
+SID81B 的 0x24F = 0b010_0100_1111：只有 [8:7] 变成 0b00 = 0 → 鉴别应用，其余相同</div>
+<p>这个解码说明了两件事：数据手册的引导时间是在“时钟沿用 100 MHz、无监听窗口”的条件下测得的；按 Infineon TRAVEO™ T2G Body Entry 默认 TOC2 规范，<strong><code>TOC2_FLAGS.CLOCK_CONFIG</code> 出厂默认为 <code>3</code>（沿用 ROM Boot 的 100 MHz 配置），<code>LISTEN_WINDOW</code> 默认 20 ms</strong>；若整片 TOC2 被擦除，Flash Boot 则退回默认策略（同样沿用 100 MHz + 20 ms 监听窗口）<span class="ev ds">原厂手册</span>。这里只讲“读懂”，修改 TOC2 属于 SFlash 写入，需要授权和恢复方案，不在本教程范围。</p>
+<p>Flash 引导会把结果写进一个状态字：对以 CM4 为应用核的器件，写在 <code>IPC_STRUCT[2].DATA0</code>（D3 §34.3.3.26 p725），按 D2 p1040 其地址是 0x4022_004C<span class="ev ds">原厂手册</span>。部分取值如下（表 34-3，p725–726）：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>值</th><th>名称</th><th>含义</th></tr></thead><tbody>
+<tr><td>0xA100_0100</td><td>CY_FB_STATUS_SUCCESS</td><td>成功</td></tr>
+<tr><td>0xA100_0101</td><td>CY_FB_STATUS_BUSY_WAIT_LOOP</td><td>调试探头在测试模式下接管了器件，引导进入空转循环（表中 BOOTLOADING 也列为同一值，见下文说明）</td></tr>
+<tr><td>0xA100_0102</td><td>CY_FB_STATUS_BTLD_OK</td><td>内置加载器完成</td></tr>
+<tr><td>0xF100_0100</td><td>CY_FB_ERROR_INVALID_APP_SIGN</td><td>应用签名或结构无效</td></tr>
+<tr><td>0xF100_0101</td><td>CY_FB_ERROR_INVALID_TOC</td><td>TOC 为空或无效</td></tr>
+<tr><td>0xF100_0104</td><td>CY_FB_ERROR_TOC_DATA_CLOCK</td><td>TOC 中的 CM0+ 时钟属性无效</td></tr>
+<tr><td>0xF100_0105</td><td>CY_FB_ERROR_TOC_DATA_DELAY</td><td>TOC 中的监听窗口值无效</td></tr>
+<tr><td>0xF100_0107</td><td>CY_FB_ERROR_INVALID_APP0_DATA</td><td>应用结构无效</td></tr>
+<tr><td>0xF100_010B</td><td>CY_FB_ERROR_UNEXPECTED_INTERRUPT</td><td>引导期间发生了意外中断</td></tr></tbody></table></div>
+<p>两点提醒：一，Infineon TRAVEO™ T2G 架构文档表 34-3 确实将 <code>BUSY_WAIT_LOOP</code> 与 <code>BOOTLOADING</code> 同列为 <code>0xA100_0101</code>（代表“未跳转到用户应用、停留在 Flash Boot 内部循环”，是否由调试器接管或内置加载器触发需结合接入场景判读）；二，按 Infineon 官方说明，<code>IPC_STRUCT[2]</code> 归 CM4/系统调用通道共用，<strong>用户程序启动后一旦触发 SROM API 或 IPC 通信即会覆写 <code>DATA0</code></strong>，因此必须在 <strong>CM0+ <code>Reset_Handler</code> 入口（尚未发起任何 SROM 调用前）</strong>读取并转存该状态字<span class="ev ds">原厂手册</span>。</p>
+
+<h2 id="timing">七、时间参数与启动时间预算</h2>
+<p>D1 表 30、31 和图 17（p146–148）把复位释放到用户代码的时间分成四段：①复位释放到 CM0+ 开始执行 ROM 引导；②ROM 引导；③Flash 引导；④用户代码。各段的保证值如下<span class="ev ds">原厂手册</span>：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>参数</th><th>含义</th><th>最大值</th><th>条件</th></tr></thead><tbody>
+<tr><td>SID68 tHVR_ACT</td><td>HV 类复位（POR、BOD、OVD、OCD、WDT、Hibernate 唤醒、XRES_L）释放到 ROM 引导开始</td><td>265 µs</td><td>不含引导运行时间</td></tr>
+<tr><td>SID68A tLVR_ACT</td><td>LV 类复位（故障、内部系统复位、MCWDT、CSV）在 Active/Sleep 中释放到 ROM 引导开始</td><td>10 µs</td><td>同上</td></tr>
+<tr><td>SID68B tLVR_DS</td><td>LV 类复位在 DeepSleep 中释放到 ROM 引导开始</td><td>15 µs</td><td>同上</td></tr>
+<tr><td>SID70 tXRES_ACT</td><td>XRES_L 释放到 Active</td><td>265 µs</td><td>不含引导运行时间</td></tr>
+<tr><td>SID80A tRB_N</td><td>ROM 引导（NORMAL 保护状态），或 Hibernate 唤醒时间</td><td>1 800 µs</td><td>CM0+ 100 MHz；Flash 引导版本 3.1.0.556 及以后</td></tr>
+<tr><td>SID80B tRB_S</td><td>ROM 引导（SECURE 保护状态）</td><td>2 740 µs</td><td>同上</td></tr>
+<tr><td>SID81A tFB</td><td>Flash 引导</td><td>80 µs</td><td>TOC2_FLAGS = 0x2CF，CM0+ 100 MHz，监听窗口 0 ms</td></tr>
+<tr><td>SID81B tFB_A</td><td>Flash 引导并鉴别 64 KB 应用（RSA-2048）</td><td>5 000 µs</td><td>TOC2_FLAGS = 0x24F，监听窗口 0 ms</td></tr></tbody></table></div>
+<p>注意条件栏：ROM 与 Flash 引导的时间是在“CM0+ 以 100 MHz 运行”的条件下给出的，而 CM0+ 在引导中的实际时钟由 TOC2 的时钟标志决定；若实际时钟更低，时间会相应变长。早期版本的 Flash 引导适用另一组参数（D3 表 11-3 p170），读版本号即可判断适用哪一组。</p>
+<h3>7.1 纸面算例：HB-1 从 SBC 释放复位到 CM4 的 main</h3>
+<p>设以下条件<span class="ev hyp">假想示例</span>：NORMAL 保护状态、不鉴别应用、引导条件与 SID80A/81A 相同；CM0+ 用户启动代码拷贝 4 KB 的 .data、清零 12 KB 的 .bss，按每 4 字节 6 个 CM0+ 周期、CM0+ 时钟 8 MHz（仍在 IMO 上）估算；CM4 的 C 启动拷贝 8 KB、清零 24 KB，按每 4 字节 3 个周期、8 MHz 估算。</p>
+<div class="calc">① XRES_L 释放 → ROM 引导开始      ≤ 0.265 ms   (SID70)
+② ROM 引导                        ≤ 1.800 ms   (SID80A)
+③ Flash 引导（监听窗口 0 ms）       ≤ 0.080 ms   (SID81A)
+   监听窗口（默认）                  + 20.000 ms
+④ CM0+ 启动：(4+12) KB / 4 B × 6 周期 / 8 MHz = 4096 × 6 / 8e6 ≈ 3.07 ms
+⑤ CM4 启动：(8+24) KB / 4 B × 3 周期 / 8 MHz = 8192 × 3 / 8e6 ≈ 3.07 ms
+合计（监听窗口 20 ms）：0.265 + 1.8 + 0.08 + 20 + 3.07 + 3.07 ≈ 28.3 ms
+合计（监听窗口 0 ms）：                                        ≈  8.3 ms</div>
+<p>三个结论：第一，默认 20 ms 监听窗口是这条链里最大的一项，它的存在常被忽略；第二，启动代码在 IMO 上拷贝和清零的耗时与引导本身同一量级，大 .bss 会明显拖慢启动——这也是有些项目选择在切到高频时钟之后再清零大块内存的原因；第三，如果 SBC 看门狗的首次服务期限只有几十毫秒，这条预算就必须和它比较，确保第一次服务发生在期限之内（SBC 期限待核实）<span class="ev todo">待核实</span>。</p>
+
+<h2 id="walkthrough">八、接力赛与分步演示</h2>
+<p>第一次看启动流程时，最容易把“供电”“复位”“启动程序”和“应用初始化”混成一个动作。可以把它们理解为接力赛：前一棒必须把可用的执行环境交给后一棒；后一棒出错并不能证明前一棒一定有问题。下图只表达概念关系，具体时序和可选分支仍以对应器件资料为准。逐条指令级的动画见 <a href="s06.html#lab-boot-h">s06 动画二</a>。</p>
+<figure class="manual-figure"><div class="figure-scroll" tabindex="0" role="region" aria-label="可横向滚动的双核启动接力图"><img class="wide-diagram" src="diagrams/boot-handoff.svg" alt="供电与系统复位后由 CM0+ 经 ROM Boot、Flash Boot 到用户启动；CM0+ 继续运行，必要时准备并释放 CM4，CM4 再进入其复位入口"></div><figcaption>图 2 · 依据 CYT2BL Datasheet 第 26 页重绘的启动交接示意；不是实际产品配置。图可左右滚动。<a href="diagrams/boot-handoff.svg">打开原图</a><a href="diagrams/boot-handoff.drawio">draw.io 源文件</a></figcaption></figure>
+<section id="boot-lab" class="startup-lab" aria-labelledby="boot-lab-title"><h3 id="boot-lab-title">分步演示：什么时候需要释放第二个核？</h3>
+<p>选单核或双核，逐步点击；取消条件可观察模型停在哪里，再恢复条件继续。本模型不是芯片仿真器，不判断实际生命周期、权限、ECC、地址、时序或板卡状态，也不会执行硬件操作。</p>
+<div class="startup-options"><label for="boot-mode">假想系统<select id="boot-mode"><option value="dual">需要 CM4 的双核方案</option><option value="single">只使用 CM0+ 的方案</option></select></label><label><input type="checkbox" id="boot-power" checked>供电与复位条件假设满足</label><label><input type="checkbox" id="boot-vector" checked>CM4 向量、镜像与访问条件假设满足</label></div>
+<div class="startup-controls"><button type="button" id="boot-next">下一步</button><button type="button" id="boot-reset">重新开始</button></div>
+<ol class="startup-stages" aria-label="启动演示阶段"><li id="boot-node-1" class="startup-stage">① 复位</li><li id="boot-node-2" class="startup-stage">② ROM Boot</li><li id="boot-node-3" class="startup-stage">③ Flash Boot</li><li id="boot-node-4" class="startup-stage">④ CM0+ 入口</li><li id="boot-node-5" class="startup-stage">⑤ 软件准备</li><li id="boot-node-6" class="startup-stage">⑥ 单核运行 / 释放 CM4</li><li id="boot-node-7" class="startup-stage">⑦ CM4 入口</li></ol>
+<p id="boot-status" class="startup-status" role="status" aria-live="polite" data-step="0">等待：先选单核或双核，再按“下一步”。</p><p>切换方案会重置进度；重新开始保留勾选条件。到达某个入口只表示模型到达该步，不代表目标板、OS 或外设正常。</p><noscript><p>浏览器未启用 JavaScript；请阅读图 1、下方分棒说明及排查流程。</p></noscript></section>
+<p>每一棒的交接物可以概括为：第一棒（电源与复位）交出的是 XRES_L 的上升沿；第二棒（ROM 引导）交出的是保护状态和一段已校验的 Flash 引导；第三棒（Flash 引导）交出的是写好的 CM0+ 向量表基址和一次 CM0+ 内核复位；第四棒（CM0+ 用户程序）交出的是写好的 CM4 向量表基址和 CM4 的电源控制状态。排查时先确认交接物，再看接棒的一方。</p>
+
+<h2 id="reset">九、复位来源与 RES_CAUSE</h2>
+<p>复位的作用是让受影响的电路回到规定状态，并重新进入相应启动过程。可是“受影响的电路有哪些”“RAM 中哪些内容仍保留”“复位原因标志如何变化”都取决于复位来源。D3 表 19-1（p254）把复位分为两类：</p>
+<ul><li><strong>HV（高压）类</strong>：POR、XRES、BOD、OVD、OCD、Hibernate 唤醒、基本 WDT。它们会复位更大的范围，并清除其他复位原因标志与故障结构的数据，释放路径也更长（SID68 最大 265 µs）。</li>
+<li><strong>LV（低压）类</strong>：MCWDT、软件复位、调试复位、故障、CSV。只复位内核与应用相关逻辑，释放快（SID68A 最大 10 µs）。</li></ul>
+<p>复位原因记录在 RES_CAUSE（0x4026_1800）和 RES_CAUSE2（0x4026_1804）中，相应复位发生时置 1，直到软件清除或上电复位；默认值 0x4000_0000，即只有 bit30 RESET_PORVDDD（D2 p1698，D3 §19.2 p257）<span class="ev ds">原厂手册</span>。完整的位表见 <a href="../chip/c15.html#rescause">c15</a>，这里只给读法：</p>
+<h3>9.1 纸面算例：四个读数各说明什么</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>RES_CAUSE 读数<span class="ev hyp">假想示例</span></th><th>置位的位</th><th>解读</th></tr></thead><tbody>
+<tr><td>0x4000_0000</td><td>bit30 RESET_PORVDDD</td><td>上电以来没有发生过其他被记录的复位，或者软件清过之后只剩上电记录。POR 置位时硬件会清除其他位。</td></tr>
+<tr><td>0x0001_0000</td><td>bit16 RESET_XRES</td><td>XRES_L 被拉低过。在 HB-1 上可能来自 SBC（上电、欠压、SBC 看门狗）或调试器。此前积累的 LV 类位已被清掉。</td></tr>
+<tr><td>0x0000_0030</td><td>bit4 RESET_SOFT，bit5 RESET_MCWDT0</td><td>自上次清除以来至少发生过一次软件复位和一次 MCWDT0 复位；两者都是 LV 类，所以会累积。仅凭此值无法知道先后。</td></tr>
+<tr><td>0x0002_0001</td><td>bit17 RESET_BODVDDD，bit0 RESET_WDT</td><td>出现过 VDDD 欠压和基本 WDT 复位。两者都是 HV 类，同时存在说明软件在两次之间没有清除——这本身就提示“读后清除”的流程缺失。</td></tr></tbody></table></div>
+<p>正确的做法是：<strong>尽早读、完整保存、按策略清除</strong>。手册要求识别评估后清除这两个寄存器，才能捕获下一次复位原因。本教程只要求读取，不在定位前清除，以免破坏证据；何时清除由集成和诊断策略决定（见 <a href="../autosar/a02.html#reset">a02 第六节</a>中 <code>Mcu_GetResetReason</code> 的映射）。</p>
+<h3>9.2 “一直复位”和“不断重新启动”</h3>
+<p><strong>一直复位</strong>表示复位条件持续有效，处理器根本没有机会进入启动：XRES_L 一直为低，或电源始终达不到门限。<strong>反复重新启动</strong>表示至少发生过一次离开复位、执行若干代码后又被再次复位：XRES_L 上有周期性的低脉冲，或者 LV 类原因位在累积。前者先查电源和复位输入；后者还要查启动途中是否出现异常、看门狗或其他复位来源。</p>
+
+<h2 id="vector">十、向量表、栈与入口</h2>
+<p>对 Cortex-M 启动，向量表的第一个字提供初始主栈指针，第二个字是复位处理函数入口，最低位为 1 表示 Thumb 状态（D3 p39–40、180–182）<span class="ev ds">原厂手册</span>。<strong>表所在的位置</strong>、<strong>第一个字里存的栈顶值</strong>、<strong>第二个字里存的入口地址</strong>是三个不同对象，不能拿一个替另一个。CYT2BL 上，CM0+ 的表位置由 Flash 引导写入 <code>CPUSS_CM0_VECTOR_TABLE_BASE</code>，CM4 的表位置由用户 CM0+ 程序写入 <code>CPUSS_CM4_VECTOR_TABLE_BASE</code>；两个核进入后各自再设置本核的 VTOR。</p>
+<p>假设一份 CM4 镜像的向量表由链接配置放在“区域 A”，第一个表项写着“区域 B 的合法栈顶”，复位入口表项写着“区域 C 的复位处理程序入口”<span class="ev hyp">假想示例</span>。要让 CM4 正常进入，至少需要：A 能被启动机制和目标核访问，且满足对齐要求；B 位于允许写入的栈区域；C 指向可执行且适用于该核的有效代码。即使 A 和 C 正确，如果 B 不可写或太小，调用函数、进入异常时仍可能出错。</p>
+<p>复位入口通常要先完成工具链和软件约定的启动工作：为可修改变量准备 RAM、按需要复制初始化数据、清零应清零的区域，然后才进入后续 C 程序。“到了复位入口”不等于“到了 main”。把镜像前两个字解释出来的纸面算例、链接器与启动代码的对账方法，见 <a href="../chip/c04.html#vector">c04</a>；栈与段的布局见 <a href="s03.html">s03</a>。</p>
+
+<h2 id="cm4">十一、释放 CM4：先区分“放行”和“准备好”</h2>
+<p>Flash 引导启动 CM0+ 应用时，会先把 CM4 向量表基址设成 0xFFFF_0000 这个占位值（D3 p724）。所以用户 CM0+ 程序必须先写入真实的 CM4 向量表地址，再通过 <code>CPUSS_CM4_PWR_CTL</code> 把 CM4 置为使能状态（寄存器细节与键值见 <a href="../chip/c02.html#cm4-ctrl">c02</a>）。CM4 离开复位后先进入 ROM 引导，被识别为 CM4 后直接跳到它的向量表（D3 p165）。这里至少有三个不同问题：</p>
+<ol><li><strong>CM4 是否得到有效的启动向量？</strong>向量表基址已写入、对齐满足要求、表中两个字有效。</li>
+<li><strong>CM4 能否访问它需要的一切？</strong>ROM 引导要读的 <code>CPUSS_IDENTITY</code> 和 <code>CPUSS_CM4_PWR_CTL</code>、镜像所在 Flash、栈所在 SRAM 都要对 CM4 的保护上下文开放。</li>
+<li><strong>共享资源是否在使用前完成初始化？</strong>放行只是让 CM4 开始执行，不等于 CM0+ 为它准备的共享数据已经可见。</li></ol>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>核查对象</th><th>新手容易忽略的地方</th><th>需要的证据</th></tr></thead><tbody>
+<tr><td>镜像与向量</td><td>电脑上有一个文件，并不证明目标存储中已放入匹配的 CM4 映像。</td><td>构建与装载记录、目标核的链接结果、向量内容和实际访问条件。</td></tr>
+<tr><td>启动前栈与内存</td><td>栈落在被保留、无权限或未正确初始化的区域，可能在入口附近才暴露。</td><td>芯片地址图、链接映射、ECC 策略与目标核权限。</td></tr>
+<tr><td>核间准备标志</td><td>仅把变量写成 1 不自动证明另一核看到的数据已满足所有可见性和同步条件。</td><td>芯片 IPC 能力、编译器与 OS/供应商的同步和内存可见性规定（<a href="../chip/c02.html#ipc">c02</a>）。</td></tr>
+<tr><td>共享外设</td><td>两个核都调用同一个驱动或改同一个资源，可能覆盖配置或引起竞争。</td><td>系统资源所有权、驱动多核支持及并发约束。</td></tr>
+<tr><td>异常或复位后恢复</td><td>一方重新启动时，另一方不一定同时回到初始状态；旧标志也不一定仍可信。</td><td>具体复位范围、数据保留策略和重新同步设计。</td></tr></tbody></table></div>
+<p>CYT2BL 数据手册图 2 标注 SRAM 起始 2 KB 为内部保留；D3 p255 提示最后 6 KB 在启动时可能被原厂固件使用、跨复位不保证保持<span class="ev ds">原厂手册</span>。若依靠 RAM 里的“已经初始化”标志跳过初始化，还必须先判断复位来源、该区域是否真正保持、启动固件或其他核是否可能修改它。</p>
+
+<h2 id="stops">十二、失败停点与观察方法</h2>
+<p>下表把从上电到 CM4 用户程序的每一个可能停点，与“在那里会看到什么”“用什么只读手段确认”对应起来。所有观察都只读，不改写任何寄存器或存储。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>停点</th><th>典型现象</th><th>只读观察方法</th><th>下一步</th></tr></thead><tbody>
+<tr><td>A 电源/复位未释放</td><td>调试器完全连不上；XRES_L 持续为低</td><td>示波器看 VDDD 与 XRES_L</td><td>查 SBC 或复位电路</td></tr>
+<tr><td>B 反复复位</td><td>XRES_L 周期性低脉冲；或 RES_CAUSE 中 LV 位累积</td><td>示波器测间隔；读 RES_CAUSE/RES_CAUSE2</td><td>按第九节判读来源</td></tr>
+<tr><td>C ROM 引导受限</td><td>调试器能连 DP 却无法访问某个 AP</td><td>读 CPUSS_PROTECTION、CPUSS_AP_CTL（若可读）</td><td>确认器件生命周期与授权，不尝试改动</td></tr>
+<tr><td>D Flash 引导停在加载器或空转</td><td>CM0+ 的 PC 落在 ROM 或 SFlash 地址范围；状态字为 0xA100_0101 或 0xF100_01xx</td><td>读 IPC_STRUCT2_DATA0（0x4022_004C）；读 0x1000_0000 头两个字是否为 0xFFFF_FFFF</td><td>核对镜像是否烧录到 TOC2 指定的地址、格式是否匹配</td></tr>
+<tr><td>E 在监听窗口内</td><td>上电后约 20 ms 内断点不命中，之后才进入用户代码</td><td>对比连接时机；读 TOC2 的监听窗口设置</td><td>属于正常现象</td></tr>
+<tr><td>F CM0+ 用户启动中异常</td><td>PC 在用户 Flash，但进入了硬故障</td><td>读 SP、故障状态寄存器、异常返回地址</td><td>查栈、.data/.bss 地址、ECC 初始化（<a href="s03.html">s03</a>）</td></tr>
+<tr><td>G CM4 未被释放</td><td>CM0+ 正常运行，CM4 的 AP 显示内核处于复位或关闭</td><td>读 CPUSS_CM4_STATUS、CPUSS_CM4_PWR_CTL、CPUSS_CM4_VECTOR_TABLE_BASE（是否仍为 0xFFFF_0000）</td><td>查 CM0+ 程序是否执行到释放步骤</td></tr>
+<tr><td>H CM4 释放后立即故障</td><td>CM4 的 PC 停在 ROM 或故障处理</td><td>读 CM4 向量表前两个字；核对对齐与访问权限</td><td>查向量表地址、保护单元对 CM4 的开放</td></tr>
+<tr><td>I CM4 到达入口后停住</td><td>断点命中 CM4 复位入口，之后进入硬故障或循环</td><td>同 F</td><td>进入 C 环境与 AUTOSAR 层排查（<a href="s05.html">s05</a>）</td></tr></tbody></table></div>
+<figure class="manual-figure"><div class="figure-scroll" tabindex="0" role="region" aria-label="可横向滚动的启动排查流程图"><img class="flow-diagram" src="diagrams/boot-reset-flow.svg" alt="先确认供电与复位条件，再检查 CM0+ 入口；如果设计需要 CM4，则继续核对其镜像、向量和释放条件"></div><figcaption>图 3 · 启动排查的教学流程，不要求连接设备或修改安全配置。<a href="diagrams/boot-reset-flow.svg">打开原图</a><a href="diagrams/boot-reset-flow.puml">PlantUML 源文件</a></figcaption></figure>
+<div class="warnbox">调试器在 Flash 引导的测试模式下接管芯片、或在监听窗口内连接，都会改变“正常启动”的路径。用调试器观察到的启动过程与脱离调试器时的启动过程不一定相同；判定第①层时，最好再用一种不依赖调试器的证据（例如引脚翻转或复位原因留痕）交叉确认。</div>
+
+<h2 id="hb1">十三、课堂板 HB-1 实例</h2>
+<div class="board-card">
+<h3>13.1 上电时间线：谁先谁后</h3>
+<p>HB-1 的 3.3 V 和 XRES_L 都来自 SBC<span class="ev board">假想板卡</span>。时间线是：SBC 上电 → VCC1 建立 → SBC 在内部判据满足后释放复位输出 → XRES_L 经 47 kΩ 上拉与 1 nF 电容上升 → 越过 0.7 × VDDD 门限后芯片开始 265 µs 的内部释放过程 → ROM 引导 → Flash 引导 → 监听窗口 → CM0+ 用户代码。SBC 的复位释放延迟和看门狗首次期限都要查 SBC 手册<span class="ev todo">待核实</span>。把它们与第七节的预算放在一起，才能判断“第一次服务 SBC 看门狗”是否来得及。</p>
+<h3>13.2 SBC 看门狗复位在 MCU 一侧长什么样</h3>
+<p>SBC 看门狗超时后拉低 XRES_L。MCU 一侧：RES_CAUSE 只有 bit16 RESET_XRES；此前积累的 MCWDT、软件复位等 LV 类位被清除；故障结构的数据被清除；内部 SRAM 不保证保持。所以 MCU 自己<strong>无法</strong>区分“SBC 看门狗复位”和“调试器复位”和“SBC 欠压复位”。要区分，只能在启动后通过 SPI4（片选 CS0）读取 SBC 自己的状态寄存器——这要求 Spi 驱动在 EcuM 早期就已可用（<a href="../autosar/a01.html#initblock">a01 第六节</a>）<span class="ev todo">待核实</span>。</p>
+<h3>13.3 调试口与监听窗口</h3>
+<p>调试脚 P23.4–P23.7 在复位后由 Flash 引导配置为 SWJ 功能。HB-1 的应用不复用这些脚，所以即使把监听窗口设为 0，调试器仍然可以在用户代码运行时连接。但要注意 P23.7（TDI）同时是 64-LQFP 上唯一的 Hibernate 唤醒脚；若将来想用外部引脚把 MCU 从 Hibernate 唤醒，就必须重新分配调试脚，这时监听窗口就变成救回芯片的重要入口（见 <a href="../chip/c14.html#board">c14</a>）。</p>
+<h3>13.4 两份镜像，可能来自两方</h3>
+<p>在 CYT2BL 上，CM0+ 和 CM4 各有一份镜像。真实项目里常见的分工是：CM0+ 镜像由芯片或安全固件的提供方给出，负责释放 CM4 并提供安全服务；AUTOSAR 应用只在 CM4 上。这种分工下，应用团队排查启动问题时要先确认：CM0+ 镜像的版本、它把 CM4 向量表指向哪里、它对 CM4 开放了哪些内存区域。这三项通常写在提供方的集成说明里，需要向提供方索取，而不是从应用侧的链接脚本里猜。</p>
+<h3>13.5 一次完整的只读体检</h3>
+<ol><li>上电后不连调试器，示波器确认 VDDD 稳定、XRES_L 只有一次上升沿。</li>
+<li>连接调试器，停住 CM0+，记录 PC 所在区域、IPC_STRUCT2_DATA0、RES_CAUSE、RES_CAUSE2。</li>
+<li>读 0x1700_2018 得到 Flash 引导版本，确定适用 SID80A/81A 还是早期参数。</li>
+<li>读 CPUSS_CM4_VECTOR_TABLE_BASE 和 CPUSS_CM4_STATUS，判断 CM4 是否被释放、向量表是否已从 0xFFFF_0000 改写。</li>
+<li>读 CM4 向量表前两个字，核对栈顶在 SRAM 可用范围内、入口地址最低位为 1。</li>
+<li>放开运行，观察是否再出现 XRES_L 低脉冲。</li></ol>
+</div>
+
+<h2 id="autosar">十四、与 AUTOSAR 的边界</h2>
+<p>片上 ROM 引导和 Flash 引导属于芯片启动机制；AUTOSAR Classic 的 EcuM、OS、Mcu 等模块从 C 环境建立之后才开始工作。R22-11 EcuM §7.3（PDF p43–47）假定进入 <code>EcuM_Init</code> 之前，最小 MCU 初始化、栈和 C 变量初始化已经完成<span class="ev ds">原厂手册</span>。因此：</p>
+<ul><li>本篇所有停点 A–H 都在 AUTOSAR 之外，改 EcuM 或 OS 配置解决不了它们；</li>
+<li>停点 I 之后才进入 <code>EcuM_Init</code>、StartPreOS、StartOS 的范围，见 <a href="s05.html">s05</a> 和 <a href="../autosar/a01.html#timeline">a01 第四节</a>；</li>
+<li><code>Mcu_GetResetReason</code> 返回的标准枚举只是 RES_CAUSE 的一种归并，原始位信息要用 <code>Mcu_GetResetRawValue</code> 或直接读寄存器取得（<a href="../autosar/a02.html#reset">a02 第六节</a>）。</li></ul>
+<p>不同核是否均由 AUTOSAR OS 管理、如何同步启动、各阶段调用点在哪里，必须由实际 OS、EcuM 和供应商多核集成资料确认。</p>
+
+<h2 id="debug">十五、排障表</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>症状</th><th>证据</th><th>下一步</th></tr></thead><tbody>
+<tr><td>刚烧录的全新芯片上电后不跑用户代码，PC 在 ROM/SFlash</td><td>0x1000_0000 头两个字为 0xFFFF_FFFF；状态字非 SUCCESS</td><td>镜像没有落到 TOC2 默认地址，或根本没烧进去；核对烧录地址与镜像起点</td></tr>
+<tr><td>状态字为 0xF100_0101</td><td>TOC2 为空或无效</td><td>核对 TOC2 内容是否由构建流程正确生成；不要手工尝试改写 SFlash</td></tr>
+<tr><td>状态字为 0xF100_0107 或入口检查失败</td><td>应用结构无效，或复位入口不在合法区域</td><td>核对镜像格式与 TOC2 格式字段一致、向量表第二个字指向 Flash 或 SRAM</td></tr>
+<tr><td>上电到 main 比预期慢约 20 ms</td><td>示波器上 XRES_L 上升到第一个用户引脚动作的间隔</td><td>属于默认监听窗口；如需缩短，按授权调整 TOC2 中的监听窗口设置</td></tr>
+<tr><td>CM0+ 正常，CM4 不动，CM4 向量表基址仍为 0xFFFF_0000</td><td>CPUSS_CM4_VECTOR_TABLE_BASE 读数</td><td>CM0+ 程序没有执行到释放 CM4 的步骤；查 CM0+ 镜像版本与集成说明</td></tr>
+<tr><td>CM4 释放后立刻硬故障</td><td>CM4 向量表前两个字；故障地址</td><td>查向量表对齐、入口最低位、保护单元是否对 CM4 开放所需寄存器与内存</td></tr>
+<tr><td>HB-1 运行几百毫秒后复位，RES_CAUSE = 0x0001_0000</td><td>XRES_L 周期性低脉冲</td><td>查 SBC 看门狗首次服务时机（s00 第六节）</td></tr>
+<tr><td>启动时间比按数据手册估算的长很多</td><td>Flash 引导版本号（0x1700_2018）；TOC2_FLAGS 的时钟与监听窗口字段</td><td>手册数值的条件是 100 MHz、无监听窗口；按实际字段重新估算，早期引导版本适用另一组参数</td></tr>
+<tr><td>Hibernate 唤醒后程序从头开始，变量全部丢失</td><td>RES_CAUSE 与 Hibernate 唤醒相关的记录</td><td>属于设计行为：Hibernate 唤醒走完整引导（跳过监听窗口），需用备份寄存器保存状态（<a href="s06.html#hib">s06</a>）</td></tr>
+<tr><td>连着调试器正常、拔掉调试器后不启动</td><td>脱离调试器时的引脚或复位原因留痕</td><td>检查是否依赖了测试模式或调试器复位路径；检查调试脚外部电路</td></tr></tbody></table></div>
+
+<h2 id="quiz">十六、自测</h2>
+<div class="quiz">
+<details><summary>1. 用户的 CM0+ <code>Reset_Handler</code> 是怎样被执行的？</summary><p>Flash 引导先把 CPUSS_CM0_VECTOR_TABLE_BASE 设为用户向量表，然后执行一次 CM0+ 内核复位；内核复位后 ROM 引导再次运行，识别出这是内核复位，直接从用户向量表取 SP 和 PC，于是开始执行用户的复位处理函数（D3 p724–725）。</p></details>
+<details><summary>2. 全新芯片（TOC2 为擦除状态）会从哪里启动？</summary><p>TOC2 为 ERASED 时使用默认值：第一个用户程序在 0x1000_0000，格式为基本应用格式。若该地址头两个字也是 0xFFFF_FFFF 且加载器未禁用，则进入内置加载器等待命令。</p></details>
+<details><summary>3. 为什么上电到用户代码可能多出 20 ms？</summary><p>Flash 引导在非 Hibernate 唤醒时会开一个监听窗口，让调试器有机会接管 CM0+，默认 20 ms，可以配置为 0。</p></details>
+<details><summary>4. CM4 被释放时也要执行 ROM 引导吗？</summary><p>要进入，但不执行完整引导。ROM 引导通过 CPUSS_IDENTITY 识别出当前是 CM4，直接跳到 CPUSS_CM4_VECTOR_TABLE_BASE 指向的程序。因此这两个相关寄存器必须对 CM4 可读。</p></details>
+<details><summary>5. RES_CAUSE 读到 0x0000_0030 和 0x0001_0000，哪一个保留了更多历史？</summary><p>0x0000_0030（软件复位与 MCWDT0）保留更多：两者都是 LV 类，会累积。0x0001_0000 是 XRES，属于 HV 类，发生时清掉了之前的 LV 类位。</p></details>
+<details><summary>6. 为什么说 HB-1 上 MCU 无法自己判断是否被 SBC 看门狗复位？</summary><p>SBC 看门狗、SBC 欠压和调试器复位都经 XRES_L 进入 MCU，在 RES_CAUSE 中都只表现为 RESET_XRES；之前的 LV 记录也被清除。只有读 SBC 自己的状态寄存器才能区分。</p></details>
+<details><summary>7. 第七节算例中，如果 .bss 从 12 KB 增加到 60 KB，启动会慢多少？</summary><p>增加 48 KB，即 12 288 个字；按每字 6 个周期、8 MHz 计算约 9.2 ms。这说明在 IMO 上清零大块内存的代价不可忽视。</p></details>
+<details><summary>8. 某份配置说明里写 TOC2_FLAGS = 0x2C3，监听窗口是多长？调试脚会被配置吗？</summary><p>0x2C3 = 0b010_1100_0011。[4:2] = 0b000 = 0，监听窗口 20 ms；[6:5] = 0b10 = 2，引导中配置 SWJ 脚；[1:0] = 3，沿用 ROM 引导时钟；[8:7] = 1，不鉴别；[10:9] = 1，允许内置加载器。与 0x2CF 相比，只是监听窗口从 0 ms 变成了默认的 20 ms，所以启动时间会多出约 20 ms。</p></details>
+<details><summary>9. 为什么 SWJ_PINS_CTL 不为 2 时监听窗口也被跳过？</summary><p>监听窗口的目的是让调试器在用户代码运行前通过 SWJ 脚接管 CM0+。如果引导不配置 SWJ 脚，调试器在这段时间里本来就无法连接，等待没有意义，所以 Flash 引导直接跳过它（D3 表 34-8）。</p></details>
+</div>
+<p>读完后应能不看图说出：供电与复位为何是前提；ROM 引导、Flash 引导、用户复位入口不是同一阶段；CM4 为什么需要有效向量表及释放条件；为何一次进入入口不能证明 AUTOSAR 调度和外设均正常。</p>
+
+<h2 id="sources">十七、来源与边界</h2>
+<div class="notice">不要为验证启动而修改生命周期、保护状态、TOC2，或擦写 SFlash。实际操作需要明确授权、适用资料和恢复方案；本篇不提供此类操作。</div>
+<p class="source">原厂资料：CYT2BL Datasheet 002-28876 Rev. *J（D1）§8 PDF p26，表 30 SID68/68A/68B/80A/80B/81A/81B p146–147，表 31 与图 17 p148；Body Entry Architecture TRM 002-19314 Rev. *J（D3）p39–40、180–182（向量表），§11 BootROM p164–174，§19 复位 p253–258，§34 Flash boot p708–726；Registers TRM 002-29852 Rev. *E（D2）RES_CAUSE p1698，IPC_STRUCT2 p1040。AUTOSAR CP R22-11 <a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_ECUStateManager.pdf">ECU State Manager</a> §7.3，PDF p43–47。页码为 PDF 页码。</p>
+<p class="source">假想与待核实：HB-1 为假想板卡；启动预算中的段大小、每字周期数与时钟为假想示例。TOC2 出厂默认时钟与 <code>IPC_STRUCT[2].DATA0</code> 读取时机已按原厂文档核实；SBC 的复位释放延迟与看门狗首次期限、SBC 状态寄存器的读取方法属于板级与外部器件配置，待核实；未做实板验证。</p>
+<div class="pager"><a href="s00.html">← 最小系统边界</a><a class="nx" href="s02.html">下一篇：时钟树全链路 →</a></div></main></div></body></html>

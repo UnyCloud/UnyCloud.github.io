@@ -1,0 +1,33 @@
+@startuml
+!include _style.puml
+top to bottom direction
+title DAQ 列表生命周期（GET_DAQ_LIST_MODE 观测）
+hide empty description
+
+state "未配置\nMode = 0x00" as U
+state "已配置 · 停止\nTS=1 ⇒ 0x10" as C
+state "已选中 SELECTED\nbit0=1 ⇒ 0x11" as SEL
+state "运行 RUNNING\nbit6=1 ⇒ 0x50" as RUN {
+  state "等待事件" as W
+  state "快照 + 入队" as Q
+  state "过载 OVERLOAD" as OV
+  W --> Q : Xcp_Event(ev)\nprescaler 到点
+  Q --> W : 队列有空位
+  Q --> OV : 上一周期未发完
+  OV --> W : 发 FD 06\n或 PID 置 0x80
+}
+
+[*] --> U
+U --> C : 分配 + WRITE_DAQ\n+ E0 SET_DAQ_LIST_MODE
+C --> SEL : DE 02 select
+SEL --> RUN : DD 01 同步启动\n(自动清 SELECTED)
+C --> RUN : DE 01 单独启动
+RUN --> C : DE 00 / DD 00 停止
+SEL --> C : DD 00 stop all
+C --> U : D6 FREE_DAQ\n或 E3 CLEAR_DAQ_LIST
+
+note bottom of RUN
+  GET_STATUS 会话状态 bit6 DAQ_RUNNING = 1
+  运行中修改 DAQ 配置可能返回 FE 11 (ERR_DAQ_ACTIVE)
+end note
+@enduml

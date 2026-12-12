@@ -1,0 +1,24 @@
+@startuml
+skinparam backgroundColor #0D1726
+skinparam shadowing false
+skinparam sequenceArrowThickness 2
+title a03 · AUTOSAR CAN 通信栈 Tx / Rx 全链路穿透 UML 时序图
+
+participant "App / Com\n(信号打包)" as P0
+participant "PduR\n(无状态路由)" as P1
+participant "CanIf\n(PDU↔HTH/HRH)" as P2
+participant "Can MCAL\n(CYT2BL MRAM)" as P3
+participant "CAN 总线/SBC\n(CANH/CANL)" as P4
+
+P0 -> P1 : 1. Com_SendSignal → 打包 I-PDU → PduR_ComTransmit
+P1 -> P2 : 2. 查路由表转发 → CanIf_Transmit(TxPduId, PduInfo)
+P2 -> P3 : 3. 检查在线模式[ONLINE] → Can_Write(HTH, &Pdu)
+P3 -> P4 : 4. 写入 Message RAM TxBuf + 置位 TXBAR 发出报文
+P4 --> P3 : 5. 收到 ACK → Tx ISR / Polling → CanIf_TxConfirmation
+P4 -> P3 : 6. [接收路径] 验收滤波命中 → 进 Rx FIFO0 触发中断
+P3 -> P2 : 7. Can_Isr → CanIf_RxIndication(HRH, CanId, SDU)
+P2 -> P0 : 8. 经 PduR 路由 → Com_RxIndication 解包更新信号
+P3 --> P2 : [异常分支 BusOff] TEC>255 → CanIf_ControllerBusOff → CanSM 阶梯恢复!
+
+note over P0,P4 : 排查 CAN 不通四段切刀：Com 打包 → CanIf 句柄/模式 → MCAL Message RAM 与位时序 → SBC 收发器物理层！
+@enduml

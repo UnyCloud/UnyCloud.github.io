@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>i.MX6ULL · 从裸机到 Linux 驱动</title>
+<meta name="description" content="i.MX6ULL 学习站：十四卷主线、参考卷、互动演示、板级硬件、手写汇编与芯片手册研读。">
+<meta name="theme-color" content="#08090c">
+<style>
+:root{
+  --bg:#08090c; --line:#20242e; --line2:#2b3140;
+  --fg:#e7eaf0; --muted:#98a1b2; --dim:#6b7385;
+  --ac:#7c9cff; --ac2:#43d6a8;
+  --mono:ui-monospace,SFMono-Regular,"Cascadia Mono","Consolas",monospace;
+}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{
+  margin:0;min-height:100vh;background:var(--bg);color:var(--fg);
+  font:16px/1.75 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  overflow-x:hidden;
+}
+.bg{
+  position:fixed;inset:0;z-index:0;pointer-events:none;
+  background:
+    radial-gradient(900px 520px at 12% -10%, rgba(124,156,255,.15), transparent 70%),
+    radial-gradient(760px 460px at 92% 8%, rgba(67,214,168,.09), transparent 72%),
+    linear-gradient(180deg,#0a0c11 0%,#08090c 46%,#07080a 100%);
+}
+.bg::after{
+  content:"";position:absolute;inset:0;
+  background-image:linear-gradient(rgba(255,255,255,.028) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.028) 1px,transparent 1px);
+  background-size:64px 64px;
+  mask-image:radial-gradient(70% 55% at 50% 0%,#000 30%,transparent 100%);
+}
+.wrap{position:relative;z-index:1;max-width:1080px;margin:0 auto;padding:clamp(26px,5vw,64px) clamp(18px,4vw,40px) 40px}
+
+.hero{position:relative}
+.hero .badge{
+  display:inline-flex;align-items:center;gap:8px;
+  font:600 11px/1 var(--mono);letter-spacing:.18em;color:#9fb0d8;
+  padding:7px 12px;border:1px solid var(--line2);border-radius:999px;background:rgba(124,156,255,.06);
+  text-transform:uppercase;
+}
+.hero .badge::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--ac2);box-shadow:0 0 10px var(--ac2)}
+.hero .back{
+  position:absolute;top:0;right:0;font:600 12px/1 var(--mono);color:var(--dim);
+  text-decoration:none;padding:7px 11px;border:1px solid var(--line);border-radius:8px;
+}
+.hero .back:hover{color:#cfe0ff;border-color:#3a4560}
+h1{
+  margin:22px 0 0;font-size:clamp(28px,5.4vw,50px);line-height:1.2;letter-spacing:-.01em;font-weight:800;
+  background:linear-gradient(96deg,#ffffff 8%,#cfd8ff 46%,#8fe9cf 92%);
+  -webkit-background-clip:text;background-clip:text;color:transparent;
+}
+.hero .lead{margin:16px 0 0;max-width:64ch;color:#b6bfcd;font-size:clamp(14.5px,1.6vw,16.5px)}
+
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin:clamp(34px,5vw,52px) 0 0}
+.card{
+  display:flex;flex-direction:column;text-decoration:none;color:inherit;
+  padding:clamp(18px,2.2vw,22px);border:1px solid var(--line);border-radius:14px;
+  background:linear-gradient(180deg,rgba(255,255,255,.04),rgba(255,255,255,.012));
+  transition:border-color .2s,transform .2s,background .2s;
+}
+.card:hover{border-color:#3a4560;transform:translateY(-2px);background:linear-gradient(180deg,rgba(124,156,255,.07),rgba(255,255,255,.012))}
+.card .meta{display:flex;align-items:baseline;gap:10px}
+.card .no{font:700 11px/1 var(--mono);letter-spacing:.14em;color:var(--dim)}
+.card .kind{font:600 11px/1 var(--mono);letter-spacing:.1em;color:#8b95a8;text-transform:uppercase}
+.card h2{margin:12px 0 8px;font-size:clamp(16.5px,1.9vw,18.5px);line-height:1.4;font-weight:700;letter-spacing:.01em}
+.card p{margin:0;font-size:13.5px;line-height:1.75;color:#a5aebd}
+.card .cta{
+  margin-top:auto;padding-top:18px;
+}
+.card .cta span{
+  display:inline-flex;align-items:center;gap:7px;
+  font:600 12px/1.1 var(--mono);letter-spacing:.02em;color:#a9c2ff;
+  padding:7px 11px;border:1px solid rgba(124,156,255,.26);border-radius:8px;background:rgba(124,156,255,.06);
+  transition:border-color .2s,color .2s,background .2s;
+}
+.card:hover .cta span{border-color:rgba(67,214,168,.55);color:#7ff0c9;background:rgba(67,214,168,.07)}
+
+.note{
+  margin-top:clamp(30px,4.5vw,44px);padding:16px 18px;border:1px solid var(--line);border-radius:12px;
+  background:rgba(255,255,255,.02);font-size:13.5px;line-height:1.8;color:#9aa3b2;
+}
+.note b{color:#c2cddf;font-weight:600}
+.note code{font-family:var(--mono);font-size:.92em;color:#cfe0ff;background:rgba(124,156,255,.10);border:1px solid rgba(124,156,255,.20);border-radius:5px;padding:1px 5px}
+
+footer{
+  display:flex;flex-wrap:wrap;gap:10px 18px;justify-content:space-between;align-items:center;
+  margin-top:clamp(44px,7vw,80px);padding-top:20px;border-top:1px solid var(--line);
+  font-size:12.5px;color:var(--dim);
+}
+
+@media (max-width:900px){.grid{grid-template-columns:repeat(2,1fr)}}
+@media (max-width:600px){
+  .wrap{padding-top:34px}
+  .grid{grid-template-columns:1fr}
+  .hero .back{position:static;display:inline-flex;margin-top:14px}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<div class="bg" aria-hidden="true"></div>
+<div class="wrap">
+
+  <header class="hero">
+    <div class="badge">i.mx6ull</div>
+    <a class="back" href="../../index.html">← 知识库</a>
+    <h1>从裸机到 Linux 驱动</h1>
+    <p class="lead">用 i.MX6ULL 这一条线，把计算机从最底层到应用层串起来：比特与门电路 → CPU 与指令 → 内存、中断、总线 → 内核与驱动 → 应用。六个入口各管一段，不确定从哪开始就走十四卷。</p>
+  </header>
+
+  <main class="grid">
+    <a class="card" href="juan/index.html">
+      <div class="meta"><span class="no">01</span><span class="kind">主线</span></div>
+      <h2>十四卷 · 从零学计算机</h2>
+      <p>卷 00 起步到卷 13 产品化，115 篇（新增嵌入式 C 生死七关与 QEMU 零开发板实战）。先在总览里挑一卷，进去左栏只列这一卷的篇目。</p>
+      <div class="cta"><span>打开总览 →</span></div>
+    </a>
+
+    <a class="card" href="ref/index.html">
+      <div class="meta"><span class="no">02</span><span class="kind">参考卷</span></div>
+      <h2>Linux 理论与上板实践</h2>
+      <p>T01–T18 讲分层、调度、地址翻译、VFS、设备模型、启动链；C01–C14 是从装系统到写驱动的实操。</p>
+      <div class="cta"><span>打开参考卷 →</span></div>
+    </a>
+
+    <a class="card" href="viz/index.html">
+      <div class="meta"><span class="no">03</span><span class="kind">互动</span></div>
+      <h2>互动台 · 14 台动画实验室</h2>
+      <p>二进制与逻辑门、C 指针与对齐、流水线与调用栈、进程调度、TCP/epoll、I2C/SPI 示波器、LED 驱动排障、Kernel Oops 破案，加时钟/MMU/GPIO/中断/启动/Cache。</p>
+      <div class="cta"><span>打开互动台 →</span></div>
+    </a>
+
+    <a class="card" href="hardware/index.html">
+      <div class="meta"><span class="no">04</span><span class="kind">硬件</span></div>
+      <h2>手上这块板子</h2>
+      <p>板子地图、上电到 shell 的五段路、启动拨码与引脚复用；底子薄就从六篇 52 章硬件课起，每章都能在板子上验。</p>
+      <div class="cta"><span>打开硬件入口 →</span></div>
+    </a>
+
+    <a class="card" href="asm/index.html">
+      <div class="meta"><span class="no">05</span><span class="kind">汇编</span></div>
+      <h2>手写 ARM 汇编</h2>
+      <p>十篇文章，从一条 mov 到裸机点灯。三个小工具加 20 道题，每题都写了验收法。</p>
+      <div class="cta"><span>打开汇编 →</span></div>
+    </a>
+
+    <a class="card" href="manual/index.html">
+      <div class="meta"><span class="no">06</span><span class="kind">手册</span></div>
+      <h2>芯片手册研读</h2>
+      <p>六份文档各自管什么、RM 一章的五段骨架、寄存器表逐列读，再到「板子上的脚 → dts」的查表路径。</p>
+      <div class="cta"><span>打开手册 →</span></div>
+    </a>
+
+    <a class="card" href="rm/index.html">
+      <div class="meta"><span class="no">07</span><span class="kind">逐章</span></div>
+      <h2>参考手册 60 章</h2>
+      <p>4127 页拆成 60 章：七篇分组、全部可读，每章七步画布、寄存器位域、公式推导与判据。</p>
+      <div class="cta"><span>打开计划目录 →</span></div>
+    </a>
+  </main>
+
+  <div class="note">
+    <b>怎么读。</b>第一次进来走主线：在 <code>十四卷总览</code> 里挑一卷，一篇篇往下点，看完再回总览选下一卷。只想查某个机制，去参考卷按章找。<br>
+    这份笔记只用来记录和自查，不追进度；全站内容不断扩充中。
+  </div>
+
+  <footer>
+    <span>静态页面 · 无统计脚本 · 无第三方请求</span>
+    <a href="../../index.html" style="color:#8fb0ff;text-decoration:none">← 返回知识库</a>
+  </footer>
+
+</div>
+</body>
+</html>

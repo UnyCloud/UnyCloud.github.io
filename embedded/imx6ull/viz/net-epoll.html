@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TCP 三次握手与 epoll 事件循环动画台 · i.MX6ULL</title>
+<style>
+*{box-sizing:border-box}
+:root{
+  --bg:#0a0e17; --card:#101726; --line:rgba(110,168,254,.18);
+  --fg:#e6ecfa; --muted:#8ea0c0; --cy:#3ddbd9; --ac:#7c9cff; --ok:#43d6a8; --warn:#ffb85c; --bad:#ff6b7a;
+  --mono:ui-monospace,SFMono-Regular,"Cascadia Mono",Consolas,monospace;
+}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+.wrap{max-width:1060px;margin:0 auto;padding:24px 16px 52px}
+body.in-iframe .wrap{padding:12px 12px 24px}
+body.in-iframe .nav-top{display:none}
+.nav-top{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px}
+a.back{display:inline-block;padding:6px 12px;border:1px solid rgba(110,168,254,.28);border-radius:9px;color:#cfdcf7;text-decoration:none;font-size:12.5px}
+a.back:hover{border-color:var(--cy);color:var(--cy)}
+h1{font-size:22px;margin:0 0 6px}
+.sub{color:var(--muted);font-size:13.5px;margin:0 0 14px}
+.tabs{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px}
+.tab{padding:8px 15px;border-radius:10px;border:1px solid var(--line);background:#0c1220;color:var(--muted);cursor:pointer;font:600 13.5px/1 inherit}
+.tab.on{background:rgba(61,219,217,.14);border-color:var(--cy);color:#eafcff}
+.pane{display:none}.pane.on{display:block}
+.box{border:1px solid var(--line);border-radius:14px;padding:16px;background:linear-gradient(180deg,rgba(16,23,38,.94),rgba(11,16,28,.96));margin-bottom:14px}
+.btns{display:flex;flex-wrap:wrap;gap:7px;align-items:center;margin-bottom:10px}
+.btn{padding:6px 11px;border-radius:8px;border:1px solid rgba(110,168,254,.26);background:rgba(255,255,255,.03);color:#d5e2fa;font:600 12.5px/1.2 inherit;cursor:pointer}
+.btn:hover{border-color:var(--cy);color:#fff}
+.btn.on{background:rgba(61,219,217,.18);border-color:var(--cy);color:#fff}
+.btn.bad.on{background:rgba(255,107,122,.22);border-color:var(--bad);color:#fff}
+
+/* TCP stage */
+.tcp-stage{display:grid;grid-template-columns:180px 1fr 180px;gap:10px;align-items:center;margin:14px 0}
+.host{padding:14px;border-radius:12px;border:1px solid var(--line);background:#0b1220;text-align:center}
+.host b{display:block;font-size:14.5px;color:#fff}
+.host .st{display:inline-block;margin-top:8px;padding:4px 9px;border-radius:999px;font:700 11.5px/1 var(--mono);background:rgba(124,156,255,.16);color:#b7ccff;border:1px solid rgba(124,156,255,.4)}
+.host .st.est{background:rgba(67,214,168,.2);color:#9effdd;border-color:var(--ok)}
+.host .st.wait{background:rgba(255,184,92,.2);color:#ffdca8;border-color:var(--warn)}
+.wire-zone{display:flex;flex-direction:column;gap:8px}
+.pkt{padding:7px 12px;border-radius:9px;border:1px solid rgba(110,168,254,.2);background:#0d1526;font:600 12.5px/1.3 var(--mono);display:flex;justify-content:space-between;align-items:center;opacity:.3;transition:.25s}
+.pkt.done{opacity:.85;border-color:rgba(67,214,168,.4)}
+.pkt.cur{opacity:1;border-color:var(--cy);background:rgba(61,219,217,.15);box-shadow:0 0 16px rgba(61,219,217,.22);transform:scale(1.01)}
+.pkt.lost{opacity:1;border-color:var(--bad);background:rgba(255,107,122,.16);color:#ffd0d6;text-decoration:line-through}
+
+/* epoll stage */
+.fd-grid{display:grid;grid-template-columns:repeat(8,1fr);gap:7px;margin:12px 0}
+.fd{padding:9px 6px;border-radius:9px;border:1px solid rgba(110,168,254,.2);background:#0c1322;text-align:center;font:700 12px/1.3 var(--mono);cursor:pointer;user-select:none;transition:.15s}
+.fd:hover{border-color:var(--cy)}
+.fd small{display:block;font-size:10px;color:#7285a8;font-weight:500;margin-top:2px}
+.fd.has{border-color:var(--ok);background:rgba(67,214,168,.18);color:#b7ffe6;box-shadow:0 0 12px rgba(67,214,168,.3)}
+.fd.scan{outline:2px solid var(--warn);background:rgba(255,184,92,.18)}
+.fd.picked{outline:2px solid var(--cy);background:rgba(61,219,217,.25);color:#fff}
+
+.stat-bar{display:flex;flex-wrap:wrap;gap:12px;margin:10px 0;font:600 13px/1.4 var(--mono)}
+.stat-bar span{padding:6px 11px;border-radius:8px;border:1px solid var(--line);background:#0a111f}
+.narr{padding:11px 14px;border-radius:10px;border-left:3px solid var(--cy);background:rgba(61,219,217,.07);font-size:13.5px;color:#dce8ff}
+@media(max-width:760px){.tcp-stage{grid-template-columns:1fr}.fd-grid{grid-template-columns:repeat(4,1fr)}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="nav-top">
+    <a class="back" href="index.html">← 互动台目录</a>
+    <a class="back" href="../index.html">⌂ i.MX6ULL 学习站</a>
+    <a class="back" href="../../../index.html">⌂ 知识库</a>
+  </div>
+  <h1>TCP 三次握手与 epoll 事件循环动画台</h1>
+  <p class="sub">看清网络包怎么建立连接、丢包怎么重传；再亲手对比 select「挨个问」与 epoll「谁响铃只叫谁」的巨大性能差距。</p>
+
+  <div class="tabs">
+    <button type="button" class="tab on" data-tab="t-tcp">① TCP 三次握手 / 丢包重传 / 挥手</button>
+    <button type="button" class="tab" data-tab="t-epoll">② select 轮询 vs epoll 就绪链表</button>
+  </div>
+
+  
+  <div class="pane on" id="t-tcp">
+    <div class="box">
+      <div class="btns">
+        <button type="button" class="btn on" data-tsc="normal">完整流程：握手 → 发数据 → 挥手</button>
+        <button type="button" class="btn bad" data-tsc="drop">⚠ 模拟丢包：SYN-ACK 丢了看重传</button>
+        <button type="button" class="btn" id="tPrev">← 上一步</button>
+        <button type="button" class="btn on" id="tPlay">▶ 自动播放</button>
+        <button type="button" class="btn" id="tNext">下一步 →</button>
+      </div>
+      <div class="tcp-stage">
+        <div class="host"><b>i.MX6ULL 客户端</b><small style="color:var(--muted)">192.168.1.101</small><div class="st" id="cState">CLOSED</div></div>
+        <div class="wire-zone" id="wireZone"></div>
+        <div class="host"><b>PC 服务端</b><small style="color:var(--muted)">192.168.1.50:8080</small><div class="st" id="sState">LISTEN</div></div>
+      </div>
+      <div class="narr" id="tcpNarr"></div>
+    </div>
+  </div>
+
+  
+  <div class="pane" id="t-epoll">
+    <div class="box">
+      <div class="btns">
+        <span style="font-size:12px;color:var(--muted)">点击下方任意 Socket 格子让它「来数据」，再点运行对比：</span>
+        <button type="button" class="btn on" id="btnEpoll">⚡ 用 epoll_wait() 收数据 (O(1))</button>
+        <button type="button" class="btn" id="btnSelect">🐢 用 select() 逐个扫一遍 (O(N))</button>
+        <button type="button" class="btn" id="btnRand">🎲 随机来 2 个客户端数据</button>
+      </div>
+      <div class="fd-grid" id="fdGrid"></div>
+      <div class="stat-bar">
+        <span>监控连接数：<b>16</b>（真实服务器可达 100,000）</span>
+        <span>有数据的活跃连接：<b id="actCnt" style="color:var(--ok)">2</b></span>
+        <span>本次内核检查次数：<b id="scanCnt" style="color:var(--cy)">0</b></span>
+      </div>
+      <div class="narr" id="epollNarr">先点几个格子模拟客户端发来数据，再分别点「epoll_wait()」和「select()」看扫描次数差异！</div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function(){
+  if(window.self !== window.top) document.body.classList.add('in-iframe');
+  function openTab(id){
+    document.querySelectorAll('.tab').forEach(function(x){ x.classList.toggle('on', x.dataset.tab===id); });
+    document.querySelectorAll('.pane').forEach(function(p){ p.classList.toggle('on', p.id===id); });
+  }
+  document.querySelectorAll('.tab').forEach(function(b){ b.onclick = function(){ openTab(b.dataset.tab); }; });
+  if(location.hash && document.getElementById(location.hash.slice(1))) openTab(location.hash.slice(1));
+
+  /* ---------- TAB 1: TCP ---------- */
+  var TSC = {
+    normal: [
+      {dir:'→', txt:'1. SYN (seq=100)', cs:'SYN_SENT', ss:'LISTEN', note:'<b>第 1 次握手：</b>板子敲门问「我能发、你听得到吗？我的起始序号是 100」。'},
+      {dir:'←', txt:'2. SYN + ACK (seq=500, ack=101)', cs:'SYN_SENT', ss:'SYN_RCVD', note:'<b>第 2 次握手：</b>服务端回复「我听到了(ack=101)！我也发个包给你，你听得到吗？(seq=500)」。'},
+      {dir:'→', txt:'3. ACK (ack=501)', cs:'ESTABLISHED', ss:'ESTABLISHED', est:1, note:'<b style="color:var(--ok)">第 3 次握手完成 → ESTABLISHED！</b>双方都确认了彼此「能发也能收」，连接正式建立！'},
+      {dir:'→', txt:'4. PSH+ACK 数据: "TEMP=26.5C"', cs:'ESTABLISHED', ss:'ESTABLISHED', est:1, note:'<b>发送传感器数据：</b>应用层调用 <code>send()</code>，数据装进 <code>sk_buff</code> 经网卡发出。'},
+      {dir:'←', txt:'5. ACK (确认收到 10 字节)', cs:'ESTABLISHED', ss:'ESTABLISHED', est:1, note:'<b>可靠确认：</b>对端回 ACK，板子内核才敢把发送缓冲区里的备份释放掉。'},
+      {dir:'→', txt:'6. FIN (我要关了)', cs:'FIN_WAIT_1', ss:'CLOSE_WAIT', wait:1, note:'<b>四次挥手开始：</b>板子不再发数据，但依然可以接收服务端还没发完的数据（半关闭）。'},
+      {dir:'←', txt:'7. ACK + FIN (收到，我也关)', cs:'TIME_WAIT', ss:'LAST_ACK', wait:1, note:'<b>TIME_WAIT（2MSL）：</b>主动关闭方必须多等一会儿再彻底消失，防止最后一个 ACK 丢了或旧包迷路串台！'}
+    ],
+    drop: [
+      {dir:'→', txt:'1. SYN (seq=100)', cs:'SYN_SENT', ss:'LISTEN', note:'板子发出第一次握手 SYN，启动 RTO 重传定时器（默认约 1 秒）。'},
+      {dir:'←', txt:'2. SYN+ACK ❌ 在路由器丢包了！', cs:'SYN_SENT', ss:'SYN_RCVD', lost:1, note:'<b style="color:var(--bad)">网络抖动丢包！</b>服务端的 SYN+ACK 半路消失，板子收不到回复，服务端也等不到第 3 次 ACK。'},
+      {dir:'→', txt:'3. [超时 1s] 重传 SYN (seq=100)', cs:'SYN_SENT', ss:'SYN_RCVD', wait:1, note:'<b style="color:var(--warn)">指数退避重传！</b>板子 1 秒没收到回音，自动重发 SYN（再丢就等 2s、4s、8s…）。'},
+      {dir:'←', txt:'4. SYN+ACK (seq=500, ack=101)', cs:'SYN_SENT', ss:'SYN_RCVD', note:'这次网络通畅，板子顺利收到了 SYN+ACK！'},
+      {dir:'→', txt:'5. ACK (ack=501)', cs:'ESTABLISHED', ss:'ESTABLISHED', est:1, note:'<b style="color:var(--ok)">✓ 恢复并建连成功！</b>应用层只觉得 connect() 多卡了 1 秒，完全无感知——这就是 TCP 不可靠网络上的可靠传输。'}
+    ]
+  };
+  var tKey = 'normal', tStep = 0, tTimer = null;
+  function paintTcp(){
+    var arr = TSC[tKey];
+    if(tStep >= arr.length) tStep = arr.length - 1;
+    if(tStep < 0) tStep = 0;
+    var cur = arr[tStep];
+    var cs = document.getElementById('cState'), ss = document.getElementById('sState');
+    cs.textContent = cur.cs; ss.textContent = cur.ss;
+    cs.className = 'st' + (cur.est?' est':(cur.wait?' wait':''));
+    ss.className = 'st' + (cur.est?' est':(cur.wait?' wait':''));
+    document.getElementById('wireZone').innerHTML = arr.map(function(p, i){
+      var cls = 'pkt' + (i < tStep ? ' done' : '') + (i === tStep ? (p.lost ? ' lost' : ' cur') : '');
+      return '<div class="' + cls + '"><span>' + p.txt + '</span><span>' + p.dir + '</span></div>';
+    }).join('');
+    document.getElementById('tcpNarr').innerHTML = cur.note;
+  }
+  document.querySelectorAll('[data-tsc]').forEach(function(b){
+    b.onclick = function(){
+      tKey = b.dataset.tsc; tStep = 0;
+      if(tTimer){ clearInterval(tTimer); tTimer = null; document.getElementById('tPlay').textContent = '▶ 自动播放'; }
+      document.querySelectorAll('[data-tsc]').forEach(function(x){ x.classList.toggle('on', x===b); });
+      paintTcp();
+    };
+  });
+  document.getElementById('tPrev').onclick = function(){ tStep--; paintTcp(); };
+  document.getElementById('tNext').onclick = function(){ tStep++; paintTcp(); };
+  document.getElementById('tPlay').onclick = function(){
+    if(tTimer){ clearInterval(tTimer); tTimer = null; this.textContent = '▶ 自动播放'; return; }
+    if(tStep >= TSC[tKey].length - 1) tStep = 0;
+    this.textContent = '⏸ 暂停';
+    tTimer = setInterval(function(){
+      if(tStep < TSC[tKey].length - 1){ tStep++; paintTcp(); }
+      else { clearInterval(tTimer); tTimer = null; document.getElementById('tPlay').textContent = '▶ 自动播放'; }
+    }, 1150);
+  };
+  paintTcp();
+
+  /* ---------- TAB 2: select vs epoll ---------- */
+  var activeFds = { 3:true, 11:true };
+  var eTimer = null;
+  function paintFds(scanIdx, pickedSet){
+    var g = document.getElementById('fdGrid');
+    var html = '', cnt = 0;
+    for(var i=0;i<16;i++){
+      var has = !!activeFds[i];
+      if(has) cnt++;
+      var cls = 'fd' + (has ? ' has' : '') + (scanIdx === i ? ' scan' : '') + (pickedSet && pickedSet[i] ? ' picked' : '');
+      html += '<div class="' + cls + '" data-fd="' + i + '">fd=' + (i+4) + '<small>' + (has ? '有数据!' : '空闲') + '</small></div>';
+    }
+    g.innerHTML = html;
+    document.getElementById('actCnt').textContent = cnt;
+    g.querySelectorAll('[data-fd]').forEach(function(el){
+      el.onclick = function(){
+        var k = +el.dataset.fd;
+        activeFds[k] = !activeFds[k];
+        paintFds(-1, null);
+      };
+    });
+  }
+
+  document.getElementById('btnSelect').onclick = function(){
+    if(eTimer){ clearInterval(eTimer); eTimer = null; }
+    var i = 0, picked = {};
+    document.getElementById('epollNarr').innerHTML = '<b>select() 开始傻瓜式全量扫描：</b>内核和用户态都不知道谁有数据，必须把 0~15 号全部挨个问一遍！';
+    eTimer = setInterval(function(){
+      if(activeFds[i]) picked[i] = true;
+      document.getElementById('scanCnt').textContent = (i + 1) + ' 次（全表 O(N)）';
+      paintFds(i, picked);
+      i++;
+      if(i >= 16){
+        clearInterval(eTimer); eTimer = null;
+        document.getElementById('epollNarr').innerHTML = '<b style="color:var(--warn)">select() 扫描完毕：</b>明明只有 ' + Object.keys(picked).length + ' 个连接有数据，却白白检查了全部 16 个！如果有 10 万连接，每次唤醒都要扫 10 万遍，CPU 直接拉满！';
+      }
+    }, 110);
+  };
+
+  document.getElementById('btnEpoll').onclick = function(){
+    if(eTimer){ clearInterval(eTimer); eTimer = null; }
+    var list = Object.keys(activeFds).filter(function(k){ return activeFds[k]; }).map(Number);
+    var picked = {};
+    list.forEach(function(k){ picked[k] = true; });
+    document.getElementById('scanCnt').textContent = list.length + ' 次（精准 O(活跃数)！）';
+    paintFds(-1, picked);
+    document.getElementById('epollNarr').innerHTML =
+      '<b style="color:var(--ok)">⚡ epoll_wait() 一瞬精准拿走 ' + list.length + ' 个就绪连接！</b>网卡收到包触发回调时，内核早就把有数据的 fd 悄悄塞进了就绪链表 <code>rdllist</code>。哪怕挂着 10 万个空闲连接，<code>epoll_wait</code> 也完全不扫它们！';
+  };
+
+  document.getElementById('btnRand').onclick = function(){
+    activeFds = {};
+    var a = Math.floor(Math.random()*16), b = (a + 5 + Math.floor(Math.random()*8)) % 16;
+    activeFds[a] = true; activeFds[b] = true;
+    document.getElementById('scanCnt').textContent = '0';
+    paintFds(-1, null);
+  };
+  paintFds(-1, null);
+})();
+</script>
+</body>
+</html>

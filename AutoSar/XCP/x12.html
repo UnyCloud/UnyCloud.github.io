@@ -1,0 +1,803 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta name="robots" content="noindex, nofollow">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>x12 · 工程排障手册、安全边界与量产收口 | XCP 从零到大神</title>
+  <link rel="stylesheet" href="assets/xcp.css">
+  <script src="assets/xcp-stage.js"></script>
+  <script src="assets/xcp-labs.js"></script>
+  <script src="assets/xcp-nav.js" defer></script>
+</head>
+<body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+  <div class="brand"><span class="dot"></span>XCP 从零到大神</div>
+  <div class="spacer"></div>
+  <button type="button" class="top-btn" data-open-search>🔍 搜索 (/)</button>
+  <label for="navChk" class="nav-btn">☰ 目录</label>
+  <a class="top-btn" href="index.html">⌂ 总目录</a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+  <aside id="sidebar" aria-label="XCP 教程目录">
+    <div class="vol-h">XCP 从零到大神 · 15 章</div>
+    <ol>
+      <li><a href="index.html"><span class="no">目录</span><span>全书总目录与学习路线</span></a></li>
+      <li><a href="x00.html"><span class="no">x00</span><span>XCP 是什么：3 分钟直觉入门</span></a></li>
+      <li><a href="x01.html"><span class="no">x01</span><span>汽车标定与测量全景</span></a></li>
+      <li><a href="x02.html"><span class="no">x02</span><span>XCP 协议基石与报文帧解剖</span></a></li>
+      <li><a href="x03.html"><span class="no">x03</span><span>主从握手、连接与保护解锁</span></a></li>
+      <li><a href="x04.html"><span class="no">x04</span><span>在线测量：Polling vs DAQ vs STIM</span></a></li>
+      <li><a href="x05.html"><span class="no">x05</span><span>在线标定与页切换 CAL / PAG</span></a></li>
+      <li><a href="x06.html"><span class="no">x06</span><span>硬件 Overlay 原理与实战</span></a></li>
+      <li><a href="x07.html"><span class="no">x07</span><span>ECU 刷写 PGM 与内存布局</span></a></li>
+      <li><a href="x08.html"><span class="no">x08</span><span>A2L 描述文件深度解析</span></a></li>
+      <li><a href="x09.html"><span class="no">x09</span><span>传输层详解：CAN/CAN-FD 与以太网</span></a></li>
+      <li><a href="x10.html"><span class="no">x10</span><span>AUTOSAR BSW 中的 XCP 栈</span></a></li>
+      <li><a href="x11.html"><span class="no">x11</span><span>上位机实战：CANape 与自建客户端</span></a></li>
+      <li><a href="x12.html" class="active" aria-current="page"><span class="no">x12</span><span>高频踩坑、故障诊断与量产边界</span></a></li>
+      <li><a href="x13.html"><span class="no">x13</span><span>参考资料与官网索引</span></a></li>
+      <li><a href="x14.html"><span class="no">x14</span><span>XCP 命令大字典（全 62 条）</span></a></li>
+    </ol>
+  </aside>
+  <main class="doc">
+    <div class="doc-kicker">x12 · 排障手册与信息安全</div>
+    <h1>工程排障手册、安全边界与<em>量产收口</em></h1>
+    <div class="doc-meta">
+      <span class="meta-pill">先修：x03~x11</span>
+      <span class="meta-pill">依据：ASAM XCP · ISO/SAE 21434 · ISO 26262</span>
+      <span class="meta-pill">实验 L11 排查树 + L12-B Trace 诊断台</span>
+      <span class="meta-pill">统一虚构工程 VZC-1</span>
+    </div>
+    <p class="lede">
+      这一章是全书的“急诊科 + 安全门卫”：前半讲<strong>五层排障法</strong>、<strong>TOP 25 现场故障矩阵</strong>与 <strong>4 桩字节级悬案</strong>；后半讲<strong>量产收口</strong>——三级方案、ASIL-D 干扰自由、C 门控与白名单代码、Python Trace 扫描脚本、SOP 前 15 项自检表。全部示例基于虚构工程 VZC-1：命令 <code>0x7A0</code>、应答 <code>0x7A1</code>，标定段 <code>0x80080000</code>（64 KB），<code>VzcTorqueLim</code> 位于 <code>0x80081020</code>。
+    </p>
+
+    <h2 id="lab-l11">交互实验室 L11：故障症状交互排查树</h2>
+    <section class="v3-stage" aria-label="L11 故障症状交互排查树">
+      <div class="v3-stage-head">
+        <h3 class="v3-stage-title">L11 · 选择你当前遇到的现场症状，立即获取从底向上的 3 步定位法</h3>
+        <span class="v3-stage-badge">排障树</span>
+      </div>
+      <div class="v3-controls">
+        <button type="button" class="v3-btn primary" data-diag="no-conn">1. 发 CONNECT 完全无应答</button>
+        <button type="button" class="v3-btn" data-diag="err-lock">2. 连上了但报错 0x25 ACCESS_LOCKED</button>
+        <button type="button" class="v3-btn" data-diag="no-effect">3. 改数回 0xFF 但控制算法没反应</button>
+        <button type="button" class="v3-btn" data-diag="overload">4. DAQ 波形断崖/报 EV_DAQ_OVERLOAD</button>
+        <button type="button" class="v3-btn" data-diag="garbage">5. 读出数值乱码/改完立刻死机</button>
+      </div>
+      <div id="l11DiagBox" class="v3-verdict" style="line-height:1.7;">点击上方任意故障症状查看排查路径。</div>
+    </section>
+
+    <h2 id="method">1. 系统化五层排障方法论：从物理层到应用层</h2>
+    <p>新手排 XCP 的通病是“跳层”：CONNECT 没反应就怀疑 A2L，DAQ 丢帧就改采样率。老手<strong>严格自底向上</strong>，每层用 Trace 里一个可观测证据“排除”后再往上：物理层决定帧能否出线，传输层决定 PDU 能否到协议栈，会话安全层决定命令能否被接受，协议内存层决定命令能否执行，标定缓存层决定“执行了”是否等于“生效了”。</p>
+
+    <h3>1.1 30 秒定界：拿到 Trace 的第一眼</h3>
+    <p>只做下面五个动作，不翻任何文档，就能把 90% 的问题钉进某一层：</p>
+    <ol>
+      <li><strong>过滤两个 ID</strong>：只留 <code>0x7A0</code>（主站命令）与 <code>0x7A1</code>（从站应答与 DAQ DTO）。其余周期报文先全部屏蔽，避免干扰视线。</li>
+      <li><strong>数 Error Frame 与 ACK</strong>：错误帧、BusOff、<em>无 ACK</em> 任何一项出现，都属于 L1，别往上层看。</li>
+      <li><strong>给每条 <code>7A0</code> 找配对的 <code>7A1</code></strong>：只要出现“有命令无应答”，就是 L2（或门控静默）；回包时延也在这里读，XCP 默认 T1 超时通常为 1 s 量级。</li>
+      <li><strong>看 <code>7A1</code> 首字节分类</strong>：<code>FF</code> 正响应、<code>FE</code> 错误包（第 2 字节是错误码）、<code>FD</code> 异步事件、<code>FC</code> 服务请求、<code>00~FB</code> 为 DAQ 的 DTO。</li>
+      <li><strong>按错误码归层</strong>：<code>FE 25/29/33</code> 归 L3，<code>FE 22/23/24/30/32</code> 归 L4；全是 <code>FF</code> 但现象不对，则必然是 L5。</li>
+    </ol>
+    <p>首字节速记：<code>FF</code> 正响应（<strong>不代表业务生效</strong>，L5 故障都伪装在这里）；<code>FE xx</code> 错误包；<code>FD 06</code> EV_DAQ_OVERLOAD、<code>FD 07</code> EV_SESSION_TERMINATED；<code>00~FB</code> 为 DAQ DTO，看 PID 连续性与时间戳单调性。</p>
+
+    <figure class="puml-fig">
+      <div class="fig-head">
+        <span>图 12-1 · 总线 Trace 五层根因分诊（30 秒定界）</span>
+        <span>diagrams/x12_trace_triage_matrix.svg</span>
+      </div>
+      <div class="fig-scroll">
+        <img src="diagrams/x12_trace_triage_matrix.svg" alt="五层根因分诊图">
+      </div>
+      <figcaption>自上而下逐层“排除”：每个菱形判定都对应 Trace 上一个能直接目视的证据，命中“否”即停止向下，在该层深挖。</figcaption>
+    </figure>
+
+    <h3>1.2 五层定义与 1 分钟动作</h3>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>层</th><th>名称</th><th>Trace 上的第一眼证据</th><th>典型根因</th><th>1 分钟动作</th><th>对应 TOP 25 编号</th></tr></thead>
+        <tbody>
+          <tr><td><strong>L1</strong></td><td>物理层</td><td>Error Frame 激增、无 ACK、BusOff、<code>ip link</code> 里 <code>berr</code> 计数上涨</td><td>终端电阻缺失、波特率/采样点错、CAN-FD 的 BRS 位与 ECU 不一致</td><td><code>ip -details -statistics link show can0</code> 看位定时与错误计数</td><td>#1 #3</td></tr>
+          <tr><td><strong>L2</strong></td><td>传输层与路由</td><td>有 <code>7A0</code> 无 <code>7A1</code>；或只有第一条命令有回包</td><td>CanIf Rx ID 错、PduR 路由缺失、DLC 非法、TxConfirmation 漏配、门控关闭</td><td>用 <a href="x14.html#cmd-CONNECT"><code>CONNECT</code></a> 单帧手发，对比 CanIf 配置</td><td>#2 #4 #5</td></tr>
+          <tr><td><strong>L3</strong></td><td>会话与安全</td><td><code>FE 25</code>、<code>FE 29</code>、<code>FE 33</code></td><td>Key 算法错、DLL 位数不符、Seed 被消耗、双主站占线、会话超时自动落锁</td><td>先发 <a href="x14.html#cmd-GET_STATUS"><code>GET_STATUS</code></a> 看保护掩码</td><td>#6~#10</td></tr>
+          <tr><td><strong>L4</strong></td><td>协议与内存</td><td><code>FE 22/23/24/30/32</code>，或 <code>FF</code> 正常但读回乱码</td><td>地址越界、未切页、白名单拒绝、DAQ 池太小、PGM 漏发校验、EPK/大小端错</td><td><a href="x14.html#cmd-GET_SEGMENT_INFO"><code>GET_SEGMENT_INFO</code></a> + <a href="x14.html#cmd-BUILD_CHECKSUM"><code>BUILD_CHECKSUM</code></a> 核对段与镜像</td><td>#11~#16 #23 #24</td></tr>
+          <tr><td><strong>L5</strong></td><td>标定缓存与实时性</td><td>全部 <code>FF</code>，但算法不响应</td><td>D-Cache 脏数据、多核 OVC 未同步、仅切了 XCP 页、总线过载、时间戳回绕、看门狗复位</td><td>同一瞬间对比 <a href="x14.html#cmd-SHORT_UPLOAD"><code>SHORT_UPLOAD</code></a> 读值与 DAQ 测得的“算法实际用值”</td><td>#17~#22 #25</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>1.3 抓包与过滤的标准命令集（SocketCAN 例）</h3>
+<pre class="codeblock"><code>candump -L can0,7A0:7FF,7A1:7FF > xcp_trace.log      # 只抓两个 XCP ID（-L 便于脚本分析）
+ip -details -statistics link show can0                # 位定时、berr、BusOff（L1 证据）
+canbusload can0@500000                                # 总线负载（L5 DAQ 过载先看）
+cansend can0 7A0#FF00                                 # 手发 CONNECT，验证 L2 是否通
+cansend can0 7A0##1FF00                               # CAN-FD 手发（flags=1 即 BRS）</code></pre>
+
+    <h2 id="diag-tree">2. 现场救急流程图：5 步定位 90% 的 XCP 通信与标定疑难杂症</h2>
+    <figure class="puml-fig">
+      <div class="fig-head">
+        <span>图 12-2 · XCP 现场排障 5 步快速定位决策树</span>
+        <span>diagrams/21_troubleshoot_decision_tree.svg</span>
+      </div>
+      <div class="fig-scroll">
+        <img src="diagrams/21_troubleshoot_decision_tree.svg" alt="XCP 现场排障决策树">
+      </div>
+      <figcaption>黄金口诀：先抓总线原始 Trace 分清“无回包”还是“回 0xFE 错码”，再查物理/路由、锁/页、内存池与 Cache 四大层！图 12-1 是“看证据”的分诊图，本图是“做动作”的决策树，两张图配合使用。</figcaption>
+    </figure>
+    <h2 id="top25">3. TOP 25 现场故障全解矩阵（现象 → Trace → 根因 → 1 分钟定位 → 根治）</h2>
+    <p>
+      下面 25 条按“层”分组，编号与第 1.2 节表格对应。每一行都遵循同一个五段式：<strong>现象</strong>（用户眼里看到什么）→ <strong>典型十六进制 Trace</strong>（总线上真正发生什么，<code>&gt;</code> 为 <code>0x7A0</code> 命令、<code>&lt;</code> 为 <code>0x7A1</code> 应答）→ <strong>根因</strong> → <strong>1 分钟定位命令</strong> → <strong>根治措施</strong>。所有十六进制均基于 VZC-1：<code>MAX_CTO = 8</code>（经典 CAN）、小端、标定段 <code>0x80080000</code>、<code>VzcTorqueLim</code> 在 <code>0x80081020</code>。
+    </p>
+
+    <h3>3.1 L1/L2：物理层与传输层/路由（#1~#5）</h3>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>#</th><th>现象</th><th>典型十六进制 Trace</th><th>根因</th><th>1 分钟定位命令</th><th>根治措施</th></tr></thead>
+        <tbody>
+          <tr><td><strong>1</strong></td><td>完全无应答：<a href="x14.html#cmd-CONNECT"><code>CONNECT</code></a> 超时，通道红灯闪烁</td><td><code>&gt; 7A0: FF 00</code> 重复多次；无 <code>7A1</code></td><td>波特率或采样点不一致</td><td><code>ip -details -statistics link show can0</code> 看 bitrate/sample-point 与 berr；万用表量 CAN_H 与 CAN_L 间电阻应约 60 Ω</td><td>在 A2L 的 <code>XCP_ON_CAN</code> 与工具 Device 中固化 <code>BAUDRATE / SAMPLE_POINT</code></td></tr>
+          <tr><td><strong>2</strong></td><td>只发不回：<code>7A0</code> 帧在总线上清晰可见且有 ACK</td><td><code>&gt; 7A0: FF 00</code> 之后总线寂静；ECU 其它周期报文正常</td><td>CanIf Rx 的 <code>CanIfRxPduCanId</code> 与 A2L <code>CAN_ID_MASTER</code> 不符</td><td>在 ECU 侧给 <code>Xcp_CanIfRxIndication</code> 设断点（或打 1 个计数变量）</td><td>BSW 配置生成后做“路由冒烟测试”：CI 中模拟发送 <code>FF 00</code> 并断言收到 <code>FF 1D ...</code></td></tr>
+          <tr><td><strong>3</strong></td><td>CAN-FD BRS 报错：升级 FD 后 CONNECT 偶尔成功</td><td><code>&gt; 7A0 [FD] BRS=1: FF 00 ...</code> 后紧跟 Error Frame</td><td>主站 BRS 开启、ECU 收发器或控制器数据段速率/采样点不匹配（如数据段 2 Mbit/s 与 ECU 实配 5 Mbit/s）</td><td><code>ip -details link show can0</code> 核对 <code>dbitrate</code> 与 <code>dsample-point</code></td><td>仲裁段与数据段波特率、采样点、<code>TDC</code> 全部写入联调规格书</td></tr>
+          <tr><td><strong>4</strong></td><td>DLC 填充错：经典 CAN 命令能通</td><td><code>&gt; 7A0 (DLC=5): F4 04 00 00 20 10</code> → <code>&lt; 7A1: FE 21</code></td><td>CAN-FD 合法 DLC 仅有 0~8、12、16、20、24、32、48、64</td><td>在 Trace 窗口开“显示 DLC”</td><td>上位机 Device 勾选“Fill to MAX_DLC”</td></tr>
+          <tr><td><strong>5</strong></td><td>TxConfirmation 漏配卡死：第一条命令（<code>CONNECT</code>）回包正常</td><td><code>&gt; FF 00</code> <code>&lt; FF 1D 80 08 08 00 01 01</code> 之后 <code>&gt; FD</code> 永远无应答</td><td>AUTOSAR 下 <code>CanIfTxPduRef</code> 的 <code>CanIfTxPduUserTxConfirmationUL</code> 未指向 Xcp（或 PduR 未路由 TxConfirmation），Xcp 永远等不到“发送完成”，不再发起下一包</td><td>断点或计数 <code>Xcp_CanIfTxConfirmation</code></td><td>补齐 CanIf Tx PDU 的 UL 为 <code>XCP</code>、PduR 配置 <code>XcpTxConfirmation</code> 路由</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>3.2 L3：会话与安全（#6~#10）</h3>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>#</th><th>现象</th><th>典型十六进制 Trace</th><th>根因</th><th>1 分钟定位命令</th><th>根治措施</th></tr></thead>
+        <tbody>
+          <tr><td><strong>6</strong></td><td>Seed&amp;Key <code>FE 25</code>：解锁后写参仍被拒</td><td><code>&gt; F8 00 01</code> <code>&lt; FF 04 5A C3 0F 81</code></td><td>Key 算法与 ECU 不一致（例：只做了取反而漏掉循环左移</td><td>手发 <a href="x14.html#cmd-GET_SEED"><code>GET_SEED</code></a> 拿 Seed，用独立 Python 脚本算 Key</td><td>Seed&amp;Key 算法单点维护</td></tr>
+          <tr><td><strong>7</strong></td><td>Seed&amp</td><td><code>&gt; F8 00 01</code> <code>&lt; FF 04 ...</code> 之后无 <code>F7</code></td><td>64 位 CANape 加载 32 位 <code>SeedKeyXcp.dll</code>（或相反）</td><td><code>dumpbin /headers SeedKeyXcp.dll | findstr machine</code> 看是 x86 还是 x64；Trace 上数 <code>F8</code> 与 <code>F7</code> 个数</td><td>发布 x86 与 x64 双份 DLL 并静态链接 CRT</td></tr>
+          <tr><td><strong>8</strong></td><td><code>FE 29</code>：已经算对 Key 却仍被拒</td><td><code>&gt; F7 04 DD BB 99 77</code> <code>&lt; FE 29</code>（紧接在一次错误 <code>UNLOCK</code> 之后）</td><td>上一次失败的 <code>UNLOCK</code> 已作废当前 Seed</td><td>重新走完整 <code>GET_SEED → UNLOCK</code> 配对</td><td>主站实现为“<code>GET_SEED</code> 与 <code>UNLOCK</code> 原子事务”</td></tr>
+          <tr><td><strong>9</strong></td><td><code>FE 33</code>/占线：第二台电脑连不上</td><td><code>&gt; FF 00</code> <code>&lt; FE 33</code>（或静默）</td><td>已有另一个主站处于 CONNECTED 且没发 <a href="x14.html#cmd-DISCONNECT"><code>DISCONNECT</code></a></td><td>先发 <a href="x14.html#cmd-SYNCH"><code>SYNCH</code></a>（唯一固定回 <code>FE 00</code> 的命令），再 <code>CONNECT</code></td><td>ECU 侧实现“会话看门狗”：N 秒无命令自动回 DISCONNECTED</td></tr>
+          <tr><td><strong>10</strong></td><td>会话超时自动落锁：调到一半突然所有写入都被拒</td><td>一段时间无命令后 <code>&gt; F0 ...</code> <code>&lt; FE 25</code> 或 <code>&lt; FD 07</code>（EV_SESSION_TERMINATED）</td><td>量产门控“窗口看门狗”到期、UDS 会话退出（S3 超时）、车速超过阈值</td><td>检查 UDS TesterPresent 是否仍在发</td><td>开发期用 <a href="x14.html#cmd-GET_STATUS"><code>GET_STATUS</code></a> 做 1 Hz 保活并同时发 UDS <code>3E 80</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>3.3 L4：协议与内存（#11~#16、#23、#24）</h3>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>#</th><th>现象</th><th>典型十六进制 Trace</th><th>根因</th><th>1 分钟定位命令</th><th>根治措施</th></tr></thead>
+        <tbody>
+          <tr><td><strong>11</strong></td><td>未拷页/未切页 <code>FE 23</code>：写标定量立即报 Write Protected</td><td><code>&gt; F6 00 00 00 20 10 08 80</code> <code>&lt; FF</code></td><td>XCP 访问页仍为 Page 0（Flash 参考页，只读）</td><td><a href="x14.html#cmd-GET_CAL_PAGE"><code>GET_CAL_PAGE</code></a>（<code>&gt; EA 01 00</code> 应回 <code>FF 00 00 01</code> 之类</td><td>固化“解锁 → <code>COPY_CAL_PAGE</code> → <a href="x14.html#cmd-SET_CAL_PAGE"><code>SET_CAL_PAGE</code></a>(mode=<code>0x83</code>)”三步序列为上位机宏</td></tr>
+          <tr><td><strong>12</strong></td><td><code>FE 30</code> DAQ 池爆：信号超过约 80 个就无法启动</td><td><code>&gt; D3 00 00 00 20 00</code>（ALLOC_ODT_ENTRY 请求）<code>&lt; FE 30</code></td><td>动态 DAQ 池 <code>XCP_DAQ_MEM_SIZE</code>/<code>DYNAMIC_AREA_SIZE</code> 太小</td><td>用 <a href="x14.html#cmd-GET_DAQ_PROCESSOR_INFO"><code>GET_DAQ_PROCESSOR_INFO</code></a> 看 MAX_DAQ</td><td>池大小按“最大信号数×(Entry 描述 + ODT 头)×1.3 裕量”配置（VZC-1 取 6144 B）</td></tr>
+          <tr><td><strong>13</strong></td><td>EPK 不匹配：弹窗 “EPK mismatch”</td><td><code>&gt; F6 00 00 00 00 01 00 80</code> / <code>&gt; F5 14</code> 读回 <code>VZC1_CAL_20261128_03</code></td><td>A2L 与固件不是同一次构建；或固件热更新后 A2L 未同步</td><td>手发 SET_MTA <code>0x80000100</code> + <a href="x14.html#cmd-UPLOAD"><code>UPLOAD</code></a> 读 EPK</td><td>CI 强制 <code>.hex/.elf/.a2l</code> 同版本发布</td></tr>
+          </tbody>
+      </table>
+    </div>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>#</th><th>现象</th><th>典型十六进制 Trace</th><th>根因</th><th>1 分钟定位命令</th><th>根治措施</th></tr></thead>
+        <tbody>
+          <tr><td><strong>14</strong></td><td>大小端/ROW_DIR 颠倒：浮点读出为天文数字</td><td><code>&gt; F4 04 ...</code> <code>&lt; FF 00 00 82 42</code>（<code>0x42820000 = 65.0f</code> 小端）被按大端读成 <code>5.8e-41</code>；Map 行列颠倒则读值整体错位</td><td>A2L 的 <code>BYTE_ORDER</code> 与 CONNECT 响应的字节序位（COMM_MODE 之后的 byte order 位）不一致</td><td><code>python -c "import struct;print(struct.unpack('&lt;f', bytes.fromhex('00008242')))"</code> 手算期望值</td><td>字节序只信 CONNECT 的 <code>BYTE_ORDER</code> 位</td></tr>
+          <tr><td><strong>15</strong></td><td>PGM <code>n=0</code> 漏发导致 <code>FE 32</code>：刷写“看似成功”但校验失败</td><td>最后一个数据块后直接 <code>&gt; CF</code>（PROGRAM_RESET）</td><td>每个 Sector 的 <a href="x14.html#cmd-PROGRAM"><code>PROGRAM</code></a> 序列必须以 <code>&gt; D0 00</code>（n=0）收尾</td><td>数最后一个 Sector 的 <code>D0 00</code> 帧</td><td>刷写脚本实现为状态机：<code>CLEAR → PROGRAM(×N) → PROGRAM(n=0) → VERIFY</code></td></tr>
+          <tr><td><strong>16</strong></td><td><code>FE 22</code> 地址越界：A2L 里的新变量读写被拒</td><td><code>&gt; F6 00 00 04 20 10 08 80</code>（越过 64 KB 段尾）<code>&lt; FE 22</code></td><td>A2L 地址错位或超出 <code>0x80080000~0x8008FFFF</code> 标定段</td><td><a href="x14.html#cmd-GET_SEGMENT_INFO"><code>GET_SEGMENT_INFO</code></a>：核对段起点与长度；对比 map 文件符号地址</td><td>A2L 由 map 自动生成并附“段范围 lint”</td></tr>
+          <tr><td><strong>23</strong></td><td><code>FE 24</code> 白名单拒绝：量产收口后</td><td><code>&gt; F0 04 ...</code> <code>&lt; FE 24</code></td><td>白名单表缺此地址范围；或此区域被标记为“ASIL 保护”</td><td>读 ECU 侧 <code>XcpWl_RejectCnt</code> 与最近一次被拒地址（调试变量）</td><td>白名单条目与 A2L 的 <code>CHARACTERISTIC</code> 同源生成</td></tr>
+          <tr><td><strong>24</strong></td><td>台架 EMEM 正常</td><td><code>&gt; E4 00 00 00 01</code> 之后 ECU 复位，不再有应答</td><td>量产芯片无 ED 专有 EMEM</td><td>先 <a href="x14.html#cmd-GET_SEGMENT_INFO"><code>GET_SEGMENT_INFO</code></a> 读 Mode 2 的映射目标</td><td>量产版改用片内 LMU/DLMU 做小块 Overlay 或直接关闭 Overlay</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>3.4 L5：标定缓存与实时性（#17~#22、#25）</h3>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>#</th><th>现象</th><th>典型十六进制 Trace</th><th>根因</th><th>1 分钟定位命令</th><th>根治措施</th></tr></thead>
+        <tbody>
+          <tr><td><strong>17</strong></td><td>改完不生效之 D-Cache：回读是新值，电机毫无变化</td><td><code>&gt; F0 04 00 00 82 42</code> <code>&lt; FF</code></td><td>算法所在核通过 Cached 窗口（<code>0x8...</code>）读取，命中旧缓存行</td><td>同一瞬间：<a href="x14.html#cmd-SHORT_UPLOAD"><code>SHORT_UPLOAD</code></a> 读标定量与 DAQ 读算法内部副本；比较</td><td>标定区映射为 Non-Cached</td></tr>
+          <tr><td><strong>18</strong></td><td>多核 OVC 未同步：只有一个核的算法响应</td><td>全部 <code>FF</code>；CPU1 的任务读到新值、CPU0 的任务读到旧值</td><td>Overlay 控制器按核配置（如 <code>CSEL</code> 选核位、<code>OTAR/OMASK/RABR</code>）</td><td>在每个核的任务里各挂一个 DAQ</td><td>OVC 切页函数遍历所有使用该标定段的核并在同一临界区内执行</td></tr>
+          <tr><td><strong>19</strong></td><td>XCP-only 页模式：只切了 XCP 访问页</td><td><code>&gt; EB 02 00 01</code>（mode=<code>0x02</code> 仅 XCP）<code>&lt; FF</code></td><td><a href="x14.html#cmd-SET_CAL_PAGE"><code>SET_CAL_PAGE</code></a> 的 mode 位：bit0=ECU、bit1=XCP、bit7=ALL</td><td>看 <code>EB</code> 帧的 mode 字节：应为 <code>83</code></td><td>统一用 <code>EB 83 00 01</code></td></tr>
+          </tbody>
+      </table>
+    </div>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>#</th><th>现象</th><th>典型十六进制 Trace</th><th>根因</th><th>1 分钟定位命令</th><th>根治措施</th></tr></thead>
+        <tbody>
+          <tr><td><strong>20</strong></td><td><code>FD 06</code> 过载丢帧：5 ms 录波每隔数秒出一个水平毛刺</td><td><code>&lt; FD 06</code>；DTO 的 PID 序列跳号（如 <code>00 → 02</code>）</td><td>总线负载过高、从站发送队列排不空</td><td><code>canbusload can0@500000</code></td><td>次要信号降到 20/100 ms 事件</td></tr>
+          <tr><td><strong>21</strong></td><td>时间戳回绕“跳崖”：长时间录制</td><td>相邻 DTO 的 2 字节时间戳 <code>0xFFF8 → 0x0004</code>（回绕）</td><td>时间戳宽度 2 B、单位 1 ms 时每 65.536 s 回绕一次</td><td>写脚本检查相邻时间戳差：<code>(t2 - t1) &amp; 0xFFFF</code> 是否异常</td><td>时间戳宽度提升到 4 B</td></tr>
+          <tr><td><strong>22</strong></td><td>ECU 看门狗复位：某操作后整个 ECU 重启</td><td>最后一帧是某个大块命令，如 <code>&gt; F0 ... / EF ...</code> 或 <code>&gt; D1 ...</code>（擦除）</td><td>Xcp 在高优先级中断/任务中长时间占用 CPU（大块 Flash 擦除或 CRC 计算）导致看门狗喂不上</td><td>查复位原因寄存器（SCU RSTSTAT 之类）</td><td>长耗时操作拆分为后台任务并在循环中喂狗</td></tr>
+          <tr><td><strong>25</strong></td><td>冷启动 RESUME 自发 DAQ 淹没总线：ECU 上电后总线负载瞬间飙高</td><td>上电后无命令却出现 <code>&lt; FD 00</code>（EV_RESUME_MODE）和大量 DTO</td><td>上次会话执行过 <a href="x14.html#cmd-SET_REQUEST"><code>SET_REQUEST</code></a> 保存了 RESUME 配置</td><td><a href="x14.html#cmd-GET_STATUS"><code>GET_STATUS</code></a> 看 RESUME 标志；读 NvM 中 DAQ 存储块</td><td>量产镜像禁用 RESUME（编译宏关闭）</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+
+    <h2 id="casebook">4. 疑难杂症字节级 Trace 破案实战（四桩悬案）</h2>
+    <p>
+      矩阵给的是“已知故障的指纹”，悬案给的是“指纹不全时怎么推理”。每桩案件都按同一套侦探流程走：<strong>报案现象 → 第一眼分诊（图 12-1）→ 逐帧勘察 → 排除嫌疑 → 锁定真凶 → 结案与回归</strong>。Trace 里 <code>&gt;</code> 为主站发往 <code>0x7A0</code>，<code>&lt;</code> 为从站发回 <code>0x7A1</code>，时间单位 ms。
+    </p>
+
+    <h3>悬案 1：每隔几秒一次的偶发丢帧与 <code>EV_DAQ_OVERLOAD</code></h3>
+    <p><strong>报案</strong>：台架上同时开 3 个 DAQ 列表（DAQ0 与 DAQ1 各 6 个 ODT 挂 5 ms 事件，DAQ2 的 6 个 ODT 挂 10 ms 事件），500 kbit/s 经典 CAN。录波每隔约 1 秒出现一次“水平拉直”的毛刺。</p>
+    <p><strong>第一眼分诊</strong>：L1 没有 Error Frame。</p>
+<pre class="codeblock"><code>#  t(ms)    ID   Data                       解读
+01 2000.00  7A1  00 20 4E 11 22 33 44 55    DAQ0·ODT0 PID=00，TS=0x4E20(20000 ×100µs)
+02 2000.22  7A1  01 66 77 88 99 AA BB CC    PID=01
+03 2000.44  7A1  02 DD EE FF 00 11 22 33    PID=02
+08 2005.00  7A1  00 52 4E 12 23 34 45 56    TS=0x4E52(20050)：5 ms 周期正确
+15 2010.00  7A1  00 84 4E 13 24 35 46 57    TS=0x4E84(20100)
+16 2010.22  7A1  01 68 79 8A 9B AC BD CE    PID=01
+17 2010.44  7A1  02 DF F0 01 12 23 34 45    PID=02
+18 2010.66  7A1  FD 06                      ★ EV_DAQ_OVERLOAD：从站发送队列溢出
+19 2020.00  7A1  00 E8 4E 15 26 37 48 59    TS=0x4EE8(20200)：与 0x4E84 相差 100 tick = 10 ms，丢了一个采样周期</code></pre>
+    <p><strong>勘察</strong>：负载 <code>(6/5+6/5+6/10)×1000 = 3000</code> 帧/秒 ≈ 333 kbit/s ≈ 67%，叠加整车周期报文约 20%，每秒一次的 1000 ms 同步发送把瞬时负载顶过 95%；<code>0x7A1</code> 优先级低被插队，DTO 队列（16 项）溢出。</p>
+    <p><strong>真凶</strong>：峰值负载 &gt; 90% + 小 DTO 队列；<code>EV_DAQ_OVERLOAD</code> 是从站如实报告“我丢数据了”。<strong>结案措施</strong>：① 把 DAQ2 降到 20 ms；② 把 DAQ1 拆成 10 ms 与 100 ms 两档（慢信号不需要 5 ms）；③ 将 <code>XCP_DTO_QUEUE_SIZE</code> 从 16 提到 32 并保证 <code>Xcp_MainFunction</code> 周期 ≤ 事件最小周期的一半；④ 条件允许时升级 CAN-FD 64 B + <a href="x14.html#cmd-SET_DAQ_PACKED_MODE"><code>Packed DAQ</code></a>，帧数下降一个数量级；⑤ 回归：同一份配置连录 30 分钟，用第 7 节脚本扫描 <code>FD 06</code> 与 PID 跳号应为 0。</p>
+
+    <h3>悬案 2：改了参数、回读也对，电机却纹丝不动——多核 OVC + D-Cache</h3>
+    <p><strong>报案</strong>：在 VZC-1 台架上把 <code>VzcTorqueLim</code> 由 <code>50.0</code> 改为 <code>65.0</code>。CANape 回读显示 <code>65.0</code>，但实测扭矩仍被限制在 50 N·m。所有应答均为 <code>FF</code>。。</p>
+    <p><strong>第一眼分诊</strong>：全 <code>FF</code> 且现象不对 → <strong>L5</strong>。</p>
+<pre class="codeblock"><code>#  t(ms)  ID   Data                       解读
+01 0.0    7A0  FF 00                      CONNECT
+02 0.4    7A1  FF 1D 80 08 08 00 01 01
+03 1.0    7A0  F8 00 01                   GET_SEED(CAL)
+04 1.4    7A1  FF 04 5A C3 0F 81
+05 2.0    7A0  F7 04 4B 78 E1 FC          UNLOCK
+06 2.4    7A1  FF 00
+07 3.0    7A0  E4 00 00 00 01             COPY_CAL_PAGE：段0 页0 → 段0 页1
+08 3.4    7A1  FF
+09 4.0    7A0  EB 83 00 01                SET_CAL_PAGE mode=0x83(ALL|XCP|ECU) 段0 页1
+10 4.4    7A1  FF                         ← 排除嫌疑 A：ECU 页与 XCP 页都已切到 Page 1
+11 5.0    7A0  F6 00 00 00 20 10 08 80    SET_MTA 0x80081020
+12 5.4    7A1  FF
+13 6.0    7A0  F0 04 00 00 82 42          DOWNLOAD 65.0f(小端 00 00 82 42)
+14 6.4    7A1  FF
+15 7.0    7A0  F4 04 00 00 20 10 08 80    SHORT_UPLOAD 读回
+16 7.4    7A1  FF 00 00 82 42             回读=65.0 ✔（XCP 走总线直达 RAM，必然正确）
+   ---- 在算法任务内挂 DAQ 观测“核内有效值 VzcTorqueLimEff”（地址属于 RAM）：
+17 9.0    7A1  00 F8 00 00 00 48 42 00    DAQ0(CPU0任务) VzcTorqueLimEff=0x42480000=50.0 ✘
+18 9.2    7A1  04 F8 00 00 00 48 42 00    DAQ1(CPU1任务) VzcTorqueLimEff=50.0 ✘
+19 11.0   7A0  F4 04 00 00 20 10 08 A0    SHORT_UPLOAD 0xA0081020（Non-Cached 别名）
+20 11.4   7A1  FF 00 00 82 42             65.0
+21 15.0   7A1  00 F8 00 00 00 82 42 00    CPU0 任务 → 65.0 ✔
+22 15.2   7A1  04 F8 00 00 00 48 42 00    CPU1 任务仍是 50.0 ✘
+23 20.0   7A1  04 F8 00 00 00 82 42 00    CPU1 任务 → 65.0 ✔</code></pre>
+    <p><strong>勘察</strong>：第 10 行排除“只切 XCP 页”；第 16 行说明写入与回读无问题——XCP 走总线直达重映射 RAM，<strong>回读正确不是“生效”的证据</strong>；第 17~18 行两核副本仍为旧值；第 19~20 行 Non-Cached 别名读到新值，说明问题在“CPU 读到哪里”。</p>
+    <p><strong>真凶有两个，层层剥洋葱</strong>：① CPU0 通过 Cached 窗口读标定量，<strong>D-Cache 里还留着 Flash 参考页的旧缓存行</strong>，Overlay 只在总线层重定向，不会使 Cache 失效；② CPU1 的 Overlay 控制器通道根本没选到 CPU1（<code>CSEL</code> 只配了 CPU0），CPU1 的取数始终落在 Flash。<strong>结案措施</strong>：切页函数在同一临界区内“遍历所有消费核配置 OVC → 全核广播 Cache Invalidate → 再返回 <code>FF</code>”；标定段在内存保护里设为 Non-Cached；增加一项 CI 回归“对每个核各挂 1 个 DAQ 观测副本值，断言写入后 100 ms 内全部变化”。详见 <a href="x06.html">x06</a> 与 <a href="x05.html">x05</a>。</p>
+
+    <h3>悬案 3：Block Mode 中途 <code>FE 29</code>，重传陷入死循环</h3>
+    <p><strong>报案</strong>：用 Master Block Mode 向 Map 写入 16 字节（4 个 float：<code>1.0 2.0 3.0 4.0</code>）。进度条永远停在 0%，工具不断重试，总线满屏重复帧，没有任何失败弹窗。。</p>
+    <p><strong>第一眼分诊</strong>：有应答（L2 通）、出现 <code>FE 29</code>（L3/L4 边界，序列错）。</p>
+<pre class="codeblock"><code>#  t(ms)  ID   Data                       解读
+01 0.0    7A0  FB                         GET_COMM_MODE_INFO
+02 0.4    7A1  FF 00 01 00 08 00 00 01     OPTIONAL=0x01(支持 Master Block)；MAX_BS=8；MIN_ST=0 ★；QUEUE_SIZE=0
+03 1.0    7A0  F6 00 00 00 40 10 08 80    SET_MTA 0x80081040
+04 1.4    7A1  FF
+05 2.00   7A0  F0 10 00 00 80 3F 00 00    DOWNLOAD n=16，首块 6 字节
+06 2.23   7A0  EF 0A 00 40 00 00 40 40    DOWNLOAD_NEXT 剩余 10，6 字节    ← ECU 的 RX 邮箱被下一帧覆盖，此帧丢失
+07 2.46   7A0  EF 04 00 00 80 40 00 00    DOWNLOAD_NEXT 剩余 4，末 4 字节
+08 2.90   7A1  FE 29 0A                   ERR_SEQUENCE，参数 0x0A：从站期望“剩余 10”那一帧
+09 3.00   7A0  F0 10 00 00 80 3F 00 00    重发
+10 3.23   7A0  EF 0A 00 40 00 00 40 40
+11 3.46   7A0  EF 04 00 00 80 40 00 00
+12 3.90   7A1  FE 29 0A                   又丢 → 无限循环
+   ---- 修复后：MIN_ST=10(1 ms)，主站按 FE 29 参数续传：
+13 20.00  7A0  F0 10 00 00 80 3F 00 00
+14 21.00  7A0  EF 0A 00 40 00 00 40 40    帧间隔 ≥ 1 ms
+15 22.00  7A0  EF 04 00 00 80 40 00 00
+16 22.40  7A1  FF                          一次成功</code></pre>
+    <p><strong>勘察</strong>：第 2 行 <code>MIN_ST=0</code> 声明帧间可零间隔，但 ECU 单邮箱接收中断延迟约 0.4 ms，主站帧间隔仅 0.23 ms，必丢一帧；<code>FE 29</code> 第 3 字节 <code>0A</code> 是“期望的剩余元素数”，应据此续传，缺陷主站整块重发则同样丢帧，形成死循环。</p>
+    <p><strong>真凶</strong>：<strong>参数声明与实际接收能力不符（MIN_ST=0）+ 主站无重试上限且不使用 ERR_SEQUENCE 参数</strong>。<strong>结案措施</strong>：① ECU 把 <code>XCP_MIN_ST</code> 配成 10（单位 100 µs）并启用 RX FIFO（深度 ≥ 4）；② 主站实现“最多重试 3 次，超限则中止并 <a href="x14.html#cmd-SYNCH"><code>SYNCH</code></a>”；③ CAN-FD 场景直接用 <a href="x14.html#cmd-SHORT_DOWNLOAD"><code>SHORT_DOWNLOAD</code></a> 一帧写完 16 字节，彻底绕开 Block Mode；④ 自建客户端对 <code>FE 29</code> 做专门分支（Seed 配对与 Block 续传是两种不同语义，不要混用）。</p>
+
+    <h3>悬案 4：量产样件插上 CANape，毫无反应——门控锁死</h3>
+    <p><strong>报案</strong>：客户拿到第一批量产样件（B 样），原样沿用研发期 CANape 工程。<code>CONNECT</code> 一直超时。线束与终端电阻都已确认没问题。。</p>
+    <p><strong>第一眼分诊</strong>：<code>0x7A0</code> 有帧、总线有 ACK、无 Error Frame（L1 通过）。</p>
+<pre class="codeblock"><code>#  t(ms)  ID   Data                       解读
+   ---- 阶段1：UDS 探活（0x7B0/0x7B8）
+01 0.0    7B0  02 3E 00                   TesterPresent
+02 0.5    7B8  02 7E 00                   正响应 → ECU 活着、CAN 链路通
+03 100.0  7A0  FF 00                      CONNECT
+   (无 7A1 ……)                            ECU 门控 GATE_CLOSED，Xcp_Control(DISABLE)，帧被丢弃
+   ---- 阶段2：按门控流程进入扩展会话并请求挑战
+04 500.0  7B0  02 10 03                   DiagnosticSessionControl 扩展会话
+05 500.6  7B8  06 50 03 00 32 01 F4        正响应
+06 700.0  7B0  02 27 11                   SecurityAccess RequestSeed(Challenge)
+07 700.6  7B8  03 7F 27 22                ★ NRC 0x22 conditionsNotCorrect：车速联锁不满足
+   ---- 阶段3：查原因 —— 台架车速信号发生器遗留 12 km/h；归零后重试
+08 900.0  7B0  02 27 11
+09 900.7  7B8  10 12 67 11 C1 C2 C3 C4     多帧：67 11 + 16 字节 Challenge
+13 1200.0 7B0  10 12 27 12 M1 M2 M3 M4     SendKey + 16 字节 CMAC（此处以 M1~M16 代指）
+15 1202.0 7B8  02 67 12                    ✔ 解锁成功，门控进入 GATE_OPEN，120 s 窗口开始
+16 1300.0 7A0  FF 00
+17 1300.4 7A1  FF 05 80 08 08 00 01 01     资源=0x05(仅 CAL|DAQ)，PGM(0x10) 与 STIM(0x08) 永久屏蔽
+18 1420.0 7A1  FD 07                      EV_SESSION_TERMINATED：窗口到期，门控自动关闭，页切回 Page 0
+19 1425.0 7A0  F0 04 00 00 82 42          此时再写
+   (无 7A1 ……)                            回到 GATE_CLOSED，静默</code></pre>
+    <p><strong>勘察与真凶</strong>：第 2 行证明链路没问题；第 7 行是破案点：NRC <code>0x22</code> 说明<strong>联锁条件（车速 = 0）不满足</strong>——台架上车速信号源遗留 12 km/h；第 17 行说明开窗后资源位被裁剪；第 18 行是窗口看门狗的预期行为。<strong>不是 Bug，是量产安全设计在“尽职尽责”</strong>。<strong>结案措施</strong>：① 在《量产样件联调指引》中固化“探活→扩展会话→挑战→CMAC→开窗”联调序列；② 台架车速源默认置 0 并在 HiL 脚本里断言；③ 工具侧：CONNECT 无应答时，先做 UDS <code>3E 00</code> 探活，若有应答则提示“疑似门控关闭，请先解锁”；④ 对客户培训：解锁窗口是特性，不得通过“放宽窗口/关掉联锁”来迁就工具。这一桩的设计原理见第 5 节与图 12-3。</p>
+
+    <section class="v3-stage" aria-label="L12-B 总线 Trace 故障自动诊断台">
+      <div class="v3-stage-head">
+        <h3 class="v3-stage-title" id="lab-l12b">L12-B · 总线 Trace 故障自动诊断台（粘贴 Trace → 自动归层、报告证据、给出处置）</h3>
+        <span class="v3-stage-badge">自动分诊</span>
+      </div>
+      <p class="v3-stage-lead">输入每行 <code>时间ms 7A0|7A1 字节…</code>，可载入预设或粘贴自己的 Trace；规则与第 3 节矩阵、第 7 节脚本一致。</p>
+      <div class="v3-controls" style="flex-wrap:wrap;">
+        <label>预设案例
+          <select id="l12bPreset">
+            <option value="p1">悬案 1 · DAQ 过载丢帧</option>
+            <option value="p2">案例 · Key 算错 FE 25</option>
+            <option value="p3">案例 · 只切 XCP 页（mode=02）</option>
+            <option value="p4">悬案 4 · 无应答（门控）</option>
+            <option value="p5">悬案 3 · Block 重传死循环</option>
+          </select>
+        </label>
+        <button type="button" class="v3-btn" id="l12bLoad">载入预设</button>
+        <button type="button" class="v3-btn primary" id="l12bRun">自动诊断</button>
+        <button type="button" class="v3-btn danger" id="l12bClear">清空</button>
+      </div>
+      <textarea id="l12bInput" rows="10" spellcheck="false" style="width:100%;box-sizing:border-box;margin-top:8px;font-family:monospace;font-size:13px;background:#0e1a2b;color:#e8f2ff;border:1px solid #36506e;border-radius:8px;padding:8px;" aria-label="Trace 输入"></textarea>
+      <div class="v3-telemetry">
+        <div class="v3-metric"><small>解析帧数 7A0 / 7A1</small><strong id="l12bCnt">0 / 0</strong></div>
+        <div class="v3-metric"><small>定界结论</small><strong id="l12bLayer">未诊断</strong></div>
+        <div class="v3-metric"><small>发现条数</small><strong id="l12bNum">0</strong></div>
+      </div>
+      <div id="l12bOut" class="v3-verdict" style="line-height:1.75;">点击“自动诊断”查看分层结论。</div>
+    </section>
+
+    <h2 id="prod-boundary">5. 量产收口与安全红线（ISO/SAE 21434 + ISO 26262 ASIL）</h2>
+    <p>
+      前四节是“怎么把 XCP 用好”，这一节是“怎么在量产车上把 XCP 管住”。两者目标完全相反，却出自同一套机制：研发期的便利，就是量产期的攻击面。收口不是“把功能删掉”那么简单，而是<strong>在可售后、可诊断的前提下，让攻击者拿不到任何可利用的读写能力</strong>。
+    </p>
+
+    <h3>5.1 为什么量产车绝不能留裸奔 XCP</h3>
+    <p>XCP 的 <a href="x14.html#cmd-SET_MTA"><code>SET_MTA</code></a> + <a href="x14.html#cmd-DOWNLOAD"><code>DOWNLOAD</code></a> 能写任意地址，<a href="x14.html#cmd-SHORT_UPLOAD"><code>SHORT_UPLOAD</code></a> 能读任意地址，<a href="x14.html#cmd-PROGRAM"><code>PROGRAM</code></a> 能改写 Flash——<strong>等价于绕过所有控制逻辑的后门</strong>：</p>
+    <ul>
+      <li><strong>绕过功能安全机制</strong>：直接改写 <code>VzcTorqueLim</code>（<code>0x80081020</code>）之类的限值参数，ASIL 等级的监控逻辑看不到“非法输入”，因为数据来源是合法的“标定”；</li>
+      <li><strong>绕过信息安全机制</strong>：直接读出 SecOC 会话密钥所在的 RAM、改写诊断鉴权标志位，所有基于软件的鉴权形同虚设；</li>
+      <li><strong>绕过所有逻辑审计</strong>：XCP 写入不经过任何业务 API，没有 DTC，没有日志；</li>
+      <li><strong>攻击门槛极低</strong>：协议公开、工具成熟（CANape、pyXCP），攻击者只需知道 CAN ID，连 A2L 都不是必要条件——<code>GET_ID</code>、<code>GET_SEGMENT_INFO</code> 与盲扫就能还原地址布局。</li>
+    </ul>
+    <p>按 ISO/SAE 21434 的 TARA 评估：资产为标定段 <code>0x80080000~0x8008FFFF</code>、诊断鉴权标志与密钥缓存；攻击路径为 OBD 口 → 网关 → 动力 CAN → <code>0x7A0</code>；攻击可行性高（协议公开、工具现成），影响为安全级严重，因此必须“降低风险”（门控 + 白名单 + 裁剪），不能接受保留。</p>
+    <p><strong>三种无效的“自我安慰”</strong>：改非标准 CAN ID/波特率（抓包即还原）、删除 A2L（可由 map 与盲扫还原）、固定算法 Seed&amp;Key 并发 DLL（离线逆向后全车队失守）。安全必须建立在“对方知道也做不到”之上。</p>
+
+    <h3>5.2 三级量产收口方案对比</h3>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>维度</th><th>一级：编译彻底裁剪</th><th>二级：硬件 eFuse / 调试熔断</th><th>三级：运行时动态门控 + HSM CMAC + 车速联锁 + 自动降级</th></tr></thead>
+        <tbody>
+          <tr><td><strong>原理</strong></td><td>量产配置宏 <code>XCP_ENABLED = STD_OFF</code>，Xcp 模块、CanIf 路由、A2L 均不进量产镜像</td><td>熔断 JTAG/DAP 与 OCDS 使能位，锁定调试接口与 Overlay/EMEM 访问</td><td>代码保留，但默认 DISABLE；满足“车速 = 0 + 扩展会话 + HSM CMAC 解锁”才开启 120 s 窗口；起步/复位/超时自动关断并切回 Page 0</td></tr>
+          <tr><td><strong>售后/召回诊断能力</strong></td><td>无：需另刷带 XCP 的专用固件</td><td>无：熔断不可逆，返厂也无法再用</td><td>有：持授权工装可现场深度排故</td></tr>
+          <tr><td><strong>主要残余风险</strong></td><td>流程失误：误把调试镜像放行出厂</td><td>仅防物理调试，对总线攻击无效；对返修不友好</td><td>实现缺陷（状态机漏洞、密钥管理）；需要 FFI 证明</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p><strong>推荐：二级打底，再按需选一级或三级</strong>；无论哪级，PGM 与 STIM 在量产镜像里永久关闭（STIM 等价于旁路传感器输入）。</p>
+
+    <figure class="puml-fig">
+      <div class="fig-head">
+        <span>图 12-3 · 量产 XCP 动态安全门控状态机（ISO/SAE 21434）</span>
+        <span>diagrams/x12_prod_security_gate.svg</span>
+      </div>
+      <div class="fig-scroll">
+        <img src="diagrams/x12_prod_security_gate.svg" alt="量产 XCP 动态安全门控状态机">
+      </div>
+      <figcaption>五个状态、三个关断出口：上电默认 GATE_CLOSED；满足车速 = 0 与扩展会话后才允许请求挑战；HSM CMAC 校验通过才开窗；起步、复位、超时、会话退出任一触发即关断，并强制切回 Page 0。</figcaption>
+    </figure>
+
+    <h3>5.3 门控设计要点（与图 12-3 对应）</h3>
+    <ul>
+      <li><strong>默认拒绝</strong>：上电、复位、唤醒恒为 CLOSED，不从 NvM 恢复 OPEN；<strong>车速联锁失效安全</strong>：信号无效按“非零”处理；</li>
+      <li><strong>HSM CMAC</strong>：Challenge 16 B 由 HSM TRNG 产生，响应为 AES-CMAC(Challenge ‖ 车辆标识)，密钥不出 HSM；失败 3 次进入 LOCKOUT，指数退避，计数存 NvM；</li>
+      <li><strong>窗口 120 s 且不随 TesterPresent 续期</strong>；关断动作：<code>Xcp_Control(DISABLE)</code> → 释放 DAQ → <strong>切回 Page 0</strong> → 写 DEM；开窗后仅声明 CAL|DAQ，PGM/STIM 永久屏蔽。</li>
+    </ul>
+
+    <h3>5.4 ASIL-D 干扰自由（Freedom From Interference）</h3>
+    <p>ISO 26262-6 要求 QM 软件（XCP 通道）<strong>不得干扰 ASIL 软件</strong>，对应三类干扰与三个措施：</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>干扰类型</th><th>XCP 中的具体表现</th><th>措施</th></tr></thead>
+        <tbody>
+          <tr><td><strong>空间干扰</strong>（写坏 ASIL 数据）</td><td><a href="x14.html#cmd-DOWNLOAD"><code>DOWNLOAD</code></a> 写入 ASIL 任务的 RAM/栈/安全变量</td><td><strong>MPU 白名单</strong>：Xcp 任务运行在受限保护集，仅允许写标定段 <code>0x80080000~0x8008FFFF</code> 的指定子区间；钩子 <code>XcpWl_Check</code> 做二次校验（纵深防御）</td><td>故障注入：向 ASIL 变量地址发 <code>DOWNLOAD</code>，期望 <code>FE 24</code> 且 MPU 无陷阱</td></tr>
+          <tr><td><strong>时间干扰</strong>（抢占 CPU/总线）</td><td>DAQ 事件在高优先级中断中 memcpy；Xcp 发送占满总线，挤占 ASIL 报文</td><td>DAQ 采样放在<strong>低于所有 ASIL 任务</strong>的优先级；设置每周期最大 DTO 数与“预算”；CAN 报文按 ASIL 优先级分配 ID（<code>0x7A1</code> 落在低优先级区）；总线负载监控</td></tr>
+          <tr><td><strong>信息交换干扰</strong>（喂入错误数据）</td><td>标定值超出安全范围（如限值被改为负数或 NaN），ASIL 算法直接使用</td><td>ASIL 侧对标定输入做<strong>范围与合理性检查</strong>；标定区<strong>双备份 + CRC</strong>：主副本与镜像副本各自 CRC，周期性比对，不一致则回退到 Flash 参考页并记 DTC</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <h2 id="gate-code">6. 代码：Slave 侧安全门控状态机 + 内存访问白名单钩子（C）</h2>
+    <p>
+      下面是一套可以直接移植到 AUTOSAR 工程的最小实现。设计原则：<strong>① 默认拒绝；② 所有 XCP 对内存的读写都经过唯一入口 <code>XcpWl_Check</code>；③ 状态机只有周期函数一个驱动点；④ 失败时安全方向恒为“关闭”</strong>。其中 <code>Hsm_*</code>、<code>Vss_*</code>、<code>Dem_*</code> 为项目侧抽象接口，示例中用占位声明表示。
+    </p>
+<pre class="codeblock"><code>/* xcp_gate.c —— VZC-1 门控 + 白名单（Hsm_/Vss_/Dem_ 为项目侧接口） */
+#include &lt;stdint.h&gt;
+#include &lt;stdbool.h&gt;
+#include &lt;string.h&gt;
+typedef enum { G_CLOSED, G_PRECOND, G_CHALLENGE, G_OPEN, G_LOCKOUT } Gate_t;
+enum { WIN_MS = 120000, CHAL_MS = 5000, SPD_MAX = 3, MAX_FAIL = 3, BACKOFF_MS = 10000 };
+extern bool Vss_GetSpeedKmh(uint16_t *v);          /* false = 信号无效 */
+extern bool Uds_IsExtSession(void);
+extern bool Hsm_Trng16(uint8_t o[16]);
+extern bool Hsm_VerifyCmac(uint8_t kid, const uint8_t *chal, const uint8_t *mac);
+extern void Xcp_Control(bool en);
+extern void Xcp_FreeAllDaq(void);
+extern void Xcp_ForcePageZero(void);               /* 切回 Page 0，丢弃 RAM 工作页 */
+extern void Dem_ReportGateEvent(uint8_t ev);
+
+static Gate_t g_st; static uint32_t g_t, g_backoff; static uint8_t g_fail, g_chal[16];
+static uint32_t g_wlRej, g_wlLast;                 /* 诊断量：被拒计数/最近地址 */
+typedef struct { uint32_t base, len; uint8_t rw; } Wl_t;   /* rw: 1=读 2=写 */
+static const Wl_t kWl[] = {
+    { 0x80081000u, 0x100u, 3 },                    /* 含 VzcTorqueLim @0x80081020 */
+    { 0x80081400u, 0x400u, 3 },                    /* VzcEffMap */
+    { 0x80080000u, 0x10000u, 1 },                  /* 标定段只读（回读/备份） */
+    { 0x80000100u, 0x20u, 1 },                     /* EPK */
+};
+bool XcpGate_IsOpen(void) { return g_st == G_OPEN; }
+
+bool XcpWl_Check(uint32_t a, uint32_t n, bool wr)  /* 所有 XCP 读写入口唯一调用 */
+{
+    uint32_t e = a + n;
+    if (XcpGate_IsOpen() &amp;&amp; n != 0u &amp;&amp; e &gt;= a                  /* 门控开 + 防 32 位回绕 */
+        &amp;&amp; !(wr &amp;&amp; ((a | n) &amp; 3u))) {                          /* 写必须 4 字节对齐 */
+        for (uint32_t i = 0; i &lt; sizeof kWl / sizeof kWl[0]; i++)
+            if (a &gt;= kWl[i].base &amp;&amp; e &lt;= kWl[i].base + kWl[i].len &amp;&amp; (kWl[i].rw &amp; (wr ? 2u : 1u)))
+                return true;
+    }
+    g_wlRej++; g_wlLast = a;
+    return false;                                              /* 调用方回 FE 24 */
+}
+
+static void Gate_Close(uint8_t why)    /* 顺序：关入口 -&gt; 清 DAQ -&gt; 回 Page 0 -&gt; 审计 */
+{
+    Xcp_Control(false); Xcp_FreeAllDaq(); Xcp_ForcePageZero();
+    Dem_ReportGateEvent(why); g_st = G_CLOSED; g_t = 0;
+}
+void XcpGate_Init(void) { g_st = G_CLOSED; Xcp_Control(false); }   /* 不从 NvM 恢复 OPEN */
+static bool spd_ok(void) { uint16_t v; return Vss_GetSpeedKmh(&amp;v) &amp;&amp; v &lt;= SPD_MAX; }  /* 失效安全 */
+
+void XcpGate_Tick10ms(void)
+{
+    g_t += 10u;
+    switch (g_st) {
+    case G_CLOSED:    if (spd_ok() &amp;&amp; Uds_IsExtSession()) { g_st = G_PRECOND; g_t = 0; } break;
+    case G_PRECOND:   if (!spd_ok() || !Uds_IsExtSession()) Gate_Close(1); break;
+    case G_CHALLENGE: if (!spd_ok() || g_t &gt; CHAL_MS) Gate_Close(2); break;
+    case G_OPEN:      if (!spd_ok()) Gate_Close(0x10);               /* 起步 */
+                      else if (!Uds_IsExtSession()) Gate_Close(0x11); /* 会话退出 */
+                      else if (g_t &gt; WIN_MS) Gate_Close(0x12);        /* 窗口到期 */
+                      break;
+    case G_LOCKOUT:   if (g_t &gt; g_backoff) { g_st = G_CLOSED; g_t = 0; } break;
+    }
+}
+bool XcpGate_OnSeed(uint8_t c[16])                 /* UDS 27 11 */
+{
+    if (g_st != G_PRECOND || !spd_ok() || !Hsm_Trng16(g_chal)) return false;   /* NRC 22 */
+    memcpy(c, g_chal, 16); g_st = G_CHALLENGE; g_t = 0; return true;
+}
+bool XcpGate_OnKey(const uint8_t mac[16])          /* UDS 27 12 */
+{
+    if (g_st != G_CHALLENGE || !spd_ok()) return false;
+    bool ok = Hsm_VerifyCmac(0x12u, g_chal, mac);
+    memset(g_chal, 0, 16);                                       /* Challenge 一次性 */
+    if (ok) { g_fail = 0; g_st = G_OPEN; g_t = 0; Xcp_Control(true); Dem_ReportGateEvent(0x20); return true; }
+    if (++g_fail &gt;= MAX_FAIL) {
+        uint8_t k = g_fail - MAX_FAIL; g_backoff = (uint32_t)BACKOFF_MS &lt;&lt; (k &gt; 6 ? 6 : k);
+        g_st = G_LOCKOUT; g_t = 0; Dem_ReportGateEvent(0x30);
+    } else { g_st = G_PRECOND; g_t = 0; }
+    return false;
+}
+</code></pre>
+    <p>接入方式：Xcp 栈所有读写入口（<a href="x14.html#cmd-UPLOAD"><code>UPLOAD</code></a>、<a href="x14.html#cmd-SHORT_UPLOAD"><code>SHORT_UPLOAD</code></a>、<a href="x14.html#cmd-DOWNLOAD"><code>DOWNLOAD</code></a>、<a href="x14.html#cmd-SHORT_DOWNLOAD"><code>SHORT_DOWNLOAD</code></a>、<a href="x14.html#cmd-MODIFY_BITS"><code>MODIFY_BITS</code></a>）先调 <code>XcpWl_Check</code>，失败回 <code>FE 24</code>。三个细节：<strong>① <code>e &gt;= a</code> 防 32 位回绕</strong>（否则 <code>0xFFFFFFF0+0x20</code> 回绕后被误判合法）；<strong>② 读写权限逐条目判定</strong>，只读大区间不放行写；<strong>③ 关断顺序</strong>必须“关入口 → 清 DAQ → 回 Page 0 → 审计”，Challenge 用后立即清零。<code>g_wlRej/g_wlLast</code> 暴露为 A2L 只读量，供 #23 现场定位；<code>XcpGate_*</code> 宜放在 x10 的 <code>CalAdapter</code> 层，对应 <a href="x06.html">x06</a> 的量产关闭要求。</p>
+
+    <h2 id="trace-scan">7. 代码：Python 自动化 Trace 异常扫描脚本</h2>
+    <p>
+      当你要在 CI 里自动判定“这份总线录制是否健康”，或在现场对 1 GB 的日志做快速体检时，肉眼看 Trace 就不现实了。下面的脚本对 SocketCAN <code>candump -L</code> 日志做五件事：<strong>① 找命令无应答（L2）；② 汇总 <code>FE</code> 错误码并按层归类（L3/L4）；③ 检测 <code>FD 06</code>（L5）；④ 检测 DTO 时间戳回跳与 PID 丢帧（L5）；⑤ 比对 <code>GET_SEED</code> 与 <code>UNLOCK</code> 数量，提示 DLL 位数问题（L3）</strong>。退出码 0 表示干净、1 表示有发现，可直接用作流水线门禁。
+    </p>
+<pre class="codeblock"><code>#!/usr/bin/env python3
+"""xcp_trace_scan.py: candump -L 日志 -&gt; L2/L3/L5 异常；退出码 1=有发现"""
+import re, sys, statistics
+LINE = re.compile(r"\((\d+\.\d+)\)\s+\S+\s+([0-9A-Fa-f]+)(##|#)([0-9A-Fa-f]*)")
+
+def scan(path, tmo=0.2):
+    out, pend, sd, ky, pid, last, nc, nr = [], None, 0, 0, {}, None, 0, 0
+    for ln in open(path, encoding="utf-8", errors="ignore"):
+        m = LINE.search(ln)
+        if not m:
+            continue
+        t, cid, raw = float(m[1]), int(m[2], 16), (m[4][1:] if m[3] == "##" else m[4])
+        d = bytes.fromhex(raw[:len(raw) // 2 * 2])
+        if not d:
+            continue
+        if cid == 0x7A0:
+            nc += 1
+            if d[0] in (0xEF, 0xCA):          # Block Mode 后续帧无独立应答
+                continue
+            if pend and t - pend[0] &gt; tmo:
+                out.append(f"L2 {pend[0]:.3f}s 命令 {pend[1]:02X} 无应答")
+            pend, sd, ky = (t, d[0]), sd + (d[0] == 0xF8), ky + (d[0] == 0xF7)
+        elif cid == 0x7A1:
+            nr += 1
+            if d[0] == 0xFE and len(d) &gt; 1:
+                out.append(f"L3/L4 {t:.3f}s FE {d[1]:02X}"); pend = None
+            elif d[0] == 0xFF:
+                pend = None
+            elif d[0] == 0xFD and len(d) &gt; 2 - 1 and d[1] == 0x06:
+                out.append(f"L5 {t:.3f}s EV_DAQ_OVERLOAD")
+            elif d[0] &lt; 0xC0:                  # DAQ DTO：PID0 前 2 字节为时间戳
+                pid.setdefault(d[0], []).append(t)
+                if d[0] == 0 and len(d) &gt;= 3:
+                    ts = d[1] | d[2] &lt;&lt; 8
+                    if last is not None and ((ts - last) &amp; 0xFFFF) &gt; 0x8000:
+                        out.append(f"L5 {t:.3f}s 时间戳回跳 {last:#06x}-&gt;{ts:#06x}")
+                    last = ts
+    if pend:
+        out.append(f"L2 {pend[0]:.3f}s 命令 {pend[1]:02X} 至结尾无应答")
+    if nc and not nr:
+        out.append("L1/L2 全程无 7A1：查波特率/BRS/路由/门控")
+    if sd &gt; ky:
+        out.append(f"L3 GET_SEED={sd} &gt; UNLOCK={ky}：疑似 DLL 位数/回调缺失")
+    for p, ts in pid.items():
+        g = [b - a for a, b in zip(ts, ts[1:])]
+        if len(g) &gt;= 7:
+            med = statistics.median(g)
+            for a, x in zip(ts, g):
+                if med &gt; 0 and x &gt; 1.8 * med:
+                    out.append(f"L5 PID {p:02X} 在 {a:.3f}s 后丢帧 ({x*1e3:.1f}ms/中位{med*1e3:.1f}ms)"); break
+    return out
+
+if __name__ == "__main__":
+    r = scan(sys.argv[1])
+    print("\n".join(r) or "[OK] 无异常")
+    sys.exit(1 if r else 0)
+</code></pre>
+    <p>对合成 Trace 的实际输出同时命中 L2/L3/L5（FE 25、命令无应答、时间戳回跳、FD 06、SEED 多于 UNLOCK、PID 丢帧）。HiL 夜间任务录 30 分钟后运行，退出码 1 即流水线失败。</p>
+
+    <h2 id="sop-checklist">8. 量产 SOP 前 15 项 XCP 收口自检表</h2>
+    <p>
+      发布前由开发、测试、信息安全三方逐项勾选，<strong>任何一项为“否”不得放行</strong>，证据须留档。
+    </p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>#</th><th>自检项</th><th>等级</th><th>验证方法与证据</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td>量产配置 <code>XCP_ENABLED</code> 为 OFF，或 <code>Xcp_Control</code> 上电默认 DISABLE</td><td>必须</td><td>构建产物扫描：map 中无 Xcp 符号（一级）/ 冷启动 <code>7A0</code> 无应答实测（三级）</td></tr>
+          <tr><td>2</td><td>PGM 与 STIM 资源在量产镜像中永久关闭</td><td>必须</td><td>开窗后 <code>CONNECT</code> 返回资源字节不含 <code>0x10/0x08</code></td></tr>
+          <tr><td>3</td><td>Seed&amp;Key 无万能/固定/全 0 密钥，量产门控改用 HSM CMAC</td><td>必须</td><td>代码审查 + 模糊测试：全 0、全 FF、重放历史 Key 均被拒</td></tr>
+          <tr><td>4</td><td>开发期 Seed&amp;Key DLL 与算法源码未随公开工具发布，量产密钥已与开发密钥隔离</td><td>必须</td><td>发布包哈希清单比对；密钥 ID 分区检查</td></tr>
+          <tr><td>5</td><td>JTAG/DAP/OCDS 调试口已熔断或已设鉴权保护，EMEM/Overlay 启动代码已移除</td><td>必须</td><td>产线读保护位回读</td></tr>
+          <tr><td>6</td><td>门控默认拒绝：上电、复位、唤醒后恒为 CLOSED，不从 NvM 恢复 OPEN</td><td>必须</td><td>反复上下电 1000 次，每次 <code>CONNECT</code> 均无应答</td></tr>
+          <tr><td>7</td><td>车速联锁生效，且车速信号失效按“非零”处理</td><td>必须</td><td>HiL：车速 0→5 km/h、信号断线、E2E 错误三种场景均无法开窗或立即关断</td></tr>
+          <tr><td>8</td><td>窗口超时、起步、会话退出、ECU 复位四个出口均自动关断并切回 Page 0</td><td>必须</td><td>开窗后逐项触发，用 <a href="x14.html#cmd-GET_CAL_PAGE"><code>GET_CAL_PAGE</code></a> 与 <code>CONNECT</code> 验证</td></tr>
+          <tr><td>9</td><td>内存访问白名单仅含可标定参数，对 ASIL 数据/栈/密钥区一律 <code>FE 24</code></td><td>必须</td><td>故障注入：对 ASIL 变量、HSM 共享内存发 <code>DOWNLOAD/UPLOAD</code></td></tr>
+          <tr><td>10</td><td>MPU 保护集覆盖 Xcp 任务：只能写标定段指定区间，越权触发保护陷阱而非静默成功</td><td>必须</td><td>MPU 配置评审 + 越权写入测试用例</td></tr>
+          <tr><td>11</td><td>标定区双备份 + CRC 周期监控，不一致回退 Page 0 并记录 DTC</td><td>ASIL</td><td>在 RAM 工作页翻转 1 bit，期望在监控周期内回退</td></tr>
+          <tr><td>12</td><td>DAQ/Xcp 任务优先级低于所有 ASIL 任务，总线 ID 位于低优先级区，且有 DTO 预算上限</td><td>ASIL</td><td>WCET 报告 + DAQ 满载 HiL 压力测试</td></tr>
+          <tr><td>13</td><td>网关防火墙拦截 OBD 与 T-Box 网段向动力 CAN 路由 <code>0x7A0/0x7A1</code></td><td>必须</td><td>渗透测试：从 OBD 口发 <code>FF 00</code></td></tr>
+          <tr><td>14</td><td>NvM 中残留的 DAQ RESUME 配置与标定工作页已清除；<a href="x14.html#cmd-SET_REQUEST"><code>SET_REQUEST</code></a> 保存功能关闭</td><td>必须</td><td>冷启动抓包：无 <code>FD 00</code> 与自发 DTO</td></tr>
+          <tr><td>15</td><td>仓库与公开发布包内无内部地址表、A2L、符号表、密钥与未脱敏 Trace；开窗/拒绝/锁定事件有审计日志</td><td>必须</td><td>隐私与密钥扫描（<code>check_privacy</code> 一类流水线）+ DEM 事件回读</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p><strong>口诀</strong>：默认关、解锁严、窗口短、范围窄、出口多、可审计。</p>
+
+    <section class="quiz-box" aria-label="第 12 章自测">
+      <h3>第 12 章自测（10 题，点击提交批改）</h3>
+
+      <div class="quiz-q" data-answer="B">
+        <p><strong>1.</strong> 现场遇到“CANape 修改标定量回 <code>0xFF</code> 成功，但电机转速和扭矩毫无反应”，以下哪项<strong>不是</strong>首要怀疑对象？</p>
+        <label class="quiz-opt"><input type="radio" name="q12_1" value="A"> A. 只切换了 XCP 访问页，忘了把 ECU 访问页切到 Page 1（或忘了给运行算法的核配 OVC）</label>
+        <label class="quiz-opt"><input type="radio" name="q12_1" value="B"> B. CAN 线颜色接反但还能收到 0xFF 应答</label>
+        <label class="quiz-opt"><input type="radio" name="q12_1" value="C"> C. CPU D-Cache 缓存了老的 Flash 数据未失效</label>
+        <label class="quiz-opt"><input type="radio" name="q12_1" value="D"> D. 只配置了一个核的 Overlay 通道，另一核仍读 Flash</label>
+        <div class="quiz-exp">能收到 0xFF 说明物理链路和 XCP 通信是通的。</div>
+      </div>
+
+      <div class="quiz-q" data-answer="A">
+        <p><strong>2.</strong> 量产阶段既想保留售后必要时的深度排故可能，又想防止行车途中被恶意注入 XCP 标定，最合理的做法是？</p>
+        <label class="quiz-opt"><input type="radio" name="q12_2" value="A"> A. 上电默认 DISABLE，仅在“车速 = 0 + 扩展会话 + HSM CMAC 解锁”后临时开窗，并永久关闭 PGM/STIM</label>
+        <label class="quiz-opt"><input type="radio" name="q12_2" value="B"> B. 仅把波特率改成非标准波特率</label>
+        <label class="quiz-opt"><input type="radio" name="q12_2" value="C"> C. 保持全开放，只把 A2L 文件删除</label>
+        <label class="quiz-opt"><input type="radio" name="q12_2" value="D"> D. 使用固定 4 字节 Seed&amp;Key 并把 DLL 发给全部售后站</label>
+        <div class="quiz-exp">隐藏波特率、删 A2L、固定算法都属于“靠对方不知道来保安全”。</div>
+      </div>
+
+      <div class="quiz-q" data-answer="C">
+        <p><strong>3.</strong> Trace 显示：只有 <code>&gt; 7A0: FF 00</code>，ECU 的其它周期报文正常，总线上没有 Error Frame，且 <code>7A0</code> 帧被 ACK，但从无 <code>7A1</code>。按图 12-1，应首先定界在哪一层？</p>
+        <label class="quiz-opt"><input type="radio" name="q12_3" value="A"> A. L1 物理层（终端电阻）</label>
+        <label class="quiz-opt"><input type="radio" name="q12_3" value="B"> B. L4 协议与内存（FE 22）</label>
+        <label class="quiz-opt"><input type="radio" name="q12_3" value="C"> C. L2 传输层与路由（或量产门控静默）</label>
+        <label class="quiz-opt"><input type="radio" name="q12_3" value="D"> D. L5 标定缓存</label>
+        <div class="quiz-exp">帧有 ACK 且无 Error Frame，说明 L1 通过。</div>
+      </div>
+
+      <div class="quiz-q" data-answer="D">
+        <p><strong>4.</strong> 第一条 <code>CONNECT</code> 回包正常，第二条起（<code>GET_STATUS</code>）全部超时。最可能的 AUTOSAR 配置根因是？</p>
+        <label class="quiz-opt"><input type="radio" name="q12_4" value="A"> A. Seed&amp;Key 算法错误</label>
+        <label class="quiz-opt"><input type="radio" name="q12_4" value="B"> B. D-Cache 未失效</label>
+        <label class="quiz-opt"><input type="radio" name="q12_4" value="C"> C. A2L 的 EPK 不一致</label>
+        <label class="quiz-opt"><input type="radio" name="q12_4" value="D"> D. CanIf Tx PDU 的 TxConfirmation 未指向 Xcp，发送状态机卡死在 BUSY</label>
+        <div class="quiz-exp">Xcp 要等到“发送完成”回调才会发起下一包。</div>
+      </div>
+
+      <div class="quiz-q" data-answer="B">
+        <p><strong>5.</strong> Trace 中出现 <code>&gt; F7 04 DD BB 99 77</code>（Key 本身正确）却收到 <code>&lt; FE 29</code>。紧邻的上一条是一次失败的 <code>UNLOCK</code>。正确的处置是？</p>
+        <label class="quiz-opt"><input type="radio" name="q12_5" value="A"> A. 立即重发同一个 Key 十次</label>
+        <label class="quiz-opt"><input type="radio" name="q12_5" value="B"> B. 重新 <code>GET_SEED</code> 获取新 Seed，再把 Key 作为一个原子事务提交，并限制重试次数</label>
+        <label class="quiz-opt"><input type="radio" name="q12_5" value="C"> C. 切换到 Page 1</label>
+        <label class="quiz-opt"><input type="radio" name="q12_5" value="D"> D. 调大 DYNAMIC_AREA_SIZE</label>
+        <div class="quiz-exp">失败的 UNLOCK 会作废当前 Seed。</div>
+      </div>
+
+      <div class="quiz-q" data-answer="A">
+        <p><strong>6.</strong> 悬案 3 中，Block Mode 下载中途收到 <code>FE 29 0A</code>，缺陷主站整块重发造成死循环。根因与正确修复的组合是？</p>
+        <label class="quiz-opt"><input type="radio" name="q12_6" value="A"> A. MIN_ST=0 与接收能力不符导致丢帧；ECU 配 MIN_ST 并启 RX FIFO，主站依据错误参数续传并限重试次数，或改用 SHORT_DOWNLOAD</label>
+        <label class="quiz-opt"><input type="radio" name="q12_6" value="B"> B. Key 算错；改算法</label>
+        <label class="quiz-opt"><input type="radio" name="q12_6" value="C"> C. 终端电阻缺失；加电阻</label>
+        <label class="quiz-opt"><input type="radio" name="q12_6" value="D"> D. 看门狗复位；延长喂狗周期</label>
+        <div class="quiz-exp">MIN_ST=0 表示帧间无间隔，但 ECU 单邮箱接收不过来。</div>
+      </div>
+
+      <div class="quiz-q" data-answer="C">
+        <p><strong>7.</strong> 在 ASIL-D 系统中，对“XCP 的 DOWNLOAD 可能写坏 ASIL 任务的 RAM”这一<strong>空间干扰</strong>，最直接且应作为主防线的措施是？</p>
+        <label class="quiz-opt"><input type="radio" name="q12_7" value="A"> A. 降低 DAQ 采样率</label>
+        <label class="quiz-opt"><input type="radio" name="q12_7" value="B"> B. 增加 CAN 波特率</label>
+        <label class="quiz-opt"><input type="radio" name="q12_7" value="C"> C. 用 MPU 限定 Xcp 任务只能写标定段白名单区间，并在钩子里做二次校验</label>
+        <label class="quiz-opt"><input type="radio" name="q12_7" value="D"> D. 删除 A2L</label>
+        <div class="quiz-exp">空间干扰靠空间隔离：MPU 硬件隔离为主、软件白名单为纵深。</div>
+      </div>
+
+      <div class="quiz-q" data-answer="D">
+        <p><strong>8.</strong> 对“三级量产收口方案”的下列说法，哪项是<strong>正确</strong>的？</p>
+        <label class="quiz-opt"><input type="radio" name="q12_8" value="A"> A. 熔断 JTAG/eFuse 就足以阻止总线上的 XCP 攻击</label>
+        <label class="quiz-opt"><input type="radio" name="q12_8" value="B"> B. 编译裁剪后仍可通过 XCP 进行售后深度排故</label>
+        <label class="quiz-opt"><input type="radio" name="q12_8" value="C"> C. 动态门控成本最低且无需功能安全评审</label>
+        <label class="quiz-opt"><input type="radio" name="q12_8" value="D"> D. 推荐“调试口熔断打底，再按需选编译裁剪或动态门控”，且无论哪级 PGM/STIM 都应永久关闭</label>
+        <div class="quiz-exp">熔断只防物理调试；裁剪后没有 XCP 能力；动态门控成本最高且要 FFI 论证。</div>
+      </div>
+
+      <div class="quiz-q" data-answer="A">
+        <p><strong>9.</strong> 悬案 4 中，工程师在量产样件上 <code>27 11</code> 请求挑战得到 <code>7F 27 22</code>。这最直接说明？</p>
+        <label class="quiz-opt"><input type="radio" name="q12_9" value="A"> A. 联锁条件不满足（NRC 0x22 conditionsNotCorrect），如车速非 0，是设计在生效而非 Bug</label>
+        <label class="quiz-opt"><input type="radio" name="q12_9" value="B"> B. CAN 线接反</label>
+        <label class="quiz-opt"><input type="radio" name="q12_9" value="C"> C. Seed&amp;Key DLL 位数错</label>
+        <label class="quiz-opt"><input type="radio" name="q12_9" value="D"> D. A2L 地址错位</label>
+        <div class="quiz-exp">NRC 0x22 是 UDS 层对“前置条件不满足”的标准回答；此处为车速联锁。</div>
+      </div>
+
+      <div class="quiz-q" data-answer="C">
+        <p><strong>10.</strong> 2 字节、单位 1 ms 的 DTO 时间戳，长时间录制出现倒退“跳崖”。最直接的原因与措施是？</p>
+        <label class="quiz-opt"><input type="radio" name="q12_10" value="A"> A. 总线终端电阻错误；换线</label>
+        <label class="quiz-opt"><input type="radio" name="q12_10" value="B"> B. Seed 过期；重新解锁</label>
+        <label class="quiz-opt"><input type="radio" name="q12_10" value="C"> C. 每 65.536 s 回绕一次；上位机按模 2^16 展开并用 GET_DAQ_CLOCK 周期对齐，或改用 4 字节时间戳</label>
+        <label class="quiz-opt"><input type="radio" name="q12_10" value="D"> D. DAQ 池太小；调大池</label>
+        <div class="quiz-exp">2^16 个 1 ms 刻度恰为 65.536 s。</div>
+      </div>
+
+      <button type="button" class="v3-btn primary" data-quiz-submit>提交批改</button>
+      <div class="v3-verdict" data-quiz-result style="margin-top:10px;">选好答案后点击提交批改。</div>
+    </section>
+
+    <div class="pager">
+      <a href="x11.html"><small>← 上一章</small><strong>x11 · 上位机实战：CANape 与自建客户端</strong></a>
+      <a href="x13.html"><small>下一章 →</small><strong>x13 · 参考资料与官网索引</strong></a>
+    </div>
+  </main>
+</div>
+
+<script>
+(function () {
+  var tree = {
+    'no-conn': '<strong>诊断路径（无应答）：</strong><br>① <strong>物理与通道层</strong>：抓总线上是否真发出 <code>0x7A0</code>，波特率/采样点（尤其 CAN-FD 数据段 2M vs 5M）及 BRS/FDF 标志是否匹配；<br>② <strong>BSW 使能与路由</strong>：检查 <code>CalAdapter</code> 是否因量产门控未调用 <code>Xcp_Control(ENABLE)</code>，以及 <code>CanIf → PduR → Xcp</code> PDU ID 映射；<br>③ <strong>冲突占线</strong>：是否已有另一台上位机连接未 <code>DISCONNECT</code>（从站通常静默丢弃或视实现回 <code>0xFE 0x33 ERR_RESOURCE_TEMPORARY_NOT_ACCESSIBLE</code>）。',
+    'err-lock': '<strong>诊断路径（0x25 拒绝访问）：</strong><br>① 检查 A2L 里配置的安全 DLL（<code>SeedKeyXcp.dll</code>）路径是否正确、是否与 ECU 端算法密钥版次匹配；<br>② 确认解锁的资源位掩码（<code>CAL_PAG=0x01</code>, <code>DAQ=0x04</code>, <code>STIM=0x08</code>, <code>PGM=0x10</code>）正是即将使用的功能；<br>③ 若怀疑算法算错 Key，抓包对比 <code>GET_SEED</code> 返回的字节序与长度是否和 DLL 接口一致。',
+    'no-effect': '<strong>诊断路径（回 0xFF 但算法无反应）：</strong><br>① 检查 <code>SET_CAL_PAGE (0xEB)</code> 模式是否同时包含了 <code>bit0 (ECU)</code>，而不是只切了 <code>bit1 (XCP)</code>；<br>② 多核 MCU（如 TC3xx）核实算法所在的核是否也配置了 <code>CPUx_OSEL / OTAR / RABR</code>；<br>③ 排查 <strong>D-Cache 一致性</strong>（是否忘了清 Cache 或直接读取了 Cached 段 <code>0x8...</code> 而非 <code>0xA...</code>）。',
+    'overload': '<strong>诊断路径（DAQ 过载）：</strong><br>① 抓总线确认是否出现 <code>0xFD 0x06 (EV_DAQ_OVERLOAD)</code> 异步事件包；<br>② 检查是不是在 <code>MAX_DTO=8</code> 经典 CAN 上塞了过多高频 5ms 信号导致发送队列排不空；<br>③ 解法：关闭部分信号、把次要信号挂到 20ms/50ms Event、改用 2B/0B 时间戳或放开 CAN-FD 64B。',
+    'garbage': '<strong>诊断路径（数值乱码 / 改坏死机）：</strong><br>① <strong>EPK 不一致！</strong>当前刷的固件与手里的 <code>.a2l</code> 不是同一次编译产物，地址全错位；<br>② 检查 A2L 中的 <code>BYTE_ORDER</code>（TC3xx/ARM 为小端 <code>LSB_LAST</code>，绝不能错配成 <code>MSB_FIRST</code>）；<br>③ 检查切页前是否先执行了 <code>COPY_CAL_PAGE</code> 防止把 ECU 切到全 0/随机值的未初始化 RAM。'
+  };
+  var box = document.getElementById('l11DiagBox');
+  document.querySelectorAll('[data-diag]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      document.querySelectorAll('[data-diag]').forEach(function (b) { b.classList.remove('primary'); });
+      btn.classList.add('primary');
+      box.innerHTML = tree[btn.getAttribute('data-diag')];
+    });
+  });
+  document.querySelector('[data-diag="no-conn"]').click();
+})();
+
+/* L12-B 总线 Trace 故障自动诊断台 */
+(function () {
+  var PRESETS = {
+    p1: '2000.00 7A1 00 20 4E 11 22 33 44 55\n2005.00 7A1 00 52 4E 12 23 34 45 56\n2010.00 7A1 00 84 4E 13 24 35 46 57\n2010.66 7A1 FD 06\n2020.00 7A1 00 E8 4E 15 26 37 48 59\n2025.00 7A1 00 1A 4F 16 27 38 49 5A\n2030.00 7A1 00 4C 4F 17 28 39 4A 5B\n2035.00 7A1 00 7E 4F 18 29 3A 4B 5C\n2040.00 7A1 00 B0 4F 19 2A 3B 4C 5D\n2045.00 7A1 00 E2 4F 1A 2B 3C 4D 5E',
+    p2: '0.0 7A0 F8 00 01\n0.4 7A1 FF 04 5A C3 0F 81\n1.0 7A0 F7 04 EE DD CC BB\n1.4 7A1 FE 25\n2.0 7A0 F0 04 00 00 82 42\n2.4 7A1 FE 25',
+    p3: '4.0 7A0 EB 02 00 01\n4.4 7A1 FF\n5.0 7A0 F6 00 00 00 20 10 08 80\n5.4 7A1 FF\n6.0 7A0 F0 04 00 00 82 42\n6.4 7A1 FF\n7.0 7A0 F4 04 00 00 20 10 08 80\n7.4 7A1 FF 00 00 82 42',
+    p4: '100.0 7A0 FF 00\n600.0 7A0 FF 00\n1100.0 7A0 FF 00',
+    p5: '1.0 7A0 F6 00 00 00 40 10 08 80\n1.4 7A1 FF\n2.00 7A0 F0 10 00 00 80 3F 00 00\n2.23 7A0 EF 0A 00 40 00 00 40 40\n2.46 7A0 EF 04 00 00 80 40 00 00\n2.90 7A1 FE 29 0A\n3.00 7A0 F0 10 00 00 80 3F 00 00\n3.23 7A0 EF 0A 00 40 00 00 40 40\n3.46 7A0 EF 04 00 00 80 40 00 00\n3.90 7A1 FE 29 0A'
+  };
+  var ERR = { 0x10: 'L3 ERR_CMD_BUSY：命令连发，单缓冲从站未处理完', 0x11: 'L4 ERR_DAQ_ACTIVE：DAQ 运行中改配置', 0x21: 'L2/L4 ERR_CMD_SYNTAX：DLC/参数长度错（查 CAN-FD 填充）', 0x22: 'L4 ERR_OUT_OF_RANGE：地址越界/A2L 错位', 0x23: 'L4 ERR_WRITE_PROTECTED：仍在 Page 0，须 COPY+SET_CAL_PAGE', 0x24: 'L3/L4 ERR_ACCESS_DENIED：白名单/门控拒绝', 0x25: 'L3 ERR_ACCESS_LOCKED：Key 错或资源未解锁', 0x29: 'L3/L4 ERR_SEQUENCE：Seed 已消耗或 Block 丢帧', 0x30: 'L4 ERR_MEMORY_OVERFLOW：DAQ 池爆', 0x32: 'L4 ERR_VERIFY：PGM 校验失败（查 n=0 是否漏发）', 0x33: 'L3 ERR_RESOURCE_TEMPORARY_NOT_ACCESSIBLE：占线' };
+  var $ = function (id) { return document.getElementById(id); };
+  var input = $('l12bInput');
+
+  function parse(text) {
+    var out = [];
+    text.split(/\r?\n/).forEach(function (ln) {
+      var tk = ln.trim().split(/\s+/).filter(Boolean);
+      if (!tk.length) { return; }
+      var t = null, i = 0;
+      if (/^\d+(\.\d+)?$/.test(tk[0]) && tk.length > 1 && /^[0-9A-Fa-f]{3}$/.test(tk[1])) { t = parseFloat(tk[0]); i = 1; }
+      var id = tk[i] ? tk[i].toUpperCase() : '';
+      if (id !== '7A0' && id !== '7A1') { return; }
+      var d = tk.slice(i + 1).map(function (x) { return parseInt(x, 16); }).filter(function (x) { return !isNaN(x); });
+      if (!d.length) { return; }
+      out.push({ t: t, id: id, d: d, line: ln.trim() });
+    });
+    return out;
+  }
+  function h2(n) { return (n < 16 ? '0' : '') + n.toString(16).toUpperCase(); }
+
+  function diagnose(frames) {
+    var f = [], layers = {};
+    function add(layer, msg) { f.push('<strong>' + layer + '</strong> ' + msg); layers[layer] = (layers[layer] || 0) + 1; }
+    var ncmd = 0, nrsp = 0, seeds = 0, keys = 0, pend = null, next = 0, lastCmd = null, pageErr = false, repeat = {};
+    var pidT = {}, pidLast = {};
+    frames.forEach(function (fr) {
+      var d = fr.d, b = d[0], tag = fr.t === null ? '' : '[' + fr.t + ' ms] ';
+      if (fr.id === '7A0') {
+        ncmd++;
+        if (b === 0xEF || b === 0xCA) { return; }
+        if (pend !== null && fr.t !== null && fr.t - pend.t > 200) { /* 无应答超时 */ }
+        pend = { t: fr.t, b: b, line: fr.line };
+        if (b === 0xF8) { seeds++; }
+        if (b === 0xF7) { keys++; }
+        if (b === 0xEB && d.length > 1 && (d[1] & 0x03) !== 0x03 && (d[1] & 0x80) === 0) { add('L5', tag + 'SET_CAL_PAGE mode=' + h2(d[1]) + '：未同时置 ECU(bit0) 与 XCP(bit1)，应使用 83（#19）'); }
+        var key = d.slice(0, 8).join(',');
+        if (b === 0xF0) { repeat[key] = (repeat[key] || 0) + 1; if (repeat[key] === 2) { add('L4', tag + '同一 DOWNLOAD 块被整块重发（疑似 Block 重传死循环，#悬案3）'); } }
+      } else {
+        nrsp++;
+        if (b === 0xFE && d.length > 1) {
+          add(ERR[d[1]] ? ERR[d[1]].substring(0, 2) : 'L4', tag + 'FE ' + h2(d[1]) + ' — ' + (ERR[d[1]] || '未登记错误码，查 x14 错误码表'));
+          if (d[1] === 0x29 && d.length > 2) { add('L4', tag + 'FE 29 的第 3 字节 ' + h2(d[2]) + ' 是“期望的剩余元素数”，主站应据此续传而非整块重发'); }
+          pend = null;
+        } else if (b === 0xFF) { pend = null; }
+        else if (b === 0xFD && d.length > 1) {
+          if (d[1] === 0x06) { add('L5', tag + 'EV_DAQ_OVERLOAD (FD 06)：总线或发送队列过载，查负载与 MainFunction 周期（#20）'); }
+          if (d[1] === 0x07) { add('L3', tag + 'EV_SESSION_TERMINATED (FD 07)：会话被终止，量产窗口到期或门控关断（#10）'); }
+          if (d[1] === 0x00) { add('L5', tag + 'EV_RESUME_MODE (FD 00)：RESUME 自发 DAQ（#25）'); }
+        } else if (b < 0xC0 && fr.t !== null) {
+          (pidT[b] = pidT[b] || []).push(fr.t);
+        }
+      }
+    });
+    Object.keys(pidT).forEach(function (p) {
+      var ts = pidT[p];
+      if (ts.length < 4) { return; }
+      var gaps = [];
+      for (var i = 1; i < ts.length; i++) { gaps.push(ts[i] - ts[i - 1]); }
+      var s = gaps.slice().sort(function (a, b) { return a - b; });
+      var med = s[Math.floor(s.length / 2)];
+      for (var j = 0; j < gaps.length; j++) {
+        if (med > 0 && gaps[j] > 1.8 * med) { add('L5', 'PID ' + h2(+p) + ' 在 ' + ts[j] + ' ms 之后丢帧：间隔 ' + gaps[j].toFixed(1) + ' ms，中位 ' + med.toFixed(1) + ' ms'); break; }
+      }
+    });
+    if (ncmd > 0 && nrsp === 0) { add('L2', '全程有 7A0 命令而无任何 7A1：先确认有 ACK 与无 Error Frame（L1），再查 CanIf/PduR 路由与量产门控静默（悬案 4）'); }
+    else if (pend && ncmd > 0) { add('L2', '最后一条命令 ' + h2(pend.b) + ' 无应答（超时）；若是第 2 条命令起就无应答，疑似 TxConfirmation 漏配（#5）'); }
+    if (seeds > keys) { add('L3', 'GET_SEED ×' + seeds + ' 而 UNLOCK ×' + keys + '：疑似 Seed&Key DLL 位数不符或回调缺失（#7）'); }
+    return { list: f, layers: layers, ncmd: ncmd, nrsp: nrsp };
+  }
+
+  function run() {
+    var fr = parse(input.value), r = diagnose(fr);
+    $('l12bCnt').textContent = r.ncmd + ' / ' + r.nrsp;
+    $('l12bNum').textContent = r.list.length;
+    var order = ['L1', 'L2', 'L3', 'L4', 'L5'], top = null;
+    order.forEach(function (k) { if (top === null && r.layers[k]) { top = k; } });
+    $('l12bLayer').textContent = top ? '首要定界：' + top + '（自底向上）' : (fr.length ? '链路健康，转查应用层' : '无有效帧');
+    var box = $('l12bOut');
+    box.className = 'v3-verdict' + (r.list.length ? ' danger' : '');
+    box.innerHTML = r.list.length ? '<ol style="margin:0;padding-left:20px;"><li>' + r.list.join('</li><li>') + '</li></ol><div style="margin-top:8px;">处置顺序：从最底层的 ' + (top || '') + ' 开始排除，再向上逐层；对照第 3 节 TOP 25 矩阵取“1 分钟定位命令”。</div>' : (fr.length ? '未发现异常：解析 ' + fr.length + ' 帧，全部 RES 正常。' : '没有可识别的 7A0/7A1 帧，请检查输入格式。');
+  }
+
+  $('l12bLoad').addEventListener('click', function () { input.value = PRESETS[$('l12bPreset').value]; run(); });
+  $('l12bRun').addEventListener('click', run);
+  $('l12bClear').addEventListener('click', function () { input.value = ''; run(); });
+  input.value = PRESETS.p1;
+  run();
+})();
+</script>
+</body>
+</html>

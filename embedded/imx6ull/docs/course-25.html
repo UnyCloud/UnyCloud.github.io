@@ -1,0 +1,172 @@
+<!doctype html><html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>页表与 MMU · 卷 03 | i.MX6ULL 学习手册</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/viz.css">
+<link rel="stylesheet" href="../assets/iviz.css">
+<link rel="stylesheet" href="../assets/anim2.css">
+<link rel="stylesheet" href="../assets/anim.css">
+<link rel="stylesheet" href="../assets/cpu3.css">
+<link rel="stylesheet" href="../assets/ikit.css">
+<link rel="stylesheet" href="../assets/doc-compat.css">
+<link rel="stylesheet" href="../assets/mobile.css">
+<script src="../assets/readmode.js"></script>
+<script src="../assets/ikit.js" defer></script>
+<script src="../assets/anime.iife.min.js" defer></script>
+<script src="../assets/viz.js" defer></script>
+<script src="../assets/iviz.js" defer></script>
+<script src="../assets/anim2.js" defer></script>
+<script src="../assets/cpu3.js" defer></script>
+<script src="../assets/cpu-cycle.js" defer></script>
+<script src="../assets/catalog.js" defer></script>
+<script src="../assets/sidebar.js" defer></script>
+</head><body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+    <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+    <div class="spacer"></div>
+    <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home hide-sm" href="../juan/j03.html">☰ 本卷目录</a>
+  <a class="home" href="../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+<aside id="sidebar" data-root="../" data-page="docs/course-25.html"></aside>
+<main class="doc">
+  <div class="doc-kicker">卷 03<span>·</span>存储与地址<span>·</span>03.06</div>
+  <h1>页表与 MMU</h1>
+  <p class="lede">虚拟地址能翻译成物理地址，靠的是一张表。这张表不仅记「映射到哪」，还记「能不能写、能不能执行、有没有被改过」。所以 MMU 不只是翻译器，它是整个系统的权限闸门——SIGSEGV、只读段保护、W^X 安全策略，全在这张表的几个比特里。</p>
+  <div class="doc-chips">
+    <span class="hot">★ 一读</span>
+    <span>纯读约 1 小时</span>
+    <span>左侧是本卷目录</span>
+    <span>理论为主 · 实作可跳</span>
+  </div>
+
+
+
+    
+    
+
+    <div class="viz" data-kind="bits" data-title="一个页表项的位域" data-sub="ARM 短描述符，每个比特都是一道规则" data-json='{"w":32,"fields":[{"n":"物理页基址 31:12","lo":12,"hi":31,"c":"cy","t":"4KB 对齐，低 12 位不需要"},{"n":"AP 11:10 访问权限","lo":10,"hi":11,"c":"vi","t":"内核/用户、只读/读写"},{"n":"TEX/C/B 缓存属性","lo":2,"hi":9,"c":"or","t":"可缓存？可缓冲？可共享？"},{"n":"nG 9 非全局","lo":9,"hi":9,"c":"gray","t":"配合 ASID 做进程私有"},{"n":"XN 0 不可执行","lo":0,"hi":0,"c":"rd","t":"置 1 则取指触发异常"},{"n":"有效位 1","lo":1,"hi":1,"c":"gr","t":"0 表示未映射 → 缺页"}],"note":"「有效位=0」就是「访问未映射地址 → 缺页异常 → 内核判断给 SIGSEGV 还是补一页」的硬件起点。"}'></div>
+
+    <div class="card">
+      <h4>这一课要回答的问题</h4>
+      <p>① 页表项里有什么？② 为什么要分级页表？③ 段映射解决什么？④ 改页权限为什么要刷 TLB？⑤ ASID 解决了什么？</p>
+    </div>
+
+    <h2 id="s1">1. 两级页表：为什么要分级</h2>
+
+    <p>平表需要 4GB / 4KB = 100 万项，每项 4 字节 = 4MB——每个进程光页表就 4MB，不可接受。分级的好处是<b>未使用的区域可以不建表</b>：只用几十 MB 的进程，页表可能只有几十 KB。</p>
+
+    <div class="viz" data-kind="map" data-title="两级页表：一级表指向二级表" data-sub="一级 4096 项、二级 256 项，共同覆盖 4GB" data-json='{"rows":[{"segs":[{"n":"L1[0]","d":"指向 L2 表 A","c":"cy","size":1},{"n":"L1[1..255]","d":"未映射，整段省下","c":"gray","size":3},{"n":"L1[256]","d":"指向 L2 表 B","c":"vi","size":1},{"n":"其余","d":"按需建立","c":"gray","size":2}],"ptr":"一级页表（16KB）"},{"segs":[{"n":"L2[0..255]","d":"每项指向一个 4KB 物理页","c":"or","size":4}],"ptr":"二级页表（1KB）"}],"note":"稀疏地址空间能廉价实现：有 4GB 的「编号空间」，但只为真用到的地方付费。"}'></div>
+
+    <h2 id="s2">2. 段映射：少查一级</h2>
+
+    <p>ARM 支持「段」（1MB）映射：一级页表项直接给 1MB 物理基址，省掉二级查表。内核里给 DDR 做线性映射时就用段，好处是 TLB 只需缓存一级，翻译更快。</p>
+
+    <p>代价是粒度粗：1MB 内无法单独设权限。所以「代码段只读」这类保护要用 4KB 页。</p>
+
+    <h2 id="s3">3. 改权限为什么要刷 TLB</h2>
+
+    <pre><code>// 典型场景：修改自身代码（JIT、动态补丁）
+// 1) 代码页本来是「只读可执行」
+// 2) 想改：先改成「可写不可执行」
+// 3) 写入新指令
+// 4) 改回「只读可执行」
+// 5) 必须刷 TLB，因为 TLB 里还存着旧的权限！</code></pre>
+
+    <p>所以内核提供 <code>flush_tlb_range()</code> / <code>flush_icache_range()</code>。忘记刷就会遇到「我明明改了页表，为什么还是 SIGSEGV」——这在写自修改代码、热补丁、内核模块加载时非常常见。</p>
+
+    <h2 id="s4">4. ASID：为什么切换进程不必全刷 TLB</h2>
+
+    <p>没有 ASID 时，切换进程必须把整个 TLB 清空（因为不同进程的同名虚拟地址指向不同物理页）。有了 ASID（Address Space ID），每个 TLB 项带上「属于哪个地址空间」的标记，<b>不同进程的项可以共存</b>。</p>
+
+    <table>
+      <thead><tr><th></th><th>无 ASID</th><th>有 ASID</th></tr></thead>
+      <tbody>
+        <tr><td>切换时</td><td>全表 flush</td><td>只写新 ASID 寄存器</td></tr>
+        <tr><td>切换后开销</td><td>大量 TLB 未命中</td><td>旧项仍有效，命中率高</td></tr>
+        <tr><td>典型代价</td><td>几十~几百周期</td><td>几个周期</td></tr>
+      </tbody>
+    </table>
+
+    <p>这条优化让「上下文切换」从「昂贵到难以承受」变成「可接受」。第 32 课会再回来看它的具体实现。</p>
+
+    <h2 id="s5">5. 实验：看到页表</h2>
+
+    <pre><code># 用户态：看映射与权限
+cat /proc/self/maps
+# 每行末尾的 r-xp / rw-p / r--p 就是页权限
+
+# 看某个地址是否已映射到物理页（需 root）
+# 读 /proc/self/pagemap 的 64 位项，低 55 位是物理页帧号
+
+# 内核里：
+cat /proc/vmallocinfo
+cat /sys/kernel/debug/kernel_page_tables   # 部分平台提供
+
+# 崩溃时的典型输出：
+#   Segmentation fault (core dumped)   ← 有效位=0 或权限不符</code></pre>
+
+    <p><code>/proc/self/maps</code> 是理解「进程地址空间」最快的一扇窗。把它的每一行与第 19 课的段布局对照，你会发现完全一致。</p>
+
+    <h2 id="s6">6. 三条常见误解</h2>
+
+    <div class="viz" data-kind="compare" data-title="关于页表的误解" data-sub="左边是想当然，右边是实际" data-json='{"bad":{"t":"想当然","items":["页表只有「虚拟→物理」一个信息","改了页表马上生效","TLB 是软件维护的表格"]},"good":{"t":"实际","items":["还含权限、可执行、缓存属性、脏位、访问位","TLB 里可能还是旧项，必须刷 TLB","TLB 是硬件结构，软件只能刷/配置"]},"note":"第二条是调试里最费的坑：「我改了映射啊」——改了页表但没刷 TLB，CPU 仍然按旧翻译走。"}'></div>
+
+    <h2 id="s7">7. 自测与动手</h2>
+
+    <div class="q"><span class="n">1</span><p>为什么平表不可行？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>4GB/4KB = 100 万项 × 4 字节 = 4MB/进程，几十个进程就吃光内存；且大部分地址根本没用到。</p>
+    </div></details>
+
+    <div class="q"><span class="n">2</span><p>段映射的粒度与优缺点？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>1MB，少一级查表、TLB 更省；但无法在 1MB 内细分权限。</p>
+    </div></details>
+
+    <div class="q"><span class="n">3</span><p>改代码页权限后忘了刷 TLB 会怎样？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>CPU 仍用旧的 TLB 项（旧权限），可能出现「明明可写却 SIGSEGV」或「明明只读却能写」。</p>
+    </div></details>
+
+    <div class="q"><span class="n">4</span><p>ASID 解决什么问题？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>让不同进程的 TLB 项共存，切换时不必全刷，大幅降低上下文切换成本。</p>
+    </div></details>
+
+    <div class="q"><span class="n">5</span><p>XN 位有什么用？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>标记「不可执行」，防止数据区被当作代码执行——这是抵御缓冲区溢出攻击的核心硬件机制（W^X）。</p>
+    </div></details>
+
+    <div class="steps">
+      <ol>
+        <li>在 Ubuntu 上 <code>cat /proc/self/maps</code>，标出哪些段是 r-xp、哪些是 rw-p。</li>
+        <li>写一个程序往自己的 .text 写入，观察 SIGSEGV（说明只读生效）。</li>
+        <li>在驱动里改一处 PTE 的权限位，故意不刷 TLB，观察「改了却不生效」的现象。</li>
+        <li>查 A7 的 ASID 位宽（8 位还是 16 位），算一下最多能同时容纳多少地址空间。</li>
+      </ol>
+    </div>
+
+    <div class="note">
+      <b>下一课预告</b>
+      页表说「这块地址映射到那个物理页」，但如果那个物理页还没分配呢？第 26 课讲缺页异常：malloc 的懒分配、写时复制、以及 swap 到底在做什么。
+    </div>
+
+  
+    <div class="iviz" data-kind="switch" data-iviz="1" data-json='{"title":"两级页表，TLB 命中与否差很多","hint":"切换两种情况","note":"TLB 是页表的缓存。命中一次省掉两次内存访问；未命中就要走完整的两级查找，这在大内存程序里很致命。","views":[{"b":"TLB 命中","items":[{"t":"1 个周期出结果","d":"MMU 直接拿到物理页帧号，连页表都不用碰。命中率通常 98% 以上，所以虚拟内存几乎「免费」。"}]},{"b":"TLB 未命中","items":[{"t":"要走两次访存","d":"一级表项 → 二级表项 → 拿到页帧号。页表本身也在内存里，所以这两次访存又可能触发 Cache 未命中。"}]},{"b":"缺页（连页表都没建）","items":[{"t":"变成异常，交内核处理","d":"内核分配物理页、填页表、可能还要从磁盘读回来，最后重新执行那条指令。"}]}]}'></div>
+  
+
+<nav class="pager">
+  <a href="course-24.html"><span>← 上一篇</span><b>虚拟地址是什么</b></a>
+  <a class="nx" href="course-26.html"><span>下一篇 →</span><b>缺页与换页</b></a>
+</nav>
+<footer class="doc-foot">本篇属于《i.MX6ULL · 从比特到产品》十四卷主线，共 113 篇。左侧是本卷篇目；「动手 / 实作」段落默认折叠，右下角可一键展开。</footer>
+</main>
+</div>
+</body></html>

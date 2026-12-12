@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>3.5 核心板第 4 页：eMMC 与 NAND，一套引脚二选一 | 第三篇 | i.MX6ULL 学习手册</title>
+<meta name="description" content="CORE p4：KLM8G1GETF eMMC 的 CLK/CMD/DATA0-7/VDDI，MT29F4G08ABADAWP NAND 的 CLE/ALE/CE/RE/WE/RB/DQS，10R 串联与 10K 上拉，二选一贴装策略。">
+<link rel="stylesheet" href="../../assets/style.css">
+<link rel="stylesheet" href="../../assets/book.css">
+<link rel="stylesheet" href="../../assets/mobile.css">
+</head><body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+  <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+  <div class="spacer"></div>
+  <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home" href="../../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+
+<div class="shell">
+  <aside id="sidebar"><div class="vol-h">第三篇 · 逐页读真实原理图</div><ol id="sideList"></ol><div class="vol-nav" id="volNav"></div></aside>
+  <main class="doc book">
+    <div class="ch-meta"><span class="lv">第三篇 · 读图</span><span class="sep">/</span>第 5 章<span class="sep">/</span>约 55 分钟</div>
+    <h1>核心板第 4 页：eMMC 与 NAND，一套引脚二选一</h1>
+    <p class="lede">这一页（IMX6ULL_CORE_FLASH.SchDoc）画了两颗存储芯片：左边 <b>U3 KLM8G1GETF</b>（8GB eMMC），左下 <b>U4 MT29F4G08ABADAWP-IT</b>（512MB NAND）。新手第一反应是「两颗都能用」——其实它们共享 SoC 的同一组引脚，<b>只能贴一颗</b>。这一章讲清「为什么共享、共享了怎么选、选完还要加哪些电阻」。</p>
+
+    <figure class="fig sch"><div class="scroller"><img loading="lazy" src="../../assets/img/sch/core_p4_emmc.png" alt="CORE p4 左侧 eMMC U3 KLM8G1GETF 的引脚与上拉"><a class="zoom" href="../../assets/img/sch/core_p4_emmc.png" target="_blank" rel="noopener">新窗口打开</a></div><figcaption>eMMC 区（300dpi 裁切）：<b>U3 KLM8G1GETF</b>，SD2_DATA0–7、SD2_CMD、SD2_CLK 一组总线；<b>R90/R91 10K</b> 上拉到 DCDC_3V3；VCC/VCCQ 接 3.3V（C33 10µF + C34/C35 104）；<b>VDDI（EMMC_VDDIM）只接 C41 10µF + C42 104</b>。</figcaption></figure>
+
+    <div class="goals">
+      <h4>读完这一章，你应该能</h4>
+      <ol>
+        <li>指出 eMMC 与 NAND 分别占用 SoC 的哪组复用引脚，解释为什么不能同贴</li>
+        <li>说出 eMMC 的 CLK/CMD/DATA0–7/RST/VCC/VCCQ/VDDI 各是什么，VDDI 为什么只接电容</li>
+        <li>说出 NAND 的 CLE/ALE/CE/RE/WE/WP/RB/DQS 的时序含义</li>
+        <li>解释 10Ω 串联、10K 上拉分别解决什么问题，为什么 eMMC 数据线不串</li>
+        <li>按 BOOT 配置表判断「板子从哪颗芯片启动」</li>
+      </ol>
+    </div>
+
+    <h2><span class="n">3.5.1</span>为什么一套引脚能挂两种芯片</h2>
+    <p>i.MX6ULL 的球是复用的。这一页上 SoC 侧标成 <b>U1E</b>，每根线的名字都写成「NAND_xxx / USDHCx_xxx / GPIOx_IOxx」的形式，例如：</p>
+    <p style="text-align:center">NAND_DATA00/USDHC2_DATA0/QSPI_B_SS1/KPP_ROW01/EIM_AD08/GPIO4_IO02/ECSPI4_RDY</p>
+    <p>一根球七个功能，同一时刻只能选一个。eMMC 走 <b>USDHC2</b>（SD2_*），NAND 走 <b>GPMI</b>（NAND_*），二者抢同一批球。所以核心板的做法是：</p>
+    <ul>
+      <li><b>两个封装都画上</b>，BOM 里只贴一颗；</li>
+      <li>不贴的那颗，其外围电阻也标 DNP；</li>
+      <li>启动方式由 BOOT_CFG 决定，BOM 与 BOOT 配置必须一致，否则「贴了 eMMC 却按 NAND 启动」。</li>
+    </ul>
+    <p>这就是为什么正点原子同一块核心板有「eMMC 版」和「NAND 版」两个 SKU，而原理图只有一份。</p>
+
+    <h2><span class="n">3.5.2</span>eMMC：一颗芯片里装「控制器 + 闪存」</h2>
+    <p>KLM8G1GETF 是三星 8GB eMMC（11.5×13mm BGA-153）。它不是一个裸闪存，内部自带控制器，对外只暴露 SD/MMC 协议接口：</p>
+    <table>
+      <thead><tr><th>引脚</th><th>本页网络</th><th>作用</th></tr></thead>
+      <tbody>
+        <tr><td class="nm">CLK</td><td>SD2_CLK</td><td>时钟，由 SoC 输出，eMMC 5.1 可达 200MHz DDR</td></tr>
+        <tr><td class="nm">CMD</td><td>SD2_CMD</td><td>命令/响应，双向单线，需要上拉</td></tr>
+        <tr><td class="nm">DATA0–7</td><td>SD2_DATA0–7</td><td>数据，8 位宽；HS400 时是 DDR</td></tr>
+        <tr><td class="nm">RST</td><td>SD2_nRST</td><td>复位（低有效），由 SoC 的 USDHC1_RESET 控制</td></tr>
+        <tr><td class="nm">VCC</td><td>DCDC_3V3</td><td>闪存阵列电源 3.3V</td></tr>
+        <tr><td class="nm">VCCQ</td><td>DCDC_3V3</td><td>IO 电源 3.3V（也可 1.8V 做高速）</td></tr>
+        <tr><td class="nm">VDDI</td><td>EMMC_VDDIM</td><td><b>内部稳压输出，只接电容</b></td></tr>
+      </tbody>
+    </table>
+    <p><b>VDDI 是最容易焊错的一个脚</b>：它是 eMMC 内部 LDO 的输出（约 1.2V），只允许外挂电容（C41 10µF + C42 104）。若有人以为「没电，给它接 3.3V」，等于把 3.3V 顶到内部 LDO 输出上，芯片立刻报废。这与 3.3 节 SoC 的 CAP 脚是同一条规则：<b>名字里没有 IN 的电源脚，先怀疑它是输出</b>。</p>
+
+    <h2><span class="n">3.5.3</span>NAND：裸闪存，全靠时序线</p>
+    <figure class="fig sch"><div class="scroller"><img loading="lazy" src="../../assets/img/sch/core_p4_nand.png" alt="CORE p4 下部 NAND U4 MT29F4G08ABADAWP 与 10R 串联、10K 上拉"><a class="zoom" href="../../assets/img/sch/core_p4_nand.png" target="_blank" rel="noopener">新窗口打开</a></div><figcaption>NAND 区（300dpi 裁切）：<b>U4 MT29F4G08ABADAWP-IT</b>，DQ0–7、CLE/ALE/CE/RE/WE/WP/RB/DQS；<b>R35/R36/R37 10R</b> 串在 RE/WE/DQS 上；<b>R38 10K</b> 上拉 RB；另有 R39 0R 与 R40–R42 10K 用于 CE/WP 默认电平。左下 <b>C43 104</b> 在 NVCC_CSI 上。</figcaption></figure>
+    <p>NAND 没有控制器，SoC 必须自己「按手册的时序敲命令」：</p>
+    <ul>
+      <li><b>CLE</b>（Command Latch Enable）：高电平时 DQ 上送的是命令；</li>
+      <li><b>ALE</b>（Address Latch Enable）：高电平时 DQ 上是地址；</li>
+      <li><b>CE#</b>：片选，多颗 NAND 时用它区分；</li>
+      <li><b>RE#/WE#</b>：读/写选通，数据在这两个沿上被采样；</li>
+      <li><b>WP#</b>：写保护，低有效；</li>
+      <li><b>RB#</b>（Ready/Busy）：开漏输出，擦写时拉低，必须上拉；</li>
+      <li><b>DQS</b>：数据选通（同步 NAND 才有），用于高速读时对齐。</li>
+    </ul>
+    <p>把这七根线和 DQ0–7 拼起来，就是 NAND 的完整「命令周期 = CLE 高 + 地址周期 = ALE 高 + 数据周期 = 两者都低」。读原理图时看到 CLE/ALE 并排，就该想到「它们是把同一组 DQ 分成三种语义的开关」。</p>
+
+    <h2><span class="n">3.5.4</span>10Ω 串联与 10K 上拉：两种完全不同的作用</h2>
+    <p>这一页上的电阻分两类，别看混：</p>
+    <table>
+      <thead><tr><th>电阻</th><th>位置</th><th>作用</th><th>取值理由</th></tr></thead>
+      <tbody>
+        <tr><td class="nm">R35/R36/R37 10R</td><td>串在 NAND_nRE / NAND_nWE / NAND_DQS</td><td>源端匹配，抑制过冲与振铃</td><td>10Ω + 走线 50Ω ≈ 驱动器输出阻抗，边沿变缓但仍够快</td></tr>
+        <tr><td class="nm">R90/R91 10K</td><td>eMMC 的 CMD 等上拉到 3.3V</td><td>开漏/双向线的默认电平</td><td>10K 与总线电容构成 τ≈ns 级，不影响 200MHz；太小会增加功耗</td></tr>
+        <tr><td class="nm">R38 10K</td><td>NAND_RB 上拉</td><td>RB 是开漏，必须有上拉才能读「忙」</td><td>10K 兼顾速度与功耗</td></tr>
+        <tr><td class="nm">R39 0R</td><td>NAND_nREADY 跳线</td><td>可选短接/断开，用于兼容不同颗粒</td><td>0Ω 便于返工时割改</td></tr>
+      </tbody>
+    </table>
+    <p><b>为什么 eMMC 的 DATA 线不串电阻？</b>因为 eMMC 是 DDR 高速总线（HS400 时 200MHz 双沿，等效 400MT/s），串联电阻会把上升沿拉慢，压缩建立/保持窗口；这类总线靠 PCB 阻抗控制（50Ω）+ 末端端接（SoC 内部 ODT）解决，不靠串阻。NAND 的 RE/WE 速率低得多（几十 MHz），串 10Ω 更安全。</p>
+    <p>算一下 10Ω 串阻的代价：若走线等效负载电容 10pF，τ=(10+50)×10p=0.6ns，只让边沿多 0.6ns；而 NAND 的 RE 周期约 20ns，完全无影响。但若把它用到 eMMC 的 CLK 上，200MHz 周期 5ns，0.6ns 就是 12% 的窗口损失。</p>
+
+    <h2><span class="n">3.5.5</span>启动路径：BOOT 配置与贴装必须一致</h2>
+    <p>i.MX6ULL 复位时采样 BOOT_MODE0/1 与 BOOT_CFG，决定从哪里取第一条指令。核心板 p7 给出真值表：</p>
+    <table>
+      <thead><tr><th>BMODE[1:0]</th><th>启动方式</th></tr></thead>
+      <tbody>
+        <tr><td class="nm">00</td><td>Boot From Fuses（熔丝，量产用）</td></tr>
+        <tr><td class="nm">01</td><td>Serial Downloader（USB 下载，救砖用）</td></tr>
+        <tr><td class="nm">10</td><td>Internal Boot（按 BOOT_CFG 选 eMMC/NAND/SD）</td></tr>
+        <tr><td class="nm">11</td><td>Reserved</td></tr>
+      </tbody>
+    </table>
+    <p>所以调试时的标准动作：<b>拨到 01（USB 下载）→ 用 imx_usb_loader 灌一个 uboot 到 DDR → 再从 uboot 里烧写 eMMC/NAND → 拨回 10 启动</b>。若 BOM 贴的是 eMMC 而 BOOT_CFG 按 NAND 配，Internal Boot 会去读一个空封装，表现为「串口无输出」。</p>
+
+    <h2><span class="n">3.5.6</span>故障判据</h2>
+    <table>
+      <thead><tr><th>现象</th><th>先测</th><th>判据</th><th>结论</th></tr></thead>
+      <tbody>
+        <tr><td>eMMC 不识别</td><td>VCC/VCCQ</td><td>3.3V ±5%</td><td>0V → 3.3V 未到；有电 → 查 CLK 是否有 200MHz/50MHz</td></tr>
+        <tr><td>eMMC 时好时坏</td><td>CMD 上拉 R90/R91</td><td>10K ±5%</td><td>上拉丢失 → 命令响应丢失（mmc0: error -110）</td></tr>
+        <tr><td>NAND 读 ID 全 0xFF</td><td>CE#/RE# 波形</td><td>CE 低、RE 有脉冲</td><td>无脉冲 → 片选/读选通没接上；有脉冲仍 0xFF → DQ 虚焊</td></tr>
+        <tr><td>NAND 写入失败</td><td>RB#</td><td>擦写时被拉低</td><td>一直高 → RB 上拉缺失或颗粒损坏</td></tr>
+        <tr><td>两颗都贴</td><td>DQ 对地阻抗</td><td>约 0Ω 冲突</td><td>两个输出对打，必须拆一颗</td></tr>
+      </tbody>
+    </table>
+
+    <div class="demo">
+      <div class="dh"><b>串阻对边沿的影响</b><span>改串阻/负载电容/总线速率，看时间常数占周期的比例</span></div>
+      <div class="db">
+        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px">
+          <div><div class="lbl">串阻 R<sub>s</sub> <b id="rsn">10</b> Ω</div><input id="rs" type="range" min="0" max="100" step="1" value="10" style="width:100%;accent-color:#5ff1ef"></div>
+          <div><div class="lbl">驱动阻抗 <b id="ron">50</b> Ω</div><input id="ro" type="range" min="10" max="80" step="1" value="50" style="width:100%;accent-color:#5ff1ef"></div>
+          <div><div class="lbl">负载电容 <b id="ccl">10</b> pF</div><input id="cl" type="range" min="2" max="40" step="1" value="10" style="width:100%;accent-color:#5ff1ef"></div>
+          <div><div class="lbl">总线频率 <b id="fvn">50</b> MHz</div><input id="fv" type="range" min="10" max="400" step="5" value="50" style="width:100%;accent-color:#5ff1ef"></div>
+        </div>
+        <div id="sOut" style="margin-top:12px;padding:14px 16px;border-radius:12px;border:1px solid rgba(95,241,239,.3);background:rgba(95,241,239,.06);font-size:13.5px;line-height:2;color:#cfdcf7"></div>
+      </div>
+    </div>
+
+    <h3>练习（答案在折叠里）</h3>
+    <details class="quiz"><summary>1. eMMC 与 NAND 能同时贴吗？</summary><div class="ans">不能。二者复用同一批 SoC 球（USDHC2 与 GPMI），同时贴会输出冲突。</div></details>
+    <details class="quiz"><summary>2. eMMC 的 VDDI 该怎么接？</summary><div class="ans">只接电容（10µF + 104）到地，它是内部稳压输出，不能外部供电。</div></details>
+    <details class="quiz"><summary>3. NAND 的 CLE/ALE 各是什么含义？</summary><div class="ans">CLE 高时 DQ 传命令，ALE 高时传地址，两者都低时传数据。</div></details>
+    <details class="quiz"><summary>4. 为什么 eMMC 数据线不串 10Ω？</summary><div class="ans">高速 DDR 总线，串阻会压缩建立/保持窗口；靠阻抗控制与内部 ODT。</div></details>
+    <details class="quiz"><summary>5. RB# 为什么必须上拉？</summary><div class="ans">它是开漏输出（Ready/Busy），没上拉读不到「忙」，且可能悬空误判。</div></details>
+    
+    <details class="quiz"><summary>6. BMODE=01 是什么模式？</summary><div class="ans">Serial Downloader，通过 USB 灌程序，救砖用。</div></details>
+
+    <div class="ch-nav">
+      <a href="c04.html"><span>上一章</span><b>← 3.4 DDR3L 的 96 个球</b></a>
+      <a class="nx" id="chNavNext" href="c06.html"><span>下一章</span><b>3.6 核心板第 5 页：LCD、以太网、GPIO →</b></a>
+    </div>
+  </main>
+</div>
+
+<script src="../../assets/parts.js"></script>
+<script src="../../assets/part.js"></script>
+<script>
+renderPart('p3','c05.html');
+(function(){
+  function calc(){
+    var rs=+document.getElementById('rs').value, ro=+document.getElementById('ro').value, cl=+document.getElementById('cl').value, fv=+document.getElementById('fv').value;
+    document.getElementById('rsn').textContent=rs; document.getElementById('ron').textContent=ro;
+    document.getElementById('ccl').textContent=cl; document.getElementById('fvn').textContent=fv;
+    var tau=(rs+ro)*cl*1e-12; // s
+    var T=1/(fv*1e6);
+    var pct=tau/T*100;
+    document.getElementById('sOut').innerHTML=
+      '时间常数 τ = (R<sub>s</sub>+R<sub>on</sub>)·C<sub>L</sub> = ('+rs+'+'+ro+')Ω×'+cl+'pF = <b style="color:#5ff1ef">'+(tau*1e9).toFixed(2)+' ns</b><br>'+
+      '周期 T = 1/'+fv+'MHz = '+(T*1e9).toFixed(2)+' ns，边沿占周期 <b style="color:#5ff1ef">'+pct.toFixed(1)+'%</b><br>'+
+      (pct>15?'<span style="color:#ffb4a8">超过 15%，高速总线会明显丢窗口，应减小串阻或降速</span>':'<span style="color:#9ff5c0">在 15% 以内，可作为低速 NAND 的匹配电阻</span>');
+  }
+  ['rs','ro','cl','fv'].forEach(function(id){document.getElementById(id).addEventListener('input',calc)});
+  calc();
+})();
+</script>
+<style>
+.demo .lbl{font-size:12px;color:#9fb0c7}
+</style>
+</body>
+</html>
+

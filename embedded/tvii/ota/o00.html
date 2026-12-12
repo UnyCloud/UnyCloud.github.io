@@ -1,0 +1,399 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="用大白话看懂“边跑边换心脏”、双 Bank、外部 SPI NOR、SBC 与 7 模块 UML 架构（含全周期剧场动画）"><title>o00 OTA 全景与硬件舞台 | TRAVEO T2G 学习手册</title>
+<link rel="stylesheet" href="../manual/manual.css">
+<link rel="stylesheet" href="../chip/deep.css">
+<link rel="stylesheet" href="ota.css">
+<script src="o00.js" defer></script>
+<link rel="stylesheet" href="../shared/nav.css">
+<script src="../shared/nav.js" defer></script>
+  <link rel="stylesheet" href="../shared/v3-stage.css"/>
+</head>
+<body style="--acc:#3ddbd9">
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+  <div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div>
+  <div class="spacer"></div>
+  <label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label>
+  <a class="home hide-sm" href="index.html">☰ OTA 专题</a>
+  <a class="home" href="../index.html">⌂ 总目录</a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+<aside id="sidebar" aria-label="车载 OTA 与刷写专题 · 6 章">
+  <div class="vol-h">车载 OTA 与刷写 · 6 章</div>
+  <ol>
+    <li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li>
+    <li><a href="o00.html" class="active" aria-current="page"><span class="no">o00</span><span>OTA 全景与硬件舞台</span></a></li>
+    <li><a href="o01.html"><span class="no">o01</span><span>UDS 刷写与主状态机</span></a></li>
+    <li><a href="o02.html"><span class="no">o02</span><span>流式解包与传输保护</span></a></li>
+    <li><a href="o03.html"><span class="no">o03</span><span>多节点路由与异步驱动</span></a></li>
+    <li><a href="o04.html"><span class="no">o04</span><span>CYT2BL 双 Bank 烧写</span></a></li>
+    <li><a href="o05.html"><span class="no">o05</span><span>中止排空与掉电排障</span></a></li>
+  </ol>
+  <div class="vol-nav"><a href="../index.html">全书总目录</a></div>
+</aside>
+
+<main class="doc">
+<div class="doc-kicker">第 7 卷 · 车载 OTA 与双 Bank 刷写 · o00</div>
+<h1>o00 · 车载 OTA 全景入门：<em>如何给飞驰的汽车“无痛换心脏”</em></h1>
+<p class="lede">零基础看懂车载 OTA（Over-The-Air，空中升级）的完整拼图：为什么汽车升级比手机 App 更新难一百倍？CYT2BL 的双 Bank 闪存、外部 SPI NOR、CAN FD SBC 和片外从节点各自演什么角色？把整个系统拆成 7 个职责分明的小部门，用可点击的交互动画剧场，3 分钟跑完一次完整升级和一次半路失败回退。</p>
+
+<div class="notice"><strong>证据与脱敏说明：</strong>芯片存储几何、双 Bank 与 RWW（读写并行）来自 Infineon CYT2BL Datasheet（002-28876 Rev. *J）与 Body Entry Architecture TRM（002-19314 Rev. *J），标 <span class="ev ds">原厂手册</span>；课堂板 HB-1 含主控 MCU、外部 64 Mbit SPI NOR 暂存与 CAN FD SBC <span class="ev board">假想板卡</span>；本文软件分层、模块命名、消息帧与地址布局均为教学构造的脱敏通用模型 <span class="ev hyp">假想示例</span>，不对应任何真实产品或项目。</div>
+
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+  <li><a href="#why">一、大白话理解：为什么车载 OTA 这么难？</a></li>
+  <li><a href="#hw">二、硬件舞台：课堂板 HB-1 上谁负责什么？</a></li>
+  <li><a href="#arch">三、软件分工：UML 组件架构图</a></li>
+  <li><a href="#flow">四、一次升级的 7 大关卡（从准备到切换）</a></li>
+  <li><a href="#lab">五、交互动画剧场：亲手跑一遍完整 OTA</a></li>
+  <li><a href="#single-vs-multi">六、单核升级 vs 一主带多从（扇出拓扑）</a></li>
+  <li><a href="#quiz">七、小白→专家闯关自测</a></li>
+</ol></nav>
+
+
+
+<div class="v3-intro-banner" id="o00-stage-microscope-sec">
+  <span class="v3-badge">V3 显微镜标杆 · 大白话 → 车载量产级 OTA 专家</span>
+  <h2>🔬 V3 显微镜实验室：OTA 全景与硬件舞台（SBC / 双 Bank / 多节点激活）</h2>
+  <p>看穿车规 OTA 背后真实的供电看门狗约束、流式内存边界与“先子节点后主控”的多节点原子切换！</p>
+</div>
+
+<div id="o00-stage-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🧪 V3 显微镜 ① · o00 车载多节点 OTA 硬件舞台与双 Bank 心脏移植全景</h3>
+    <div class="v3-controls">
+      <select class="v3-select" id="v3o00-sc" aria-label="选择 OTA 实战剧本">
+          <option value="ok">✅ 正常全景：SBC 稳供电 → 双 Bank 边跑边写 → 多节点原子激活</option>
+          <option value="sbc_kill">💥 惨案 1：长擦除阻塞调度超 180ms，SBC 窗口狗一掌拍死复位</option>
+          <option value="ram_blow">💥 惨案 2：PC 思维试图整包塞进片内 RAM，当场爆内存</option>
+          <option value="wrong_order">⚠ 惨案 3：主控抢先切 Bank 重启忘了激活子节点，主子协议失联</option>
+      </select>
+      <button type="button" class="v3-btn primary" id="v3o00-auto">▶ 自动慢放 OTA 舞台</button>
+      <button type="button" class="v3-btn" id="v3o00-next">⏭ 下一步</button>
+      <button type="button" class="v3-btn" id="v3o00-reset">↺ 重置</button>
+    </div>
+  </div>
+  <div class="v3-microscope-stage">
+    <svg class="v3-stage-svg" viewBox="0 0 680 185" role="img" aria-label="o00 车载多节点 OTA 硬件舞台与双 Bank 心脏移植全景">
+      <rect width="680" height="185" rx="10" fill="#0B131E"/>
+          <path id="w-o0-1" class="v3-wire" d="M 166 86 L 270 86" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="218" y="76" fill="#8FB0D0" font-size="10.5" text-anchor="middle">4KB 流式块</text>
+          <path id="w-o0-2" class="v3-wire" d="M 410 86 L 514 86" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="462" y="76" fill="#8FB0D0" font-size="10.5" text-anchor="middle">单播/扇出路由</text>
+          <path id="w-o0-3" class="v3-wire" d="M 584 124 L 584 156 L 96 156 L 96 124" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="340" y="148" fill="#8FB0D0" font-size="10.5" text-anchor="middle">全车原子验签+切 Bank 闭环</text>
+          <g id="b-o0-bus" class="v3-box"><rect x="26" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#2EC4B6" stroke-width="1.8"/><text x="96" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">CAN FD + SBC</text><text x="96" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">2Mbps / 供电+喂狗</text></g>
+          <g id="b-o0-mcu" class="v3-box"><rect x="270" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#4CC9F0" stroke-width="1.8"/><text x="340" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">CYT2BL 双 Bank</text><text x="340" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">A 跑业务 / B 流式写</text></g>
+          <g id="b-o0-sub" class="v3-box"><rect x="514" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#F7B801" stroke-width="1.8"/><text x="584" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">多节点+片外 NOR</text><text x="584" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">先子节点→后切主控</text></g>
+      <g id="v3o00-orb" class="v3-orb" style="opacity:0">
+        <rect x="-76" y="-14" width="152" height="28" rx="14" fill="#1B3B5A" stroke="#7DE8F8" stroke-width="1.6"/>
+        <text id="v3o00-orb-txt" x="0" y="4" fill="#E6F1FF" font-size="11" font-weight="700" text-anchor="middle">准备就绪</text>
+      </g>
+    </svg>
+    <small id="v3o00-svg-cap" class="v3-svg-caption">点击“自动慢放”或切换实战剧本，联动下方深度 OTA 沙盒一起演练。</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="v3o00-m-bus"><small>通信/总线</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3o00-m-mcu"><small>主控双 Bank</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3o00-m-power"><small>SBC 供电/狗</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3o00-m-target"><small>多节点协同</small><strong>—</strong></div>
+  </div>
+  <div id="v3o00-verdict" class="v3-verdict">提示：切换不同惨案剧本，直观对比合规架构与量产 OTA 高危坑点。</div>
+</div>
+
+<div id="o00-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🛡 V3 审计 ② · 逐行 OTA 工程审计器（合规做法 vs 血泪反例）</h3>
+    <div style="display:flex;gap:.4rem;flex-wrap:wrap">
+      <button type="button" class="v3-btn primary" data-audit-mode="good">✅ 合规标杆配置</button>
+      <button type="button" class="v3-btn danger" data-audit-mode="bad">💥 高危排雷反例</button>
+    </div>
+  </div>
+  <div class="v3-audit-grid">
+    <div class="v3-audit-list" data-audit-list></div>
+    <div class="v3-verdict" data-audit-detail>点击左侧任一行设计/代码，查看逐行量产裁决。</div>
+  </div>
+</div>
+
+<div class="v3-diagram-grid">
+  <figure class="v3-diagram-card">
+    <img src="diagrams/v3-o00-stage.svg" alt="o00 车载多节点 OTA 硬件舞台与双 Bank 心脏移植全景" loading="lazy">
+    <figcaption>
+      <span><strong>高清 PlantUML 图解：</strong>o00 车载多节点 OTA 硬件舞台与双 Bank 心脏移植全景</span>
+      <span class="v3-diagram-actions">
+        <button type="button" class="v3-btn primary" data-v3-zoom-src="diagrams/v3-o00-stage.svg" data-v3-zoom-title="o00 车载多节点 OTA 硬件舞台与双 Bank 心脏移植全景">🔍 180% 放大查看</button>
+        <a class="v3-btn" href="diagrams/v3-o00-stage.puml" download style="text-decoration:none">⬇ .puml 源码</a>
+      </span>
+    </figcaption>
+  </figure>
+</div>
+
+
+<h2 id="why">一、大白话理解：为什么车载 OTA 这么难？</h2>
+<div class="ota-analogy">
+  <span class="tag">大白话秒懂</span>
+  <p>给手机装 App，旧版删了、新版下完点安装就行，卡住了最多重启手机。但给汽车的控制器（ECU）做 OTA，相当于<strong>“给正在工作的心脏做微创换瓣膜手术”</strong>：</p>
+  <p>① <strong>不能把正在念的书撕掉</strong>：CPU 正在从 Flash 里一行行读指令执行，如果你一边读一边擦除同一块 Flash，CPU 当场“失忆”触发硬件总线错误（BusFault）死机！<br>
+  ② <strong>桌子太小，大包放不下</strong>：一个综合升级包动辄 1 MB～4 MB，但车规 MCU 的内存（SRAM）往往只有几百 KB，不可能先整个下载进内存再解压，必须像“流水线削苹果”一样<strong>边收、边拆、边写</strong>。<br>
+  ③ <strong>随时可能有人拔电源</strong>：车主下车锁门、电瓶欠压、CAN 线被拔、通信超时随时发生。任何一毫秒断电，重启后汽车都不能变砖，必须还能用原来的老系统安全启动！</p>
+</div>
+
+<p>为了解决上面三个生死难题，现代车载 OTA 在硬件和软件上联手发明了四件法宝：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>生死难题</th><th>核心解法</th><th>大白话比喻</th><th>后面哪章讲透</th></tr></thead><tbody>
+  <tr><td>不能边执行边擦自己</td><td><strong>双 Bank + RWW（读写并行）</strong></td><td>一栋楼分 A/B 两套精装房：人住 A 房时，装修队去砸 B 房重新装修，互不打扰</td><td><a href="o04.html">o04 双 Bank 烧写</a></td></tr>
+  <tr><td>SRAM 装不下整包</td><td><strong>流式分块传输 + 流式解包器</strong></td><td>一车西瓜放不进厨房，每次搬 4 KB 进来，当场切块分给各口锅，桌上只占几 KB</td><td><a href="o02.html">o02 流式解包</a></td></tr>
+  <tr><td>不仅升自己还要升小弟</td><td><strong>下载路由 + 节点扇出 + 计划调度</strong></td><td>总包工头拿着图纸，按目录把不同建材发给 1 号到 4 号施工队，干完一步再下一步</td><td><a href="o03.html">o03 多节点路由</a></td></tr>
+  <tr><td>半路断电或被取消</td><td><strong>状态机守门 + 先验签后切换 + 排空回退</strong></td><td>B 房没验收签字前，门牌永远指着 A 房；换房失败立刻把门牌拨回 A 房</td><td><a href="o01.html">o01</a> &amp; <a href="o05.html">o05</a></td></tr>
+</tbody></table></div>
+
+<h2 id="hw">二、硬件舞台：课堂板 HB-1 上谁负责什么？</h2>
+<p>先认识清楚“戏台子上有哪些演员”。在我们的脱敏教学板 <strong>课堂板 HB-1</strong> <span class="ev board">假想板卡</span> 上，参与一次多节点 OTA 的核心硬件共有五类角色：</p>
+
+<figure class="diagram inline-svg" role="img" aria-label="课堂板 HB-1 的 OTA 硬件全景图：诊断仪经 CAN FD 总线和 SBC 连接到主控 CYT2BL3CAS，主控片内含双 Bank Code Flash、Work Flash、SRAM 和双核 CM0+/CM4F，片外经 SPI 连接外部 8MB SPI NOR 暂存与多个外围无线从节点">
+<svg viewBox="0 0 880 390" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="o0a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#70d5d0"/></marker>
+    <marker id="o0b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#f2c18b"/></marker>
+    <marker id="o0c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#b9c8ff"/></marker>
+  </defs>
+  <rect width="880" height="390" fill="#0d1726" rx="8"/>
+  <g font-size="12.5" fill="#e6f0f8">
+    
+    <rect x="18" y="138" width="118" height="96" rx="10" fill="#13253c" stroke="#72c8ff" stroke-width="2"/>
+    <text x="77" y="168" text-anchor="middle" font-weight="700" fill="#9bd8ff">云端 / 诊断仪</text>
+    <text x="77" y="190" text-anchor="middle" font-size="11" fill="#a8bed6">发送 UDS 指令</text>
+    <text x="77" y="208" text-anchor="middle" font-size="11" fill="#a8bed6">FF00/$34/$36</text>
+    <text x="77" y="224" text-anchor="middle" font-size="11" fill="#a8bed6">$37/FF01/$11</text>
+
+    
+    <rect x="172" y="122" width="128" height="128" rx="10" fill="#1b263c" stroke="#f2c18b" stroke-width="2"/>
+    <text x="236" y="148" text-anchor="middle" font-weight="700" fill="#f9d4a6">CAN FD SBC</text>
+    <text x="236" y="168" text-anchor="middle" font-size="11" fill="#c7d5e4">① CAN FD 收发器</text>
+    <text x="236" y="186" text-anchor="middle" font-size="11" fill="#c7d5e4">② 3.3V/5V 供电</text>
+    <text x="236" y="204" text-anchor="middle" font-size="11" fill="#c7d5e4">③ 窗口看门狗</text>
+    <text x="236" y="222" text-anchor="middle" font-size="11" fill="#f2c18b">擦写时防欠压/饿死</text>
+    <text x="236" y="240" text-anchor="middle" font-size="10.5" fill="#8ea4bc">（类 TCAN245x）</text>
+
+    
+    <rect x="338" y="24" width="326" height="340" rx="12" fill="#101f33" stroke="#3ddbd9" stroke-width="2.2"/>
+    <text x="501" y="50" text-anchor="middle" font-weight="700" font-size="14" fill="#8df3ee">主控 MCU：CYT2BL3CAS（TRAVEO T2G）</text>
+
+    
+    <rect x="356" y="66" width="140" height="74" rx="8" fill="#16343d" stroke="#70d5d0"/>
+    <text x="426" y="88" text-anchor="middle" font-weight="700">CM4F 应用核</text>
+    <text x="426" y="106" text-anchor="middle" font-size="11" fill="#b7d8e0">跑 AUTOSAR / Dcm</text>
+    <text x="426" y="122" text-anchor="middle" font-size="11" fill="#b7d8e0">状态机 · 流式解包</text>
+
+    <rect x="508" y="66" width="140" height="74" rx="8" fill="#232544" stroke="#b9c8ff"/>
+    <text x="578" y="88" text-anchor="middle" font-weight="700" fill="#d5deff">CM0+ 安全/系统核</text>
+    <text x="578" y="106" text-anchor="middle" font-size="11" fill="#c4cef0">执行 SROM 擦写</text>
+    <text x="578" y="122" text-anchor="middle" font-size="11" fill="#c4cef0">HSM 验签 · 切 Bank</text>
+
+    <line x1="496" y1="103" x2="508" y2="103" stroke="#b9c8ff" stroke-width="2"/>
+    <text x="502" y="154" text-anchor="middle" font-size="10.5" fill="#b9c8ff">IPC 核间通道（CM4 发请求 → CM0+ 干脏活）</text>
+
+    
+    <rect x="356" y="168" width="292" height="92" rx="8" fill="#0d1b2c" stroke="#8fe3c5"/>
+    <text x="502" y="188" text-anchor="middle" font-weight="700" fill="#a8f5d9">片上 Code Flash 4160 KB（双 Bank 架构）</text>
+    <rect x="368" y="198" width="128" height="50" rx="6" fill="#173a35" stroke="#8fe3c5"/>
+    <text x="432" y="219" text-anchor="middle" font-size="11.5" font-weight="700">Bank A（2080 KB）</text>
+    <text x="432" y="237" text-anchor="middle" font-size="10.5" fill="#9de5cb">当前运行 0x1000_0000</text>
+    <rect x="508" y="198" width="128" height="50" rx="6" fill="#2a2845" stroke="#f2c18b" stroke-dasharray="4 3"/>
+    <text x="572" y="219" text-anchor="middle" font-size="11.5" font-weight="700" fill="#ffe4c4">Bank B（2080 KB）</text>
+    <text x="572" y="237" text-anchor="middle" font-size="10.5" fill="#f2c18b">后台擦写 0x1200_0000</text>
+
+    
+    <rect x="356" y="272" width="140" height="76" rx="8" fill="#152438" stroke="#6384a6"/>
+    <text x="426" y="294" text-anchor="middle" font-weight="700">Work Flash 128 KB</text>
+    <text x="426" y="313" text-anchor="middle" font-size="11" fill="#a5bcd4">NvM / Fee 参数存储</text>
+    <text x="426" y="330" text-anchor="middle" font-size="10.5" fill="#f2c18b">需 Flash 锁避免冲突</text>
+
+    <rect x="508" y="272" width="140" height="76" rx="8" fill="#152438" stroke="#6384a6"/>
+    <text x="578" y="294" text-anchor="middle" font-weight="700">SRAM（几百 KB）</text>
+    <text x="578" y="313" text-anchor="middle" font-size="11" fill="#a5bcd4">$36 块缓冲（4 KB）</text>
+    <text x="578" y="330" text-anchor="middle" font-size="10.5" fill="#a5bcd4">页缓冲 · 头部拼接</text>
+
+    
+    <rect x="704" y="42" width="158" height="106" rx="10" fill="#1b263c" stroke="#b9c8ff" stroke-width="1.8"/>
+    <text x="783" y="68" text-anchor="middle" font-weight="700" fill="#d8e0ff">外部 SPI NOR 暂存</text>
+    <text x="783" y="88" text-anchor="middle" font-size="11" fill="#b7c6e0">64 Mbit = 8 MB 容量</text>
+    <text x="783" y="106" text-anchor="middle" font-size="11" fill="#b7c6e0">256 B 页 / 4 KB 扇区</text>
+    <text x="783" y="124" text-anchor="middle" font-size="10.5" fill="#f2c18b">不能直接执行代码</text>
+    <text x="783" y="139" text-anchor="middle" font-size="10.5" fill="#8ea4bc">（类 PY25Q64HA）</text>
+
+    
+    <rect x="704" y="176" width="158" height="172" rx="10" fill="#142736" stroke="#8fe3c5" stroke-width="1.8"/>
+    <text x="783" y="200" text-anchor="middle" font-weight="700" fill="#9df0d2">片外从节点群</text>
+    <rect x="718" y="212" width="130" height="28" rx="5" fill="#193446" stroke="#70d5d0"/><text x="783" y="230" text-anchor="middle" font-size="11">协处理器 A（蓝牙）</text>
+    <rect x="718" y="246" width="130" height="28" rx="5" fill="#193446" stroke="#70d5d0"/><text x="783" y="264" text-anchor="middle" font-size="11">协处理器 B（射频）</text>
+    <rect x="718" y="280" width="130" height="54" rx="5" fill="#1e3247" stroke="#f2c18b"/>
+    <text x="783" y="299" text-anchor="middle" font-size="11" fill="#ffe6c7">从节点 1 ~ 4</text>
+    <text x="783" y="318" text-anchor="middle" font-size="10.5" fill="#c6d6e6">（同型号 1 对 4 扇出）</text>
+
+    
+    <line x1="136" y1="186" x2="170" y2="186" stroke="#70d5d0" stroke-width="2" marker-end="url(#o0a)"/>
+    <text x="153" y="178" text-anchor="middle" font-size="10" fill="#8df3ee">CAN</text>
+    <line x1="300" y1="186" x2="336" y2="186" stroke="#f2c18b" stroke-width="2" marker-end="url(#o0b)"/>
+    <text x="318" y="178" text-anchor="middle" font-size="10" fill="#f2c18b">TX/RX</text>
+    <line x1="664" y1="95" x2="702" y2="95" stroke="#b9c8ff" stroke-width="2" marker-end="url(#o0c)"/>
+    <text x="683" y="87" text-anchor="middle" font-size="10" fill="#b9c8ff">SPI</text>
+    <line x1="664" y1="262" x2="702" y2="262" stroke="#70d5d0" stroke-width="2" marker-end="url(#o0a)"/>
+    <text x="683" y="250" text-anchor="middle" font-size="10" fill="#8df3ee">SPI/</text>
+    <text x="683" y="277" text-anchor="middle" font-size="10" fill="#8df3ee">私有总线</text>
+  </g>
+</svg>
+<figcaption>图 1：课堂板 HB-1 的 OTA 硬件舞台。CYT2BL 的 4160 KB Code Flash、128 KB Work Flash 与双 Bank 容量依据 Datasheet §3.1.3 与表 6–11（p12、p22）<span class="ev ds">原厂手册</span>；外部 SPI NOR 规格与 SBC 职责对应常用车规器件特性 <span class="ev board">假想板卡</span>。</figcaption>
+</figure>
+
+<div class="ota-expert">
+  <span class="tag">专家第一眼要盯住的 3 个硬边界</span>
+  <p>1. <strong>双 Bank 容量不翻倍</strong>：CYT2BL Code Flash 总计 4160 KB，切双 Bank 后每半只有 <strong>2080 KB</strong>（63 个 32 KB 大扇区 + 8 个 8 KB 小扇区）<span class="ev ds">原厂手册</span>。镜像连带常量和预留区绝不能超过 2080 KB。<br>
+  2. <strong>谁发起 ≠ 谁擦写</strong>：虽然 OTA 协议栈跑在 CM4F 上，但片上 Flash 的擦写 SROM API 是经 IPC 交给 <strong>CM0+ 的 IRQ0/1</strong> 执行的（Architecture TRM §8.3.1，p142）<span class="ev ds">原厂手册</span>。<br>
+  3. <strong>外部 SPI NOR 只是仓库</strong>：CYT2BL 没有外部 Flash 就地执行（XIP）接口，外部 8 MB NOR 只能暂存大包或备份，最终要运行的代码必须刷进片上 Code Flash。</p>
+</div>
+
+<h2 id="arch">三、软件分工：UML 组件架构图</h2>
+<p>如果把整套 OTA 软件全写进一个 5000 行的 <code>if-else</code> 函数里，稍微加一个节点或者改一个错误码就会满盘皆崩。工业级车载 OTA 控制器一般把软件切成 <strong>7 个职责纯粹、互不越权的模块</strong>：</p>
+
+<figure class="diagram inline-svg" role="img" aria-label="UML 组件架构图：从上到下依次为诊断传输层 CanTp/PduR/Dcm，诊断适配器 DcmAdapter，核心主状态机 OtaStateMachine，辅助传输保护 TransferGuard，以及左侧流式解包与下载路由器 PkgParser/DlRouter，右侧计划执行器 JobRunner，最底层是统一节点接口表对应的主控双 Bank 驱动和从节点驱动">
+<svg viewBox="0 0 880 440" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="u0a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#70d5d0"/></marker>
+    <marker id="u0b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#f2c18b"/></marker>
+    <marker id="u0c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#8fe3c5"/></marker>
+  </defs>
+  <rect width="880" height="440" fill="#0d1726" rx="8"/>
+  <g font-size="12" fill="#e6f0f8">
+    
+    <rect x="24" y="18" width="832" height="62" rx="8" fill="#132238" stroke="#6d8eb3" stroke-dasharray="5 3"/>
+    <text x="38" y="38" font-size="11.5" fill="#9bb5d0">&lt;&lt;AUTOSAR BSW 诊断通信栈&gt;&gt;</text>
+    <rect x="44" y="45" width="170" height="26" rx="5" fill="#1a2f4a" stroke="#72c8ff"/><text x="129" y="62" text-anchor="middle">CanIf → CanTp（拆合帧）</text>
+    <rect x="244" y="45" width="160" height="26" rx="5" fill="#1a2f4a" stroke="#72c8ff"/><text x="324" y="62" text-anchor="middle">PduR（路由转交）</text>
+    <rect x="434" y="45" width="398" height="26" rx="5" fill="#1a2f4a" stroke="#72c8ff"/><text x="633" y="62" text-anchor="middle">Dcm（会话 · P2/P2* · NRC 0x78 · 服务回调 · DCM_CANCEL）</text>
+    <line x1="214" y1="58" x2="242" y2="58" stroke="#70d5d0" marker-end="url(#u0a)"/>
+    <line x1="404" y1="58" x2="432" y2="58" stroke="#70d5d0" marker-end="url(#u0a)"/>
+
+    
+    <rect x="220" y="102" width="440" height="50" rx="8" fill="#162e42" stroke="#3ddbd9" stroke-width="1.8"/>
+    <text x="440" y="122" text-anchor="middle" font-weight="700" fill="#93f4ef">① 诊断适配器（DcmAdapter）</text>
+    <text x="440" y="141" text-anchor="middle" font-size="11" fill="#bad4e6">把 $31/$34/$36/$37/$11 翻译成标准事件；转达发送确认与取消</text>
+    <line x1="440" y1="71" x2="440" y2="100" stroke="#70d5d0" stroke-width="1.8" marker-end="url(#u0a)"/>
+
+    
+    <rect x="220" y="176" width="340" height="68" rx="8" fill="#183842" stroke="#3ddbd9" stroke-width="2.2"/>
+    <text x="390" y="198" text-anchor="middle" font-weight="700" font-size="13" fill="#ffffff">② 主状态机（OtaStateMachine）</text>
+    <text x="390" y="217" text-anchor="middle" font-size="11" fill="#bfe9e8">9 个主状态 + 3 个下载子状态</text>
+    <text x="390" y="233" text-anchor="middle" font-size="11" fill="#bfe9e8">唯一决策大脑：谁能进、回什么 NRC、何时中止</text>
+
+    <rect x="594" y="176" width="262" height="68" rx="8" fill="#232c45" stroke="#b9c8ff" stroke-width="1.8"/>
+    <text x="725" y="198" text-anchor="middle" font-weight="700" fill="#d9e1ff">③ 传输保护（TransferGuard）</text>
+    <text x="725" y="217" text-anchor="middle" font-size="11" fill="#c5d0f2">查块序号 BSC（0x01→0xFF→0x00）</text>
+    <text x="725" y="233" text-anchor="middle" font-size="11" fill="#c5d0f2">重传直接回缓存 $76 · 跳号拦 NRC 0x73</text>
+
+    <line x1="390" y1="152" x2="390" y2="174" stroke="#70d5d0" stroke-width="1.8" marker-end="url(#u0a)"/>
+    <line x1="560" y1="210" x2="592" y2="210" stroke="#b9c8ff" stroke-width="1.8" marker-end="url(#u0a)"/>
+
+    
+    <rect x="24" y="274" width="276" height="66" rx="8" fill="#192d40" stroke="#8fe3c5" stroke-width="1.8"/>
+    <text x="162" y="295" text-anchor="middle" font-weight="700" fill="#a8f5d9">④ 下载路由器（DownloadRouter）</text>
+    <text x="162" y="313" text-anchor="middle" font-size="11" fill="#bedfd4">复制当前 $36 块 · 非递归 Drive 循环</text>
+    <text x="162" y="329" text-anchor="middle" font-size="11" fill="#bedfd4">把一项数据按序扇出到多个节点</text>
+
+    <rect x="322" y="274" width="238" height="66" rx="8" fill="#2b263d" stroke="#f2c18b" stroke-width="1.8"/>
+    <text x="441" y="295" text-anchor="middle" font-weight="700" fill="#ffe1bd">⑤ 流式解包器（PkgParser）</text>
+    <text x="441" y="313" text-anchor="middle" font-size="11" fill="#ead4bc">剥离 L1 外壳 · 解 L2/L3 目录</text>
+    <text x="441" y="329" text-anchor="middle" font-size="11" fill="#ead4bc">缓存半截包头 · 过滤 0xFF 填充</text>
+
+    <rect x="582" y="274" width="274" height="66" rx="8" fill="#183244" stroke="#72c8ff" stroke-width="1.8"/>
+    <text x="719" y="295" text-anchor="middle" font-weight="700" fill="#b3e1ff">⑥ 计划执行器（JobRunner）</text>
+    <text x="719" y="313" text-anchor="middle" font-size="11" fill="#c2def2">执行准备 / 校验 / 激活多步清单</text>
+    <text x="719" y="329" text-anchor="middle" font-size="11" fill="#c2def2">统一调度节点调用表并汇总结果</text>
+
+    <path d="M295,244 V272" stroke="#8fe3c5" stroke-width="1.8" marker-end="url(#u0c)"/>
+    <line x1="300" y1="307" x2="320" y2="307" stroke="#f2c18b" stroke-width="1.8" marker-end="url(#u0b)"/>
+    <path d="M475,244 V258 H719 V272" stroke="#70d5d0" stroke-width="1.8" fill="none" marker-end="url(#u0a)"/>
+    <path d="M162,340 V354 H670 V342" stroke="#70d5d0" stroke-width="1.4" stroke-dasharray="4 3" fill="none" marker-end="url(#u0a)"/>
+
+    
+    <rect x="24" y="368" width="832" height="56" rx="8" fill="#111d2e" stroke="#8fe3c5" stroke-width="1.8"/>
+    <text x="40" y="388" font-size="11.5" font-weight="700" fill="#9df0d2">⑦ 统一节点接口表（NodeTable：Prepare / Erase / Start / Write / End / Verify / SwitchBank / Reset / Cancel）</text>
+    <rect x="40" y="395" width="386" height="22" rx="4" fill="#183b36" stroke="#70d5d0"/><text x="233" y="410" text-anchor="middle" font-size="11">主控节点驱动（CYT2BL 双 Bank 擦写 · 页缓冲 · 封印槽 · Flash 锁 · 切 Bank）</text>
+    <rect x="444" y="395" width="396" height="22" rx="4" fill="#1b3048" stroke="#b9c8ff"/><text x="642" y="410" text-anchor="middle" font-size="11">片外从节点驱动群（蓝牙 / 射频 / 外部 SPI 从节点 1~4）</text>
+    <line x1="719" y1="340" x2="719" y2="366" stroke="#8fe3c5" stroke-width="1.8" marker-end="url(#u0c)"/>
+  </g>
+</svg>
+<figcaption>图 2：脱敏后的车载 OTA 模块化 UML 组件架构图 <span class="ev hyp">假想示例</span>。设计黄金法则：上层只管协议与状态，中层只管流式拆分与调度，底层只管“怎么把字节写进某颗芯片”。</figcaption>
+</figure>
+
+<p>这张图最妙的地方在于<strong>“解耦”</strong>：哪怕明年把主控换芯片、或者从节点从 4 个变成 8 个，上面的状态机、传输保护、解包器和路由器几乎一行代码都不用改——只需要往最底下的 <strong>NodeTable（节点接口表）</strong> 里添几行函数指针！</p>
+
+<h2 id="flow">四、一次升级的 7 大关卡（从准备到切换）</h2>
+<p>不管车载协议文档写了几百页，真正跑完一次 UDS OTA 升级，本质上就过下面这 <strong>7 道安检门</strong>（每道门一个 UDS 服务号）：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>关卡</th><th>UDS 指令（HEX）</th><th>干什么用</th><th>大白话翻译</th><th>正响应</th></tr></thead><tbody>
+  <tr><td>1. 准备与擦除</td><td><code>31 01 FF 00</code></td><td>检查前置条件、提交旧 Bank、擦除待写区</td><td>“保洁阿姨，把 B 房腾空扫干净！”</td><td><code>71 01 FF 00</code></td></tr>
+  <tr><td>2. 预约下载</td><td><code>34 ...</code></td><td>告知地址与总长度，协商单块最大字节数</td><td>“货车到了！每箱最多装 4093 字节！”</td><td><code>74 20 0F FF</code></td></tr>
+  <tr><td>3. 分块搬货</td><td><code>36 &lt;BSC&gt; &lt;数据&gt;</code></td><td>按序号连续发送数据块，边解包边落盘</td><td>“第 1 箱、第 2 箱……丢了就重发同一箱”</td><td><code>76 &lt;BSC&gt;</code></td></tr>
+  <tr><td>4. 结束搬货</td><td><code>37</code></td><td>声明所有块发完，核对包尾与长度闭合</td><td>“最后一箱搬完啦，清点下少没少件！”</td><td><code>77</code></td></tr>
+  <tr><td>5. 质检验签</td><td><code>31 01 FF 01</code></td><td>完整性校验、数字签名验证、写入启动封印</td><td>“质检员拿着公章检查是不是正品，合格盖章！”</td><td><code>71 01 FF 01</code></td></tr>
+  <tr><td>6. 激活重启</td><td><code>11 01</code></td><td>先回正响应，等发送确认后再切 Bank 复位</td><td>“收到重启令！先回你一声‘好嘞’，再换房重启！”</td><td><code>51 01</code></td></tr>
+  <tr><td>7. 新版自证</td><td>上电启动自检</td><td>从新 Bank 启动，跑稳后正式确认生效</td><td>“搬进 B 房水电全通，发个报平安短信！”</td><td>正常运行</td></tr>
+</tbody></table></div>
+
+<h2 id="lab">五、交互动画剧场：亲手跑一遍完整 OTA</h2>
+<section class="lab ota-lab" id="lab-o00" aria-labelledby="lab-o00-h">
+  <h3 id="lab-o00-h">交互剧场 1：车载 OTA 全生命周期动态演播室</h3>
+  <p>点击 <strong>“下一步 ▶”</strong> 或 <strong>“▶ 自动播放”</strong>，也可以切换成 <strong>“剧本 B：验签失败安全回退”</strong>，看主控双 Bank、UDS 总线和从节点群如何协同演完一整场升级大戏！</p>
+  <div class="ota-ctrl">
+    <button type="button" id="o0-sc-ok" class="pri active">剧本 A：正常升级生效</button>
+    <button type="button" id="o0-sc-fail" class="warn">剧本 B：半路验签失败不换房</button>
+    <button type="button" id="o0-prev">◀ 上一步</button>
+    <button type="button" id="o0-next" class="pri">下一步 ▶</button>
+    <button type="button" id="o0-play">▶ 自动播放</button>
+    <button type="button" id="o0-reset">⟲ 重播</button>
+    <span class="ota-pos" id="o0-pos">第 1 / 8 幕</span>
+  </div>
+  <div class="ota-tl" id="o0-tl" aria-label="升级阶段进度条"></div>
+  <div class="ota-grid">
+    <div class="ota-stage" id="o0-stage"></div>
+    <div>
+      <div class="ota-badges" id="o0-kv"></div>
+      <div class="ota-explain" id="o0-note" aria-live="polite"></div>
+      <div class="ota-log" id="o0-log" aria-label="UDS 报文与系统动作记录"></div>
+    </div>
+  </div>
+</section>
+
+<h2 id="single-vs-multi">六、单核升级 vs 一主带多从（扇出拓扑）</h2>
+<p>很多初学者学完“双 Bank”后以为 OTA 就是主控自己升级自己。但在真实车载域控制器或中央节点里，主控往往是<strong>“升级总代理”</strong>：诊断仪只跟主控对话，发下来的是一个<strong>套娃总包</strong>，里面既装着主控自己的固件，也装着片外蓝牙/射频芯片甚至 4 个同型号从节点的固件！</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>维度</th><th>单 MCU 自升级</th><th>一主带多从（扇出升级）</th></tr></thead><tbody>
+  <tr><td>升级包形态</td><td>单份平铺二进制镜像</td><td>三级嵌套：外层传输壳（L1）→ 总目录（L2）→ 多份分段子包（L3）</td></tr>
+  <tr><td>写入路由</td><td>全写进自己非活动 Bank</td><td>查配置表 <code>{MCU号, 镜像类型}</code>，动态发给对应节点驱动</td></tr>
+  <tr><td>同型号多节点</td><td>无</td><td>一份子包数据按序扇出写给 <strong>从节点 1 → 2 → 3 → 4</strong></td></tr>
+  <tr><td>最难的坑</td><td>RWW 防读同 Bank + 掉电恢复</td><td>还要加：异步回调防递归、多节点步调一致、任一失败级联中止</td></tr>
+</tbody></table></div>
+
+<h2 id="quiz">七、小白 → 专家闯关自测</h2>
+<div class="quiz">
+  <details><summary>问题 1：为什么 CYT2BL 开启双 Bank 后，4160 KB 的 Code Flash 只能装下不超过 2080 KB 的单份程序？</summary>
+    <p>双 Bank 不是凭空多出一块物理芯片，而是把原有 4160 KB 阵列对半切成两个 2080 KB 的逻辑 Bank（各含 63×32 KB + 8×8 KB 扇区），一半用来运行，另一半用来接收新镜像。详见 <a href="o04.html">o04</a>。</p>
+  </details>
+  <details><summary>问题 2：为什么诊断仪发来 <code>$11 01</code>（重启激活）时，ECU 不能收到立刻复位？</summary>
+    <p>如果立刻复位，ECU 根本来不及把正响应 <code>$51 01</code> 发回 CAN 总线，诊断仪会以为 ECU 失联超时判升级失败！正确顺序是：先回 <code>$51 01</code> → 等 Dcm 通知“真的发上总线了（TxConfirmation）”→ 再执行切 Bank 与复位。详见 <a href="o01.html">o01</a>。</p>
+  </details>
+  <details><summary>问题 3：把整套 OTA 拆成“状态机 + 传输保护 + 解包器 + 路由器 + 计划执行器 + 节点表”有什么好处？</summary>
+    <p>每个模块只对一件事负责：协议顺序变了改状态机，包格式变了改解包器，换了新 Flash 或新增从节点只改节点表，彼此互不污染，还能在电脑上用桩函数做几十万次全自动主机单元测试！</p>
+  </details>
+</div>
+
+<div class="pager">
+  <a href="index.html"><span>上一页</span><b>← OTA 专题目录</b></a>
+  <a class="nx" href="o01.html"><span>下一章</span><b>o01 UDS 刷写与主状态机 →</b></a>
+</div>
+</main>
+</div>
+<script src="../shared/v3-stage.js" defer></script>
+<script src="wave6-v3.js" defer></script>
+</body>
+</html>

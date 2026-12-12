@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="怎样寻找向量表、核释放条件和启动入口？"><title>p02 双核启动分析方法 | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="../chip/deep.css"><script src="p02.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script>  <link rel="stylesheet" href="../shared/v3-stage.css"/>
+</head>
+<body style="--acc:#72c8ff"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn">☰ 目录</label><a class="home hide-sm" href="index.html">实践卷目录</a><a class="home" href="../index.html">⌂ 总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell"><aside id="sidebar" aria-label="通用实践"><div class="vol-h">通用实践 · 6 章</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li><li><a href="p01.html"><span class="no">p01</span><span>开发资料怎么分工</span></a></li><li><a href="p02.html" class="active" aria-current="page"><span class="no">p02</span><span>双核启动分析方法</span></a></li><li><a href="p03.html"><span class="no">p03</span><span>存储和镜像基础</span></a></li><li><a href="p04.html"><span class="no">p04</span><span>调试接口、符号与 SVD</span></a></li><li><a href="p05.html"><span class="no">p05</span><span>时钟、引脚和 CAN 的核对方法</span></a></li><li><a href="p06.html"><span class="no">p06</span><span>安全/HSM 与 OTA 的常见边界</span></a></li></ol><div class="vol-nav"><a href="../minimum/index.html">最小系统</a><a href="../index.html#part-p">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">脱敏的通用实践 · p02</div><h1>双核启动分析方法：副核没起来，先查哪一站</h1>
+<p class="lede">“CM4 没起来”是双核项目里最常见、也最容易乱查的一句话。它可能意味着电源没稳、ROM 引导受限、Flash 引导停在加载器、CM0+ 根本没执行到释放步骤、释放了但向量表读歪了、进了入口却死在 C 环境，或者一切正常只是应用握手没做完。本篇教你沿着一条固定的“取证路径”，一站一站只读地排除，每一站都说清：看什么、在哪里看、得到什么证据、能下什么结论、<strong>不能</strong>下什么结论。</p>
+<div class="notice"><strong>证据范围：</strong>启动顺序、寄存器、对齐要求来自 D2/D3 <span class="ev ds">原厂手册</span>（页码见各节）；映像、符号表、地址均为<span class="ev hyp">假想示例</span>；板卡为<span class="ev board">假想板卡</span>课堂板 HB-1。本篇所有观察都是只读的，不修改寄存器、不下载、不涉及生命周期、保护或擦写设置，也不提供任何改变目标状态的步骤。</div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#why">先把“副核没起来”拆开</a></li>
+<li><a href="#concept">概念与先修：两个核、两张表、一次释放</a></li>
+<li><a href="#route">取证路径总图：八站</a></li>
+<li><a href="#stations">逐站取证：看什么、在哪看、能下什么结论</a></li>
+<li><a href="#vector">向量表：读头两个字，核对对齐</a></li>
+<li><a href="#release">释放条件：三个寄存器怎样读</a></li>
+<li><a href="#milestones">给一次启动设计观察点</a></li>
+<li><a href="#hb1">课堂板 HB-1 实例</a></li>
+<li><a href="#autosar">与 AUTOSAR 的关系：谁调 StartOS</a></li>
+<li><a href="#lab">交互实验：副核不启动取证向导</a></li>
+<li><a href="#debug">排障表</a></li>
+<li><a href="#drill">动手练习</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#sources">来源与边界</a></li></ol></nav>
+
+
+
+
+
+<div class="v3-intro-banner" id="p02-bootdbg-microscope-sec">
+  <span class="v3-badge">V3 显微镜标杆 · 大白话 → 芯片/工程级实战</span>
+  <h2>🔬 互动实验室：双核启动 6 站分层破案显微镜</h2>
+  <p>把玄学的“上电不跑”切成 6 个可观测站台，凭 RES_CAUSE / CM4_STATUS / VTOR / CFSR 10 分钟内一刀切准病灶！</p>
+</div>
+
+<div id="p02-bootdbg-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🧪 实验 ① · p02 双核启动 6 站二分破案与 5 寄存器定位法</h3>
+    <div class="v3-controls">
+      <select class="v3-select" id="v3p02-sc" aria-label="选择实战剧本">
+          <option value="ok">✅ 正常路径：1–2 站硅片起跑 → 3–4 站 CM0+ 放 CM4 → 5–6 站建 C 与 StartOS</option>
+          <option value="stuck_s2">💥 现场 1：卡死第 2 站 FlashBoot（TOC2 错或 0x1000_0000 空白）</option>
+          <option value="stuck_s4">💥 现场 2：卡死第 4 站 CM0+ 漏放核（CM4_STATUS=0）</option>
+          <option value="stuck_s5">💥 现场 3：卡死第 5 站 CM4 HardFault（读 CFSR/BFAR 秒定 ECC/WS/栈）</option>
+      </select>
+      <button type="button" class="v3-btn primary" id="v3p02-auto">▶ 自动慢放 6 站破案</button>
+      <button type="button" class="v3-btn" id="v3p02-next">⏭ 下一步</button>
+      <button type="button" class="v3-btn" id="v3p02-reset">↺ 重置</button>
+    </div>
+  </div>
+  <div class="v3-microscope-stage">
+    <svg class="v3-stage-svg" viewBox="0 0 680 185" role="img" aria-label="p02 双核启动 6 站二分破案与 5 寄存器定位法">
+      <rect width="680" height="185" rx="10" fill="#0B131E"/>
+          <path id="w-p2-1" class="v3-wire" d="M 166 86 L 270 86" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="218" y="76" fill="#8FB0D0" font-size="10.5" text-anchor="middle">CM0+ 起跑</text>
+          <path id="w-p2-2" class="v3-wire" d="M 410 86 L 514 86" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="462" y="76" fill="#8FB0D0" font-size="10.5" text-anchor="middle">CM4 释放</text>
+          <path id="w-p2-3" class="v3-wire" d="M 584 124 L 584 156 L 96 156 L 96 124" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="340" y="148" fill="#8FB0D0" font-size="10.5" text-anchor="middle">拔掉调试器冷上电复测</text>
+          <g id="b-p2-s12" class="v3-box"><rect x="26" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#2EC4B6" stroke-width="1.8"/><text x="96" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">1-2站：电源→FB</text><text x="96" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">RES_CAUSE/TOC2</text></g>
+          <g id="b-p2-s34" class="v3-box"><rect x="270" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#4CC9F0" stroke-width="1.8"/><text x="340" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">3-4站：CM0→CM4</text><text x="340" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">CM4_STATUS+VTOR</text></g>
+          <g id="b-p2-s56" class="v3-box"><rect x="514" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#F7B801" stroke-width="1.8"/><text x="584" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">5-6站：建C→OS</text><text x="584" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">CFSR/BFAR+脱机验</text></g>
+      <g id="v3p02-orb" class="v3-orb" style="opacity:0">
+        <rect x="-76" y="-14" width="152" height="28" rx="14" fill="#1B3B5A" stroke="#7DE8F8" stroke-width="1.6"/>
+        <text id="v3p02-orb-txt" x="0" y="4" fill="#E6F1FF" font-size="11" font-weight="700" text-anchor="middle">准备就绪</text>
+      </g>
+    </svg>
+    <small id="v3p02-svg-cap" class="v3-svg-caption">点击“自动慢放”或切换实战剧本，用显微镜透视关键信号与工程边界。</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="v3p02-m-s12"><small>1-2站证据</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3p02-m-s34"><small>3-4站证据</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3p02-m-s56"><small>5-6站证据</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3p02-m-verdict"><small>破案结论</small><strong>—</strong></div>
+  </div>
+  <div id="v3p02-verdict" class="v3-verdict">提示：切换不同惨案剧本，直观对比合规做法与量产高频踩坑。</div>
+</div>
+
+<div id="p02-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🛡 实验 ② · 逐行工程审计器（合规做法 vs 血泪反例）</h3>
+    <div style="display:flex;gap:.4rem;flex-wrap:wrap">
+      <button type="button" class="v3-btn primary" data-audit-mode="good">✅ 合规标杆配置</button>
+      <button type="button" class="v3-btn danger" data-audit-mode="bad">💥 高危排雷反例</button>
+    </div>
+  </div>
+  <div class="v3-audit-grid">
+    <div class="v3-audit-list" data-audit-list></div>
+    <div class="v3-verdict" data-audit-detail>点击左侧任一行配置/代码，查看逐行工程裁决。</div>
+  </div>
+</div>
+
+<div class="v3-diagram-grid">
+  <figure class="v3-diagram-card">
+    <img src="diagrams/v3-p02-boot6.svg" alt="p02 双核启动 6 站二分破案与 5 寄存器定位法" loading="lazy">
+    <figcaption>
+      <span><strong>高清 PlantUML 图解：</strong>p02 双核启动 6 站二分破案与 5 寄存器定位法</span>
+      <span class="v3-diagram-actions">
+        <button type="button" class="v3-btn primary" data-v3-zoom-src="diagrams/v3-p02-boot6.svg" data-v3-zoom-title="p02 双核启动 6 站二分破案与 5 寄存器定位法">🔍 180% 放大查看</button>
+        <a class="v3-btn" href="diagrams/v3-p02-boot6.puml" download style="text-decoration:none">⬇ .puml 源码</a>
+      </span>
+    </figcaption>
+  </figure>
+</div>
+
+
+<h2 id="why">一、先把“副核没起来”拆开</h2>
+<p>同事在群里发来一句话：“新版镜像下载以后 CM4 没起来。”这句话里藏着至少八种不同的情况，它们的下一步完全不同：</p>
+<ol><li>板子根本没上电，或者复位线一直被拉低——CM0+ 也没起来，只是你只看了 CM4。</li>
+<li>芯片在反复复位，每次都在 CM4 起来之前就被看门狗复位——看起来像“没起来”，其实是“起来之前被重置了”。</li>
+<li>CM0+ 停在原厂引导阶段（加载器、空转、受限状态），从没进入用户代码。</li>
+<li>CM0+ 进入了用户代码，但在 C 环境建立的过程中就出了硬故障，还没走到释放 CM4 的那一步。</li>
+<li>CM0+ 执行完了释放步骤，但释放的条件没满足，CM4 仍处于复位状态。</li>
+<li>CM4 被释放了，但它读到的向量表不对（地址错、对齐错、内容错），立刻进入故障。</li>
+<li>CM4 进了复位入口，但死在自己的 C 环境里（栈、数据拷贝、清零区）。</li>
+<li>CM4 的 C 代码正常运行，只是应用层“就绪握手”没完成，于是“没起来”的判断来自上层而不是硬件。</li></ol>
+<p>这八种情况对应八个不同的“失效站”。如果你不分站就开始查——比如直接去调 CM4 的栈大小或 OS 配置——前四种情况下你查的东西根本还没有运行，纯属浪费时间。<strong>排查的第一原则：找到“最后一个有证据证明已经通过的站”，下一站才是你要查的。</strong>这个原则和 <a href="p01.html">p01</a> 的账本方法是同一回事：每一站是一条断言，每条断言有自己的证据。</p>
+<p>为什么 CM4 特别容易被误诊？因为在双核 CYT2BL 上，<strong>CM4 的启动依赖 CM0+ 的软件</strong>：芯片复位后，CM0+ 先运行，CM4 保持在复位状态，等 CM0+ 的用户代码设置向量表地址并写电源控制寄存器，CM4 才被释放（见 <a href="../chip/c02.html#cm4-ctrl">c02 第五节</a>）。所以“CM4 不跑”的真正原因，常常在 CM0+ 的软件里，而不是 CM4 的软件里。这是本篇最需要记住的一点。</p>
+
+<h2 id="concept">二、概念与先修：两个核、两张表、一次释放</h2>
+<p><strong>一句话概念：</strong>双核启动是一次接力：原厂 ROM → 原厂 Flash 引导 → CM0+ 用户代码 → CM0+ 释放 CM4 → CM4 用户代码；每一棒交接的条件都可以被只读地观察。</p>
+<h3>2.1 先修：向量表头两个字</h3>
+<p>Arm Cortex-M 内核启动时，从向量表读两个字：<strong>第 0 个字是初始栈指针（MSP 的初值），第 1 个字是复位处理函数的地址</strong>，且该地址的最低位必须为 1（表示 Thumb 状态，Cortex-M 只支持 Thumb）。一张有效的向量表，第一个字应落在 SRAM 范围内（通常指向 SRAM 区域的末端之后一字），第二个字应落在可执行区域内且为奇数。这两个字是整个启动取证里最有用的“特征”，因为它们能同时核对三件事：表的位置对不对、内容是不是预期的镜像、符号表是否配套（见 <a href="p01.html#identity">p01 的同一性检查 2</a>）。</p>
+<h3>2.2 两个核、各有各的表</h3>
+<p>CM0+ 和 CM4 各有自己的向量表，各有自己的栈，各有自己的对齐要求：<strong>CM0+ 的向量表基址寄存器要求 256 字节对齐，CM4 的要求 1024 字节对齐</strong>（D2 §5.1.26 第 729 页，§5.1.13 第 716 页；见 <a href="../chip/c02.html#cm4-ctrl">c02</a>）。原因是 CM4 支持的中断更多、向量表更长。对齐要求不是建议，是寄存器字段的结构：CM4 的基址寄存器只保存地址的高 22 位，低 10 位根本没有存储位。所以如果你的 CM4 向量表放在一个不是 1024 对齐的地址，硬件实际读到的位置会向下“取整”到最近的 1024 对齐边界，读到的是别的东西。</p>
+<h3>2.3 另一张“表”：原厂用的启动块</h3>
+<p>除了处理器的异常向量表，器件还有给原厂引导代码用的另一种结构：Flash 引导读取的应用入口描述（简称 TOC，Table of Contents）。它告诉 Flash 引导“用户应用放在哪里、什么格式”，与异常向量表是两件事。分析时必须分清：搜到一个叫“vector”的符号，不一定是处理器读的那张表；搜到启动块的字段，也不是向量表本身（见 <a href="../minimum/s01.html#flashboot">s01 的 Flash 引导一节</a>）。</p>
+<h3>2.4 CM4 的“释放”是什么</h3>
+<p>CM4 上电后保持复位。要让它运行，CM0+ 的软件需要完成：把 CM4 向量表地址写入 <code>CPUSS_CM4_VECTOR_TABLE_BASE</code>；向 <code>CPUSS_CM4_PWR_CTL</code> 写入键值 0x05FA 与目标模式（3 = ENABLED）。<code>CPUSS_CM4_STATUS</code> 是只读的状态寄存器，复位值 0x13，其中 PWR_DONE 位表示上一次电源模式切换是否已完成（D2 §5.1.2、§5.1.28）。这三个寄存器构成了“释放”的硬件接口。本篇只讲怎样<strong>读</strong>它们，不讲怎样<strong>写</strong>——写的顺序与等待条件取决于所用启动软件，并且不能在 CM4 运行时随意修改（手册警告会打断 CM4 的总线传输，造成不可预期行为）。<span class="ev todo">待核实</span>：完整的释放等待条件需对照 D3 的 CPU 电源控制说明与所用启动软件。</p>
+<h3>2.5 调试器会改变启动</h3>
+<p>最后一条先修知识：<strong>调试器本身会影响启动路径</strong>。连着调试器时，Flash 引导可能进入监听窗口（默认约 20 ms，见 s01 停点 E），调试器也可能暂停某个核、改变时钟、抑制看门狗。所以“连着调试器看到的启动”与“脱离调试器的启动”不一定相同。分析时第一件事是记录：现象是在什么条件下观察到的。条件不同的观察，要分开记账。</p>
+
+<h2 id="route">三、取证路径总图：八站</h2>
+<figure class="diagram inline-svg"><svg viewBox="0 0 780 340" role="img" aria-label="双核启动取证八站：电源复位、ROM、Flash 引导、CM0+ 向量表、CM0+ 用户启动、CM4 释放、CM4 向量表与入口、CM4 C 环境与应用就绪；每站有只读观察点" xmlns="http://www.w3.org/2000/svg" width="100%">
+<defs><marker id="p02a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#aabbd0"/></marker></defs>
+<g font-size="12" fill="#e2eaf2">
+<rect x="6" y="20" width="84" height="64" rx="7" fill="#16253a" stroke="#8fe3c5"/><text x="12" y="40">①电源/复位</text><text x="12" y="58" font-size="10" fill="#aabbd0">XRES、复位原因</text><text x="12" y="72" font-size="10" fill="#aabbd0">供电波形</text>
+<rect x="100" y="20" width="84" height="64" rx="7" fill="#16253a" stroke="#8fe3c5"/><text x="106" y="40">②ROM 引导</text><text x="106" y="58" font-size="10" fill="#aabbd0">保护状态</text><text x="106" y="72" font-size="10" fill="#aabbd0">AP 可访问？</text>
+<rect x="194" y="20" width="84" height="64" rx="7" fill="#16253a" stroke="#8fe3c5"/><text x="200" y="40">③Flash 引导</text><text x="200" y="58" font-size="10" fill="#aabbd0">引导状态字</text><text x="200" y="72" font-size="10" fill="#aabbd0">监听窗口</text>
+<rect x="288" y="20" width="84" height="64" rx="7" fill="#16253a" stroke="#70d5d0"/><text x="294" y="40">④CM0+ 表</text><text x="294" y="58" font-size="10" fill="#aabbd0">头两个字</text><text x="294" y="72" font-size="10" fill="#aabbd0">256 B 对齐</text>
+<rect x="382" y="20" width="84" height="64" rx="7" fill="#16253a" stroke="#70d5d0"/><text x="388" y="40">⑤CM0+ 启动</text><text x="388" y="58" font-size="10" fill="#aabbd0">C 环境/故障</text><text x="388" y="72" font-size="10" fill="#aabbd0">释放步骤到达？</text>
+<rect x="476" y="20" width="84" height="64" rx="7" fill="#16253a" stroke="#f2c18b"/><text x="482" y="40">⑥CM4 释放</text><text x="482" y="58" font-size="10" fill="#aabbd0">PWR_CTL/STATUS</text><text x="482" y="72" font-size="10" fill="#aabbd0">基址寄存器</text>
+<rect x="570" y="20" width="96" height="64" rx="7" fill="#16253a" stroke="#f2c18b"/><text x="576" y="40">⑦CM4 表+入口</text><text x="576" y="58" font-size="10" fill="#aabbd0">1024 B 对齐</text><text x="576" y="72" font-size="10" fill="#aabbd0">头两个字/PC</text>
+<rect x="676" y="20" width="98" height="64" rx="7" fill="#16253a" stroke="#ff9f9f"/><text x="682" y="40">⑧C 环境+就绪</text><text x="682" y="58" font-size="10" fill="#aabbd0">栈/数据/握手</text><text x="682" y="72" font-size="10" fill="#aabbd0">应用层判断</text></g>
+<g stroke="#aabbd0" fill="none" marker-end="url(#p02a)"><path d="M90,52 H98"/><path d="M184,52 H192"/><path d="M278,52 H286"/><path d="M372,52 H380"/><path d="M466,52 H474"/><path d="M560,52 H568"/><path d="M666,52 H674"/></g>
+<g font-size="12" fill="#e2eaf2"><text x="8" y="130" fill="#aabbd0">对应 s01 失效停点：</text>
+<text x="8" y="152">A/B → ①　　C → ②　　D/E → ③　　F → ④⑤　　G → ⑥　　H → ⑦　　I → ⑧</text>
+<text x="8" y="186" fill="#aabbd0">每一站的判据三问：</text>
+<text x="8" y="208">① 这一站“通过”的证据是什么？（只读）</text>
+<text x="8" y="228">② 证据的版本接缝对吗？（符号/镜像/板卡修订）</text>
+<text x="8" y="248">③ 观察条件是什么？（冷启动/热复位，调试器是否连接）</text>
+<text x="8" y="286" fill="#f2c18b">原则：找到“最后一个有证据通过的站”，下一站才是要查的。不要跳站。</text></g></svg>
+<figcaption>图 1 · 双核启动取证八站（简化图，原创；停点字母对应 <a href="../minimum/s01.html#stops">s01 第十二节</a>）。</figcaption></figure>
+<p>这张图和 s01 的停点 A–I 是同一回事的两种视角：s01 从“现象”出发，问“停在哪”；本篇从“方法”出发，问“怎样证明已过哪一站”。两者对照使用：先用本篇的八站确定你手里有哪些证据，再用 s01 的表去解释现象。</p>
+<p>另外，八站里有两类证据来源：<strong>静态证据</strong>（读文件：映射文件、符号表、镜像字节）和<strong>动态证据</strong>（读运行状态：寄存器、PC、引导状态字）。静态证据不需要硬件，成本低，应当先做；动态证据需要经授权的只读调试访问，且受调试器影响，要记录条件。一个好习惯：每一站先做静态检查，再做动态观察，最后把两者对照，不一致的地方就是线索。</p>
+
+<h2 id="stations">四、逐站取证：看什么、在哪看、能下什么结论</h2>
+<p>下表把八站展开。“只读观察”一栏只用通用描述：用经授权的调试访问读寄存器和存储器、用示波器或逻辑分析仪看信号，不修改任何东西。“不能下的结论”一栏同样重要——它防止你把一站的通过当成下一站的通过。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">站</th><th scope="col">看什么</th><th scope="col">在哪看（只读）</th><th scope="col">能下的结论</th><th scope="col">不能下的结论</th></tr></thead><tbody>
+<tr><td>① 电源/复位</td><td>各电源脚电压；复位脚电平与释放时刻；复位原因寄存器累积</td><td>示波器；读复位原因寄存器</td><td>供电与复位条件满足/不满足；是否在反复复位</td><td>软件是否开始执行</td></tr>
+<tr><td>② ROM 引导</td><td>调试访问能否连接到各访问端口；保护状态</td><td>调试器连接结果；保护相关只读寄存器（若可读）</td><td>器件处于受限还是开放状态（只记录，不尝试改变）</td><td>用户镜像是否有效</td></tr>
+<tr><td>③ Flash 引导</td><td>引导状态字；应用入口处是否为已擦除内容；是否在监听窗口内</td><td>读引导状态字所在寄存器；读应用起始地址头两个字</td><td>引导是否停在加载器/空转；应用区是否为空</td><td>应用内容“对不对”</td></tr>
+<tr><td>④ CM0+ 向量表</td><td>头两个字：栈顶、复位入口（奇数）；256 字节对齐</td><td>读应用起始处存储器；对照符号表</td><td>CM0+ 能否从有效的表启动；符号文件是否配套</td><td>CM4 的表是否有效</td></tr>
+<tr><td>⑤ CM0+ 用户启动</td><td>CM0+ 的 PC 是否在用户区；有无硬故障；是否到达释放 CM4 的位置</td><td>读 CM0+ 的 PC、SP 与故障状态；对照映射文件</td><td>CM0+ 软件运行到了哪一段</td><td>CM4 的状态</td></tr>
+<tr><td>⑥ CM4 释放</td><td>电源模式字段、状态寄存器、CM4 向量表基址寄存器</td><td>读这三个寄存器</td><td>CM4 是否已被释放；基址是否已被软件设置过</td><td>CM4 读到的表对不对</td></tr>
+<tr><td>⑦ CM4 向量表与入口</td><td>基址寄存器值对应的头两个字；CM4 的 PC 位置</td><td>读基址指向处的存储器；读 CM4 的 PC</td><td>CM4 从哪里取的表；是否进了复位入口</td><td>C 环境是否成功</td></tr>
+<tr><td>⑧ CM4 C 环境与就绪</td><td>栈是否有效；数据是否已初始化；应用握手是否发布</td><td>读栈指针与握手变量；对照映射文件</td><td>CM4 软件走到了哪一段</td><td>“业务可用”</td></tr></tbody></table></div>
+<p>表里每一站的“不能下的结论”都在提醒同一件事：<strong>每一站只证明它自己</strong>。例如，站④通过（CM0+ 向量表头两个字正确）只说明 CM0+ 的启动表没问题，对 CM4 一无所知；站⑥通过（CM4 已被释放）只说明释放动作完成，对 CM4 读到什么一无所知。第 4 节之后的几节会把最容易出错的三处——向量表、释放条件、观察点设计——单独展开。</p>
+<h3>4.1 一个静态优先的工作顺序</h3>
+<p>如果手里有映射文件、符号表和镜像，不要急着连调试器，先做下面四件静态事，它们能把“站⑤⑥⑦”的大量问题提前排除：</p>
+<ol><li><strong>在映射文件里找两个核各自的向量表输出段</strong>，记下它们的起始地址和长度，检查 CM0+ 的表是否 256 字节对齐，CM4 的表是否 1024 字节对齐。</li>
+<li><strong>在符号表里找两个核的复位入口符号</strong>，把地址加 1，与镜像里对应表的第二个字比较。</li>
+<li><strong>找“释放 CM4”的代码位置</strong>：在 CM0+ 的源码或反汇编里，找到向 CM4 电源控制寄存器写入的那一处，确认它在 CM0+ 的哪个函数里、受什么条件保护。如果它被一个条件宏包起来，而当前变体的配置里这个宏没有定义，那么“CM4 没起来”就是预期行为。</li>
+<li><strong>核对 CM4 镜像的装载地址</strong>：它是否落在 CM0+ 打算写入基址寄存器的那个地址上。两个核各有自己的链接脚本时，这个一致性最容易出错。</li></ol>
+<p>这四件事不需要硬件，只需要读文件，用时不到十分钟，却能排除“CM0+ 根本没有释放 CM4”“基址写错”“表没对齐”三类最常见的原因。</p>
+
+<h2 id="vector">五、向量表：读头两个字，核对对齐</h2>
+<p>向量表是启动取证里最有价值的静态证据。这一节用一份<span class="ev hyp">假想示例</span>的映射摘录，演示怎样发现一个典型的 CM4 启动失败。</p>
+<pre class="calc">/* 假想映射摘录 —— 仅用于练习，不对应任何真实项目 */
+输出段              起始         长度        对齐
+.cm0p_vectors       0x10000000   0x000100    256 B
+.cm0p_text          0x10000100   0x00B800    4 B
+.cm4_text_prefix    0x1000B900   0x00C700    4 B
+.cm4_vectors        0x10018100   0x000400    4 B     ← 注意对齐
+.cm4_text           0x10018500   0x04A000    4 B
+
+符号                地址
+Cm0p_VecTable      0x10000000
+Cm0p_ResetEntry     0x100002A4   (写入表时 +1 = 0x100002A5)
+Cm4_VecTable       0x10018100
+Cm4_ResetEntry      0x10018525   (已含 Thumb 位)
+Shared_Handshake    0x0806C000</pre>
+<h3>5.1 静态核对：对齐</h3>
+<p>先看 CM0+：<code>.cm0p_vectors</code> 起始 0x1000_0000，对 256 取余为 0，合格。再看 CM4：<code>.cm4_vectors</code> 起始 0x1001_8100。把它对 1024（0x400）取余：0x1001_8100 mod 0x400 = 0x100（即 256），<strong>不为 0</strong>。这不是对齐的地址。链接脚本里这一段只声明了 4 字节对齐，所以链接器完全没有报错——它不知道这是一张必须 1024 对齐的向量表。</p>
+<h3>5.2 这会造成什么现象</h3>
+<p>CM0+ 的启动代码如果把符号 <code>Cm4_VecTable</code> 的地址 0x1001_8100 写入 CM4 的向量表基址寄存器，寄存器只保存高 22 位：0x1001_8100 右移 10 位得 0x40060，再还原就是 <strong>0x1001_8000</strong>。也就是说，CM4 释放后读取向量表的位置，比真正的表低了 256 字节，读到的是前一个输出段 <code>.cm4_text_prefix</code> 的末尾内容。头两个字于是成了两段代码或填充数据：栈指针不在 SRAM 范围，复位入口最低位不是 1。CM4 一取指就进入故障或锁定状态，具体表现依 Arm 架构手册的复位与无效状态处理为准 <span class="ev todo">待核实</span>。从调试器看，你会观察到：CM4 的电源模式是 ENABLED（释放动作已完成），但 CM4 的 PC 停在故障处理或 ROM 范围——这正是 s01 的停点 H。</p>
+<h3>5.3 动态核对：读基址寄存器</h3>
+<p>用只读方式读 <code>CPUSS_CM4_VECTOR_TABLE_BASE</code>（0x4020_0200）。如果读到的是占位值 0xFFFF_0000，说明<strong>还没有任何用户代码设置过它</strong>（Flash 引导写的占位值，见 <a href="../bringup/b02.html">b02</a> 与 D3 第 727 页）——这时问题在站⑤⑥：CM0+ 没走到写基址的位置。如果读到的是 0x1001_8000，而符号表里 <code>Cm4_VecTable</code> 是 0x1001_8100，二者对不上——这就是 5.2 节的现象，问题出在链接脚本的对齐声明。如果读到的值与符号表完全一致，那么问题不在表的位置，转向表的内容。</p>
+<h3>5.4 核对内容：头两个字</h3>
+<p>最后读基址指向处的头两个字。有效的表应满足：第一个字落在该核可写的 SRAM 范围内（并按栈模型指向栈区末端之后一字）；第二个字落在已装载的可执行区域，且最低位为 1。若第二个字等于 <code>Cm4_ResetEntry</code>（0x1001_8525，已含 Thumb 位），表的内容与符号一致。若镜像里的字与符号表不一致，说明符号文件与镜像不配套（回到 p01 的接缝检查），不要继续用这份符号文件下结论。</p>
+<figure class="diagram inline-svg"><svg viewBox="0 0 760 250" role="img" aria-label="向量表基址寄存器只保存高 22 位：0x10018100 低 10 位被丢弃，实际读取位置变成 0x10018000，比真实表低 256 字节" xmlns="http://www.w3.org/2000/svg" width="100%">
+<g font-size="12" fill="#e2eaf2">
+<text x="10" y="22" fill="#aabbd0">假想 CM4 向量表基址寄存器（高 22 位有存储，低 10 位无）</text>
+<rect x="10" y="32" width="440" height="34" rx="4" fill="#16253a" stroke="#70d5d0"/><text x="18" y="54">ADDR22 = 0x40060（位 31:10）</text>
+<rect x="450" y="32" width="150" height="34" rx="4" fill="#1d1d1d" stroke="#ff9f9f" stroke-dasharray="4 3"/><text x="458" y="54" fill="#ff9f9f">位 9:0 = 无存储</text>
+<text x="10" y="100" fill="#aabbd0">软件打算：</text><text x="100" y="100">写入 0x1001_8100（符号 Cm4_VecTable）</text>
+<text x="10" y="124" fill="#aabbd0">硬件保存：</text><text x="100" y="124">0x1001_8100 &gt;&gt; 10 = 0x40060 → 还原为 0x1001_8000</text>
+<text x="10" y="148" fill="#aabbd0">CM4 读取：</text><text x="100" y="148" fill="#ff9f9f">从 0x1001_8000 取头两个字（比真表低 256 字节）</text></g>
+<g font-size="11" fill="#e2eaf2">
+<rect x="10" y="176" width="300" height="30" fill="#16253a" stroke="#aabbd0"/><text x="16" y="195">.cm4_text_prefix 末尾（0x1001_8000 附近）</text>
+<rect x="310" y="176" width="140" height="30" fill="#16253a" stroke="#f2c18b"/><text x="316" y="195">真表起点 0x1001_8100</text>
+<rect x="450" y="176" width="300" height="30" fill="#16253a" stroke="#70d5d0"/><text x="456" y="195">.cm4_vectors 内容（256 B 之后）</text>
+<text x="10" y="232" fill="#f2c18b">结论：对齐不是“风格问题”，是寄存器结构。链接脚本必须给这段声明 1024 字节对齐，并在对账时检查地址低 10 位为 0。</text></g></svg>
+<figcaption>图 2 · 向量表基址只保存高 22 位，低 10 位被丢弃（假想示例，寄存器结构见 <a href="../chip/c02.html#cm4-ctrl">c02 第五节</a>）。</figcaption></figure>
+<p>这个例子的方法论意义在于：它是一个<strong>“符号表对、映射对、软件动作对，但硬件取整”</strong>的故障，没有任何一份文件单独看是错的。只有把“静态：地址对齐”与“动态：基址寄存器读数”对照，才能发现。这也是为什么本篇坚持“静态与动态各做一遍再对照”。</p>
+
+<h2 id="release">六、释放条件：三个寄存器怎样读</h2>
+<p>释放 CM4 的硬件接口只有三个寄存器（<a href="../chip/c02.html#cm4-ctrl">c02 第五节</a>有位域详解）。下面是<strong>读</strong>它们并解释读数的方法。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">寄存器（地址）</th><th scope="col">读到什么</th><th scope="col">说明什么</th><th scope="col">下一步</th></tr></thead><tbody>
+<tr><td>CPUSS_CM4_VECTOR_TABLE_BASE（0x4020_0200）</td><td>0xFFFF_0000</td><td>占位值：没有用户代码设置过</td><td>查 CM0+ 是否执行到设置步骤（站⑤）</td></tr>
+<tr><td></td><td>某个 1024 对齐的 Flash 地址</td><td>软件已设置，指向该处</td><td>读该处头两个字（站⑦）</td></tr>
+<tr><td>CPUSS_CM4_PWR_CTL（0x4020_1200）</td><td>0xFA05_0001（复位值）</td><td>电源模式字段为 1（RESET）：CM4 仍在复位。高 16 位 0xFA05 只是键值回显，不是“已解锁”</td><td>站⑥未通过：查 CM0+ 为何没有写释放</td></tr>
+<tr><td></td><td>低 2 位为 3</td><td>ENABLED：CM4 已被释放</td><td>转站⑦：读 CM4 的 PC 与它读到的表</td></tr>
+<tr><td>CPUSS_CM4_STATUS（0x4020_0004）</td><td>0x13（复位值）</td><td>SLEEPING=1、SLEEPDEEP=1、PWR_DONE=1：CM4 在复位状态下读起来像“深度睡眠且切换完成”</td><td>不要误判为“CM4 在睡眠中”</td></tr>
+<tr><td></td><td>PWR_DONE 位为 0</td><td>上一次电源模式切换尚未完成</td><td>等待或查电源/时钟条件</td></tr></tbody></table></div>
+<p>读这三个寄存器有两条不能忘的纪律。第一，<strong>不要在 CM4 运行时尝试修改它们</strong>：手册警告在 CM4 执行时修改电源控制寄存器，可能打断 CM4 未完成的总线传输，造成死锁等不可预期行为。取证阶段一律只读。第二，<strong>读数是“当前”的，不是“历史”的</strong>：如果 CM4 曾被释放、随后又因故障被复位，你读到的电源模式可能已经回到 RESET。要判断历史，需要结合复位原因寄存器与观察点（下一节）。</p>
+<p>此外，一个常见的误读是把 <code>0xFA05_0001</code> 的高 16 位 0xFA05 当成“已写入密钥”。它只是读回的键值回显（写入时高 16 位必须是 0x05FA，读出恒为 0xFA05），与“解锁状态”无关。真正说明模式的，是低 2 位的 PWR_MODE 字段。</p>
+
+<h2 id="milestones">七、给一次启动设计观察点</h2>
+<p>前面几节都在“已经出问题之后”取证。更好的做法是<strong>事先在启动路径里埋下可读的里程碑</strong>，让下一次排查直接看里程碑，而不是靠猜。设计原则：里程碑要<strong>便宜</strong>（一次存储器写）、<strong>可区分</strong>（每次启动都不同）、<strong>只有一个写入者</strong>（避免两个核同时写）。</p>
+<h3>7.1 五个里程碑与启动代次</h3>
+<p>建议在共享 SRAM 中定义一个小结构：一个<strong>启动代次</strong>（每次冷启动由 CM0+ 加一，或由复位原因决定是否保留）、一个<strong>阶段字段</strong>。阶段按顺序定义为：R（CM0+ 用户入口已到达）、C（共享数据已准备并发布）、H（CM4 复位入口已到达）、S（CM4 的 C 环境就绪）、O（CM4 已可接收请求）。每个阶段由<strong>唯一的一方</strong>写入：R、C 由 CM0+ 写，H、S、O 由 CM4 写。每次写入同时带上启动代次。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">只观察到</th><th scope="col">首先验证</th><th scope="col">为什么先查这里</th></tr></thead><tbody>
+<tr><td>R、C，缺 H</td><td>释放动作、基址寄存器、CM4 的表</td><td>还没有证据表明 CM4 执行过：先查站⑥⑦</td></tr>
+<tr><td>R、C、H，缺 S</td><td>CM4 栈、数据拷贝区、清零区、初始化表</td><td>入口已到，问题在 C 环境（站⑧）</td></tr>
+<tr><td>R、C、H、S，缺 O</td><td>OS 启动、驱动依赖、应用握手</td><td>C 代码在跑，但“可用”的条件没满足</td></tr>
+<tr><td>热复位后立刻看到 O</td><td>启动代次是否更新</td><td>相同的值不能证明本次启动发布过——旧值可能残留</td></tr></tbody></table></div>
+<h3>7.2 两个陷阱</h3>
+<p><strong>陷阱一：热复位后的残留值。</strong>如果共享区在热复位后保持，上一次的 O 还在，那么“看到 O”并不代表本次 CM4 起来了。所以里程碑必须带启动代次，并在每次启动由 CM0+ 先清除或递增。需要注意：不同类型的复位对 SRAM 的保持行为不同（高压类复位后 SRAM 不保持，低压类可能保持，见 <a href="../minimum/s03.html#retain">s03</a>），设计里程碑前要先确认你要面对的是哪类复位。</p>
+<p><strong>陷阱二：共享区谁来初始化。</strong>两个核都清零同一块共享区，会把对方刚写入的里程碑抹掉。规则是：共享区只由一方初始化（通常是先运行的 CM0+），另一方的 C 环境启动代码必须把这块区域排除在“清零 .bss”之外。具体做法属于链接脚本与启动代码的约定，见 <a href="../bringup/b02.html">b02</a>。</p>
+<h3>7.3 站⑧的静态核对：栈、清零区与共享区会不会相撞</h3>
+<p>CM4 进了复位入口却死在 C 环境里，是站⑧最常见的原因，而它几乎总能用<strong>纸面上的三个区间</strong>提前发现。仍用<span class="ev hyp">假想示例</span>：映射摘录里 <code>Shared_Handshake</code> 位于 0x0806_C000，占 4 KB（到 0x0806_CFFF）；CM4 的栈顶（向量表第 0 个字）是 0x0806_A000，栈向下增长，预留 32 KB，即栈区 0x0806_2000–0x0806_9FFF；CM4 的 <code>.bss</code> 输出段起始 0x0806_0000，长度 0xD000，即覆盖到 0x0806_CFFF。</p>
+<ol><li><strong>栈区与 .bss 是否重叠？</strong>.bss 覆盖 0x0806_0000–0x0806_CFFF，栈区 0x0806_2000–0x0806_9FFF 整个落在里面。启动代码清零 .bss 的那一刻，就把栈区也清了；而此时栈指针已经指向 0x0806_A000，后续的函数返回地址刚被压进栈就可能被清零。</li>
+<li><strong>共享区是否被清零区覆盖？</strong>.bss 的终点 0x0806_CFFF 恰好吞掉 0x0806_C000–0x0806_CFFF 的共享区。CM4 的启动代码把共享区也清零，等于把 CM0+ 刚发布的里程碑抹掉——于是你看到“R、C 之后 H 却读不到旧值”或“握手总是丢”。</li>
+<li><strong>结论：</strong>这两个区间本不应落在同一个输出段里。正确的布局是：栈单独成段、共享区单独成段并标为不初始化，.bss 只包含真正的零初始化变量。</li></ol>
+<p>这个核对只需要映射文件和 CM4 栈顶符号，不需要硬件。它的价值在于：把“CM4 偶尔卡死”“握手偶尔丢失”这类看起来像时序问题的现象，还原成一个确定的内存布局错误。对账时还要注意共享区是否位于 SRAM 末尾 6 KB 的原厂改写区之内（见 <a href="../minimum/s03.html#retain">s03</a>），那是另一类需要避开的区间。</p>
+<h3>7.4 没有里程碑时怎么办</h3>
+<p>如果项目没有任何里程碑，替代的“零成本”观察点有三类：一是引脚翻转（在每个阶段让一个空闲引脚变电平，用逻辑分析仪看）；二是复位原因寄存器的留痕；三是调试器直接读各核的 PC 与关键寄存器。它们都能提供证据，但都有局限：引脚翻转需要空闲引脚和改代码，复位原因只能区分类别，调试器读 PC 受“调试器是否改变启动”的影响。账本里要把每种证据的局限写清。</p>
+
+<h2 id="hb1">八、课堂板 HB-1 实例</h2>
+<div class="board-card"><h3>课堂板 HB-1 <span class="ev board">假想板卡</span></h3>
+<p>课堂板 HB-1 假设采用“CM0+ 负责安全与 Flash 代办、CM4 运行 AUTOSAR 应用”的分工（<a href="../chip/c02.html#hb1">c02 第九节</a>）。SBC 管理电源与复位，并带一个看门狗；调试口在 P23.4–P23.7。下面用这块板演示两个“副核没起来”的典型案例。</p></div>
+<h3>8.1 案例一：看门狗在 CM4 起来之前就复位了整颗芯片</h3>
+<p>现象：每次上电，CM0+ 似乎都在运行，但 CM4 从未出现握手。反复观察发现，调试器连接时偶尔能多活一会儿。<strong>取证：</strong>读复位原因寄存器，累积的是外部复位类原因，而不是片内看门狗类——因为 SBC 的看门狗复位是通过复位脚拉低整颗芯片，在 MCU 一侧只显示为外部复位（见 <a href="../autosar/a02.html#reset">a02 复位原因一节</a>）。<strong>推断：</strong>SBC 的看门狗首次喂狗窗口在 CM4 起来之前就到期了（时间预算见 <a href="../minimum/s05.html">s05</a> 与 <a href="../bringup/b03.html">b03</a>：CM4 在低频时钟下拷贝与清零 RAM 可能占去十几毫秒）。<strong>结论的边界：</strong>这是推断，因为需要 SBC 的看门狗首次期限，而它在板级资料中标为 <span class="ev todo">待核实</span>。<strong>下一步：</strong>用示波器观察复位脚的低脉冲间隔，并与代码路径的时间预算对照；调试器连接能“多活一会儿”恰好符合“调试连接抑制或改变了看门狗行为”的解释。这个案例里，<strong>CM4 的软件一行都没有错</strong>，错在启动时间预算。</p>
+<h3>8.2 案例二：释放步骤被条件宏排除</h3>
+<p>现象：新变体构建后 CM4 不起来，旧变体正常。<strong>取证：</strong>读 CM4 电源模式字段为 1（仍在复位），基址寄存器是占位值 0xFFFF_0000——站⑥未通过，且基址从未被写过，说明 CM0+ 没有走到释放步骤。静态检查：在 CM0+ 的源码里找到释放函数，它被一个“双核变体”宏包起来；当前变体的配置输入里没有定义这个宏。<strong>结论：</strong>已证实（配置输入与生成物的静态证据加上两个寄存器的动态读数一致）：新变体构建为单核配置，CM0+ 没有释放 CM4。这不是故障，是变体选择问题。这个案例说明了“L4 配置输入”这一级的重要性，<a href="p01.html">p01</a> 的账本方法在这里直接适用。</p>
+<h3>8.3 HB-1 的调试口与观察方式</h3>
+<p>HB-1 的 8 针调试口在 P23.4–P23.7。注意 P23.7（TDI）同时是 64-LQFP 上唯一的 Hibernate 唤醒脚（<a href="../chip/c14.html#board">c14</a>），对本篇意味着：<strong>连着调试器时不要用 Hibernate 唤醒作为启动场景的一部分</strong>，两者共用同一个脚会互相影响。取证时，把“调试器是否连接”作为每条观察的必填条件。</p>
+
+<h3>8.4 把取证写成账本：一条记录的样子</h3>
+<p>案例二的取证，用 <a href="p01.html#ledger">p01 的账本格式</a>写出来，大致是下面这样（<span class="ev hyp">假想示例</span>）：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">断言</th><th scope="col">证据</th><th scope="col">状态</th><th scope="col">条件与缺口</th></tr></thead><tbody>
+<tr><td>CM0+ 进入了用户代码</td><td>PC 在用户区；符号对应主循环</td><td>已证实</td><td>调试器已连接；冷启动一次</td></tr>
+<tr><td>CM4 已被释放</td><td>电源模式字段为 1；基址为占位值</td><td>未通过（已证实）</td><td>两个读数一致，互相印证</td></tr>
+<tr><td>释放代码被编译进本变体</td><td>源码中该函数被条件宏包起；本变体配置未定义该宏</td><td>已证实</td><td>需核对生成物与映射文件中无该符号（缺项：映射文件未取得）</td></tr>
+<tr><td>这是预期行为</td><td>变体名为单核配置</td><td>推断</td><td>需向变体维护者确认意图</td></tr></tbody></table></div>
+<p>注意最后一行：即使技术证据都很扎实，“这是预期行为”仍然是<strong>推断</strong>，因为它依赖“变体的设计意图”，而意图不是证据。账本的好处就是让这种差别被看见，并且直接给出下一步——去问变体维护者，而不是去改代码。</p>
+
+<h2 id="autosar">九、与 AUTOSAR 的关系：谁调 StartOS</h2>
+<p>处理器启动代码负责准备运行环境，AUTOSAR 的 OS 与 EcuM 在其之上工作。双核项目里一个常见的概念错误是：“两个核都在跑 AUTOSAR OS”。实际上有三种常见形态：<strong>只有一个核跑 AUTOSAR OS</strong>，另一个核跑裸机或专用固件；<strong>两个核都归多核 OS 管理</strong>；<strong>OS 管理多个核，但只用其中一个子集</strong>。R22-11 的 OS 规范明确允许只用 CPU 的一部分核（SWS_Os_00576）。</p>
+<p>如果是多核 OS，R22-11 规定了一套主从启动方式：主核调用 <code>StartCore</code> 激活从核（SWS_Os_00574、SWS_Os_00575，§7.9.4 与 §8.4.25），所有核都在 <code>StartOS</code> 内同步两次——第一次在 StartupHook 之前，第二次在 OS 应用专属的 StartupHook 结束后、调度开始之前（SWS_Os_00579–00582；规范页脚 87–88 页）。<strong>规范同时明确：本版本不支持同步阶段的超时；被 StartCore 激活却不调用 StartOS 的核，可能导致系统挂起，这由集成者负责避免。</strong>这对本篇是一条很实用的信息：如果多核 OS 的某个核“没到 StartOS”，其他核会一直等在同步点上，从外部看就是“系统卡死”，而且没有超时帮你兜底。</p>
+<p>EcuM 在多核下的角色也不同：主核跑完整的 EcuM，每个从核上有一个“卫星”EcuM（规范 §7.9，见 <a href="../autosar/a01.html#multicore">a01 多核一节</a>）。<span class="ev todo">待核实</span>：芯片的“释放 CM4”动作与 OS 的 <code>StartCore</code> 之间怎样对应，取决于供应商 OS 对 CYT2BL 的移植实现，需查所用 OS 的手册。<strong>不要假设</strong>某个产品“CM0+ 一定做什么、CM4 一定做什么”，要从该项目的配置输入（OS 核数、每个任务和 OS 应用的核归属）与启动代码里读出来。</p>
+<p>时钟树之类的共享资源同样需要“所有者”：一个核切换时钟并发布状态，另一个核等待状态后再初始化依赖时钟的外设。两个核都去重设同一个时钟源，会让其中一个因波特率或定时器频率异常而误以为配置错了（<a href="../autosar/a09.html#multicore">a09 多核一节</a>讨论了跨核同步）。</p>
+
+<h2 id="lab">十、交互实验：副核不启动取证向导</h2>
+<div class="lab" id="p02-lab">
+<p>输入你已经拿到的只读观察（未读到的选“未读取”），向导会给出对应的启动站、s01 停点字母、能下的结论、不能下的结论和下一步。向导只是纸面推演，不连接任何设备。</p>
+<div class="lab-row"><label for="p02-cm0">CM0+ 状态</label><select id="p02-cm0"></select></div>
+<div class="lab-row"><label for="p02-boot">引导状态字</label><select id="p02-boot"></select></div>
+<div class="lab-row"><label for="p02-pwr">CM4 电源模式字段</label><select id="p02-pwr"></select></div>
+<div class="lab-row"><label for="p02-vtb">CM4 向量表基址寄存器</label><select id="p02-vtb"></select></div>
+<div class="lab-row"><label for="p02-cm4">CM4 的 PC 位置</label><select id="p02-cm4"></select></div>
+<div class="lab-row"><label for="p02-hs">应用握手</label><select id="p02-hs"></select></div>
+<div class="lab-row"><label><input type="checkbox" id="p02-dbg"> 观察时调试器已连接</label><button type="button" id="p02-run">给出取证结论</button></div>
+<output class="lab-out" id="p02-out" aria-live="polite"></output>
+<noscript><p><strong>纸面版：</strong>按八站顺序，从①开始逐站问“这一站有没有只读证据证明通过”。第一个答不出来的站，就是下一步要查的站。CM4 电源模式为 RESET 或基址为占位值 0xFFFF_0000，说明站⑥未通过；电源模式为 ENABLED 但 CM4 的 PC 停在 ROM 或故障处，查站⑦（基址对齐与表内容）；PC 在用户代码但无握手，查站⑧。</p></noscript></div>
+<p>建议玩法：先选“CM0+ 在用户区正常运行、电源模式 RESET、基址占位值”，得到站⑥；再改成“电源模式 ENABLED、CM4 PC 在故障处”，得到站⑦，并对照第 5 节的对齐例子；最后勾选“调试器已连接”，看结论里多出的观察条件提醒。</p>
+
+<h2 id="debug">十一、排障表</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">症状</th><th scope="col">证据</th><th scope="col">下一步</th></tr></thead><tbody>
+<tr><td>CM0+ 和 CM4 都没反应</td><td>电源、复位脚、复位原因累积</td><td>站①：先查供电与复位，再谈软件</td></tr>
+<tr><td>调试器连不上某些访问端口</td><td>连接结果；保护相关只读寄存器</td><td>站②：记录受限状态，不尝试改变，找有授权的人确认</td></tr>
+<tr><td>CM0+ 的 PC 在 ROM 区域不动</td><td>引导状态字；应用起始处头两个字是否为全 1</td><td>站③：应用区为空或格式不匹配，核对镜像是否烧到应用起始地址</td></tr>
+<tr><td>CM0+ 进了用户区却硬故障</td><td>SP、故障状态寄存器；符号表中的栈顶</td><td>站④⑤：查栈、数据拷贝区、ECC 初始化（<a href="../minimum/s03.html#ecc">s03</a>）</td></tr>
+<tr><td>CM0+ 正常，CM4 电源模式为 RESET</td><td>CM4 基址为占位值</td><td>站⑥：查释放代码是否被条件排除、是否执行到</td></tr>
+<tr><td>CM4 为 ENABLED，PC 在故障处</td><td>基址读数 vs 符号表；头两个字</td><td>站⑦：查对齐（低 10 位）、表内容、访问权限</td></tr>
+<tr><td>CM4 进了入口后死循环</td><td>SP 是否在 CM4 的 SRAM 区；栈底与 .bss</td><td>站⑧：查 CM4 栈区、数据拷贝源、清零区是否冲突</td></tr>
+<tr><td>热复位后里程碑“看起来都通过”</td><td>启动代次；复位类型</td><td>旧值残留；确认代次已更新、共享区谁清零</td></tr>
+<tr><td>偶发“CM4 没起来”</td><td>复位原因累积；复位脚波形</td><td>先查看门狗时间预算与电源（案例一）；再查竞态</td></tr>
+<tr><td>多核 OS 整体卡住</td><td>各核 PC 位置</td><td>某核没到 StartOS；R22-11 无同步超时，需集成者保证每个被激活的核都调用 StartOS</td></tr></tbody></table></div>
+
+<h2 id="drill">十二、动手练习</h2>
+<p>给你一份假想材料：映射文件显示 <code>.cm4_vectors</code> 起始 0x1002_4200，符号 <code>Cm4_ResetEntry</code> 为 0x1002_4A11；CM0+ 的释放代码把符号地址写入基址寄存器；你用只读方式读到：电源模式为 ENABLED，基址寄存器读数 0x1002_4000，CM4 的 PC 停在一个故障处理符号上。</p>
+<ol><li>这份材料处在八站的哪一站？写出你的推理。</li>
+<li>0x1002_4200 对 1024 取余是多少？硬件实际取表的位置在哪？</li>
+<li>修正的方向是什么？写成“改哪个配置或脚本、怎样对账验证”，不要给出任何写寄存器的操作。</li></ol>
+<div class="quiz"><details><summary>参考答案</summary><p><strong>1.</strong>站⑦：电源模式 ENABLED 说明站⑥已通过；CM4 在故障处说明它读到的表有问题。<strong>2.</strong>0x1002_4200 mod 0x400 = 0x200，不是 1024 对齐；寄存器只保存高 22 位，实际读取位置是 0x1002_4000，比真表低 0x200（512）字节，与读数 0x1002_4000 吻合。<strong>3.</strong>在 CM4 的链接脚本里给向量表段声明 1024 字节对齐，重新链接后对账：映射文件里该段起始低 10 位为 0；镜像里该位置头两个字与符号表一致；再用只读方式确认基址寄存器读数等于符号地址。</p></details></div>
+
+<h2 id="quiz">十三、自测</h2>
+<div class="quiz">
+<details><summary>1. 为什么“CM4 没起来”常常要先查 CM0+？</summary><p>因为 CM4 上电保持复位，要靠 CM0+ 的软件设置向量表基址并写电源控制寄存器才被释放；CM0+ 没走到那一步，CM4 就不会起来。</p></details>
+<details><summary>2. CM4 向量表为什么必须 1024 字节对齐？违反会怎样？</summary><p>基址寄存器只保存地址高 22 位，低 10 位没有存储位。不对齐时硬件取整到下方的 1024 边界，读到别处的内容，通常表现为进入故障。</p></details>
+<details><summary>3. CPUSS_CM4_STATUS 读到 0x13，能说明 CM4 在深度睡眠吗？</summary><p>不能。0x13 是复位值，CM4 处于复位状态时读起来像“深度睡眠且切换完成”。</p></details>
+<details><summary>4. 里程碑为什么要带启动代次？</summary><p>热复位后共享区可能保持，旧里程碑残留会被误读成本次已通过。代次让“本次”可区分。</p></details>
+<details><summary>5. R22-11 对多核同步超时有什么规定？</summary><p>本版本不支持同步阶段的超时；被激活的核若不调用 StartOS，可能造成系统挂起，由集成者避免。</p></details>
+<details><summary>6. 连着调试器看到的启动一定等于脱离调试器的启动吗？</summary><p>不一定。调试器可能让 Flash 引导进入监听窗口、暂停核或影响看门狗，观察条件必须随每条证据一起记录。</p></details></div>
+
+<h2 id="sources">十四、来源与边界</h2>
+<p class="source"><strong>原厂手册：</strong>D2（Registers TRM 002-29852 Rev. *E）§5.1.2、§5.1.13（第 716 页）、§5.1.26（第 729 页）、§5.1.28（第 731 页）；D3（Body Entry Architecture TRM 002-19314 Rev. *J）Boot 章节与 CPU 电源控制（引导状态字、基址占位值见第 727 页）；D1（Datasheet 002-28876 Rev. *J）Boot Flow。<strong>标准：</strong>AUTOSAR CP R22-11 Specification of Operating System §7.9.4–7.9.5、§8.4.25、SWS_Os_00574–00582；Specification of ECU State Manager §7.9。<strong>相关章节：</strong><a href="../minimum/s01.html">s01</a>、<a href="../minimum/s06.html#boot">s06</a>、<a href="../chip/c02.html">c02</a>、<a href="../chip/c04.html">c04</a>、<a href="../bringup/b01.html">b01</a>、<a href="../bringup/b02.html">b02</a>。</p>
+<p><strong>边界：</strong>映射摘录、符号、地址和两个案例为<span class="ev hyp">假想示例</span>；板卡为<span class="ev board">假想板卡</span>。<span class="ev todo">待核实</span>：CM4 释放的完整等待条件；Arm 架构手册中无效向量表的具体处理；SBC 看门狗首次期限；供应商 OS 对“释放 CM4”与 StartCore 的对应。本篇不连接硬件，不修改任何寄存器或存储器，不涉及生命周期、保护或擦写设置。</p>
+<p class="source">相关章节：<a href="p01.html">p01 开发资料怎么分工</a> · <a href="p03.html">p03 存储和镜像基础</a>。</p>
+<div class="pager"><a href="p01.html">← 开发资料怎么分工</a><a class="nx" href="p03.html">存储和镜像基础 →</a></div>
+<section class="v4-bench-check" id="v4-bench-p02" data-check-key="p02">
+  <h3><span class="v4-badge">工位核对清单</span> p02 启动与死机排障工位清单</h3>
+  <p class="v4-lead">边点板边打勾（进度自动保存在当前浏览器，支持离线工位复核）：</p>
+  <ul class="v4-check-list">
+    <li><input type="checkbox" id="v4chk-p02-1"><label for="v4chk-p02-1">【锁定第一现场】连上调试器优先读 PC/LR/SP、SCB_CFSR/HFSR/BFAR 与 SRSS_RES_CAUSE，先不复位！</label></li>
+    <li><input type="checkbox" id="v4chk-p02-2"><label for="v4chk-p02-2">【分清四阶段】按“上电/复位 → SROM/Boot → CM0+ 启动 → CM4 应用”四段二分定位卡死阶段。</label></li>
+    <li><input type="checkbox" id="v4chk-p02-3"><label for="v4chk-p02-3">【查 Flash 等待周期】若在时钟切换附近死机，立即核对 FLASHC_FLASH_CTL.MAIN_WS 与供电电压。</label></li>
+    <li><input type="checkbox" id="v4chk-p02-4"><label for="v4chk-p02-4">【查栈溢出与 ECC】检查栈底魔数（0xA5A5）是否被踩踏，并读 FAULT_STRUCT0_STATUS 排除 2-bit ECC。</label></li>
+    <li><input type="checkbox" id="v4chk-p02-5"><label for="v4chk-p02-5">【查跨核同步】若停在 CM4 启动前，回 CM0-AP 查 CM4_PWR_CTL 与 IPC 锁状态。</label></li>
+  </ul>
+  <div class="v4-check-bar"><span class="v4-check-stat">工位已核对：0 / 5</span><button type="button" class="v4-check-reset">清空本页勾选</button></div>
+</section>
+
+</main></div><script src="../shared/v3-stage.js" defer></script>
+<script src="wave5-prac-v3.js" defer></script>
+</body></html>

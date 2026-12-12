@@ -1,0 +1,55 @@
+﻿@startuml
+!include _style.puml
+title 图 2-2 · XCP 包字节布局与 PID 空间（0x00..0xFF）
+top to bottom direction
+
+rectangle P1 [
+<b>① Byte0 = PID：同一个数值，方向不同含义不同</b>
+|= PID 区间 |= Master → Slave |= Slave → Master |
+| 0x00..0xBF | STIM DTO（ODT 号） | DAQ DTO（ODT 号） |
+| 0xC0..0xFB | CMD（命令码） | DAQ DTO（0x00..0xFB 共 252 个） |
+| 0xFC | CMD：SYNCH | <b>SERV</b> 服务请求 |
+| 0xFD | CMD：GET_STATUS | <b>EV</b> 异步事件 |
+| 0xFE | CMD：DISCONNECT | <b>ERR</b> 负响应 |
+| 0xFF | CMD：CONNECT | <b>RES</b> 正响应 |
+]
+
+rectangle P2 [
+<b>② CTO（≤ MAX_CTO）：PID + 参数，无时间戳</b>
+|= 类型 |= B0 |= B1 |= B2 … |
+| CMD  | C0..FF | 参数 | 参数… |
+| RES  | FF | 响应数据 | 响应数据… |
+| ERR  | FE | 错误码 | 附加信息（可选） |
+| EV   | FD | 事件码 | 事件参数（可选） |
+| SERV | FC | 00 RESET / 01 TEXT | 文本字节… |
+]
+
+rectangle P3 [
+<b>③ DTO（≤ MAX_DTO）：PID + CTR + TS + DATA，顺序固定</b>
+|= B0 |= B1 |= B1..B2/B4 |= 其余 |
+| PID | CTR（可选 1B） | TS（可选 1/2/4B，仅 ODT0） | 数据元素 |
+| 绝对 ODT | 仅 DTO_CTR 打开 | 仅 TIMESTAMP 打开 | 按 ODT 表排布 |
+]
+
+rectangle P4 [
+<b>④ DAQ_KEY_BYTE：DTO 标识字段 4 种形态</b>
+|= bit7..6 |= 标识字段 |= 可寻址 ODT 总数 |
+| 00 | PID = 绝对 ODT | 最多 252 |
+| 01 | PID 相对 ODT + DAQ(BYTE) | 252 × 256 |
+| 10 | PID 相对 ODT + DAQ(WORD) | 252 × 65536 |
+| 11 | PID + FILL + DAQ(WORD) 对齐 | 同上，CTR 顶替 FILL |
+]
+
+P1 -down-> P2 : PID≥0xC0 且方向为 S→M
+P2 -down-> P3 : PID≤0xFB
+P3 -down-> P4
+
+note right of P1
+  <b>RES/CMD 共用 0xFF</b>
+  方向 = 唯一的消歧依据
+  CAN ID / UDP 端点即方向
+end note
+@enduml
+
+
+

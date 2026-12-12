@@ -1,0 +1,183 @@
+/* ============================================================================
+ * VZC-1 虚构区域控制器 XCP 标定示例 A2L 文件（ASAM MCD-2 MC v1.7 教学版）
+ * 仅作教程学习与 CANape / pyXCP 导入练习，非任何真实量产工程数据。
+ * 主标定连接：CAN-FD REQ=0x7A0 / RES=0x7A1 | MaxCTO=8 | MaxDTO=8 | MaxBS=43
+ * ============================================================================ */
+ASAP2_VERSION 1 71
+/begin PROJECT VZC1_Demo_Project "Virtual Zone Controller Demo Calibration"
+
+  /begin HEADER "VZC-1 Teaching Baseline"
+    VERSION "VZC1_2026_12_06"
+    PROJECT_NO VZC1_001
+  /end HEADER
+
+  /begin MODULE VZC1_ECU "TriCore 3-Core Zone Controller (Fictional)"
+
+    /begin A2ML
+      /* 精简教学版 IF_DATA XCP 描述，完整商业工具链由工具自带 standard.aml 提供 */
+      block "IF_DATA" taggedunion if_data {
+        "XCP" struct {
+          taggedstruct {
+            block "PROTOCOL_LAYER" struct {
+              uint; uint; uint; uint; uint; uint; uint; uint;
+              uchar; uint; enum { "BYTE_ORDER_MSB_LAST" = 0, "BYTE_ORDER_MSB_FIRST" = 1 };
+              enum { "ADDRESS_GRANULARITY_BYTE" = 1, "ADDRESS_GRANULARITY_WORD" = 2, "ADDRESS_GRANULARITY_DWORD" = 4 };
+              taggedstruct {
+                ("OPTIONAL_CMD" enum { "GET_COMM_MODE_INFO"=0xFB, "GET_ID"=0xFA, "SET_REQUEST"=0xF9,
+                  "GET_SEED"=0xF8, "UNLOCK"=0xF7, "SET_MTA"=0xF6, "UPLOAD"=0xF5, "SHORT_UPLOAD"=0xF4,
+                  "BUILD_CHECKSUM"=0xF3, "DOWNLOAD"=0xF0, "DOWNLOAD_NEXT"=0xEF, "MODIFY_BITS"=0xEC,
+                  "SET_CAL_PAGE"=0xEB, "GET_CAL_PAGE"=0xEA, "COPY_CAL_PAGE"=0xE4,
+                  "FREE_DAQ"=0xD6, "ALLOC_DAQ"=0xD5, "ALLOC_ODT"=0xD4, "ALLOC_ODT_ENTRY"=0xD3 })*;
+              };
+            };
+            block "DAQ" struct {
+              enum { "STATIC"=0, "DYNAMIC"=1 };
+              uint; uint; uchar; enum { "OPTIMISATION_TYPE_DEFAULT"=0 };
+              enum { "ADDRESS_EXTENSION_FREE"=0 };
+              enum { "IDENTIFICATION_FIELD_TYPE_ABSOLUTE"=0 };
+              enum { "GRANULARITY_ODT_ENTRY_SIZE_DAQ_BYTE"=1 };
+              uchar; enum { "NO_OVERLOAD_INDICATION"=0, "OVERLOAD_INDICATION_PID"=1, "OVERLOAD_INDICATION_EVENT"=2 };
+              taggedstruct {
+                block "EVENT" struct {
+                  char[101]; char[9]; uint; enum { "DAQ"=1, "STIM"=2, "DAQ_STIM"=3 };
+                  uchar; uchar; uchar; uchar;
+                }*;
+              };
+            };
+            block "XCP_ON_CAN" struct {
+              struct { uint; taggedstruct { "CAN_ID_MASTER" ulong; "CAN_ID_SLAVE" ulong; "BAUDRATE" ulong; }; };
+            };
+          };
+        };
+      };
+    /end A2ML
+
+    /begin MOD_COMMON "VZC-1 Common Format"
+      BYTE_ORDER MSB_LAST       /* TriCore 小端字节序（Intel） */
+      ALIGNMENT_BYTE 1
+      ALIGNMENT_WORD 2
+      ALIGNMENT_LONG 4
+      ALIGNMENT_FLOAT32_IEEE 4
+    /end MOD_COMMON
+
+    /begin MOD_PAR "VZC-1 Memory Layout & EPK"
+      VERSION "VZC1_CAL_V1.0"
+      EPK "VZC1_CAL_20261206_01"
+      ADDR_EPK 0x80080000
+
+      /* 标定段 Seg 0：PFlash 参考页 0x80080000 (64KB)，Overlay 重映射到 EMEM/LMU */
+      /begin MEMORY_SEGMENT CAL_SEG_0 "Calibration Flash Segment 0 (Overlayable)"
+        DATA FLASH INTERN 0x80080000 0x00010000 -1 -1 -1 -1 -1
+        /begin IF_DATA XCP
+          /begin SEGMENT 0x00 0x02 0x00 0x00 0x00
+            /begin CHECKSUM XCP_CRC_32 0x00010000 /end CHECKSUM
+            /begin PAGE 0x00 ECU_ACCESS_WITH_XCP_ONLY XCP_READ_ACCESS_WITH_ECU_ONLY XCP_WRITE_ACCESS_NOT_ALLOWED /end PAGE
+            /begin PAGE 0x01 ECU_ACCESS_WITH_XCP_ONLY XCP_READ_ACCESS_WITH_ECU_ONLY XCP_WRITE_ACCESS_WITH_ECU_ONLY /end PAGE
+          /end SEGMENT
+        /end IF_DATA
+      /end MEMORY_SEGMENT
+
+      /* 观测量全局 RAM 段 */
+      /begin MEMORY_SEGMENT MEAS_RAM "Measurement Variables in Shared RAM"
+        VARIABLES RAM INTERN 0x70014000 0x00008000 -1 -1 -1 -1 -1
+      /end MEMORY_SEGMENT
+    /end MOD_PAR
+
+    /begin IF_DATA XCP
+      /begin PROTOCOL_LAYER
+        0x0104 2000 2000 2000 2000 2000 50 50
+        0x08 0x0008 BYTE_ORDER_MSB_LAST ADDRESS_GRANULARITY_BYTE
+        OPTIONAL_CMD GET_COMM_MODE_INFO
+        OPTIONAL_CMD GET_ID
+        OPTIONAL_CMD SET_REQUEST
+        OPTIONAL_CMD GET_SEED
+        OPTIONAL_CMD UNLOCK
+        OPTIONAL_CMD SET_MTA
+        OPTIONAL_CMD UPLOAD
+        OPTIONAL_CMD SHORT_UPLOAD
+        OPTIONAL_CMD BUILD_CHECKSUM
+        OPTIONAL_CMD DOWNLOAD
+        OPTIONAL_CMD DOWNLOAD_NEXT
+        OPTIONAL_CMD MODIFY_BITS
+        OPTIONAL_CMD SET_CAL_PAGE
+        OPTIONAL_CMD GET_CAL_PAGE
+        OPTIONAL_CMD COPY_CAL_PAGE
+        OPTIONAL_CMD FREE_DAQ
+        OPTIONAL_CMD ALLOC_DAQ
+        OPTIONAL_CMD ALLOC_ODT
+        OPTIONAL_CMD ALLOC_ODT_ENTRY
+      /end PROTOCOL_LAYER
+
+      /begin DAQ
+        DYNAMIC 0x00 0x20 0x00 OPTIMISATION_TYPE_DEFAULT ADDRESS_EXTENSION_FREE
+        IDENTIFICATION_FIELD_TYPE_ABSOLUTE GRANULARITY_ODT_ENTRY_SIZE_DAQ_BYTE
+        0x07 OVERLOAD_INDICATION_EVENT
+        /begin EVENT "EV_5MS_CPU1"   "5ms"   0x00 DAQ_STIM 0x04 5  6 0 /end EVENT
+        /begin EVENT "EV_10MS_CPU1"  "10ms"  0x01 DAQ_STIM 0x04 10 6 0 /end EVENT
+        /begin EVENT "EV_20MS_CPU0"  "20ms"  0x02 DAQ_STIM 0x04 20 6 0 /end EVENT
+        /begin EVENT "EV_50MS_CPU0"  "50ms"  0x03 DAQ_STIM 0x04 50 6 0 /end EVENT
+        /begin EVENT "EV_100MS_CPU2" "100ms" 0x04 DAQ_STIM 0x04 10 7 0 /end EVENT
+        /begin EVENT "EV_1S_SYS"     "1s"    0x05 DAQ_STIM 0x02 1  9 0 /end EVENT
+      /end DAQ
+
+      /begin XCP_ON_CAN
+        0x0104
+        CAN_ID_MASTER 0x7A0
+        CAN_ID_SLAVE  0x7A1
+        BAUDRATE      500000
+      /end XCP_ON_CAN
+    /end IF_DATA
+
+    /* ---------------- 换算公式 (COMPU_METHOD) ---------------- */
+    /begin COMPU_METHOD CM_IDENT "Identity float32" IDENTICAL "%.3" "Nm" /end COMPU_METHOD
+    /begin COMPU_METHOD CM_RPM "Motor speed 1 rpm/LSB" RAT_FUNC "%.0" "rpm" COEFFS 0 1 0 0 0 1 /end COMPU_METHOD
+    /begin COMPU_METHOD CM_TORQ_01 "Torque 0.1 Nm, offset -500" RAT_FUNC "%.1" "Nm" COEFFS 0 10 5000 0 0 1 /end COMPU_METHOD
+    /begin COMPU_METHOD CM_CURR_01 "Bus current 0.1 A" RAT_FUNC "%.1" "A" COEFFS 0 10 0 0 0 1 /end COMPU_METHOD
+    /begin COMPU_METHOD CM_STATE_VERB "Drive state enum" TAB_VERB "%s" "" COMPU_TAB_REF VT_DRV_STATE /end COMPU_METHOD
+    /begin COMPU_VTAB VT_DRV_STATE "Drive State Table" TAB_VERB 4
+      0 "INIT" 1 "STANDBY" 2 "ACTIVE" 3 "FAULT"
+    /end COMPU_VTAB
+
+    /* ---------------- 布局模板 (RECORD_LAYOUT) ---------------- */
+    /begin RECORD_LAYOUT RL_F32    FNC_VALUES 1 FLOAT32_IEEE ROW_DIR DIRECT /end RECORD_LAYOUT
+    /begin RECORD_LAYOUT RL_U16    FNC_VALUES 1 UWORD        ROW_DIR DIRECT /end RECORD_LAYOUT
+    /begin RECORD_LAYOUT RL_MAP_F32
+      FNC_VALUES 1 FLOAT32_IEEE ROW_DIR DIRECT
+    /end RECORD_LAYOUT
+
+    /* ---------------- 观测量 (MEASUREMENT) ---------------- */
+    /begin MEASUREMENT VzcMotorSpd "电机实时转速" SWORD CM_RPM 1 0 -20000 20000
+      ECU_ADDRESS 0x70014820
+      /begin IF_DATA XCP /begin DAQ_EVENT FIXED_EVENT_LIST EVENT 0x00 /end DAQ_EVENT /end IF_DATA
+    /end MEASUREMENT
+
+    /begin MEASUREMENT VzcBusCurr "母线电流（0.1A/LSB）" SWORD CM_CURR_01 1 0 -500.0 500.0
+      ECU_ADDRESS 0x70014822
+      /begin IF_DATA XCP /begin DAQ_EVENT FIXED_EVENT_LIST EVENT 0x00 /end DAQ_EVENT /end IF_DATA
+    /end MEASUREMENT
+
+    /begin MEASUREMENT VzcDrvState "电驱状态机枚举" UBYTE CM_STATE_VERB 1 0 0 3
+      ECU_ADDRESS 0x70014824
+      /begin IF_DATA XCP /begin DAQ_EVENT FIXED_EVENT_LIST EVENT 0x01 /end DAQ_EVENT /end IF_DATA
+    /end MEASUREMENT
+
+    /* ---------------- 标定量 (CHARACTERISTIC) ---------------- */
+    /begin CHARACTERISTIC VzcTorqueLim "最大输出扭矩限制（标量）" VALUE 0x80081020 RL_F32 0 CM_IDENT 0.0 250.0
+      PHYS_UNIT "Nm"
+    /end CHARACTERISTIC
+
+    /begin CHARACTERISTIC VzcTorqueLimFixed "定点数扭矩限值（u16 0.1Nm -500）" VALUE 0x80081024 RL_U16 0 CM_TORQ_01 -500.0 6000.0
+      PHYS_UNIT "Nm"
+    /end CHARACTERISTIC
+
+    /begin CHARACTERISTIC VzcPedalMap "油门踏板-转速 4x4 扭矩 Map（演示尺寸）" MAP 0x80081100 RL_MAP_F32 0 CM_IDENT 0.0 300.0
+      /begin AXIS_DESCR FIX_AXIS VzcMotorSpd CM_RPM 4 0 6000
+        FIX_AXIS_PAR_DIST 0 2000 4
+      /end AXIS_DESCR
+      /begin AXIS_DESCR FIX_AXIS NO_INPUT_QUANTITY CM_IDENT 4 0 100
+        FIX_AXIS_PAR_DIST 0 33 4
+      /end AXIS_DESCR
+    /end CHARACTERISTIC
+
+  /end MODULE
+/end PROJECT

@@ -1,0 +1,18 @@
+@startuml c09-spi-nor-seq
+!theme plain
+skinparam backgroundColor #0D1726
+skinparam defaultFontColor #EDF6FF
+title SCB4 SPI 主机驱动片外 64 Mbit SPI NOR 擦写与 WIP 忙位轮询时序图
+participant "SCB4 SPI 主机" as MCU
+participant "片外 64Mbit NOR" as NOR
+
+MCU -> NOR : ① 拉低 CS + 发 0x06 (WREN 写使能) + 拉高 CS
+MCU -> NOR : ② 拉低 CS + 发 0x20 (4KB 扇区擦除 + 24位地址) + 拉高 CS
+loop 死等擦除完成（数十 ms）
+  MCU -> NOR : ③ 发 0x05 (RDSR 读状态)
+  NOR --> MCU : 返回 WIP(bit0)=1 (忙) → 此时严禁发写命令!
+end
+NOR --> MCU : 返回 WIP=0 (空闲 ✓)
+MCU -> NOR : ④ 再次发 0x06 (WREN! 擦完会自动清 WEL)
+MCU -> NOR : ⑤ 发 0x02 (Page Program ≤256B, 不可跨页回绕!) + 轮询 WIP=0 ✓
+@enduml

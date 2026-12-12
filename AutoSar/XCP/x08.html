@@ -1,0 +1,967 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta name="robots" content="noindex, nofollow">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>x08 · A2L 文件深度解剖与 ELF/HEX 协同 | XCP 从零到大神</title>
+  <link rel="stylesheet" href="assets/xcp.css">
+  <script src="assets/xcp-stage.js"></script>
+  <script src="assets/xcp-labs.js"></script>
+  <script src="assets/xcp-nav.js" defer></script>
+</head>
+<body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+  <div class="brand"><span class="dot"></span>XCP 从零到大神</div>
+  <div class="spacer"></div>
+  <button type="button" class="top-btn" data-open-search>🔍 搜索 (/)</button>
+  <label for="navChk" class="nav-btn">☰ 目录</label>
+  <a class="top-btn" href="index.html">⌂ 总目录</a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+  <aside id="sidebar" aria-label="XCP 教程目录">
+    <div class="vol-h">XCP 从零到大神 · 15 章</div>
+    <ol>
+      <li><a href="index.html"><span class="no">目录</span><span>全书总目录与学习路线</span></a></li>
+      <li><a href="x00.html"><span class="no">x00</span><span>XCP 是什么：3 分钟直觉入门</span></a></li>
+      <li><a href="x01.html"><span class="no">x01</span><span>汽车标定与测量全景</span></a></li>
+      <li><a href="x02.html"><span class="no">x02</span><span>XCP 协议基石与报文帧解剖</span></a></li>
+      <li><a href="x03.html"><span class="no">x03</span><span>主从握手、连接与保护解锁</span></a></li>
+      <li><a href="x04.html"><span class="no">x04</span><span>在线测量：Polling vs DAQ vs STIM</span></a></li>
+      <li><a href="x05.html"><span class="no">x05</span><span>在线标定与页切换 CAL / PAG</span></a></li>
+      <li><a href="x06.html"><span class="no">x06</span><span>硬件 Overlay 原理与实战</span></a></li>
+      <li><a href="x07.html"><span class="no">x07</span><span>ECU 刷写 PGM 与内存布局</span></a></li>
+      <li><a href="x08.html" class="active" aria-current="page"><span class="no">x08</span><span>A2L 描述文件深度解析</span></a></li>
+      <li><a href="x09.html"><span class="no">x09</span><span>传输层详解：CAN/CAN-FD 与以太网</span></a></li>
+      <li><a href="x10.html"><span class="no">x10</span><span>AUTOSAR BSW 中的 XCP 栈</span></a></li>
+      <li><a href="x11.html"><span class="no">x11</span><span>上位机实战：CANape 与自建客户端</span></a></li>
+      <li><a href="x12.html"><span class="no">x12</span><span>高频踩坑、故障诊断与量产边界</span></a></li>
+      <li><a href="x13.html"><span class="no">x13</span><span>参考资料与官网索引</span></a></li>
+      <li><a href="x14.html"><span class="no">x14</span><span>XCP 命令大字典（全 62 条）</span></a></li>
+    </ol>
+  </aside>
+  <main class="doc">
+    <div class="doc-kicker">x08 · ASAM MCD-2 MC（A2L）</div>
+    <h1><em>A2L</em> 文件深度解剖与 ELF/HEX 协同</h1>
+    <div class="doc-meta">
+      <span class="meta-pill">先修：x01, x04, x06</span>
+      <span class="meta-pill">依据：ASAM MCD-2 MC [R3] + Vector XCP Book [R4]</span>
+      <span class="meta-pill">含逐行审计器 L09 + 换算 / 位掩码 / 布局寻址三合一沙盒</span>
+    </div>
+    <p class="lede">
+      没有 A2L，CANape 面对一堆冰冷的 <code>0x70014820</code> 只能茫然：哪个是转速？单位是什么？是 2 字节还是 4 字节？是大端还是小端？二维表是按行排还是按列排？A2L（ASAM MCD-2 MC）就是连接 C 编译产物（<code>.elf</code> / <code>.hex</code>）与 XCP 总线协议的“全自动翻译字典”。本章把这本字典从头拆到尾：语法树 → 核心块 → 测量与标定对象 → 换算公式（含三道手算）→ 与 ELF/HEX 的流水线协同 → 专家专题 → 16 条现场排障矩阵。本章全部示例取自虚构工程 <strong>VZC-1</strong>（<code>0x7A0/0x7A1</code>、标定段 <code>0x80080000</code> 64KB、<code>VzcTorqueLim</code> @ <code>0x80081020</code>、<code>EPK="VZC1_CAL_20261206_01"</code>）。
+    </p>
+
+    <div class="callout ref">
+      <div class="callout-title">本章学完你应当能做到</div>
+      <div>
+        ① 在 10 秒内把任意 A2L 切成 6 大块并定位问题；② 手算 <code>RAT_FUNC</code> 的正反解、位掩码提取、<code>ROW_DIR</code>/<code>COLUMN_DIR</code> 的字节偏移；③ 写出把 ELF 符号表回填到 A2L 并做对齐/越界检查的脚本；④ 对照 16 条矩阵 5 分钟内锁定“数值不对”的真凶。
+      </div>
+    </div>
+
+    <h2 id="a2l-pipeline">从 C 代码到 CANape 波形：ELF、HEX 与 A2L 流水线</h2>
+    <p>XCP 协议本身只认“地址 + 长度”：<code><a href="x14.html#cmd-SET_MTA">SET_MTA</a></code> 设好地址，<code><a href="x14.html#cmd-UPLOAD">UPLOAD</a></code> 读回字节，从头到尾没有“变量名”“单位”“字节序”这些概念。把“名字 ↔ 地址 ↔ 类型 ↔ 换算”这四元组固化下来的，就是 A2L。而地址是链接器在每次编译后才决定的，所以 A2L 与固件天然是一对“双胞胎”：<strong>同一次构建产出，必须同生同灭</strong>。</p>
+    <figure class="puml-fig">
+      <div class="fig-head">
+        <span>图 8-1 · C 变量 → 编译链接 ELF → A2L 地址回填 → CANape 实时通信全流程</span>
+        <span>diagrams/08_a2l_xcp_workflow.svg</span>
+      </div>
+      <div class="fig-scroll">
+        <img src="diagrams/08_a2l_xcp_workflow.svg" alt="A2L 与 XCP 工程流水线图">
+      </div>
+      <figcaption>每次重新编译，全局变量地址都可能挪位；因此 CI/CD 编译末尾必须自动从 .elf 回填最新地址到 .a2l，并用 EPK 在刷写后做开机核对。</figcaption>
+    </figure>
+
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>产物</th><th>由谁生成</th><th>包含什么</th><th>A2L 流程里的角色</th></tr></thead>
+        <tbody>
+          <tr><td><code>.c/.h</code> + 模型</td><td>开发者 / 代码生成器</td><td>变量定义、注释标注、模型信号属性</td><td>“名字、类型、单位、公式”的唯一事实源（单一数据源）</td></tr>
+          <tr><td>无地址 A2L</td><td>A2L 生成器（模板 / 注释抽取 / 模型导出）</td><td>MEASUREMENT / CHARACTERISTIC / COMPU_METHOD，<code>ECU_ADDRESS 0x0</code></td><td>结构正确但地址占位</td></tr>
+          <tr><td><code>.elf</code>（含 <code>-g</code> DWARF）</td><td>编译 + 链接</td><td>符号表 <code>.symtab</code>、DWARF 类型、段地址</td><td>地址与类型的“真值”来源</td></tr>
+          <tr><td><code>.hex</code> / <code>.s19</code></td><td>objcopy / 链接器后处理</td><td>纯二进制数据 + 地址记录（无符号名）</td><td>真正被刷进 ECU 的东西；EPK 字符串也在里面</td></tr>
+          <tr><td>回填后的 A2L</td><td>ASAP2 Updater / pya2l / 自写脚本</td><td>地址、长度、数据类型与 ELF 一致</td><td>交付给标定工程师的唯一版本</td></tr>
+          <tr><td>校验报告</td><td>ASAP2 Checker / 自写脚本</td><td>语法、引用完整性、越界、对齐</td><td>CI 门禁，不通过就禁止发布</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="a2l-blocks">A2L 语法树与核心块全解剖</h2>
+    <p>A2L 是一种“<code>/begin KEYWORD ... /end KEYWORD</code>”成对嵌套的文本语言，以空白分隔，关键字大小写敏感，字符串用双引号，注释用 <code>/* ... */</code>。把任何 A2L 压缩到骨架，永远是下面这棵树（图 8-2）：</p>
+    <figure class="puml-fig">
+      <div class="fig-head">
+        <span>图 8-2 · ASAM MCD-2 MC (A2L) 核心语法树与内部引用拓扑</span>
+        <span>diagrams/18_a2l_structure_tree.svg</span>
+      </div>
+      <div class="fig-scroll">
+        <img src="diagrams/18_a2l_structure_tree.svg" alt="A2L 语法树图">
+      </div>
+      <figcaption>最容易搞错的两条线：① MEASUREMENT / CHARACTERISTIC 引用 COMPU_METHOD 把原始整数换算成物理量；② IF_DATA XCP 里的 CAN ID、DAQ Event 与 MEMORY_SEGMENT 必须与 ECU 运行时一致，CANape 才能握手、切页、配 DAQ。</figcaption>
+    </figure>
+
+<pre>ASAP2_VERSION 1 71                       /* ① 版本声明：必须是文件第一个有效关键字 */
+/begin PROJECT VZC1_Demo_Project "..."   /* ② 工程容器 */
+  /begin HEADER "..." VERSION "..." PROJECT_NO VZC1_001 /end HEADER
+  /begin MODULE VZC1_ECU "..."           /* ③ 一个“设备”；多核常见一核一个 MODULE */
+    /begin A2ML ... /end A2ML            /* ④ 元语言：告诉解析器 IF_DATA 怎么读 */
+    /begin MOD_COMMON ... /end MOD_COMMON/* ⑤ 全局默认：字节序、对齐 */
+    /begin MOD_PAR ... /end MOD_PAR      /* ⑥ EPK、内存段、系统常量 */
+    /begin IF_DATA XCP ... /end IF_DATA  /* ⑦ XCP 协议层 / DAQ / 传输层 */
+    /begin COMPU_METHOD ... /end COMPU_METHOD   /* ⑧ 换算 */
+    /begin RECORD_LAYOUT ... /end RECORD_LAYOUT /* ⑨ 字节布局模板 */
+    /begin MEASUREMENT ... /end MEASUREMENT     /* ⑩ 观测量 */
+    /begin CHARACTERISTIC ... /end CHARACTERISTIC/* ⑪ 标定量 */
+    /begin AXIS_PTS ... /end AXIS_PTS           /* ⑫ 共享轴 */
+  /end MODULE
+/end PROJECT</pre>
+
+    <h3>ASAP2_VERSION / PROJECT / MODULE / HEADER</h3>
+    <p><code>ASAP2_VERSION 1 71</code> 表示遵循 ASAP2 V1.71。版本决定可用关键字：例如 <code>CUBOID</code>、<code>MATRIX_DIM</code> 的细节、<code>ANNOTATION</code> 等在 1.6 及以上才完整；工具链版本过老会对新关键字报 <code>Unknown keyword</code>。一个 A2L 文件只能有一个 <code>PROJECT</code>，但可以含多个 <code>MODULE</code>——这是多核 / 多 ECU 的天然拆分位。<code>HEADER</code> 里的 <code>VERSION</code> 只是文档版本号，<strong>不具备防呆能力</strong>；真正防呆的是 <code>MOD_PAR</code> 里的 <code>EPK</code>。</p>
+
+    <h3>A2ML：为什么 A2L 开头总有一大坨“块定义”</h3>
+    <p><code>IF_DATA</code> 的内部格式不是 ASAP2 核心语法定义的，而是由 <code>/begin A2ML</code> 里的 AML 元语言描述的。解析器先读 A2ML 得到“<code>XCP</code> 标签后面该按什么结构读取”，再解析各处的 <code>IF_DATA XCP</code>。所以：A2ML 缺失或版本不匹配 → <code>Unknown keyword XCP_ON_CAN</code>；<code>PROTOCOL_LAYER</code> 字段个数与 AML 不符 → 后面所有数值整体错位却不一定报错。商业工具通常自带 <code>standard.aml / XCP_vX_Y.aml</code>，不要手抄。</p>
+
+    <h3>MOD_COMMON：全局默认值</h3>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>关键字</th><th>含义</th><th>VZC-1 取值</th><th>踩坑</th></tr></thead>
+        <tbody>
+          <tr><td><code>BYTE_ORDER</code></td><td>数值字节序：<code>MSB_FIRST</code>=大端（Motorola）；<code>MSB_LAST</code>=小端（Intel）</td><td><code>MSB_LAST</code></td><td>名字容易望文生义：<strong>MSB_LAST = 最高字节在最后 = 小端</strong>。TriCore / ARM 小端配置必须写它</td></tr>
+          <tr><td><code>ALIGNMENT_BYTE/WORD/LONG/FLOAT32_IEEE/FLOAT64_IEEE</code></td><td>各数据类型的自然对齐字节数</td><td>1 / 2 / 4 / 4 / 8</td><td>工具用它推算 <code>RECORD_LAYOUT</code> 内部填充；与编译器 ABI 不一致会让结构体字段错位</td></tr>
+          <tr><td><code>DEPOSIT</code></td><td>轴点在标定对象内以“绝对值（<code>ABSOLUTE</code>）”还是“相对前一点的差值（<code>DIFFERENCE</code>）”存放</td><td><code>ABSOLUTE</code>（缺省）</td><td><code>DIFFERENCE</code> 时每个轴点存的是与前一点的差，直接读内存看不出轴值，却能保证单调</td></tr>
+          <tr><td><code>DATA_SIZE</code></td><td>地址宽度（位）</td><td>通常省略</td><td>仅少数 8/16 位 MCU 需要</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>MOD_PAR：EPK、内存段与系统常量</h3>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>关键字</th><th>含义</th><th>VZC-1 示例</th><th>与 ECU 的契约</th></tr></thead>
+        <tbody>
+          <tr><td><code>EPK</code></td><td>期望出现在 ECU 内存里的版本指纹字符串</td><td><code>"VZC1_CAL_20261206_01"</code></td><td>ECU 的 <code>const char</code> 数组内容必须<strong>逐字节相等</strong>（含大小写，不含结尾 NUL）</td></tr>
+          <tr><td><code>ADDR_EPK</code></td><td>EPK 在 ECU 中的地址，可多条</td><td><code>0x80080000</code></td><td>由链接脚本固定；刷写后工具用 <a href="x14.html#cmd-SHORT_UPLOAD">SHORT_UPLOAD</a> 读回比较</td></tr>
+          <tr><td><code>MEMORY_SEGMENT</code></td><td>声明一个内存段：<code>PrgType MemType Attribute Address Size Offset[5]</code></td><td><code>DATA FLASH INTERN 0x80080000 0x00010000 -1 -1 -1 -1 -1</code></td><td>起止必须与 <a href="x06.html">x06 Overlay</a> 窗口和 <a href="x14.html#cmd-GET_SEGMENT_INFO">GET_SEGMENT_INFO</a> 的回答一致</td></tr>
+          <tr><td><code>SYSTEM_CONSTANT</code></td><td>名-值对的系统常量，常用于描述编译配置</td><td><code>SYSTEM_CONSTANT "CORE_CNT" "3"</code></td><td>工具可据此做脚本/校验；ECU 无需实现</td></tr>
+          <tr><td><code>CPU_TYPE / CUSTOMER_NO / ECU / SUPPLIER</code></td><td>描述性字段</td><td>虚构文本</td><td>仅供人读</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+<pre>/begin MOD_PAR "VZC-1 Memory Layout &amp; EPK"
+  EPK "VZC1_CAL_20261206_01"
+  ADDR_EPK 0x80080000
+  SYSTEM_CONSTANT "CAL_SEG0_SIZE" "0x10000"
+  /begin MEMORY_SEGMENT CAL_SEG_0 "Calibration Flash Segment 0"
+    DATA FLASH INTERN 0x80080000 0x00010000 -1 -1 -1 -1 -1
+    /begin IF_DATA XCP
+      /begin SEGMENT 0x00 0x02 0x00 0x00 0x00      /* 段号0 · 2页 · 无地址扩展 · 无压缩 · 无加密 */
+        /begin CHECKSUM XCP_CRC_32 0x00010000 /end CHECKSUM
+        /begin PAGE 0x00 ECU_ACCESS_WITH_XCP_ONLY XCP_READ_ACCESS_WITH_ECU_ONLY XCP_WRITE_ACCESS_NOT_ALLOWED /end PAGE
+        /begin PAGE 0x01 ECU_ACCESS_WITH_XCP_ONLY XCP_READ_ACCESS_WITH_ECU_ONLY XCP_WRITE_ACCESS_WITH_ECU_ONLY /end PAGE
+      /end SEGMENT
+    /end IF_DATA
+  /end MEMORY_SEGMENT
+/end MOD_PAR</pre>
+    <p>读法：<code>PrgType</code>（<code>CODE/DATA/VARIABLES/...</code>）+ <code>MemType</code>（<code>FLASH/RAM/EEPROM...</code>）+ <code>Attribute</code>（<code>INTERN/EXTERN</code>）+ 起始地址 + 长度；后面 5 个 <code>-1</code> 是保留的 Offset 字段，原样保留。<code>PAGE 0</code> 为参考页（Flash，禁写），<code>PAGE 1</code> 为工作页（RAM/Overlay，可写），用 <a href="x14.html#cmd-SET_CAL_PAGE">SET_CAL_PAGE</a> 切换。</p>
+
+    <h3>IF_DATA XCP：与 ECU 运行时参数的一致性契约</h3>
+    <p>这一块是整份 A2L 里“最像合同”的部分：它描述的不是 C 变量，而是<strong>从站（ECU 里的 XCP 栈）的能力与配置</strong>。A2L 声明的任何一个值，都必须在 ECU 的 BSW 配置（见 <a href="x10.html">x10</a>）里有对应、且数值相等，否则要么握手失败，要么更隐蔽地“能连但 DAQ 乱码”。</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>A2L 字段</th><th>ECU 运行时对应项</th><th>XCP 命令里的“对质”点</th><th>不一致的典型后果</th></tr></thead>
+        <tbody>
+          <tr><td><code>PROTOCOL_LAYER</code> 第 1 项 <code>0x0104</code></td><td>协议层版本 1.4</td><td><a href="x14.html#cmd-CONNECT">CONNECT</a> 响应的 Protocol/Transport 版本</td><td>主站按 1.4 理解而从站只实现 1.3 → 新命令返回 <code>ERR_CMD_UNKNOWN</code></td></tr>
+          <tr><td><code>T1~T7</code> 超时（ms）</td><td>主站等待响应上限</td><td>—</td><td>过小：慢命令（Flash 编程/CRC）误报超时；过大：故障恢复慢</td></tr>
+          <tr><td><code>MAX_CTO</code> / <code>MAX_DTO</code>（demo 为 8 / 8）</td><td><code>XcpMaxCto / XcpMaxDto</code>，受 PDU 长度限制</td><td>CONNECT 响应 Byte3 / Byte4-5</td><td>A2L 写 64 而 ECU 只有 8 → 块传输按 64 切包，ECU 拒收或截断</td></tr>
+          <tr><td><code>BYTE_ORDER</code>（协议层）</td><td>XCP 报文多字节字段字节序</td><td>CONNECT 响应 COMM_MODE_BASIC bit0</td><td>与 <code>MOD_COMMON.BYTE_ORDER</code> 是两个独立的开关，常被同时写错</td></tr>
+          <tr><td><code>ADDRESS_GRANULARITY_BYTE</code></td><td>地址粒度（byte/word/dword）</td><td>CONNECT 响应 COMM_MODE_BASIC bit1-2</td><td>粒度写错会让 <code>ELEMENT</code> 长度成倍缩放</td></tr>
+          <tr><td><code>OPTIONAL_CMD ...</code> 列表</td><td>ECU 实际实现的可选命令</td><td>先 <a href="x14.html#cmd-GET_COMM_MODE_INFO">GET_COMM_MODE_INFO</a> / 直接试探</td><td>多写：工具发出 ECU 不支持的命令；少写：工具功能灰显（如不能切页）</td></tr>
+          <tr><td><code>DAQ</code>：<code>DYNAMIC/STATIC</code>、<code>MAX_DAQ</code>、<code>MIN_DAQ</code>、<code>OVERLOAD_INDICATION_EVENT</code></td><td>DAQ 内存池大小与分配策略</td><td><a href="x14.html#cmd-GET_DAQ_PROCESSOR_INFO">GET_DAQ_PROCESSOR_INFO</a></td><td>A2L 写 DYNAMIC 而 ECU 是静态预配置 → <a href="x14.html#cmd-ALLOC_DAQ">ALLOC_DAQ</a> 返回 <code>ERR_CMD_UNKNOWN</code></td></tr>
+          <tr><td><code>EVENT "名称" "短名" 编号 DAQ_STIM 时基单位 周期 优先级</code></td><td>ECU 的事件通道（如 <code>XcpEventChannel[0]</code> 绑定 5ms 任务）</td><td><a href="x14.html#cmd-GET_DAQ_EVENT_INFO">GET_DAQ_EVENT_INFO</a></td><td>编号错位 → 把 10ms 信号挂到 5ms 事件上，采样时间轴错乱</td></tr>
+          <tr><td><code>XCP_ON_CAN</code>：<code>CAN_ID_MASTER 0x7A0</code> / <code>CAN_ID_SLAVE 0x7A1</code> / <code>BAUDRATE</code></td><td>CAN 驱动的 Rx/Tx PDU ID 与波特率</td><td>总线上实际收发帧 ID</td><td>两个 ID 写反 → 主站发 0x7A1，从站永远收不到，表现为“无响应”</td></tr>
+          <tr><td><code>XCP_ON_UDP_IP</code>：<code>PORT</code>、<code>HOST_NAME</code>/<code>ADDRESS</code>、<code>MAX_BUS_LOAD</code></td><td>从站 IP:Port、UDP 套接字</td><td>ECU 以太网配置（见 <a href="x09.html">x09</a>）</td><td>端口写错 → CONNECT 超时；IP 网段不通则根本不出包</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+<pre>/begin IF_DATA XCP
+  /begin PROTOCOL_LAYER
+    0x0104                                   /* XCP 1.4 */
+    2000 2000 2000 2000 2000 50 50           /* T1..T7 (ms) */
+    0x08 0x0008                              /* MAX_CTO=8, MAX_DTO=8 */
+    BYTE_ORDER_MSB_LAST ADDRESS_GRANULARITY_BYTE
+    OPTIONAL_CMD GET_SEED OPTIONAL_CMD UNLOCK OPTIONAL_CMD SET_MTA ...
+  /end PROTOCOL_LAYER
+  /begin DAQ
+    DYNAMIC 0x00 0x20 0x00 OPTIMISATION_TYPE_DEFAULT ADDRESS_EXTENSION_FREE
+    IDENTIFICATION_FIELD_TYPE_ABSOLUTE GRANULARITY_ODT_ENTRY_SIZE_DAQ_BYTE
+    0x07 OVERLOAD_INDICATION_EVENT
+    /begin EVENT "EV_5MS_CPU1" "5ms" 0x00 DAQ_STIM 0x04 5 6 0 /end EVENT
+  /end DAQ
+  /begin XCP_ON_CAN 0x0104 CAN_ID_MASTER 0x7A0 CAN_ID_SLAVE 0x7A1 BAUDRATE 500000 /end XCP_ON_CAN
+/end IF_DATA</pre>
+    <p>注意 <code>EVENT</code> 里的 <code>0x04</code> 是时基单位码（<code>0x04</code>=ms，<code>0x02</code>=100µs 之类，见 XCP 规范 TIMESTAMP 表），后面的 <code>5</code> 才是周期数值；把“单位”和“数值”看漏，是事件周期显示错 10 倍的常见源头。<code>XCP_ON_UDP_IP</code> 的结构与 <code>XCP_ON_CAN</code> 平行，只是把 CAN ID 换成 <code>PORT / ADDRESS</code>；一个 A2L 可同时挂多个传输层块，让同一 ECU 既可 CAN 也可以太网连接。</p>
+
+    <h2 id="a2l-meas">测量对象深入：MEASUREMENT</h2>
+    <p><code>MEASUREMENT</code> 的头部是固定顺序的 8 个位置参数：<code>名称 "描述" 数据类型 换算方法 分辨率 精度 下限 上限</code>，之后才是可选关键字。VZC-1 的例子：<code>/begin MEASUREMENT VzcMotorSpd "..." SWORD CM_RPM 1 0 -20000 20000</code>。其中“分辨率 / 精度”基本被现代工具忽略，工程师真正需要关注的是后面的可选关键字。</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>可选关键字</th><th>作用</th><th>示例</th><th>注意事项</th></tr></thead>
+        <tbody>
+          <tr><td><code>ECU_ADDRESS</code></td><td>变量在内存中的绝对地址</td><td><code>ECU_ADDRESS 0x70014820</code></td><td>必须由 ELF 回填；与 <code>ECU_ADDRESS_EXTENSION</code> 配合用于多地址空间</td></tr>
+          <tr><td><code>BIT_MASK</code></td><td>指定读取数据类型中的哪几位</td><td><code>BIT_MASK 0x00F0</code></td><td>工具读出后先 <code>AND</code> 再右移到最低有效位，见后文手算③</td></tr>
+          <tr><td><code>BYTE_ORDER</code></td><td>覆盖 <code>MOD_COMMON</code> 的字节序</td><td><code>BYTE_ORDER MSB_FIRST</code></td><td>仅用于确有大端数据的信号（如网络字节序缓冲区）</td></tr>
+          <tr><td><code>ARRAY_SIZE</code> / <code>MATRIX_DIM</code></td><td>一维数组 / 多维数组</td><td><code>ARRAY_SIZE 16</code></td><td>必须 ≤ ELF 里该符号 <code>st_size / sizeof(元素)</code>，否则越界读到相邻变量</td></tr>
+          <tr><td><code>DISPLAY_IDENTIFIER</code></td><td>界面短名</td><td><code>DISPLAY_IDENTIFIER MotSpd</code></td><td>必须符合标识符规则，不能含空格</td></tr>
+          <tr><td><code>FORMAT</code></td><td>显示格式覆盖 COMPU_METHOD 的 FORMAT</td><td><code>FORMAT "%6.2"</code></td><td>只影响显示，不影响换算</td></tr>
+          <tr><td><code>READ_WRITE</code></td><td>声明该量可被写（用于 STIM / 强制）</td><td><code>READ_WRITE</code></td><td>MEASUREMENT 缺省只读</td></tr>
+          <tr><td><code>IF_DATA XCP DAQ_EVENT</code></td><td>建议绑定的 DAQ 事件</td><td><code>FIXED_EVENT_LIST EVENT 0x00</code></td><td>是“建议”或“固定”由 <code>FIXED/VARIABLE</code> 决定，前者工具不允许改</td></tr>
+          <tr><td><code>LAYOUT</code> / <code>SYMBOL_LINK</code></td><td>指向源文件符号名</td><td><code>SYMBOL_LINK "VzcMotorSpd" 0</code></td><td>供 Updater 工具按符号名自动回填地址（带偏移时用第二参数）</td></tr>
+        </tbody>
+      </table>
+    </div>
+<pre>/begin MEASUREMENT VzcGearSel "挡位（低 4 位）" UWORD CM_GEAR 1 0 0 15
+  ECU_ADDRESS 0x70014830
+  BIT_MASK 0x00F0
+  SYMBOL_LINK "VzcStatusWord" 0
+  /begin IF_DATA XCP /begin DAQ_EVENT FIXED_EVENT_LIST EVENT 0x01 /end DAQ_EVENT /end IF_DATA
+/end MEASUREMENT</pre>
+    <p><strong>DAQ 里的位掩码注意：</strong>XCP 的 ODT 条目按字节粒度采样，所以工具总是把整个 <code>UWORD</code> 采回，再在 PC 侧做 <code>BIT_MASK</code> 提取；因此 <code>ECU_ADDRESS</code> 指向的是<strong>整个存储单元</strong>，不是位本身。需要在线<em>写</em>位域时，应使用 <code><a href="x14.html#cmd-MODIFY_BITS">MODIFY_BITS</a></code> 做原子读-改-写，而不是整字 <a href="x14.html#cmd-DOWNLOAD">DOWNLOAD</a> 覆盖，否则会误清同字内其它位。</p>
+
+    <h2 id="a2l-char">标定对象深入：CHARACTERISTIC、AXIS 与 RECORD_LAYOUT</h2>
+    <p><code>CHARACTERISTIC</code> 的头部为 <code>名称 "描述" 类型 地址 RecordLayout 最大差值 换算方法 下限 上限</code>。<strong>“类型”决定它在内存里是多大的一块、由哪些部分组成</strong>：</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>类型</th><th>维度 / 含义</th><th>必需的子块</th><th>VZC-1 / 典型例子</th><th>内存组成</th></tr></thead>
+        <tbody>
+          <tr><td><code>VALUE</code></td><td>单个标量</td><td>无</td><td><code>VzcTorqueLim</code> @ <code>0x80081020</code>（FLOAT32，4B）</td><td>仅 FNC_VALUES</td></tr>
+          <tr><td><code>ASCII</code></td><td>字符串</td><td><code>NUMBER</code>（长度）</td><td>标定版本字符串</td><td>NUMBER 个字节</td></tr>
+          <tr><td><code>VAL_BLK</code></td><td>无轴的值块 / 数组 / 矩阵</td><td><code>NUMBER</code> 或 <code>MATRIX_DIM</code></td><td>16 个滤波系数</td><td>N 个连续元素</td></tr>
+          <tr><td><code>CURVE</code></td><td>1D 曲线 y=f(x)</td><td>1 个 <code>AXIS_DESCR</code></td><td>温度补偿曲线</td><td>[轴 NoAxisPts] + 轴点 + 函数值</td></tr>
+          <tr><td><code>MAP</code></td><td>2D 曲面 z=f(x,y)</td><td>2 个 <code>AXIS_DESCR</code></td><td><code>VzcPedalMap</code>（4×4，@ <code>0x80081100</code>）</td><td>两个轴 + Nx·Ny 个函数值</td></tr>
+          <tr><td><code>CUBOID</code></td><td>3D 体 w=f(x,y,z)</td><td>3 个 <code>AXIS_DESCR</code></td><td>进气/温度/转速三维修正</td><td>三个轴 + Nx·Ny·Nz 个值</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>AXIS_PTS 与三种轴类型</h3>
+    <p>每个 <code>AXIS_DESCR</code> 的第一个参数是“轴属性”，它决定“轴点从哪里来”。理解这一点，等于理解了 CURVE/MAP 为什么有时在内存里看上去比你想象的“短”。</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>轴类型</th><th>轴点位置</th><th>占 ECU 内存吗</th><th>可在线标定轴点吗</th><th>内存布局差异与要点</th></tr></thead>
+        <tbody>
+          <tr><td><code>STD_AXIS</code></td><td>在本 CHARACTERISTIC 的 <code>RECORD_LAYOUT</code> 内部</td><td>占（NoAxisPts + 轴点各一份）</td><td>可</td><td>每张表自带一条轴；RECORD_LAYOUT 需声明 <code>NO_AXIS_PTS_X</code> 与 <code>AXIS_PTS_X</code> 的位置与顺序</td></tr>
+          <tr><td><code>COM_AXIS</code></td><td>在另一个 <code>AXIS_PTS</code> 对象里，通过 <code>AXIS_PTS_REF</code> 引用</td><td>占一份，多张表共享</td><td>可，且<strong>改一处，所有引用该轴的表同时变</strong></td><td>表本身的 RECORD_LAYOUT 只放函数值；轴点在共享对象的地址上。轴点数 / 地址变更要同时核对两处</td></tr>
+          <tr><td><code>FIX_AXIS</code></td><td>由公式/列表算出（<code>FIX_AXIS_PAR</code> / <code>FIX_AXIS_PAR_DIST</code> / <code>FIX_AXIS_PAR_LIST</code>）</td><td><strong>不占</strong>（ECU 里没有这条轴）</td><td>不可</td><td>VZC-1 的 <code>VzcPedalMap</code> 用 <code>FIX_AXIS_PAR_DIST 0 2000 4</code> → 轴点 0/2000/4000/6000（偏移 0、间隔 2000、4 个点）；ECU 代码中须是等距查表</td></tr>
+          <tr><td><code>CURVE_AXIS</code></td><td>由另一条 CURVE 的函数值作为非线性轴</td><td>取决于被引用曲线</td><td>可</td><td>用于“输入量先非线性映射再查表”</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+<pre>/* 共享轴：两张表共用 */
+/begin AXIS_PTS AxSpd6 "转速共享轴" 0x80081200 IN_RPM RL_AXPTS_U16 0 CM_RPM 6 0 8000
+/end AXIS_PTS
+/begin CHARACTERISTIC VzcTrqMapCom "Torque Map" MAP 0x80081240 RL_MAP_U16 0 CM_TORQ_01 -500 6000
+  /begin AXIS_DESCR COM_AXIS VzcMotorSpd CM_RPM 6 0 8000
+    AXIS_PTS_REF AxSpd6
+  /end AXIS_DESCR
+  /begin AXIS_DESCR FIX_AXIS NO_INPUT_QUANTITY CM_IDENT 4 0 100
+    FIX_AXIS_PAR_DIST 0 33 4
+  /end AXIS_DESCR
+/end CHARACTERISTIC</pre>
+
+    <h3>RECORD_LAYOUT：A2L 里最“底层”的东西</h3>
+    <p>RECORD_LAYOUT 把“CHARACTERISTIC 的各部分在内存里的先后顺序、数据类型、排布方向”写成模板。每个子关键字后的第一个整数是<strong>位置号</strong>（1,2,3…），位置号小的先出现；位置相同则按声明规则确定。</p>
+<pre>/* STD_AXIS 的 5(X)×3(Y) UWORD 表：内存依次为 NoX, NoY, X 轴点, Y 轴点, 函数值 */
+/begin RECORD_LAYOUT RL_MAP_STD_U16
+  NO_AXIS_PTS_X 1 UWORD
+  NO_AXIS_PTS_Y 2 UWORD
+  AXIS_PTS_X    3 UWORD INDEX_INCR DIRECT
+  AXIS_PTS_Y    4 UWORD INDEX_INCR DIRECT
+  FNC_VALUES    5 UWORD COLUMN_DIR DIRECT      /* 函数值的矩阵排布方向 ← 本节主角 */
+/end RECORD_LAYOUT
+/* 关键字速记：
+   INDEX_INCR / INDEX_DECR  轴点按升序 / 降序存放
+   DIRECT / ALTERNATE_CURVES / ALTERNATE_WITH_X / ALTERNATE_WITH_Y  函数值与轴点的交错方式
+   ROW_DIR / COLUMN_DIR     二维数组按行 / 按列存放 */</pre>
+
+    <h3>ROW_DIR vs COLUMN_DIR：手算矩阵下标，把“邻格错位”扼杀在摇篮里</h3>
+    <p>二维表在内存里是一维的，所以必须约定顺序。本章统一采用如下<strong>约定</strong>（并建议你在新工具链上用一个已知值做一次实测核对）：设 X 轴有 <code>NX</code> 个点，Y 轴有 <code>NY</code> 个点，单元大小为 <code>S</code> 字节，格点 <code>(x, y)</code> 从 0 开始计数。</p>
+    <div class="formula-box">
+      ROW_DIR：（X 下标变化最快，一行一行连续存放）  索引 = y · NX + x   地址 = base + (y · NX + x) · S<br>
+      COLUMN_DIR：（Y 下标变化最快，一列一列连续存放）  索引 = x · NY + y   地址 = base + (x · NY + y) · S
+    </div>
+    <figure class="puml-fig">
+      <div class="fig-head">
+        <span>图 8-3 · 换算与内存寻址全链路：对象 → 布局 → COMPU_METHOD → 轴 → XCP</span>
+        <span>diagrams/x08_compu_and_layout.svg</span>
+      </div>
+      <div class="fig-scroll">
+        <img src="diagrams/x08_compu_and_layout.svg" alt="A2L 换算与布局寻址全链路图">
+      </div>
+      <figcaption>读图顺序：先由 CHARACTERISTIC 决定“有几个轴、什么布局”，再由 RECORD_LAYOUT 算出每个格子的字节地址，最后由 COMPU_METHOD 把 Raw 整数变成物理值；颠倒任意一环，工具都不会报错，只会给你一个“看起来合理”的错误数。</figcaption>
+    </figure>
+
+    <p><strong>手算 A（方阵 4×4 FLOAT32，base = 0x80081100，格点 x=2, y=1）：</strong></p>
+    <ul>
+      <li>ROW_DIR：索引 = 1·4 + 2 = 6 → 偏移 6·4 = 24 = 0x18 → 地址 <code>0x80081118</code>。</li>
+      <li>COLUMN_DIR：索引 = 2·4 + 1 = 9 → 偏移 9·4 = 36 = 0x24 → 地址 <code>0x80081124</code>。</li>
+      <li>两者相差 12 字节（3 个元素）：如果 A2L 写 <code>ROW_DIR</code> 而 C 数组按 <code>[x][y]</code> 排成了 <code>COLUMN_DIR</code>，那么你在 CANape 里改“第 2 列第 1 行”，ECU 实际改的是“第 1 列第 2 行（索引 6 ↔ 9 互换位置）”的邻格。</li>
+    </ul>
+    <p><strong>手算 B（非方阵 5×3 UWORD，NX=5，NY=3，格点 x=3, y=2）：</strong></p>
+    <ul>
+      <li>ROW_DIR：索引 = 2·5 + 3 = 13 → 偏移 13·2 = 26 = 0x1A。</li>
+      <li>COLUMN_DIR：索引 = 3·3 + 2 = 11 → 偏移 11·2 = 22 = 0x16。</li>
+      <li>方阵时“颠倒”只是互换一对格；<strong>非方阵时颠倒会让整张表“斜着错位”</strong>——更危险，因为曲面形状仍像曲面。</li>
+    </ul>
+    <p>对应到 C 代码：<code>float map[NY][NX]</code>（<code>map[y][x]</code>）天然是 <code>ROW_DIR</code>；<code>float map[NX][NY]</code>（<code>map[x][y]</code>）天然是 <code>COLUMN_DIR</code>。很多代码生成器把“第一维”称为行而把 X 轴称为列，因此<strong>永远不要凭直觉，用一个单格实测值核对</strong>：往 (x=1, y=0) 写一个独一无二的数 777.0，再用 <a href="x14.html#cmd-SET_MTA">SET_MTA</a> + <a href="x14.html#cmd-UPLOAD">UPLOAD</a> 读 ECU 内存，看它出现在偏移 <code>4·S</code>（ROW，NX=4）还是 <code>1·NY·S</code>（COLUMN）。</p>
+
+    <h2 id="lab-l09">交互实验室 L09：A2L 片段逐行审计器</h2>
+    <p>点击下面虚构 VZC-1 工程的每一行 A2L 片段，看它到底在配置什么、哪里最容易埋坑（共 11 行，覆盖 EPK、地址、位掩码、字节序、IF_DATA 契约、COEFFS 方向、布局方向）：</p>
+    <section class="v3-stage" aria-label="L09 A2L 逐行审计器">
+      <div class="v3-stage-head">
+        <h3 class="v3-stage-title">L09 · 点击任意一行 A2L 代码查看深度解析与风险提示</h3>
+        <span class="v3-stage-badge">逐行代码审计</span>
+      </div>
+      <div id="l09AuditList" class="v3-audit-list"></div>
+      <div id="l09AuditVerdict" class="v3-verdict" style="margin-top:10px;"></div>
+    </section>
+
+    <h2 id="compu-calc">换算方法 COMPU_METHOD 全讲透</h2>
+    <p><code>COMPU_METHOD</code> 回答的是“ECU 里的整数 Raw（internal / INT）怎样变成人看的物理值（PHYS）”。每个 MEASUREMENT / CHARACTERISTIC / AXIS_DESCR 都通过名字引用一个换算方法。ASAP2 共定义 6 种换算类型：</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>类型</th><th>方向与形式</th><th>参数写法</th><th>适用场景</th><th>典型坑</th></tr></thead>
+        <tbody>
+          <tr><td><code>IDENTICAL</code></td><td>PHYS = INT</td><td>无附加参数</td><td>浮点量、原样显示的计数器</td><td>用在 <code>UWORD</code> 定点量上 → 显示的是 Raw 而不是物理值</td></tr>
+          <tr><td><code>LINEAR</code></td><td>PHYS = a · INT + b（<strong>INT→PHYS</strong>）</td><td><code>COEFFS_LINEAR a b</code></td><td>最直观的“系数/偏移”描述</td><td>方向与 RAT_FUNC <strong>相反</strong>，不能把 LINEAR 的 a b 直接抄进 COEFFS</td></tr>
+          <tr><td><code>RAT_FUNC</code></td><td>INT = (aP²+bP+c)/(dP²+eP+f)（<strong>PHYS→INT</strong>）</td><td><code>COEFFS a b c d e f</code></td><td>线性、反比例、二次修正；最通用</td><td>写成 <code>COEFFS 0 0.1 -40 0 0 1</code> 是把方向写反；<code>f=0</code> 导致除零</td></tr>
+          <tr><td><code>TAB_INTP</code></td><td>折线插值表 INT↔PHYS</td><td><code>COMPU_TAB_REF 表名</code></td><td>热敏电阻、非线性传感器</td><td>表内 INT 需单调；越界按 <code>DEFAULT_VALUE</code> 处理</td></tr>
+          <tr><td><code>TAB_NOINTP</code></td><td>不插值的查表</td><td>同上</td><td>分段常数</td><td>输入落在两点之间时取“最近点”还是“下取整”因工具而异</td></tr>
+          <tr><td><code>TAB_VERB</code></td><td>INT → 字符串（枚举）</td><td><code>COMPU_VTAB</code> 或 <code>COMPU_VTAB_RANGE</code></td><td>状态机、故障码、挡位</td><td>枚举缺项时界面显示原始整数；新增枚举值而忘更新表</td></tr>
+          <tr><td><code>FORM</code></td><td>用公式字符串描述</td><td><code>/begin FORMULA "X1*0.1-40" FORMULA_INV "(X1+40)/0.1" /end FORMULA</code></td><td>RAT_FUNC 表达不了的复合公式</td><td>只写 <code>FORMULA</code> 不写 <code>FORMULA_INV</code>，在线写值时工具无法反算</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>RAT_FUNC 的完整公式与正反解推导</h3>
+    <div class="formula-box">
+      INT = ( a·PHYS² + b·PHYS + c ) / ( d·PHYS² + e·PHYS + f )
+    </div>
+    <p><strong>最常见的线性特例（a = d = e = 0）：</strong>公式退化为 <code>INT = (b·PHYS + c) / f</code>。反解 PHYS（读测量值时用）：</p>
+    <div class="formula-box">
+      PHYS = ( f · INT − c ) / b        （当 f = 1 时：PHYS = (INT − c) / b）
+    </div>
+    <p><strong>一般二次情形的反解：</strong>由 <code>INT·(dP²+eP+f) = aP²+bP+c</code> 移项得到关于 <code>P</code> 的一元二次方程：</p>
+    <div class="formula-box">
+      (a − d·INT)·P² + (b − e·INT)·P + (c − f·INT) = 0<br>
+      P = [ −B ± √(B² − 4AC) ] / (2A)，其中 A = a − d·INT，B = b − e·INT，C = c − f·INT
+    </div>
+    <p>两个根里工具取落在 <code>LOWER_LIMIT~UPPER_LIMIT</code> 内的那一个；A=0 时退化为线性 <code>P = −C/B</code>。<strong>写值（标定）</strong>走正向 PHYS→INT，所以 RAT_FUNC 的“正向”恰好是下行写入方向，这也是 A2L 把它定义成 PHYS→INT 的原因；而 LINEAR 的 INT→PHYS 则偏向“读”的视角——两者方向相反是 A2L 老工程师都会栽一次的坑。</p>
+
+    <h3>三道手算：把公式变成肌肉记忆</h3>
+    <p><strong>① 温度：物理关系 <code>PHYS = 0.1·raw − 40</code>，验证 <code>COEFFS 0 10 400 0 0 1</code></strong></p>
+    <ul>
+      <li>从物理关系反解 Raw：<code>raw = (PHYS + 40) / 0.1 = 10·PHYS + 400</code>，对照 <code>INT = (b·P + c)/f</code>，得 <code>a=0, b=10, c=400, d=0, e=0, f=1</code> —— 恰为 <code>COEFFS 0 10 400 0 0 1</code> ✓。</li>
+      <li>正向代入：PHYS = 25 °C → INT = 10·25 + 400 = <strong>650</strong>（<code>0x028A</code>，小端载荷 <code>8A 02</code>）。</li>
+      <li>反向代入：INT = 650 → PHYS = (1·650 − 400)/10 = <strong>25.0 °C</strong> ✓；边界：INT = 0 → −40 °C；INT = 2400（UWORD）→ 200 °C。</li>
+      <li>若误写 <code>COEFFS 0 0.1 -40 0 0 1</code>（把“读方向”公式直接抄进 RAT_FUNC），工具会认为 INT = 0.1·P − 40：写 25 °C 得 INT = −37.5 ≈ −38（溢出为 <code>0xFFDA</code>），读回 Raw=650 时 PHYS = (650+40)/0.1 = 6900 °C，荒谬值一眼可见。</li>
+    </ul>
+    <p><strong>② 转速：物理关系 <code>PHYS = 0.25·raw</code>（分辨率 0.25 rpm/LSB）</strong></p>
+    <ul>
+      <li>反解 Raw：<code>raw = PHYS / 0.25 = 4·PHYS</code>，所以 <code>COEFFS 0 4 0 0 0 1</code>（<code>CM_RPM_025</code>）。</li>
+      <li>raw = 8000 → PHYS = (1·8000 − 0)/4 = <strong>2000 rpm</strong>；raw = 9600 → 2400 rpm。</li>
+      <li>PHYS = 1000.5 rpm → INT = 4·1000.5 = 4002 = <code>0x0FA2</code>，小端载荷 <code>A2 0F</code>；而 PHYS = 1000.3 不是 0.25 的整数倍，Round 后为 4001 → 读回 1000.25，这就是量化误差。</li>
+      <li>量程核算：<code>SWORD</code> raw 范围 −32768~32767 → PHYS −8192~8191.75 rpm；若电机最高 18000 rpm 则分辨率必须放宽到 1 rpm 或改用 <code>SLONG</code>，否则满量程会溢出回绕成负值。</li>
+    </ul>
+    <p><strong>③ 位掩码：<code>BIT_MASK 0x00F0</code> 提取 16 位状态字的挡位</strong></p>
+    <ul>
+      <li>ECU 内存字节（小端）<code>7C 3A</code> → <code>UWORD</code> raw = <code>0x3A7C</code> = 0011 1010 0111 1100b。</li>
+      <li>步骤一，按位与：<code>0x3A7C &amp; 0x00F0 = 0x0070</code>。</li>
+      <li>步骤二，右移到最低有效位：掩码最低置位位是 bit4，因此右移 4 位：<code>0x0070 &gt;&gt; 4 = 0x7 = 7</code>。</li>
+      <li>步骤三，再经 <code>COMPU_METHOD</code>：若引用 <code>TAB_VERB</code> 把 0~15 映射为 <code>GEAR_N/GEAR_1/…</code>，则显示 7 对应的文本。<strong>注意顺序：先掩码 + 移位，再换算</strong>；反过来先换算再掩码是错的。</li>
+      <li>反向写入 9 挡：不能整字 <code>DOWNLOAD</code>，要用 <a href="x14.html#cmd-MODIFY_BITS">MODIFY_BITS</a>（读-改-写，语义细节见 x14 的参数表）把位 4~7 改成 <code>9</code>，保留其余 12 位不变；期望结果 <code>0x3A9C</code>。</li>
+    </ul>
+
+    <h3>TAB_VERB / TAB_INTP / FORM 的 A2L 写法</h3>
+<pre>/* 枚举：INT → 字符串 */
+/begin COMPU_METHOD CM_STATE_VERB "Drive state" TAB_VERB "%s" "" COMPU_TAB_REF VT_DRV_STATE /end COMPU_METHOD
+/begin COMPU_VTAB VT_DRV_STATE "Drive State Table" TAB_VERB 4
+  0 "INIT"  1 "STANDBY"  2 "ACTIVE"  3 "FAULT"
+  DEFAULT_VALUE "UNKNOWN"
+/end COMPU_VTAB
+
+/* 折线插值：热敏电阻 ADC 码 → 温度（4 个点） */
+/begin COMPU_METHOD CM_NTC TAB_INTP "%.1" "degC" COMPU_TAB_REF TB_NTC /end COMPU_METHOD
+/begin COMPU_TAB TB_NTC "NTC lookup" TAB_INTP 4
+  400 -40.0  1200 20.0  2400 60.0  3800 120.0
+/end COMPU_TAB
+
+/* 区间枚举：故障码范围 → 文本 */
+/begin COMPU_VTAB_RANGE VR_FAULT "Fault class" 2
+  0 99 "NO_FAULT"  100 199 "WARNING"
+/end COMPU_VTAB_RANGE
+
+/* 公式：RAT_FUNC 表达不了的 */
+/begin COMPU_METHOD CM_FORM "formula" FORM "%.2" "V"
+  /begin FORMULA "X1*5.0/4095" FORMULA_INV "X1*4095/5.0" /end FORMULA
+/end COMPU_METHOD</pre>
+    <p>特别注意 <code>TAB_INTP</code> 的 INT 列必须<strong>严格单调</strong>，否则插值二义；<code>COMPU_VTAB</code> 的条目数（上例 4）必须等于实际条目对数；<code>FORM</code> 的 <code>FORMULA</code> 里用 <code>X1</code> 指代输入，部分工具要求同时给出 <code>FORMULA_INV</code>，否则该量被当作只读。</p>
+
+    <h2>双向换算 / 位掩码 / 布局寻址：三合一交互沙盒</h2>
+    <p>演示：典型电机扭矩定点数（精度 0.1 Nm，偏移 −500 Nm，即 VZC-1 的 <code>CM_TORQ_01</code>：<code>COEFFS 0 10 5000 0 0 1</code>）。改物理值或 b/c 系数，观察 Raw、小端载荷与逆算结果；下面还可以练位掩码与布局寻址。</p>
+    <div class="formula-box">
+      Int (Raw) = (a · Phys² + b · Phys + c) / (d · Phys² + e · Phys + f)<br>
+      线性（a=0, d=0, e=0）：Phys = (f · Raw − c) / b
+    </div>
+    <section class="v3-stage" aria-label="COMPU_METHOD 换算器">
+      <div class="v3-stage-head">
+        <h3 class="v3-stage-title">沙盒 ①：扭矩 uint16 定点换算（b=10, c=5000）</h3>
+        <span class="v3-stage-badge">COMPU_METHOD</span>
+      </div>
+      <div class="v3-controls">
+        <label>物理值 Phys (Nm):
+          <input id="l09Phys" type="number" step="0.1" value="65.0" style="width:110px;">
+        </label>
+        <label>系数 b (缩放):
+          <input id="l09B" type="number" step="0.1" value="10" style="width:80px;">
+        </label>
+        <label>系数 c (偏移):
+          <input id="l09C" type="number" step="1" value="5000" style="width:90px;">
+        </label>
+      </div>
+      <div class="v3-metrics">
+        <div class="v3-metric"><small>ECU 内部 uint16 Raw</small><strong id="l09Raw">-</strong></div>
+        <div class="v3-metric"><small>XCP 报文载荷 (Intel 小端)</small><strong id="l09Bytes">-</strong></div>
+        <div class="v3-metric"><small>逆算还原物理值</small><strong id="l09Back">-</strong></div>
+      </div>
+    </section>
+    <section class="v3-stage" aria-label="位掩码提取器">
+      <div class="v3-stage-head">
+        <h3 class="v3-stage-title">沙盒 ②：BIT_MASK 提取（先 AND，再右移到最低置位位）</h3>
+        <span class="v3-stage-badge">BIT_MASK</span>
+      </div>
+      <div class="v3-controls">
+        <label>16 位 Raw（十六进制）:
+          <input id="l09MaskRaw" type="text" value="3A7C" style="width:90px;">
+        </label>
+        <label>BIT_MASK（十六进制）:
+          <input id="l09MaskVal" type="text" value="00F0" style="width:90px;">
+        </label>
+      </div>
+      <div class="v3-metrics">
+        <div class="v3-metric"><small>Raw AND Mask</small><strong id="l09MaskAnd">-</strong></div>
+        <div class="v3-metric"><small>右移位数（最低置位位）</small><strong id="l09MaskShift">-</strong></div>
+        <div class="v3-metric"><small>提取字段值</small><strong id="l09MaskField">-</strong></div>
+      </div>
+    </section>
+    <section class="v3-stage" aria-label="布局寻址计算器">
+      <div class="v3-stage-head">
+        <h3 class="v3-stage-title">沙盒 ③：ROW_DIR / COLUMN_DIR 字节地址（默认 4×4 FLOAT32，base 0x80081100）</h3>
+        <span class="v3-stage-badge">RECORD_LAYOUT</span>
+      </div>
+      <div class="v3-controls">
+        <label>NX: <input id="l09Nx" type="number" min="1" value="4" style="width:60px;"></label>
+        <label>NY: <input id="l09Ny" type="number" min="1" value="4" style="width:60px;"></label>
+        <label>x: <input id="l09X" type="number" min="0" value="2" style="width:60px;"></label>
+        <label>y: <input id="l09Y" type="number" min="0" value="1" style="width:60px;"></label>
+        <label>元素字节 S: <input id="l09Esz" type="number" min="1" value="4" style="width:60px;"></label>
+      </div>
+      <div class="v3-metrics">
+        <div class="v3-metric"><small>ROW_DIR 地址</small><strong id="l09Row">-</strong></div>
+        <div class="v3-metric"><small>COLUMN_DIR 地址</small><strong id="l09Col">-</strong></div>
+        <div class="v3-metric"><small>两者相差（字节）</small><strong id="l09Diff">-</strong></div>
+      </div>
+    </section>
+
+    <h2 id="a2l-elf-ci">A2L + ELF (DWARF) + HEX/S19：工程协同与 CI/CD 自动化</h2>
+    <p>手工维护几万行 A2L 的地址是不可能的。成熟团队把 A2L 当作<strong>构建产物</strong>：源头只有一份“变量元数据”，地址永远来自 ELF，刷写前后都有机器门禁。</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>阶段</th><th>动作</th><th>典型工具</th><th>门禁（失败即中断）</th></tr></thead>
+        <tbody>
+          <tr><td>① 元数据收集</td><td>从源码注释 / 模型信号属性 / 数据字典生成<strong>无地址</strong> A2L（<code>ECU_ADDRESS 0x0</code>）</td><td>模板脚本、A2L 生成器</td><td>名称唯一、单位与 COMPU_METHOD 引用闭合</td></tr>
+          <tr><td>② 编译链接</td><td>带 <code>-g</code> 编译，链接脚本固定 EPK 与标定段，输出 <code>.elf</code></td><td>GCC / Tasking / GHS</td><td>链接脚本 <code>ASSERT</code>：EPK、<code>VzcTorqueLim</code> 地址是否落在预期位置</td></tr>
+          <tr><td>③ 生成 HEX/S19</td><td>由 ELF 转出下载镜像</td><td><code>objcopy -O ihex</code>、<code>srec_cat</code></td><td>HEX 中 EPK 地址处的字节与 A2L <code>EPK</code> 一致</td></tr>
+          <tr><td>④ 地址回填</td><td>读 ELF 符号表（必要时 DWARF 取类型/长度），写回 A2L 的 <code>ECU_ADDRESS</code> / <code>CHARACTERISTIC</code> 地址</td><td>ASAP2 Updater、pya2l + 脚本、本章 Python 脚本</td><td>符号缺失 / 重名（静态变量）/ 类型长度不一致</td></tr>
+          <tr><td>⑤ 语法与越界校验</td><td>A2L 语法、引用完整性、段范围、对齐、EVENT 编号连续</td><td>ASAP2 Checker、pya2l 解析 + 自写规则</td><td>0 错误；警告需评审留痕</td></tr>
+          <tr><td>⑥ 打包绑定</td><td><code>.hex + .elf + .a2l + 校验报告</code> 同包、同哈希归档</td><td>CI 制品库</td><td>包内三者的构建号 / EPK 一致</td></tr>
+          <tr><td>⑦ 刷写后核对</td><td>连接后用 <code>ADDR_EPK</code> 读回 EPK 与 A2L 对比；CRC <a href="x14.html#cmd-BUILD_CHECKSUM">BUILD_CHECKSUM</a> 校验标定段</td><td>CANape / pyXCP</td><td>EPK 不一致禁止开始标定</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>解读 demo/vzc1_demo.a2l 的关键片段</h3>
+    <p>完整样例见 <a href="demo/vzc1_demo.a2l" target="_blank"><code>demo/vzc1_demo.a2l</code></a>（含 <code>PROTOCOL_LAYER</code>、6 路 <code>EVENT</code>、<code>XCP_ON_CAN</code> 0x7A0/0x7A1、<code>MEMORY_SEGMENT</code> 0x80080000 64KB、<code>MEASUREMENT</code>、<code>CHARACTERISTIC</code> 标量/曲线/2D Map、<code>COMPU_METHOD</code>）。下面摘出几处“读懂就等于读懂全文”的片段：</p>
+<pre>/begin CHARACTERISTIC VzcTorqueLim "最大输出扭矩限制（标量）"
+    VALUE 0x80081020 RL_F32 0 CM_IDENT 0.0 250.0
+  PHYS_UNIT "Nm"
+/end CHARACTERISTIC
+/* 读法：类型 VALUE → 地址 0x80081020 → 布局 RL_F32 (FLOAT32,4B) → MaxDiff 0 →
+   换算 IDENTICAL → 限值 [0, 250]。0x80081020 在 CAL_SEG_0 [0x80080000, 0x80090000) 内，4B 对齐 ✓ */
+
+/begin CHARACTERISTIC VzcTorqueLimFixed "定点数扭矩限值"
+    VALUE 0x80081024 RL_U16 0 CM_TORQ_01 -500.0 6000.0
+/end CHARACTERISTIC
+/* UWORD + COEFFS 0 10 5000 0 0 1：写 200.0 Nm → INT = 10·200 + 5000 = 7000 = 0x1B58 → 小端 58 1B */
+
+/begin MEASUREMENT VzcMotorSpd "电机实时转速" SWORD CM_RPM 1 0 -20000 20000
+  ECU_ADDRESS 0x70014820
+/end MEASUREMENT
+/* 地址 0x70014820 在 MEAS_RAM [0x70014000, 0x7001C000) 内；下一个变量 VzcBusCurr 在 0x70014822，
+   正好相隔 2B = sizeof(SWORD)，说明两变量在 ELF 中紧邻 */</pre>
+    <p>注意一处“教学上的有意设计”：<code>VzcTorqueLim</code> 与 <code>VzcTorqueLimFixed</code> 一个 <code>FLOAT32 + IDENTICAL</code>、一个 <code>UWORD + RAT_FUNC</code>，对比读写你就能体会“同样是扭矩，换算方法决定了 Raw 的含义”。</p>
+
+    <h3>C 侧：EPK 常量段与固定地址的链接脚本约束</h3>
+<pre>/* vzc_epk.c —— EPK 放入专用 section，由链接脚本固定到 0x80080000 */
+#include &lt;stdint.h&gt;
+#define VZC_SEC(n) __attribute__((section(n), used))
+
+/* 21 字节（含结尾 NUL）；A2L 的 EPK 字符串不含 NUL，ADDR_EPK 读 20 字节比较 */
+VZC_SEC(".cal_epk")    const char  VzcEpk[] = "VZC1_CAL_20261206_01";
+VZC_SEC(".cal_torque") const float VzcTorqueLim = 200.0f;        /* 目标地址 0x80081020 */</pre>
+<pre>/* vzc_link.ld —— 关键片段：固定地址 + 断言 */
+MEMORY { CAL_FLASH (rx) : ORIGIN = 0x80080000, LENGTH = 64K }
+SECTIONS
+{
+  .cal_epk 0x80080000 : { KEEP(*(.cal_epk)) } &gt; CAL_FLASH
+  .cal_torque 0x80081020 : { KEEP(*(.cal_torque)) } &gt; CAL_FLASH
+}
+ASSERT(ADDR(.cal_epk)    == 0x80080000, "EPK moved: A2L ADDR_EPK invalid")
+ASSERT(ADDR(.cal_torque) == 0x80081020, "VzcTorqueLim moved: A2L address invalid")</pre>
+    <p>把标定量放进<strong>专用 section 并固定地址</strong>有两个好处：① 标定区落在 Overlay 窗口内（见 <a href="x06.html">x06</a>、<a href="x07.html">x07</a> 的内存布局）；② 地址在多次构建间稳定，A2L diff 更小，评审更容易。测量量位于 RAM，地址仍会随链接变化，需要靠回填。</p>
+
+    <h3>Python：用 pyelftools 回填 ECU_ADDRESS，并做对齐 / 越界校验</h3>
+<pre>#!/usr/bin/env python3
+"""a2l_fill_addr.py：用 ELF 符号表回填 A2L 地址，并校验对齐与段越界（VZC-1 示例）"""
+import re, sys
+from elftools.elf.elffile import ELFFile            # pip install pyelftools
+
+SIZE = {"UBYTE": 1, "SBYTE": 1, "UWORD": 2, "SWORD": 2, "ULONG": 4,
+        "SLONG": 4, "FLOAT32_IEEE": 4, "FLOAT64_IEEE": 8}
+SEGS = [("CAL_SEG_0", 0x80080000, 0x10000), ("MEAS_RAM", 0x70014000, 0x8000)]
+TAIL = r'(?:(?!/end (?:MEASUREMENT|CHARACTERISTIC)).)*?'
+MEAS = re.compile(r'(/begin MEASUREMENT\s+(\w+)\s+"[^"]*"\s+(\w+)\s' + TAIL +
+                  r'ECU_ADDRESS\s+)(0x[0-9A-Fa-f]+)', re.S)
+CHAR = re.compile(r'(/begin CHARACTERISTIC\s+(\w+)\s+"[^"]*"\s+\w+\s+)(0x[0-9A-Fa-f]+)')
+
+def load_symbols(elf_path):
+    with open(elf_path, "rb") as f:
+        symtab = ELFFile(f).get_section_by_name(".symtab")
+        return {s.name: (s["st_value"], s["st_size"]) for s in symtab.iter_symbols()
+                if s["st_info"]["type"] == "STT_OBJECT" and s["st_size"] &gt; 0}
+
+def check(name, addr, size, align, errs):
+    if addr % align:
+        errs.append(f"{name}: 0x{addr:08X} 未按 {align} 字节对齐")
+    if not any(b &lt;= addr and addr + size &lt;= b + n for _, b, n in SEGS):
+        errs.append(f"{name}: [0x{addr:08X}, +{size}) 越出所有 MEMORY_SEGMENT")
+
+def main(a2l_in, elf, a2l_out):
+    syms, errs, miss = load_symbols(elf), [], []
+    text = open(a2l_in, encoding="utf-8").read()
+
+    def fix_meas(m):
+        name, dtype = m.group(2), m.group(3)
+        if name not in syms:
+            miss.append(name); return m.group(0)
+        addr, size = syms[name]
+        unit = SIZE.get(dtype, 1)
+        if size % unit:
+            errs.append(f"{name}: ELF 长度 {size} 不是 {dtype}({unit}B) 的整数倍")
+        check(name, addr, size, unit, errs)
+        return f"{m.group(1)}0x{addr:08X}"
+
+    def fix_char(m):
+        name = m.group(2)
+        if name not in syms:
+            miss.append(name); return m.group(0)
+        addr, size = syms[name]
+        check(name, addr, size, min(size, 4), errs)
+        return f"{m.group(1)}0x{addr:08X}"
+
+    text = CHAR.sub(fix_char, MEAS.sub(fix_meas, text))
+    open(a2l_out, "w", encoding="utf-8").write(text)
+    for line in [f"[MISS] {n}" for n in miss] + [f"[ERR ] {e}" for e in errs]:
+        print(line)
+    return 1 if (miss or errs) else 0                 # 非 0 让 CI 流水线失败
+
+if __name__ == "__main__":
+    sys.exit(main(*sys.argv[1:4]))</pre>
+    <p>脚本的工程细节：① <code>STT_OBJECT</code> 过滤掉函数符号；② <strong>静态（<code>static</code>）变量在符号表里是 <code>STB_LOCAL</code>，不同文件可同名</strong>，生产脚本需用 <code>.debug_info</code>（DWARF）里的编译单元 + <code>DW_AT_location</code> 或链接器 map 消歧，此处简化为“名称唯一”；③ 越界检查用 <code>addr+size ≤ 段末</code>，既拦截“落在段外”又拦截“跨出段尾”；④ 数组 / 结构体成员（如 <code>g_ctl.torque</code>）用 <code>SYMBOL_LINK "g_ctl" 偏移</code> 或 DWARF 成员偏移处理；⑤ 用返回码让 CI 失败而不是只打印警告。</p>
+<pre># 刷写后 EPK 核对（pip install intelhex）：从 HEX 镜像读出 EPK 与 A2L 比较
+from intelhex import IntelHex
+ih  = IntelHex("vzc1.hex")
+epk = ih.gets(0x80080000, 20).decode("ascii")        # ADDR_EPK 处的 20 字节
+assert epk == "VZC1_CAL_20261206_01", f"EPK mismatch: {epk!r}"
+print("EPK OK:", epk)</pre>
+<pre>:: CI 最后三行（示意，工具名按实际替换）
+python a2l_fill_addr.py vzc1_noaddr.a2l vzc1.elf vzc1.a2l   :: ④ 回填 + 对齐/越界
+asap2checker vzc1.a2l --strict                              :: ⑤ 语法 / 引用 / 重叠检查
+python verify_epk.py vzc1.hex vzc1.a2l                      :: ⑥ HEX 内 EPK 与 A2L 一致</pre>
+
+    <h2 id="a2l-expert">专家专题</h2>
+
+    <h3>专题 1：BIT_MASK 与编译器位域排布的跨编译器陷阱</h3>
+    <p>C 标准<strong>没有规定位域的排布顺序和存储单元大小</strong>，属“实现定义”。同一个 <code>struct { uint16 gear:4; uint16 mode:4; ... }</code>，不同编译器 / 不同目标字节序会给出不同的 <code>BIT_MASK</code>。</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>不确定点</th><th>表现</th><th>对 A2L 的影响</th><th>稳妥做法</th></tr></thead>
+        <tbody>
+          <tr><td>位域分配方向</td><td>小端 GCC 通常从最低位开始；部分编译器在大端目标上从最高位开始</td><td>同样的 <code>gear:4</code>，掩码可能是 <code>0x000F</code> 也可能是 <code>0xF000</code></td><td>不依赖位域，改用 <code>uint16</code> + 显式宏 <code>#define GEAR_MASK 0x00F0u</code></td></tr>
+          <tr><td>存储单元类型</td><td>声明为 <code>uint8</code> 位域可能被拓宽到 <code>uint32</code> 的存储单元</td><td>A2L 写 <code>UBYTE</code> 而实际单元 4 字节 → 读到相邻字节，掩码错位</td><td>从 DWARF 里读 <code>DW_AT_byte_size</code> 决定 A2L 数据类型</td></tr>
+          <tr><td>跨单元位域</td><td>位域跨越存储单元边界时，有的编译器插入填充</td><td>字节偏移多出 1~3 字节</td><td>禁止位域跨单元，加 <code>static_assert(sizeof(...))</code></td></tr>
+          <tr><td>DWARF 版本</td><td>DWARF2/3 用 <code>DW_AT_bit_offset</code>（自单元最高位起算），DWARF4+ 用 <code>DW_AT_data_bit_offset</code>（自结构起始起算）</td><td>回填工具若按错版本换算，掩码左右颠倒</td><td>CI 固定编译器版本与 <code>-gdwarf-N</code>，并用已知值做单元测试</td></tr>
+          <tr><td>符号扩展</td><td>有符号位域（<code>int gear:4</code>）读出的 0xF 是 −1</td><td>BIT_MASK 提取后需符号扩展，不同工具实现不同</td><td>状态位域一律用无符号类型</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>专题 2：VIRTUAL_CHARACTERISTIC 与 DEPENDENT_CHARACTERISTIC</h3>
+    <p>这两个关键字让“标定参数之间的数学关系”进入 A2L：<strong>DEPENDENT_CHARACTERISTIC</strong>——某个 ECU 内存里真实存在的参数，其值由其它参数经公式<strong>自动计算</strong>得到（标定员只调“源参数”，工具重算并同步写入，避免手改两处不一致）；<strong>VIRTUAL_CHARACTERISTIC</strong>——一个只存在于标定工具中的“虚拟参数”（<code>ECU_ADDRESS</code> 不指向任何内存），用作公式的输入。两者的细节支持度因工具而异，务必以所用工具和 ASAM 规范版本为准。</p>
+<pre>/* 例：热保护限值 = 基础限值 × 衰减系数，标定员只改 VzcTorqueBase 与 VzcDerate */
+/begin CHARACTERISTIC VzcTorqueLimDerived "派生限值（工具自动计算后写入）" VALUE 0x80081028 RL_F32 0 CM_IDENT 0 250
+  /begin DEPENDENT_CHARACTERISTIC "X1 * X2" VzcTorqueBase VzcDerate /end DEPENDENT_CHARACTERISTIC
+/end CHARACTERISTIC</pre>
+    <p>使用注意：① 公式的变量依次是 <code>X1、X2…</code> 对应后面列出的名字顺序；② 依赖关系<strong>不要成环</strong>；③ ECU 端若自己也在运行时重新计算该值，两边会“打架”，必须约定谁是唯一写者；④ 量产 A2L 如果没有这类需求，宁可不用——一个只有特定工具能理解的特性，会降低 A2L 的可移植性。</p>
+
+    <h3>专题 3：A2L 合并（多核 / 多 SWC 拼接）</h3>
+    <p>多核 SoC 或多个软件组件各自生成 A2L，最后合并成一份交付。合并不是简单的“文本拼接”，必须做三类检查：</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>检查项</th><th>冲突表现</th><th>检查方法</th><th>处理策略</th></tr></thead>
+        <tbody>
+          <tr><td>名称冲突（MEASUREMENT / CHARACTERISTIC / COMPU_METHOD / RECORD_LAYOUT / AXIS_PTS）</td><td>CANape 报 duplicate；或悄悄用第一个覆盖后一个，换算全错</td><td>合并前对每类对象名建集合做交集；同名但定义不同者是高危</td><td>统一加前缀 <code>Core0_</code> / 模块名；公共 COMPU_METHOD 抽成基线一份</td></tr>
+          <tr><td>MEMORY_SEGMENT 重叠</td><td>两个核的标定段地址区间交叉 → 同一字节被两个对象认领</td><td>按起始地址排序后逐段比较 <code>end_i &gt; start_{i+1}</code></td><td>由链接规划统一分配段；重叠直接判失败</td></tr>
+          <tr><td>IF_DATA XCP 重复 / EVENT 编号冲突</td><td>多份 <code>PROTOCOL_LAYER</code>、事件编号 0 被两个核各定义一次</td><td>合并后 EVENT 编号必须连续且全局唯一</td><td>由“从站 / 核”分别建 MODULE，或重新统一编号并同步 ECU 配置</td></tr>
+          <tr><td>EPK 与 ADDR_EPK</td><td>各核各有 EPK，工具只校验第一个</td><td>合并后 <code>EPK</code> 唯一；多 EPK 用多条 <code>ADDR_EPK</code></td><td>以“整车软件包”的版本号作为唯一 EPK 字符串</td></tr>
+        </tbody>
+      </table>
+    </div>
+<pre>#!/usr/bin/env python3
+# 合并前的最小体检：同名冲突 + 段重叠（输入：若干 A2L 文本）
+import re, sys, collections
+names = collections.defaultdict(set)
+segs  = []
+for path in sys.argv[1:]:
+    t = open(path, encoding="utf-8").read()
+    for kind, n in re.findall(r'/begin (MEASUREMENT|CHARACTERISTIC|COMPU_METHOD|RECORD_LAYOUT|AXIS_PTS)\s+(\w+)', t):
+        names[(kind, n)].add(path)
+    for n, a, s in re.findall(r'/begin MEMORY_SEGMENT\s+(\w+)\s+"[^"]*"\s+\w+\s+\w+\s+\w+\s+(0x[0-9A-Fa-f]+)\s+(0x[0-9A-Fa-f]+)', t):
+        segs.append((int(a, 16), int(a, 16) + int(s, 16), n, path))
+bad = [k for k, v in names.items() if len(v) &gt; 1]
+segs.sort()
+bad += [("OVERLAP", a[2], b[2]) for a, b in zip(segs, segs[1:]) if a[1] &gt; b[0]]
+print("\n".join(map(str, bad)) or "merge precheck OK")
+sys.exit(1 if bad else 0)</pre>
+
+    <h3>专题 4：MEMORY_SEGMENT 与 x06 Overlay 的对应关系</h3>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>A2L 声明</th><th>x06 的硬件概念</th><th>XCP 命令里的对质点</th><th>常见对不上的原因</th></tr></thead>
+        <tbody>
+          <tr><td><code>DATA FLASH INTERN 0x80080000 0x10000</code></td><td>被 Overlay 重映射的 Flash 窗口（<code>CAL_SEG_BASE / CAL_SEG_LEN</code>）</td><td><a href="x14.html#cmd-GET_SEGMENT_INFO">GET_SEGMENT_INFO</a></td><td>A2L 写 64KB 而 OVC 窗口只配了 32KB → 后半段改了不生效</td></tr>
+          <tr><td><code>SEGMENT 0x00 0x02 ...</code> 的“2”</td><td>参考页 + 工作页</td><td><a href="x14.html#cmd-GET_PAGE_INFO">GET_PAGE_INFO</a>、<a href="x14.html#cmd-SET_CAL_PAGE">SET_CAL_PAGE</a></td><td>页数写 1 → 工具没有“切页”按钮</td></tr>
+          <tr><td><code>PAGE 0</code> 禁写 / <code>PAGE 1</code> 可写</td><td>Page 0 = Flash（RP），Page 1 = EMEM/LMU（WP）</td><td>写 PAGE 0 返回 <code>ERR_ACCESS_DENIED</code></td><td>访问属性与 ECU 实现相反 → 要么都能写、要么都不能写</td></tr>
+          <tr><td><code>CHECKSUM XCP_CRC_32 0x10000</code></td><td>可校验最大块</td><td><a href="x14.html#cmd-BUILD_CHECKSUM">BUILD_CHECKSUM</a></td><td>A2L 校验长度应 ≥ 实际请求长度，否则 <code>ERR_OUT_OF_RANGE</code></td></tr>
+          <tr><td><code>CHARACTERISTIC</code> 地址在段内</td><td>应用始终以 Flash 地址访问，Overlay 硬件透明重定向</td><td>读写命令里的地址不变，页切换由 <a href="x14.html#cmd-SET_CAL_PAGE">SET_CAL_PAGE</a> 完成</td><td>把地址写成 EMEM 地址会绕过 Overlay，失去“一键回到参考页”能力</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="callout pitfall">
+      <div class="callout-title">一句话记忆：A2L 与 ECU 的“三位一体”</div>
+      <div>
+        <strong>地址靠 ELF，契约靠 IF_DATA，防呆靠 EPK。</strong>地址会漂移，所以自动回填；契约是双方的约定，所以逐项对照；版本会错配，所以每次刷写后用 EPK 对质。三者缺一，就会出现“连得上、读得到、改了不对”的静默事故。
+      </div>
+    </div>
+
+    <h2 id="a2l-errors">A2L 现场排障全矩阵（16 条）</h2>
+    <p>下表按“现象 → 根因 → 定位方法 → 修复”组织，所有案例均基于 VZC-1 虚构工程。定位时优先使用“读内存比对”——用 <a href="x14.html#cmd-SET_MTA">SET_MTA</a> + <a href="x14.html#cmd-UPLOAD">UPLOAD</a>/<a href="x14.html#cmd-SHORT_UPLOAD">SHORT_UPLOAD</a> 直接读原始字节，它绕过了所有 A2L 换算，是判断“问题在 A2L 还是在 ECU”的分水岭。</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>#</th><th>现象</th><th>根因</th><th>定位方法</th><th>修复</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td>工具提示 EPK 不匹配 / 连上后弹窗警告</td><td>A2L 的 <code>EPK "VZC1_CAL_20261206_01"</code> 与 ECU <code>0x80080000</code> 处字符串不同（旧 A2L 配新固件，或 EPK 被截断/多一个 NUL）</td><td>读 <code>ADDR_EPK</code> 处 20 字节与 A2L 对比</td><td>用同一次构建的 A2L；CI 在打包阶段比对 HEX 与 A2L 的 EPK</td></tr>
+          <tr><td>2</td><td>数值“像是对的但跳动异常”，或高低字节混杂相邻变量</td><td>地址错位 1 字节（<code>0x70014821</code> 误写成 <code>0x70014820</code> 之外）；多出于手工修改或旧 ELF 回填</td><td>对已知常量变量读原始字节，看是否偏 1 字节</td><td>重新回填；脚本检查 <code>addr % sizeof</code> 对齐</td></tr>
+          <tr><td>3</td><td>float / int 读出天文数字（如 1.4e-38 或 −32768 量级）</td><td>大小端反：A2L 写 <code>MSB_FIRST</code> 而 ECU 是小端（应 <code>MSB_LAST</code>）</td><td>读已知值 0x1234 看字节序是 <code>34 12</code> 还是 <code>12 34</code></td><td>统一 <code>MOD_COMMON.BYTE_ORDER</code>，并区分协议层 BYTE_ORDER</td></tr>
+          <tr><td>4</td><td>改 Map 的 (x=2,y=1) 却影响了 (x=1,y=2)，曲面仍“像曲面”</td><td><code>ROW_DIR</code> / <code>COLUMN_DIR</code> 与 C 数组 <code>[y][x]</code> / <code>[x][y]</code> 声明颠倒</td><td>写入独特值 777.0 到 (1,0)，对照偏移 <code>4·S</code> 与 <code>NY·S</code></td><td>以 C 数组为准修正 RECORD_LAYOUT，并在代码评审里写明维度顺序</td></tr>
+          <tr><td>5</td><td>温度 25 °C 显示 6900 °C，或写 25 实际写入 −38</td><td><code>COEFFS</code> 把读方向公式抄进 RAT_FUNC（b/f 写反或 c 符号反）：应 <code>0 10 400 0 0 1</code> 而不是 <code>0 0.1 -40 0 0 1</code></td><td>对 Raw = 650 手算期望值</td><td>按“RAT_FUNC 是 PHYS→INT”重推；加入 COMPU_METHOD 单元测试</td></tr>
+          <tr><td>6</td><td>CONNECT 成功后块上传/DAQ 偶发丢字节或 <code>ERR_OUT_OF_RANGE</code></td><td>A2L <code>MAX_CTO</code> 与 ECU <code>XcpMaxCto</code> 冲突（A2L 写 64，ECU 实际 8）</td><td>对比 <a href="x14.html#cmd-CONNECT">CONNECT</a> 响应的 MAX_CTO 与 A2L</td><td>以 CONNECT 响应为准修正 A2L 或改 ECU 配置并重编</td></tr>
+          <tr><td>7</td><td>总线上看到 0x7A1 请求，没有任何应答</td><td><code>CAN_ID_MASTER</code> / <code>CAN_ID_SLAVE</code> 写反，或 ECU PDU 配置与 A2L 不一致</td><td>总线抓包看主站实际发出的 ID</td><td>对照 <a href="x09.html">x09</a> 与 ECU CAN 配置；以 0x7A0 为主站→从站</td></tr>
+          <tr><td>8</td><td>标量读出奇怪的小数 / 位模式对不上</td><td><code>RECORD_LAYOUT</code> 数据类型与 C 变量不符（A2L <code>FLOAT32</code> 而 C 是 <code>uint16</code>）</td><td>读 <code>st_size</code> 与 A2L 数据类型长度对比</td><td>以 ELF/DWARF 类型为准重新生成布局映射</td></tr>
+          <tr><td>9</td><td>全部地址 <code>0x00000000</code> 或统一读 0</td><td>未执行回填，A2L 仍是无地址模板</td><td>搜索 <code>ECU_ADDRESS 0x0</code></td><td>在 CI 加“零地址为 0 条”的门禁</td></tr>
+          <tr><td>10</td><td>只能 Polling，DAQ 列表为空</td><td><code>IF_DATA XCP</code> 缺 <code>DAQ</code> / <code>EVENT</code>，或 A2ML 不匹配导致解析不到</td><td>用工具查看解析后的 EVENT 列表</td><td>补齐 EVENT，编号与 ECU 一致</td></tr>
+          <tr><td>11</td><td>信号显示的时间轴间隔比预期大 10 倍</td><td><code>EVENT</code> 的时基单位码或周期写错（<code>0x04 5</code> 当成了 50ms）</td><td>用示波器 / 时间戳核对实际周期</td><td>对照 ECU 任务周期与规范 TIMESTAMP 单位码修正</td></tr>
+          <tr><td>12</td><td>位标志始终为 0 或显示异常大</td><td><code>BIT_MASK</code> 缺失 / 与编译器位域布局不符（0x00F0 写成 0xF000）</td><td>读整字，手算 <code>raw &amp; mask &gt;&gt; shift</code></td><td>用显式掩码宏代替位域；跨编译器升级后回归测试</td></tr>
+          <tr><td>13</td><td>某些标定量改了不生效 / 反而覆盖到相邻参数</td><td><code>MEMORY_SEGMENT</code> 大小或起点与 Overlay 窗口 / 链接段不一致，对象落在窗口外</td><td>对比 <a href="x14.html#cmd-GET_SEGMENT_INFO">GET_SEGMENT_INFO</a> 与 A2L 段</td><td>统一链接脚本、OVC 与 A2L 的三处常量</td></tr>
+          <tr><td>14</td><td>曲线 / Map 的轴点显示乱序或相邻点值重复</td><td>COM_AXIS 引用了错误的 <code>AXIS_PTS</code>，或轴点数 <code>NoAxisPts</code> 与 ECU 实际不符</td><td>读轴点原始字节检查是否单调</td><td>修正 <code>AXIS_PTS_REF</code>；增加单调性检查</td></tr>
+          <tr><td>15</td><td>导入报 <code>Unknown keyword XCP_ON_CAN</code>，或 IF_DATA 字段整体错位</td><td>A2ML 缺失或版本与 <code>PROTOCOL_LAYER</code> 字段数不符</td><td>在工具日志里看第一个解析错误位置</td><td>使用官方 AML 模板，勿手抄</td></tr>
+          <tr><td>16</td><td>合并多核 A2L 后个别信号换算错、两个核同名变量只剩一个</td><td>名称冲突被静默覆盖；同名 COMPU_METHOD 内容不同</td><td>运行合并预检脚本（同名 + 段重叠）</td><td>统一前缀；公共换算抽基线；冲突即失败</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="callout pitfall">
+      <div class="callout-title">排障 5 步法（不要一上来就怀疑 CANape）</div>
+      <div>
+        ① 用 <code>UPLOAD</code> 读原始字节，确认 ECU 内存“本身对不对”；② 手算期望 Raw 与物理值，判断问题在“换算”还是“地址”；③ 核对 <code>EPK</code> 与构建号，排除版本错配；④ 比对 <code>CONNECT</code> / <code>GET_DAQ_PROCESSOR_INFO</code> / <code>GET_SEGMENT_INFO</code> 的响应与 A2L 的 IF_DATA 对应字段；⑤ 修复后加入 CI 门禁，防止回归。更多量产边界问题见 <a href="x12.html">x12</a>。
+      </div>
+    </div>
+
+    <h2>量产交付前的 A2L 检查清单</h2>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>#</th><th>检查项</th><th>通过标准</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td>A2L 与 HEX/ELF 同次构建</td><td>构建号、哈希一致，EPK 字符串一致</td></tr>
+          <tr><td>2</td><td>无零地址、无重复地址冲突</td><td><code>ECU_ADDRESS 0x0</code> 数量 = 0；同地址对象均为设计内的别名</td></tr>
+          <tr><td>3</td><td>每个对象落在某个 MEMORY_SEGMENT 内</td><td>对象起点与 <code>起点+长度</code> 都在段内</td></tr>
+          <tr><td>4</td><td>COMPU_METHOD / RECORD_LAYOUT 引用闭合</td><td>无未定义引用，无同名异义</td></tr>
+          <tr><td>5</td><td>IF_DATA 与 ECU 配置逐项一致</td><td>MAX_CTO/DTO、CAN ID、EVENT 编号/周期、DAQ 模式全部核对</td></tr>
+          <tr><td>6</td><td>字节序与对齐</td><td><code>BYTE_ORDER MSB_LAST</code>（小端目标），对齐表与编译器一致</td></tr>
+          <tr><td>7</td><td>位域 / BIT_MASK 回归</td><td>跨编译器版本用已知值验证</td></tr>
+          <tr><td>8</td><td>二维 / 三维表的行列方向</td><td>用单格独特值读写实测</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <section class="quiz-box" aria-label="第 8 章自测">
+      <h3>第 8 章自测（12 题，点击提交批改）</h3>
+      <div class="quiz-q" data-answer="B">
+        <p><strong>1.</strong> 固件重新编译后忘了用新 <code>.elf</code> 更新 <code>.a2l</code> 就连 CANape 做在线标定，最可能发生什么？</p>
+        <label class="quiz-opt"><input type="radio" name="q8_1" value="A"> A. CANape 一定无法 CONNECT</label>
+        <label class="quiz-opt"><input type="radio" name="q8_1" value="B"> B. 静默事故：连接成功，但读到乱码波形，一改参数可能直接写坏相邻全局变量</label>
+        <label class="quiz-opt"><input type="radio" name="q8_1" value="C"> C. ECU 会自动把新地址发给 CANape</label>
+        <label class="quiz-opt"><input type="radio" name="q8_1" value="D"> D. 只会让波形颜色错乱，无其它影响</label>
+        <div class="quiz-exp">XCP 只认数字地址，不校验变量名；地址过期会写错内存。必须用 EPK 做防呆，并把 A2L 与固件绑定发布。</div>
+      </div>
+      <div class="quiz-q" data-answer="D">
+        <p><strong>2.</strong> A2L 的 <code>BYTE_ORDER MSB_LAST</code> 表示什么？</p>
+        <label class="quiz-opt"><input type="radio" name="q8_2" value="A"> A. 大端（Motorola）</label>
+        <label class="quiz-opt"><input type="radio" name="q8_2" value="B"> B. 仅最后一个字节取反</label>
+        <label class="quiz-opt"><input type="radio" name="q8_2" value="C"> C. 位序从最高位开始</label>
+        <label class="quiz-opt"><input type="radio" name="q8_2" value="D"> D. 最高有效字节在最后，即小端（Intel）</label>
+        <div class="quiz-exp">MSB_LAST = 最高字节在最后 = 小端；MSB_FIRST 才是大端。TriCore/ARM 小端目标写 MSB_LAST。</div>
+      </div>
+      <div class="quiz-q" data-answer="A">
+        <p><strong>3.</strong> 温度物理关系 <code>PHYS = 0.1·raw − 40</code>，对应的 <code>RAT_FUNC</code> 系数应为？</p>
+        <label class="quiz-opt"><input type="radio" name="q8_3" value="A"> A. <code>COEFFS 0 10 400 0 0 1</code></label>
+        <label class="quiz-opt"><input type="radio" name="q8_3" value="B"> B. <code>COEFFS 0 0.1 -40 0 0 1</code></label>
+        <label class="quiz-opt"><input type="radio" name="q8_3" value="C"> C. <code>COEFFS 0 10 -400 0 0 1</code></label>
+        <label class="quiz-opt"><input type="radio" name="q8_3" value="D"> D. <code>COEFFS 0 1 40 0 0 10</code></label>
+        <div class="quiz-exp">RAT_FUNC 是 PHYS→INT：raw = 10·PHYS + 400。选项 B 是把“读方向”公式直接抄进去，方向写反。</div>
+      </div>
+      <div class="quiz-q" data-answer="C">
+        <p><strong>4.</strong> 转速分辨率 0.25 rpm/LSB，raw = 9600 时物理值是多少？</p>
+        <label class="quiz-opt"><input type="radio" name="q8_4" value="A"> A. 9600 rpm</label>
+        <label class="quiz-opt"><input type="radio" name="q8_4" value="B"> B. 38400 rpm</label>
+        <label class="quiz-opt"><input type="radio" name="q8_4" value="C"> C. 2400 rpm</label>
+        <label class="quiz-opt"><input type="radio" name="q8_4" value="D"> D. 600 rpm</label>
+        <div class="quiz-exp"><code>COEFFS 0 4 0 0 0 1</code>：PHYS = INT/4 = 9600/4 = 2400 rpm。</div>
+      </div>
+      <div class="quiz-q" data-answer="D">
+        <p><strong>5.</strong> 16 位 raw = <code>0x3A7C</code>，<code>BIT_MASK 0x00F0</code>，提取值为？</p>
+        <label class="quiz-opt"><input type="radio" name="q8_5" value="A"> A. 0xA</label>
+        <label class="quiz-opt"><input type="radio" name="q8_5" value="B"> B. 0x70</label>
+        <label class="quiz-opt"><input type="radio" name="q8_5" value="C"> C. 0xC</label>
+        <label class="quiz-opt"><input type="radio" name="q8_5" value="D"> D. 7</label>
+        <div class="quiz-exp">0x3A7C &amp; 0x00F0 = 0x0070；掩码最低置位位是 bit4，右移 4 位得 7。先掩码移位，再换算。</div>
+      </div>
+      <div class="quiz-q" data-answer="A">
+        <p><strong>6.</strong> 4×4 FLOAT32 的 MAP，base = <code>0x80081100</code>，<code>ROW_DIR</code> 下格点 (x=2, y=1) 的地址是？</p>
+        <label class="quiz-opt"><input type="radio" name="q8_6" value="A"> A. <code>0x80081118</code></label>
+        <label class="quiz-opt"><input type="radio" name="q8_6" value="B"> B. <code>0x80081124</code></label>
+        <label class="quiz-opt"><input type="radio" name="q8_6" value="C"> C. <code>0x80081108</code></label>
+        <label class="quiz-opt"><input type="radio" name="q8_6" value="D"> D. <code>0x80081110</code></label>
+        <div class="quiz-exp">ROW_DIR：索引 = y·NX + x = 6，偏移 6·4 = 0x18。COLUMN_DIR 则是 0x24（地址 0x80081124）。</div>
+      </div>
+      <div class="quiz-q" data-answer="B">
+        <p><strong>7.</strong> 下面哪种轴类型<strong>不占用</strong> ECU 内存，且不能在线改轴点？</p>
+        <label class="quiz-opt"><input type="radio" name="q8_7" value="A"> A. <code>STD_AXIS</code></label>
+        <label class="quiz-opt"><input type="radio" name="q8_7" value="B"> B. <code>FIX_AXIS</code></label>
+        <label class="quiz-opt"><input type="radio" name="q8_7" value="C"> C. <code>COM_AXIS</code></label>
+        <label class="quiz-opt"><input type="radio" name="q8_7" value="D"> D. <code>CURVE_AXIS</code></label>
+        <div class="quiz-exp">FIX_AXIS 的轴点由 <code>FIX_AXIS_PAR*</code> 公式生成，ECU 内无对应数据；STD_AXIS 自带轴点，COM_AXIS 共享 AXIS_PTS。</div>
+      </div>
+      <div class="quiz-q" data-answer="C">
+        <p><strong>8.</strong> <code>LINEAR</code> 与 <code>RAT_FUNC</code> 在方向上的区别是？</p>
+        <label class="quiz-opt"><input type="radio" name="q8_8" value="A"> A. 两者都是 INT→PHYS</label>
+        <label class="quiz-opt"><input type="radio" name="q8_8" value="B"> B. 两者都是 PHYS→INT</label>
+        <label class="quiz-opt"><input type="radio" name="q8_8" value="C"> C. LINEAR 为 INT→PHYS（PHYS=a·INT+b），RAT_FUNC 为 PHYS→INT</label>
+        <label class="quiz-opt"><input type="radio" name="q8_8" value="D"> D. 方向取决于工具设置</label>
+        <div class="quiz-exp">抄系数时务必注意方向：LINEAR 的 a b 不能直接当 RAT_FUNC 的 b c 使用。</div>
+      </div>
+      <div class="quiz-q" data-answer="B">
+        <p><strong>9.</strong> 要在线只改状态字中的 4 位而不影响其余位，应使用哪条 XCP 命令？</p>
+        <label class="quiz-opt"><input type="radio" name="q8_9" value="A"> A. 整字 <code>DOWNLOAD</code></label>
+        <label class="quiz-opt"><input type="radio" name="q8_9" value="B"> B. <code>MODIFY_BITS</code></label>
+        <label class="quiz-opt"><input type="radio" name="q8_9" value="C"> C. <code>SET_DAQ_PTR</code></label>
+        <label class="quiz-opt"><input type="radio" name="q8_9" value="D"> D. <code>FREE_DAQ</code></label>
+        <div class="quiz-exp">MODIFY_BITS 做读-改-写；整字 DOWNLOAD 会覆盖同字其它位，可能引发竞态或误清除。</div>
+      </div>
+      <div class="quiz-q" data-answer="A">
+        <p><strong>10.</strong> 回填 A2L 地址时，哪类符号最需要特别消歧？</p>
+        <label class="quiz-opt"><input type="radio" name="q8_10" value="A"> A. 不同源文件里同名的 <code>static</code> 变量（STB_LOCAL）</label>
+        <label class="quiz-opt"><input type="radio" name="q8_10" value="B"> B. 全局唯一的 <code>const</code> 数组</label>
+        <label class="quiz-opt"><input type="radio" name="q8_10" value="C"> C. 函数符号</label>
+        <label class="quiz-opt"><input type="radio" name="q8_10" value="D"> D. 链接脚本中的 <code>ASSERT</code></label>
+        <div class="quiz-exp">静态变量的局部符号可同名，只用名称查符号表会命中错误对象，需结合 DWARF 编译单元或 map 文件。</div>
+      </div>
+      <div class="quiz-q" data-answer="D">
+        <p><strong>11.</strong> 合并两份多核 A2L 时，下列哪项<strong>不是</strong>必须检查的？</p>
+        <label class="quiz-opt"><input type="radio" name="q8_11" value="A"> A. 对象名称冲突</label>
+        <label class="quiz-opt"><input type="radio" name="q8_11" value="B"> B. MEMORY_SEGMENT 重叠</label>
+        <label class="quiz-opt"><input type="radio" name="q8_11" value="C"> C. EVENT 编号唯一</label>
+        <label class="quiz-opt"><input type="radio" name="q8_11" value="D"> D. 文件内注释的语言是否为中文</label>
+        <div class="quiz-exp">注释内容不影响解析与语义；名称、段、事件编号与 EPK 才是合并的核心风险。</div>
+      </div>
+      <div class="quiz-q" data-answer="C">
+        <p><strong>12.</strong> A2L 的 <code>MAX_CTO</code> 与 ECU 实际不一致，最佳做法是？</p>
+        <label class="quiz-opt"><input type="radio" name="q8_12" value="A"> A. 忽略，XCP 会自动协商</label>
+        <label class="quiz-opt"><input type="radio" name="q8_12" value="B"> B. 只在 CANape 里手动调小块大小</label>
+        <label class="quiz-opt"><input type="radio" name="q8_12" value="C"> C. 以 CONNECT 响应的实际值为准，修正 A2L 或 ECU 配置并让二者在 CI 中自动比对</label>
+        <label class="quiz-opt"><input type="radio" name="q8_12" value="D"> D. 把 A2L 的值设得尽量大</label>
+        <div class="quiz-exp">A2L 是“声明”，CONNECT 响应是“事实”；二者必须一致，最好在 CI 与启动自检中自动校验。</div>
+      </div>
+      <button type="button" class="v3-btn primary" data-quiz-submit>提交批改</button>
+      <div class="v3-verdict" data-quiz-result style="margin-top:10px;">选好答案后点击提交批改。</div>
+    </section>
+
+    <div class="pager">
+      <a href="x07.html"><small>← 上一章</small><strong>x07 · ECU 刷写 PGM 与内存布局</strong></a>
+      <a href="x09.html"><small>下一章 →</small><strong>x09 · 传输层详解：CAN/CAN-FD 与以太网</strong></a>
+    </div>
+  </main>
+</div>
+
+<script>
+(function () {
+  var a2lLines = [
+    {
+      code: 'EPK "VZC1_CAL_20261206_01"   ADDR_EPK 0x80080000',
+      tag: '防呆指纹 (推荐)',
+      level: 'ok',
+      explain: '<strong>EPK</strong>：烧在 Flash 固定地址的指纹字符串。工具连上后读 <code>ADDR_EPK</code> 处的字节与 A2L 比对，不匹配立即报警，杜绝“旧 A2L 配新软件”改飞内存。注意比对不含结尾 NUL。'
+    },
+    {
+      code: '/begin MEASUREMENT VzcMotorSpd "电机转速" SWORD CM_RPM 1 0 -20000 20000',
+      tag: '观测量定义',
+      level: 'ok',
+      explain: '<strong>MEASUREMENT</strong>：<code>SWORD</code> 表示有符号 16 位整数（2 字节），经 <code>CM_RPM</code> 换算，量程 [-20000, 20000]。MEASUREMENT 在标定工具中默认只读。'
+    },
+    {
+      code: '  ECU_ADDRESS 0x70014820   /* 注意：每次重编译会变化！ */',
+      tag: '必须随 ELF 同步',
+      level: 'warn',
+      explain: '<strong>ECU_ADDRESS</strong>：变量在当前链接版本中的真实绝对地址。增删变量后若未重新回填，DAQ 将采到错误内存；同时需检查地址对齐与是否落在 <code>MEAS_RAM</code> 段内。'
+    },
+    {
+      code: '  BIT_MASK 0x00F0   /* UWORD 状态字的 bit4~7 */',
+      tag: '位掩码',
+      level: 'warn',
+      explain: '<strong>BIT_MASK</strong>：先 AND 掩码，再右移到最低置位位（此处右移 4），然后才应用 COMPU_METHOD。位域布局随编译器而异，掩码写错会读到相邻字段。'
+    },
+    {
+      code: '/begin CHARACTERISTIC VzcTorqueLim "扭矩上限" VALUE 0x80081020 RL_F32 0 CM_IDENT 0.0 250.0',
+      tag: '标定量 (Flash 基址)',
+      level: 'ok',
+      explain: '<strong>CHARACTERISTIC</strong>：<code>VALUE</code> 是单个标量；地址 <code>0x80081020</code> 位于 PFlash 参考页，Overlay 硬件在切换到 Working Page 后透明重定向，应用仍使用同一个地址。'
+    },
+    {
+      code: '  /begin IF_DATA XCP /begin DAQ_EVENT FIXED_EVENT_LIST EVENT 0x00 /end DAQ_EVENT',
+      tag: '绑定采样事件',
+      level: 'ok',
+      explain: '<strong>DAQ_EVENT</strong>：指定该观测量固定绑定 <code>Event 0</code>（5ms 任务）。<code>FIXED_EVENT_LIST</code> 表示工具不得改到别的事件，编号必须与 ECU 的事件通道一致。'
+    },
+    {
+      code: 'CAN_ID_MASTER 0x7A0   CAN_ID_SLAVE 0x7A1   BAUDRATE 500000',
+      tag: '传输层参数',
+      level: 'ok',
+      explain: '<strong>XCP_ON_CAN</strong>：主站→从站 <code>0x7A0</code>，从站→主站 <code>0x7A1</code>。必须与 ECU 的 CAN Rx/Tx PDU 配置严格一致；两个 ID 写反会表现为“无响应”。'
+    },
+    {
+      code: '0x08 0x0008 BYTE_ORDER_MSB_LAST ADDRESS_GRANULARITY_BYTE   /* PROTOCOL_LAYER */',
+      tag: 'MAX_CTO / MAX_DTO',
+      level: 'warn',
+      explain: '<strong>PROTOCOL_LAYER</strong>：<code>MAX_CTO=8</code>、<code>MAX_DTO=8</code> 须与 CONNECT 响应一致；协议层 BYTE_ORDER 与 <code>MOD_COMMON.BYTE_ORDER</code> 是两个独立的开关。'
+    },
+    {
+      code: 'BYTE_ORDER MSB_FIRST  /* 警告：TriCore / ARM 小端目标应为 MSB_LAST！ */',
+      tag: '高频致命错误',
+      level: 'bad',
+      explain: '<strong>大小端错配！</strong>小端目标必须写 <code>MSB_LAST</code>，如果错写成 <code>MSB_FIRST</code>（大端），所有大于 1 字节的 float/int 数值都会字节倒序变成天文数字。'
+    },
+    {
+      code: 'COMPU_METHOD CM_TEMP RAT_FUNC "%.1" "degC" COEFFS 0 0.1 -40 0 0 1',
+      tag: 'COEFFS 方向写反',
+      level: 'bad',
+      explain: '<strong>RAT_FUNC 是 PHYS→INT！</strong>PHYS=0.1·raw−40 对应的正确系数应为 <code>0 10 400 0 0 1</code>。写成 <code>0 0.1 -40</code> 会让 25 °C 变成 INT=−38，读回 650 变成 6900 °C。'
+    },
+    {
+      code: 'RECORD_LAYOUT RL_MAP_STD_U16 ... FNC_VALUES 5 UWORD COLUMN_DIR DIRECT',
+      tag: '布局方向',
+      level: 'warn',
+      explain: '<strong>COLUMN_DIR</strong>：Y 下标变化最快，地址 = base + (x·NY + y)·S。与 C 数组 <code>[x][y]</code> 对应；若 C 是 <code>[y][x]</code> 则应为 ROW_DIR，颠倒时工具不会报错，只会改到邻格。'
+    }
+  ];
+  XcpLabs.mountAuditor(document.getElementById('l09AuditList'), document.getElementById('l09AuditVerdict'), a2lLines);
+
+  function updateCompu() {
+    var phys = parseFloat(document.getElementById('l09Phys').value) || 0;
+    var b = parseFloat(document.getElementById('l09B').value) || 1;
+    var c = parseFloat(document.getElementById('l09C').value) || 0;
+    var raw = Math.round(b * phys + c);
+    var clamped = Math.max(0, Math.min(65535, raw));
+    var back = (clamped - c) / b;
+    document.getElementById('l09Raw').textContent = clamped + ' (0x' + clamped.toString(16).toUpperCase().padStart(4, '0') + ')';
+    document.getElementById('l09Bytes').textContent = XcpLabs.toLEBytes(clamped, 2).join(' ');
+    document.getElementById('l09Back').textContent = back.toFixed(2) + ' Nm';
+  }
+  ['l09Phys', 'l09B', 'l09C'].forEach(function (id) { document.getElementById(id).addEventListener('input', updateCompu); });
+  updateCompu();
+
+  function updateMask() {
+    var raw = parseInt(document.getElementById('l09MaskRaw').value, 16);
+    var mask = parseInt(document.getElementById('l09MaskVal').value, 16);
+    if (isNaN(raw) || isNaN(mask) || mask === 0) {
+      ['l09MaskAnd', 'l09MaskShift', 'l09MaskField'].forEach(function (id) { document.getElementById(id).textContent = '-'; });
+      return;
+    }
+    var shift = 0;
+    while (((mask >>> shift) & 1) === 0 && shift < 31) { shift++; }
+    var anded = (raw & mask) >>> 0;
+    document.getElementById('l09MaskAnd').textContent = '0x' + anded.toString(16).toUpperCase().padStart(4, '0');
+    document.getElementById('l09MaskShift').textContent = shift + ' 位';
+    document.getElementById('l09MaskField').textContent = (anded >>> shift) + ' (0x' + (anded >>> shift).toString(16).toUpperCase() + ')';
+  }
+  ['l09MaskRaw', 'l09MaskVal'].forEach(function (id) { document.getElementById(id).addEventListener('input', updateMask); });
+  updateMask();
+
+  function hex8(n) { return '0x' + (n >>> 0).toString(16).toUpperCase().padStart(8, '0'); }
+  function updateLayout() {
+    var nx = parseInt(document.getElementById('l09Nx').value, 10) || 1;
+    var ny = parseInt(document.getElementById('l09Ny').value, 10) || 1;
+    var x = parseInt(document.getElementById('l09X').value, 10) || 0;
+    var y = parseInt(document.getElementById('l09Y').value, 10) || 0;
+    var s = parseInt(document.getElementById('l09Esz').value, 10) || 1;
+    var base = 0x80081100;
+    if (x >= nx || y >= ny) {
+      document.getElementById('l09Row').textContent = '下标越界';
+      document.getElementById('l09Col').textContent = '下标越界';
+      document.getElementById('l09Diff').textContent = '-';
+      return;
+    }
+    var row = base + (y * nx + x) * s;
+    var col = base + (x * ny + y) * s;
+    document.getElementById('l09Row').textContent = hex8(row) + '（索引 ' + (y * nx + x) + '）';
+    document.getElementById('l09Col').textContent = hex8(col) + '（索引 ' + (x * ny + y) + '）';
+    document.getElementById('l09Diff').textContent = Math.abs(row - col) + ' B';
+  }
+  ['l09Nx', 'l09Ny', 'l09X', 'l09Y', 'l09Esz'].forEach(function (id) { document.getElementById(id).addEventListener('input', updateLayout); });
+  updateLayout();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,415 @@
+<!doctype html><html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="怎么从网络名查到封装脚、端口、HSIOM 和外设？"><title>m05 引脚查找法 | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="manual.css"><link rel="stylesheet" href="../chip/deep.css"><script src="m05.js" defer></script><link rel="stylesheet" href="../shared/v3-stage.css"><script src="../shared/v3-stage.js" defer></script><script src="wave4-v3.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script></head><body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录"><header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ 入门目录</a><a class="home" href="../index.html">⌂ 总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label><div class="shell"><aside id="sidebar" aria-label="手册阅读入门 · 6 章"><div class="vol-h">手册阅读入门 · 6 章</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li><li><a href="m00.html"><span class="no">00</span><span>资料地图</span></a></li><li><a href="m01.html"><span class="no">01</span><span>型号与版本</span></a></li><li><a href="m02.html"><span class="no">02</span><span>读 Datasheet</span></a></li><li><a href="m03.html"><span class="no">03</span><span>读寄存器表</span></a></li><li><a href="m04.html"><span class="no">04</span><span>读写陷阱</span></a></li><li><a href="m05.html" class="active" aria-current="page"><span class="no">05</span><span>引脚查找法</span></a></li></ol><div class="vol-nav"><a href="../index.html">全书总目录</a></div></aside><main class="doc"><div class="doc-kicker">手册阅读入门 · 05</div><h1>从一根板级信号<br><em>找到软件配置</em></h1><p class="lede">原理图上的网络名、封装上的脚号、芯片的端口号、复用表里的列、HSIOM 寄存器里的数值、外设实例和驱动里的通道，是同一根线的七个名字。本篇教你在数据手册里一页一页地把它们串起来，并用课堂板 HB-1 的五根线完整走一遍，最后学会反过来查：想要某个外设功能，能用哪些脚。</p>
+<div class="notice"><strong>证据范围：</strong>脚号、端口和复用来自 Datasheet 002-28876 Rev.*J（下称 D1）第 35–69 页的引脚图与 Table 13–17；HSIOM 寄存器来自 Registers TRM 002-29852 Rev.*E（D2）第 1037–1038 页；上电与调试脚状态来自 Architecture TRM 002-19314 Rev.*J（D3）。板级连接来自课堂板 HB-1<span class="ev board">假想板卡</span>——它据一份真实原理图改写，去掉了公司、项目、位号和外围器件型号，不代表任何产品，<strong>不能直接代入你的项目</strong>。本篇只讲查找方法和只读的地址计算，不给实板写寄存器的步骤。</div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol><li><a href="#v3-m05-microscope">🔬 00 V3 显微镜：原理图脚号 ↔ Pxx.y ↔ HSIOM 复用三向查表防雷剧场</a></li>
+<li><a href="#why">本篇解决什么问题</a></li><li><a href="#concept">一句话概念与资料</a></li><li><a href="#chain">查找链：八步</a></li><li><a href="#schem">在原理图上跟线</a></li><li><a href="#tables">读懂三张引脚表</a></li><li><a href="#hcon">HSIOM 值：只认表头的 HCon#</a></li><li><a href="#state">引脚在复位、启动和运行中的状态</a></li><li><a href="#hb1">课堂板 HB-1：五根线走一遍</a></li><li><a href="#reverse">反查：想要某功能，能用哪些脚</a></li><li><a href="#lab">动手：三向查询器</a></li><li><a href="#calc">纸面算例</a></li><li><a href="#record">把查表结果写成引脚记录</a></li><li><a href="#autosar">软件里的编号：Port 与 Dio</a></li><li><a href="#review">查表结果自查清单</a></li><li><a href="#debug">排障：症状 → 证据 → 下一步</a></li><li><a href="#quiz">自测</a></li><li><a href="#sources">来源与边界</a></li></ol></nav>
+
+
+<h2 id="v3-m05-microscope">零、引脚查表显微镜：四元组对账、HSIOM 复用与输入缓冲防雷剧场</h2>
+<div class="v3-hero-badges">
+  <span class="v3-pill">🔬 原理图↔Pxx.y↔HSIOM 显微镜</span>
+  <span class="v3-pill">⚡ 4 套四证合一/错HSIOM/两外设撞脚/漏开输入缓冲剧本</span>
+  <span class="v3-pill">📐 UML 图解（可放大）</span>
+  <span class="v3-pill warn">🛡 引脚规划账本逐行审计器</span>
+</div>
+<div class="v3-analogy-grid">
+  <div class="v3-card"><strong>1. 查脚必须四证合一</strong><span>原理图网络名 → 64-LQFP 脚号 → 端口名 Pxx.y → Datasheet HSIOM 复用编号，少核一项都不算定稿！</span></div>
+  <div class="v3-card"><strong>2. 同外设所有脚须同实例</strong><span>一颗 SPI 的 SCK/MOSI/MISO/CS 必须全归同一个 SCB 实例（如全归 SCB4），跨实例拼凑硬件上绝不通！</span></div>
+  <div class="v3-card"><strong>3. 数字输入必开 IN_EN</strong><span>CYT2BL 默认 Analog High-Z 关断数字输入缓冲！CAN_RX / SPI_MISO / 中断脚漏开输入缓冲会永远读 0！</span></div>
+  <div class="v3-card"><strong>4. 开工即锁全板 64 脚账本</strong><span>第一时间锁死 SWD 调试脚并登记全板 48 GPIO 唯一归属，严防两个人各配各的把同一个脚顶掉！</span></div>
+</div>
+
+<div id="m05-pin-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ① · HB-1 原理图网络 → 64-LQFP 脚号 → Datasheet 复用大表 → HSIOM 显微镜</h3>
+    <span class="ev ds">CYT2BL Datasheet Pinout &amp; Alternate Functions · HB-1</span>
+  </div>
+  <div class="v3-controls">
+    <label for="v3m05-sc" style="color:#9cb8d4;font-size:.88rem">查脚剧本：</label>
+    <select id="v3m05-sc">
+      <option value="ok">✅ 四证合一：CANB_TX(Pin38=P14.0) → D1 查 CAN1_0_TX(ACT#7) → Port 正确配 HSIOM 无冲突</option>
+      <option value="wrong_hsiom">💥 惨案 1：脚号和外设全对，唯独 HSIOM 填错 1 号 → 引脚连到空定时器上永远一条直线！</option>
+      <option value="pin_conflict">💥 惨案 2：两人没共用引脚账本，SCB3 和 TCPWM 全抢 P13.0 → 后初始化直接顶掉前者！</option>
+      <option value="rx_no_inbuf">💥 惨案 3：CAN_RX 错选 Analog High-Z（IN_EN=0）→ 脚上有波形，控制器内部永远读死 0！</option>
+    </select>
+    <button type="button" id="v3m05-auto" class="v3-btn primary">▶ 自动演练引脚查表</button>
+    <button type="button" id="v3m05-next" class="v3-btn">下一拍 →</button>
+    <button type="button" id="v3m05-reset" class="v3-btn">重置</button>
+  </div>
+  <div class="v3-svg-stage" aria-label="🔬 实验 ① · HB-1 原理图网络 → 64-LQFP 脚号 → Datasheet 复用大表 → HSIOM 显微镜">
+    <svg viewBox="0 -8 680 180" width="680" height="180" role="img" aria-label="🔬 实验 ① · HB-1 原理图网络 → 64-LQFP 脚号 → Datasheet 复用大表 → HSIOM 显微镜">
+      <defs><marker id="m05m-cy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#3DDBD9"/></marker></defs>
+      <path id="w-m5-1" d="M 186 86 L 246 86" fill="none" stroke="#60A5FA" stroke-width="2.8" class="v3-wire idle" marker-end="url(#m05m-cy)"/>
+      <path id="w-m5-2" d="M 436 86 L 494 86" fill="none" stroke="#3DDBD9" stroke-width="2.8" class="v3-wire idle" marker-end="url(#m05m-cy)"/>
+      <path id="w-m5-3" d="M 580 130 L 580 154 L 340 154 L 340 130" fill="none" stroke="#34D399" stroke-width="2.8" class="v3-wire idle" marker-end="url(#m05m-cy)"/>
+      <g id="b-m5-sch"><rect x="14" y="36" width="172" height="94" rx="10" fill="#13253A" stroke="#60A5FA" stroke-width="1.6"/><text x="100" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#93C5FD">HB-1 原理图</text><text x="100" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">网络名 + 64脚号</text><text x="100" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">Pin38/39 · Pin8 STB</text></g>
+      <g id="b-m5-tbl"><rect x="248" y="36" width="188" height="94" rx="10" fill="#102C32" stroke="#3DDBD9" stroke-width="1.6"/><text x="342" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#3DDBD9">D1 复用大表</text><text x="342" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">P14.0 ↔ CAN1_0_TX</text><text x="342" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">查 ACT# / 唯一归属</text></g>
+      <g id="b-m5-hsiom"><rect x="496" y="36" width="170" height="94" rx="10" fill="#132F26" stroke="#34D399" stroke-width="1.6"/><text x="581" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#6EE7B7">HSIOM + GPIO_CFG</text><text x="581" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">PORT_SEL + 驱动模式</text><text x="581" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">输入脚必开 IN_EN=1!</text></g>
+      <g id="v3m05-orb" class="v3-orb" style="opacity:0">
+        <rect x="-56" y="-13" width="112" height="26" rx="13" fill="#156B70" stroke="#8FE3C5" stroke-width="2"/>
+        <text id="v3m05-orb-txt" x="0" y="4" text-anchor="middle" font-size="10.5" font-weight="700" font-family="Consolas,monospace" fill="#FFFFFF">待命</text>
+      </g>
+    </svg>
+    <small id="v3m05-svg-cap" class="v3-svg-caption">待命</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="v3m05-m-net"><small>原理图网络</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3m05-m-pin"><small>封装脚/端口</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3m05-m-hsiom"><small>HSIOM/缓冲</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3m05-m-check"><small>冲突审计</small><strong>—</strong></div>
+  </div>
+  <div id="v3m05-verdict" class="v3-verdict"></div>
+</div>
+
+<div id="m05-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🛡 实验 ② · 64-LQFP 引脚四元组账本与输入缓冲逐行审计器</h3>
+    <div style="display:flex;gap:.4rem;flex-wrap:wrap">
+      <button type="button" class="v3-btn primary" data-audit-mode="good">✅ 合规标杆配置</button>
+      <button type="button" class="v3-btn danger" data-audit-mode="bad">💥 高危排雷反例</button>
+    </div>
+  </div>
+  <div class="v3-audit-grid">
+    <div class="v3-audit-list" data-audit-list></div>
+    <div class="v3-verdict" data-audit-detail>点击左侧任一行配置/代码，查看逐行工程裁决。</div>
+  </div>
+</div>
+
+<div class="v3-diagram-grid">
+  <figure class="v3-diagram-card">
+    <img src="diagrams/v3-m05-pinlookup.svg" alt="HB-1 64-LQFP 原理图 → Pxx.y → Datasheet 复用表 → HSIOM 四站查脚图" loading="lazy">
+    <figcaption>
+      <span><strong>高清 PlantUML 图解：</strong>HB-1 64-LQFP 原理图 → Pxx.y → Datasheet 复用表 → HSIOM 四站查脚图</span>
+      <span class="v3-diagram-actions">
+        <button type="button" class="v3-btn primary" data-v3-zoom-src="diagrams/v3-m05-pinlookup.svg" data-v3-zoom-title="HB-1 64-LQFP 原理图 → Pxx.y → Datasheet 复用表 → HSIOM 四站查脚图">🔍 180% 放大查看</button>
+        <a class="v3-btn" href="diagrams/v3-m05-pinlookup.puml" download style="text-decoration:none">⬇ .puml 源码</a>
+      </span>
+    </figcaption>
+  </figure>
+</div>
+
+
+<h2 id="why">一、本篇解决什么问题</h2>
+<p>拿到一张原理图，上面写着 <code>CANB_TXD</code>、<code>SBC_INT_N</code>、<code>AI_VBAT</code>。软件工程师要回答的问题是：这根线在芯片哪个脚？对应哪个端口哪一位？要让它连到哪个外设？HSIOM 里该填几？驱动模式选什么？在 AUTOSAR 里对应哪个 Port 引脚、哪个 Dio 通道、哪个外设通道？</p>
+<p>这个过程看起来只是“查表”，实际最容易出错的地方恰恰在表上：</p>
+<ul>
+<li>看错封装列：同一个端口在 176 脚和 64 脚封装上的脚号完全不同，有的端口在小封装上根本没有引出；</li>
+<li>把列的<strong>序号</strong>当成寄存器的<strong>值</strong>：“DS#2”不是填 2，也不一定是填 14；</li>
+<li>混用“路由组”：同一个外设的信号带 (0)、(1) 后缀，混着用可能连通，但时序不再有保证；</li>
+<li>把模拟脚当数字脚配置，或者忘了调试脚在启动阶段已经被别人接管。</li>
+</ul>
+<p>本篇的目标是：<strong>任何一根线，你都能独立查出它的全部名字，并且每一步都能指出依据在手册的哪一页。</strong>先修：<a href="m02.html">m02 读 Datasheet</a>、<a href="m03.html">m03 读寄存器表</a>。原理更深的部分在 <a href="../chip/c06.html">c06 GPIO 与 HSIOM</a>，配置落地在 <a href="../bringup/b05.html">b05 配置 Port 与 GPIO</a>。</p>
+
+<h2 id="concept">二、一句话概念与资料</h2>
+<p><strong>一句话：</strong>每个 GPIO 引脚前面都有一个 32 选 1 的开关（HSIOM），开关拨到哪个位置，引脚就接到哪个外设；数据手册的引脚表告诉你“每个位置接的是谁”，寄存器手册告诉你“开关在哪个地址、哪几位”。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>步骤要用的资料</th><th>位置</th><th>用来回答</th></tr></thead><tbody>
+<tr><td>D1 Figure 12 / Figure 13</td><td>第 35 / 36 页</td><td>64-LQFP 的脚号 ↔ 端口名（Figure 13 还印了部分复用功能）</td></tr>
+<tr><td>D1 Table 5</td><td>第 19 页</td><td>每个端口由哪路电源供电（决定高电平参考电压）</td></tr>
+<tr><td>D1 Table 13</td><td>第 37 页</td><td>HSIOM 的 32 个取值各叫什么（HCon 编号）</td></tr>
+<tr><td>D1 Table 14</td><td>第 39–51 页</td><td>每个引脚：端口类型、五种封装的脚号、DeepSleep 复用、模拟功能、Smart I/O</td></tr>
+<tr><td>D1 Table 15</td><td>第 52 页</td><td>电源脚</td></tr>
+<tr><td>D1 Table 16</td><td>第 54–67 页</td><td>每个引脚在 Active 模式下 ACT#0–ACT#15 的复用功能</td></tr>
+<tr><td>D1 Table 17</td><td>第 68–69 页</td><td>复用功能名的缩写解释（PWMx_y、CANx_y_TX、SWJ_*、ADC[x]_y…）</td></tr>
+<tr><td>D2 HSIOM_PRT_PORT_SEL0/1</td><td>第 1037–1038 页</td><td>开关寄存器的地址、位域、枚举</td></tr>
+<tr><td>D3 §22.8、§32.5</td><td>第 297 页、第 661 页</td><td>上电时引脚状态；启动 ROM 对调试脚的配置</td></tr>
+</tbody></table></div>
+
+<p>为什么一根线需要这么多名字？因为每一层的人关心的东西不同：画板的人关心网络和元件，封装决定脚号，芯片设计决定端口和复用，寄存器手册决定开关的位置，驱动开发者关心外设实例和通道，应用开发者只认符号名。任何一层改动，都可能只改了自己那一层的名字。所以查表的真正目的不是“查到一个数”，而是<strong>建立一条每一环都有出处的链</strong>，让任何一层变化时都能顺着链找到受影响的地方。</p>
+<h2 id="chain">三、查找链：八步</h2>
+<figure class="diagram inline-svg" role="img" aria-label="引脚查找链八步：网络名、原理图、封装脚号、端口、复用表、HSIOM 值、外设实例、驱动配置；每一步标出所用资料">
+<svg viewBox="0 0 780 250" width="100%" xmlns="http://www.w3.org/2000/svg"><defs><marker id="m5a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10z" fill="#e2eaf2"/></marker></defs>
+<g font-size="12" fill="#e2eaf2">
+<rect x="10" y="30" width="170" height="56" rx="8" fill="none" stroke="#b9c8ff"/><text x="22" y="52">① 网络名</text><text x="22" y="72" fill="#aabbd0">原理图：CANB_TXD</text>
+<rect x="200" y="30" width="170" height="56" rx="8" fill="none" stroke="#b9c8ff"/><text x="212" y="52">② 芯片引脚</text><text x="212" y="72" fill="#aabbd0">原理图符号：第 38 脚</text>
+<rect x="390" y="30" width="170" height="56" rx="8" fill="none" stroke="#8fe3c5"/><text x="402" y="52">③ 端口 Px.y</text><text x="402" y="72" fill="#aabbd0">D1 Fig.12/Table 14</text>
+<rect x="580" y="30" width="190" height="56" rx="8" fill="none" stroke="#8fe3c5"/><text x="592" y="52">④ 复用列</text><text x="592" y="72" fill="#aabbd0">D1 Table 16：ACT#9</text>
+<rect x="580" y="150" width="190" height="56" rx="8" fill="none" stroke="#8fe3c5"/><text x="592" y="172">⑤ HSIOM 值</text><text x="592" y="192" fill="#aabbd0">表头 HCon#21 → 21</text>
+<rect x="390" y="150" width="170" height="56" rx="8" fill="none" stroke="#70d5d0"/><text x="402" y="172">⑥ 寄存器位域</text><text x="402" y="192" fill="#aabbd0">D2 PORT_SEL0[4:0]</text>
+<rect x="200" y="150" width="170" height="56" rx="8" fill="none" stroke="#f2c18b"/><text x="212" y="172">⑦ 外设实例</text><text x="212" y="192" fill="#aabbd0">CAN1 组通道 0</text>
+<rect x="10" y="150" width="170" height="56" rx="8" fill="none" stroke="#f2c18b"/><text x="22" y="172">⑧ 驱动配置</text><text x="22" y="192" fill="#aabbd0">Port 引脚 + Can 控制器</text>
+</g>
+<path d="M180,58 L198,58" stroke="#e2eaf2" marker-end="url(#m5a)"/><path d="M370,58 L388,58" stroke="#e2eaf2" marker-end="url(#m5a)"/><path d="M560,58 L578,58" stroke="#e2eaf2" marker-end="url(#m5a)"/><path d="M675,86 L675,148" stroke="#e2eaf2" marker-end="url(#m5a)"/><path d="M580,178 L562,178" stroke="#e2eaf2" marker-end="url(#m5a)"/><path d="M390,178 L372,178" stroke="#e2eaf2" marker-end="url(#m5a)"/><path d="M200,178 L182,178" stroke="#e2eaf2" marker-end="url(#m5a)"/>
+<text x="20" y="235" font-size="12" fill="#aabbd0">紫框：板级资料　绿框：数据手册　青框：寄存器手册　橙框：软件</text></svg>
+<figcaption>简化图：从网络名到驱动配置的八步。来源：步骤据 D1 第 35–67 页、D2 第 1037 页整理；例子用 HB-1 的 CANB_TXD。</figcaption></figure>
+<p>每一步都要记录两样东西：<strong>结论</strong>和<strong>依据页码</strong>。把它写成一行表格，就是一份可评审的引脚记录。下面逐步说明每一步容易错在哪里。</p>
+<ol>
+<li><strong>网络名 → 芯片引脚：</strong>只在原理图上查。注意网络可能经过电阻、0 Ω 跳线或装配选项才到芯片，跟线要跟到芯片符号的脚号为止。没有原理图就停在这一步，不要用别的项目的引脚表去猜。</li>
+<li><strong>引脚 → 端口：</strong>在 D1 的引脚图（64-LQFP 是 Figure 12，第 35 页）或 Table 14 的“64-LQFP”列里找脚号。<strong>一定要确认看的是自己封装那一列</strong>。</li>
+<li><strong>端口 → 端口类型和电源域：</strong>Table 14 的第二列写着 GPIO_STD、GPIO_ENH 等类型；Table 5（第 19 页）告诉你这个端口由 VDDD 还是 VDDIO_x 供电。电源域决定这根线的高电平是多少伏，和对端器件的电平是否匹配。</li>
+<li><strong>端口 → 复用功能：</strong>Active 功能看 Table 16，DeepSleep 功能、模拟功能、Smart I/O 看 Table 14。找到你要的功能所在的列。</li>
+<li><strong>列 → HSIOM 值：</strong>看<strong>该列表头的 HCon#</strong>，不看 ACT#/DS# 序号（第六节专门讲）。</li>
+<li><strong>HSIOM 值 → 寄存器：</strong>用 D2 的地址公式算出 HSIOM_PRTx_PORT_SELy 的地址和位段。</li>
+<li><strong>功能名 → 外设实例：</strong>用 Table 17 拆开功能名，比如 CAN1_0_TX = CAN 第 1 组、通道 0、发送；再到 D1 Table 2（第 10 页）确认这个实例在本器件存在。</li>
+<li><strong>外设实例 → 驱动配置：</strong>Port 驱动配引脚模式，外设驱动（Can、Spi、Adc…）引用对应实例和通道。这一步的细节见 <a href="../autosar/a02.html#port-cfg">a02</a> 和 <a href="../bringup/b05.html">b05</a>。</li>
+</ol>
+
+<h2 id="schem">四、在原理图上跟线：第一步就不能错</h2>
+<p>查找链的第 ①② 步完全依赖原理图，数据手册帮不上忙。课堂板 HB-1 的原理图<span class="ev board">假想板卡</span>上就有几种典型情况，值得逐一认识：</p>
+<ul>
+<li><strong>网络名不等于引脚名。</strong>原理图符号上印着“P13.2”，旁边连出去的网络叫 COPB_LINK_2，再经过一个 0 Ω 电阻才变成到协处理器的那一段。软件文档里应该同时记录网络名和端口名，否则硬件改名或改版后就对不上了。</li>
+<li><strong>装配选项：</strong>同一个焊盘位置画了两只电阻，只贴其中一只。看原理图时要找“NF”“DNP”“二选一”之类的标注，再去对照 BOM 或装配说明确认实际贴了哪只。HB-1 的 SCB3 就是这样在 SPI 和 UART 之间切换的。</li>
+<li><strong>串联小电阻：</strong>SPI 的时钟、片选、MOSI 上常串几十欧姆的电阻抑制振铃，板内 CAN 的 TX 上串了 33 Ω。它们不改变连接关系，但如果你在电阻的另一端测波形，看到的边沿会和芯片脚上不一样。</li>
+<li><strong>上下拉与开漏：</strong>SBC_INT_N 上有 47 kΩ 上拉，两根协处理器复位线标注为开漏。这些外部元件决定了“软件还没接管时”这根线的电平，也决定了驱动模式该怎么选：外部已经上拉的开漏线，芯片侧应配成开漏输出（只拉低、不推高）。</li>
+<li><strong>低有效命名：</strong>名字以 _N 结尾表示低电平有效。查表时不影响端口和复用，但写驱动时“置位”和“有效”的方向要分清。</li>
+<li><strong>测试点和未接：</strong>调试串口只引到测试点；WCO 的两个脚 P21.0/P21.1 标注未接。未接的脚也要在引脚记录里出现，并写明“未使用，应如何处理”，不能留空。</li>
+</ul>
+<p>没有原理图时，这两步只能停下。用别的板子、别的项目的引脚表“推测”是最危险的做法：同一颗芯片在不同板上的引脚分配几乎一定不同。即使是同一块板，不同版本之间也可能调换过几根线，所以原理图的版本号也要和引脚记录一起记下来。</p>
+<h2 id="tables">五、读懂三张引脚表</h2>
+<h3>Table 14（第 39–51 页）：一行就是一个引脚的“户口本”</h3>
+<p>Table 14 的标题是“Pin selector and alternate pin functions in DeepSleep (DS) mode, Analog, SMART I/O”。每一行一个端口引脚，列从左到右是：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>列</th><th>含义</th><th>以 P2.1 为例（第 39 页）</th></tr></thead><tbody>
+<tr><td>Name</td><td>端口名</td><td>P2.1</td></tr>
+<tr><td>HCon#0 / GPIO</td><td>端口类型（GPIO_STD 标准、GPIO_ENH 增强等）</td><td>GPIO_STD</td></tr>
+<tr><td>Package pins：176 / 144 / 100 / 80 / 64-LQFP</td><td>五种封装上的脚号，NA 表示该封装没引出</td><td>11 / 9 / 7 / 7 / <strong>6</strong></td></tr>
+<tr><td>DeepSleep mapping：HCon#14（DS#0）、HCon#29（DS#1）、HCon#30（DS#2）</td><td>能在 DeepSleep 下工作的外设功能</td><td>DS#2 列：SCB0_SEL2 (0)</td></tr>
+<tr><td>Analog</td><td>模拟功能（ADC 通道、晶体、Hibernate 唤醒等）</td><td>空</td></tr>
+<tr><td>SMARTIO</td><td>Smart I/O 连接</td><td>空</td></tr>
+</tbody></table></div>
+<p>看 64-LQFP 列时有一个容易踩的坑：<strong>端口号连续不代表在每种封装上都连续存在</strong>。例如 P14.2 在 100-LQFP 是第 62 脚、在 80-LQFP 却是 NA、在 64-LQFP 又是第 40 脚（第 46 页）；P17.0–P17.6 在 64-LQFP 全部是 NA（第 47 页）。只看相邻几行“推”出来的结论都不可靠，必须逐行看自己那一列。</p>
+<h3>端口类型和电源域：Table 5 与 §3.4（第 19 页）</h3>
+<p>D1 §3.4 有几句话对查表很关键：CYT2BL 最多 152 个可编程 I/O，按端口组织，每个端口最多 8 位；<strong>上电和复位期间所有 I/O 被强制为高阻；Hibernate 期间 I/O 被冻结</strong>；每个端口有一个中断请求。Table 5 给出每个端口的供电：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>电源</th><th>端口</th><th>HB-1 上的情况</th></tr></thead><tbody>
+<tr><td>VDDD</td><td>P0–P5、P16–P23</td><td>3.3 V，SBC 的主输出</td></tr>
+<tr><td>VDDIO_1</td><td>P6–P9</td><td><strong>脚注 1：在 64-LQFP 上这些端口归 VDDD 域</strong>，所以也是 3.3 V</td></tr>
+<tr><td>VDDIO_2</td><td>P10–P15</td><td>第 32 脚，接同一路 3.3 V</td></tr>
+</tbody></table></div>
+<p>这里的脚注 1 就是“小封装特例”的典型：64-LQFP 没有单独的 VDDIO_1 引脚，P6–P8 直接参考 VDDD。如果只看表格主体，会以为要找一个 VDDIO_1 电源脚。电源域决定输出高电平、输入阈值的参考电压；对端器件如果是 1.8 V 或 5 V 器件，就要在这一步发现电平不匹配。</p>
+<p>端口类型方面：GPIO_STD 是标准车规 I/O；GPIO_ENH 是增强型，支持完整的 I²C 时序和压摆率控制（§3.4.2–3.4.3）。在 64-LQFP 上，P0.0–P0.3 是 GPIO_ENH（Table 14 第 39 页），这也是 SCB0 的 I²C 功能放在这几个脚上的原因之一。HB-1 把它们用作 SPI，用不到增强特性，但在评审时应该知道：这是本封装上为数不多适合跑 I²C 的脚。</p>
+<p>“每个端口一个中断”也影响查表结论：P2.1 的 SBC 中断和 P2.0 共享端口 2 的中断请求。如果同一端口还有别的边沿中断，中断服务程序要先读端口中断状态，判断是哪个脚触发的，清标志时只清处理过的位（见 <a href="m04.html#rw1c">m04</a>）。</p>
+<h3>Table 16（第 54–67 页）：16 个 Active 复用位置</h3>
+<p>Table 16 是一张横版表，每行一个引脚，列是 ACT#0 到 ACT#15。每一列的表头有两行：上面一行是 <strong>HCon#8、HCon#9、HCon#10、HCon#11、HCon#16、HCon#17 … HCon#22、HCon#26、HCon#27</strong>，下面一行才是 ACT#0、ACT#1 … ACT#15。表下的脚注 3 说“HCon 编号按 Table 13”，脚注 4 说“Active 模式的排序（ACT#0、ACT#1 等）对选择复用功能没有影响，由 HSIOM 模块处理具体分配”。翻译成人话：<strong>ACT# 只是排版序号，HCon# 才是要写进寄存器的值。</strong></p>
+<p>P2.1 这一行（第 54 页）可以作为练习：ACT#0 PWM0_6，ACT#1 PWM0_7_N，ACT#2 TC0_6_TR0，ACT#3 TC0_7_TR1，ACT#4 TC0_H_5_TR0，ACT#5 SCB7_TX (0)，ACT#6 SCB7_SDA (0)，ACT#7 SCB7_MOSI (0)，ACT#8 LIN0_TX，ACT#9 CAN0_0_RX，ACT#14 TRIG_IN[3]。也就是说，SBC 中断这根线所在的脚，本来还能当串口发送、I²C 数据、SPI 输出、LIN 发送、CAN 接收……课堂板只用了它最朴素的功能：GPIO 输入。</p>
+<h3>Table 17（第 68–69 页）：功能名怎么拆</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>功能名格式</th><th>含义</th><th>例</th></tr></thead><tbody>
+<tr><td>CANx_y_TX / RX</td><td>CAN FD 第 x 组、通道 y 的发送 / 接收</td><td>CAN1_0_TX：CAN1 组通道 0 发送</td></tr>
+<tr><td>SCBx_RX / TX / MISO / SEL0 … (n)</td><td>SCB 实例 x 的信号，括号里的 n 是路由组</td><td>SCB3_RTS (0)</td></tr>
+<tr><td>TCx_y_TRz</td><td>TCPWM 组 x 计数器 y 的触发输入 z</td><td>TC0_50_TR0</td></tr>
+<tr><td>PWMx_y / PWMx_y_N / PWMx_H_y / PWMx_M_y</td><td>TCPWM 输出（16 位、互补、32 位、电机控制）</td><td>PWM0_H_6</td></tr>
+<tr><td>ADC[x]_y</td><td>SAR ADC 第 x 个单元的通道 y</td><td>ADC[2]_1</td></tr>
+<tr><td>SWJ_*</td><td>JTAG/SWD 调试信号</td><td>SWJ_SWDOE_TDI：JTAG 数据输入</td></tr>
+<tr><td>HIBERNATE_WAKEUP[x]</td><td>Hibernate 唤醒输入</td><td>HIBERNATE_WAKEUP[1]</td></tr>
+</tbody></table></div>
+<p><strong>路由组 (n) 是什么意思：</strong>表头脚注 2 写着“标有标识符 (n) 的功能，AC 时序只在同一组 n 内保证”。同一个 SCB 的信号可能同时出现在 (0) 组和 (1) 组的引脚上。把 MISO 用 (0) 组、CLK 用 (1) 组，硬件上也许能连通，但时序指标不再有保证。规则很简单：<strong>同一外设实例的所有信号，选同一个组。</strong></p>
+
+<h2 id="hcon">六、HSIOM 值：只认表头的 HCon#</h2>
+<p>D1 Table 13（第 37 页）列出了 HSIOM 的全部取值。按 D2 第 1037–1038 页的枚举，把它整理成一张速查表：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>值</th><th>名称</th><th>含义</th></tr></thead><tbody>
+<tr><td>0</td><td>GPIO</td><td>GPIO 寄存器控制输出（默认值）</td></tr>
+<tr><td>1–7</td><td>GPIO_DSI … AMUXB_DSI</td><td>DSI 与模拟总线相关，Table 13 中 1 标为保留</td></tr>
+<tr><td>8–11</td><td>ACT_0 – ACT_3</td><td>Active 外设 0–3</td></tr>
+<tr><td>12–15</td><td>DS_0 – DS_3</td><td>DeepSleep 外设 0–3</td></tr>
+<tr><td>16–27</td><td>ACT_4 – ACT_15</td><td>Active 外设 4–15</td></tr>
+<tr><td>28–31</td><td>DS_4 – DS_7</td><td>DeepSleep 外设 4–7</td></tr>
+</tbody></table></div>
+<p>再对照两张引脚表的表头：</p>
+<ul>
+<li>Table 16：ACT#0–#3 的表头是 HCon#8–#11，ACT#4–#10 是 HCon#16–#22，ACT#14、#15 是 HCon#26、#27。所以对 Active 功能，恰好有“ACT#n（n ≥ 4）= n + 12”的规律。</li>
+<li>Table 14：DS#0 的表头是 <strong>HCon#14</strong>，DS#1 是 <strong>HCon#29</strong>，DS#2 是 <strong>HCon#30</strong>。DeepSleep 这三列<strong>没有</strong>“序号 + 固定偏移”的规律，表下脚注 5 同样说明 DS#0/#1/#2 的排序不影响功能选择。</li>
+</ul>
+<div class="warnbox"><strong>最常见的错误：</strong>看到功能在“DS#2”列，就按 Table 13 的名字去填 DS_2 对应的 14，或者直接填 2。正确做法是看那一列表头的 HCon#：DS#2 列是 HCon#30，所以填 30。同理，调试脚 SWJ_* 在 DS#1 列，表头 HCon#29，所以是 29。ACT 列虽然有规律可循，养成“永远看表头 HCon#”的习惯，DS 列就不会出错。</div>
+<p>寄存器的位置（D2 第 1037 页）：HSIOM 基址 0x4030_0000，每个端口占 0x10，PORT_SEL0 管引脚 0–3，PORT_SEL1（偏移 +4）管引脚 4–7；每个引脚 8 位，其中低 5 位 IO<em>n</em>_SEL 有效：</p>
+<div class="calc">HSIOM_PRTx_PORT_SELy 地址 = 0x4030_0000 + 0x10 × x + 4 × (y)，  y = 0（引脚 0–3）或 1（引脚 4–7）
+引脚 n 的字段 = 位 [8×(n mod 4) + 4 : 8×(n mod 4)]</div>
+<p>同一页的 Comment 里还有一句很实用的提醒：<strong>给接在活动总线上的引脚做初始化时，先把外设和 HSIOM 配好，再打开 GPIO 的驱动模式，以免在总线上产生毛刺。</strong>另外，接到 GPIO 以外外设的引脚，输出和输出使能都由外设直接控制。</p>
+
+<h3>为什么要分 Active 列和 DeepSleep 列</h3>
+<p>两张表分开列，不只是排版问题。Table 16 的标题是“Active 模式下的复用功能”，Table 14 的 DeepSleep 映射列是“DeepSleep 模式下的复用功能”。D2 的 HSIOM 枚举也把取值分成 Active peripheral 和 Deep Sleep peripheral 两类。可以这样理解：<strong>DS 列里的连接，在芯片进入 DeepSleep、高频时钟停掉以后仍然保持有效</strong>，所以能在 DeepSleep 下工作的外设（例如 SCB0 的部分功能、调试接口）都放在这几列；ACT 列里的连接只在 Active 模式下有意义。Table 14 的脚注 3 还写明：所有在 DeepSleep 模式下可用的端口功能，在 Active 模式下也可用。</p>
+<p>这对低功耗设计有直接影响：如果打算让某个通信口在 DeepSleep 中保持监听或用来唤醒，就必须选它出现在 DS 列的那个脚和那个功能；同一个外设的 ACT 列版本在 DeepSleep 中不会工作。低功耗模式下各外设能做什么，见 <a href="../chip/c14.html">c14</a>。</p>
+<h3>写入时机：先外设和 HSIOM，后驱动模式</h3>
+<p>D2 第 1037 页的注释给了一个容易被忽视的顺序：对于连在“活动总线”上的引脚（例如 I²C 总线，或者 HB-1 上与协处理器、SBC 相连、对端已经上电的线），应先配置好外设本身和 HSIOM，最后才打开 GPIO 的驱动模式。反过来做，会出现一个短暂的窗口：引脚已经开始驱动，但驱动它的还是 GPIO 的默认输出值，而不是外设——在总线上就是一个毛刺。AUTOSAR 的 Port 驱动在一次初始化里同时写这些寄存器，内部顺序由供应商实现<span class="ev todo">按所用 MCAL 核实</span>；自己写早期启动代码时要自己保证这个顺序。</p>
+<h3>五个常见误区</h3>
+<ol>
+<li><strong>“Figure 13 上印了功能，就不用看表。”</strong>引脚图只印了部分功能，而且字小易错；它适合快速定位，结论要以 Table 14/16 为准。</li>
+<li><strong>“HSIOM 填错了会报错。”</strong>不会。任何 0–31 的值都能写进去，填错的结果只是“接到了别的外设或者空位置”，没有任何提示。</li>
+<li><strong>“同一个外设的信号可以随便挑脚。”</strong>要在同一个路由组里挑，并且还要确认外设实例与通道号一致：CAN1_0_TX 必须配 CAN1_0_RX，而不是 CAN1_2_RX。</li>
+<li><strong>“模拟功能也要在 HSIOM 里选。”</strong>SAR ADC 的通道输入不经过 ACT/DS 选择，HSIOM 保持 0，关键在于把数字部分关掉。</li>
+<li><strong>“调试脚可以随便复用。”</strong>可以复用，但复用之后调试器就连不上；而且启动 ROM、Flash 引导会先配置它们（第七节）。量产软件要不要释放调试脚，是一个需要评审的决定，不是查表时顺手做的事。</li>
+</ol>
+<h2 id="state">七、引脚在复位、启动和运行中的状态</h2>
+<p>查到“该配成什么”还不够，还要知道<strong>在你的配置生效之前</strong>，这根线是什么状态。按时间顺序：</p>
+<ol>
+<li><strong>上电过程中：</strong>D3 §22.8（第 297 页）：所有 GPIO 处于高阻模拟状态，输入缓冲关闭。也就是说，此时引脚上的电平完全由外部上下拉决定，芯片不驱动也不读。</li>
+<li><strong>启动 ROM：</strong>D3 §32.5（第 661 页）：复位后调试脚先保持高阻，直到启动 ROM 把它们初始化为：TRSTN 内部上拉、TDO 强驱动输出、TDI 内部上拉、TMS/SWDIO 内部上拉、TCLK/SWCLK 内部下拉，均打开输入缓冲。</li>
+<li><strong>Flash 引导：</strong>Flash 引导会把 JTAG 复位输入脚配成 SWJ_TRSTN 模式；是否在 Flash 引导中启用 SWJ 引脚，由 TOC2 中的 SWJ_PINS_CTL 字段决定（D3 第 660、733 页，默认启用）。详见 <a href="../minimum/s01.html">s01</a>。</li>
+<li><strong>用户代码 / Port 驱动初始化之后：</strong>才是你配置的状态。从复位到 Port 初始化之间有一段“没有人管”的时间，见 <a href="../bringup/b05.html">b05</a> 的分析。</li>
+</ol>
+<p>这对查表有直接影响：如果你打算把 TRSTN 所在的脚改作普通 GPIO，D3 第 297 页给出了要先把 HSIOM 和 CFG 改回 GPIO 的说明；如果一根输出线在复位期间必须保持某个电平（比如复位线、使能线），只能靠外部上下拉保证，软件来不及。</p>
+
+<h2 id="hb1">八、课堂板 HB-1：五根线走一遍</h2>
+<p>下面五根线覆盖了五种典型情况：普通 GPIO 输入、带装配选项的通信口、模拟输入、DeepSleep 外设、调试口冲突。CANB_TXD 的完整寄存器演练已在 <a href="../chip/c06.html#walk">c06</a> 做过，这里不重复。</p>
+<div class="board-card"><h3>线 1：SBC_INT_N —— 最朴素的 GPIO 输入<span class="ev board">假想板卡</span></h3>
+<div class="calc">① 网络名      SBC_INT_N（SBC 的中断输出，低有效；板上 47 kΩ 上拉到 3.3 V）
+② 芯片引脚    64-LQFP 第 6 脚
+③ 端口        P2.1，GPIO_STD（D1 Table 14 第 39 页）
+④ 复用        只需要 GPIO 输入 → 不用任何 ACT/DS 列
+⑤ HSIOM 值    0（GPIO）
+⑥ 寄存器      HSIOM_PRT2_PORT_SEL0 = 0x4030_0000 + 0x10×2 = 0x4030_0020，IO1_SEL 位 [12:8]
+⑦ 外设        GPIO 端口 2 的边沿中断（GPIO_PRT2_INTR 的 EDGE1）
+⑧ 驱动        Port：数字输入、高阻、打开输入缓冲；边沿检测可由 Icu 或供应商扩展承担（见 a00）</div>
+<p>要点：外部已经有 47 kΩ 上拉，芯片这边用高阻输入即可，不必再开内部上拉（开了也只是并联，不是错误）。这个脚在 Table 16 里还有 CAN0_0_RX、LIN0_TX 等一大串功能，<strong>“能接什么”和“板上接了什么”是两回事</strong>，以原理图为准。清中断标志的正确写法见 <a href="m04.html#rw1c">m04</a>。</p></div>
+<div class="board-card"><h3>线 2：COPB_LINK_0–3 —— 一组引脚，两种接法<span class="ev board">假想板卡</span></h3>
+<p>协处理器 B 的通信口接在 P13.0–P13.3（64-LQFP 第 34–37 脚，D1 第 45 页），板上用 0 Ω 电阻的不同贴装在 SPI 和带流控的 UART 之间二选一。查 Table 16（第 60–61 页）：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>引脚</th><th>ACT#5（HCon#17）</th><th>ACT#6（HCon#18）</th><th>ACT#7（HCon#19）</th></tr></thead><tbody>
+<tr><td>P13.0（34）</td><td>SCB3_RX (0)</td><td>—</td><td>SCB3_MISO (0)</td></tr>
+<tr><td>P13.1（35）</td><td>SCB3_TX (0)</td><td>SCB3_SDA (0)</td><td>SCB3_MOSI (0)</td></tr>
+<tr><td>P13.2（36）</td><td>SCB3_RTS (0)</td><td>SCB3_SCL (0)</td><td>SCB3_CLK (0)</td></tr>
+<tr><td>P13.3（37）</td><td>SCB3_CTS (0)</td><td>—</td><td>SCB3_SEL0 (0)</td></tr>
+</tbody></table></div>
+<p>ACT#6 列是 SCB3 的 I²C（SDA 在 P13.1、SCL 在 P13.2），本板不用。结论：贴 UART 方案时四根线都填 17，贴 SPI 方案时都填 19，四根线都属于 (0) 组，没有混组问题。软件上应该准备两套 Port 配置，按实际贴装选一套，不能“两套都配一半”。Table 14 还显示这四个脚同时是 ADC[1]_12–15 模拟输入和 Smart I/O 13 的引脚，这些功能在本板都不用。装配选项的电路细节见 <a href="../chip/c06.html#scb3">c06</a>。</p></div>
+<div class="board-card"><h3>线 3：AI_VBAT —— 模拟输入不走 HSIOM 的外设列<span class="ev board">假想板卡</span></h3>
+<div class="calc">① 网络名      AI_VBAT（电池电压经电阻分压，1 nF 滤波）
+② 芯片引脚    64-LQFP 第 42 脚
+③ 端口        P18.1，GPIO_STD（D1 Table 14 第 48 页）
+④ 复用        Table 14 的 Analog 列：ADC[2]_1 → SAR2 单元的通道 1
+               （Table 16 第 63 页：同脚 ACT#5 SCB1_TX (0)、ACT#6 SCB1_SDA (0)、ACT#7 SCB1_MOSI (0)、ACT#15 FAULT_OUT_1）
+⑤ HSIOM 值    0（模拟功能不需要选 ACT/DS 列）
+⑥ 寄存器      HSIOM_PRT18_PORT_SEL0 = 0x4030_0120，IO1_SEL 位 [12:8]
+⑦ 外设        SAR2，物理通道 1
+⑧ 驱动        Port：模拟模式，高阻，输入缓冲关闭；Adc：组里引用 SAR2 通道 1</div>
+<p>要点：模拟功能列在 Table 14 的 Analog 列，不在 Table 16 的 ACT 列。数字输入缓冲要关掉，内部上下拉也不能开——开了就是在分压网络上并了一个 25–100 kΩ 级的电阻，读数会偏，详细算例见 <a href="../chip/c06.html#elec">c06</a> 和 <a href="../chip/c12.html#vbat">c12</a>。</p></div>
+<div class="board-card"><h3>线 4：COPA_SPI_* —— DeepSleep 外设列的陷阱<span class="ev board">假想板卡</span></h3>
+<p>射频协处理器 A 的 SPI 接在 P0.0–P0.3（第 1–4 脚）。在 Table 16（第 54 页）的 ACT 列里，这四个脚只有 SCB0 的串口功能（ACT#5：SCB0_RX (0)、SCB0_TX (0)、SCB0_RTS (0)、SCB0_CTS (0)），<strong>找不到 SPI</strong>。SPI 在 Table 14（第 39 页）的 DeepSleep 列里：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>引脚</th><th>DS#0（表头 HCon#14）</th><th>DS#2（表头 HCon#30）</th></tr></thead><tbody>
+<tr><td>P0.0（1）</td><td>—</td><td>SCB0_MISO (0)</td></tr>
+<tr><td>P0.1（2）</td><td>—</td><td>SCB0_MOSI (0)</td></tr>
+<tr><td>P0.2（3）</td><td>SCB0_SCL (0)</td><td>SCB0_CLK (0)</td></tr>
+<tr><td>P0.3（4）</td><td>SCB0_SDA (0)</td><td>SCB0_SEL0 (0)</td></tr>
+</tbody></table></div>
+<p>所以这四根线的 HSIOM 值是 <strong>30</strong>，不是 2、也不是 14。这是“只认表头 HCon#”规则最有说服力的例子。SCB0 的功能放在 DeepSleep 列，是因为它是能在 DeepSleep 中工作的 SCB（<a href="../chip/c09.html">c09</a>）。另外，同一页 ACT#9 列显示 P0.2/P0.3 还可以是 CAN0_1_TX/RX——本板把这两个脚给了 SPI，CAN0 通道 1 在 64-LQFP 上也就没有别的脚可用了（见第九节）。</p></div>
+<div class="board-card"><h3>线 5：调试口与 Hibernate 唤醒 —— 一脚两用的冲突<span class="ev board">假想板卡</span></h3>
+<p>8 针调试连接器接 P23.4–P23.7（第 61–64 脚）。Table 14 第 51 页：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>引脚</th><th>DS#1（HCon#29）</th><th>Analog</th></tr></thead><tbody>
+<tr><td>P23.4（61）</td><td>SWJ_SWO_TDO</td><td>—</td></tr>
+<tr><td>P23.5（62）</td><td>SWJ_SWCLK_TCLK</td><td>—</td></tr>
+<tr><td>P23.6（63）</td><td>SWJ_SWDIO_TMS</td><td>—</td></tr>
+<tr><td>P23.7（64）</td><td>SWJ_SWDOE_TDI</td><td>HIBERNATE_WAKEUP[1]</td></tr>
+</tbody></table></div>
+<p>P23.7 一脚两用：JTAG 的 TDI，同时是 Hibernate 唤醒输入。<a href="../chip/c14.html#hib">c14</a> 已经核实，在 64-LQFP 上它是唯一能引出的 Hibernate 唤醒脚。HB-1 把它接到调试口，意味着：要么放弃用外部引脚把芯片从 Hibernate 叫醒（只能靠 RTC 或看门狗），要么改板。这种冲突<strong>只有把 Table 14 的每一列都看完</strong>才能发现——只看 DS 列的人会认为“这是调试脚”，只看 Analog 列的人会认为“这是唤醒脚”。另一个相关事实：P2.0（第 5 脚）在 DS#1 列是 SWJ_TRSTN，HB-1 也把它接到了调试口。</p></div>
+
+<div class="board-card"><h3>补充：晶体脚和未接脚<span class="ev board">假想板卡</span></h3>
+<p>P21.0–P21.3（第 50–53 脚，D1 Table 14 第 49 页）的 Analog 列依次是 WCO_IN、WCO_OUT、ECO_IN、ECO_OUT。HB-1 上 16 MHz 晶体接在 P21.2/P21.3，而 P21.0/P21.1 的 32.768 kHz 晶体位置没有焊接，两个脚悬空。Table 14 的脚注 6 写着：<strong>支持振荡器功能的 GPIO 脚，在振荡器启用时必须配置为高阻</strong>。所以 P21.2/P21.3 在 Port 配置里应为高阻、HSIOM 为 0，不能被别的模块当 GPIO 使用；它们的配置是“为了让时钟模块用”，这条依赖关系要写进引脚记录，时钟侧见 <a href="../chip/c05.html">c05</a>。</p>
+<p>P21.0/P21.1 这种未接脚怎么处理，手册没有统一规定，属于设计决定：常见做法是配成高阻并关闭输入缓冲（悬空的输入缓冲可能多耗电，D3 第 661 页对 TDO 也有类似提醒），或者配成输出固定电平。无论选哪种，都要在引脚记录里写明，并保证复位期间悬空不会带来问题。上电期间 I/O 本来就是高阻模拟状态（第七节）。</p></div>
+<h2 id="reverse">九、反查：想要某功能，能用哪些脚</h2>
+<p>反查的方法是在 Table 16 / Table 14 里搜功能名，列出所有出现的位置，再用 64-LQFP 列筛掉没引出的，最后去掉板上已占用的。以下几例都逐行核对过 D1 原页<span class="ev ds">原厂手册</span>：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>想要的功能</th><th>手册中出现的位置</th><th>64-LQFP 上可用的</th><th>HB-1 现状</th></tr></thead><tbody>
+<tr><td>CAN0 通道 0</td><td>P2.0/P2.1（ACT#9，第 54 页）；P8.0/P8.1（ACT#9）</td><td>两组都在：第 5/6 脚、第 21/22 脚</td><td>用了 P8.0/P8.1；P2.0/P2.1 给了调试 TRSTN 和 SBC 中断</td></tr>
+<tr><td>CAN0 通道 1</td><td>P0.2/P0.3（ACT#9，第 54 页）</td><td>第 3/4 脚</td><td>被 SCB0 SPI 占用 → 本板无法再用 CAN0 通道 1</td></tr>
+<tr><td>CAN0 通道 2</td><td>P12.0/P12.1（ACT#9，第 60 页）</td><td>第 30/31 脚</td><td>被协处理器 B 握手输出和协处理器 A 复位占用</td></tr>
+<tr><td>CAN1 通道 0</td><td>P14.0/P14.1（ACT#9，第 61 页）；P23.0/P23.1（ACT#9，第 67 页）</td><td>只有 P14.0/P14.1（P23.0/P23.1 在 64-LQFP 为 NA，第 51 页）</td><td>用于 CANB</td></tr>
+<tr><td>CAN1 通道 1</td><td>P17.0/P17.1（ACT#9，第 63 页）</td><td>无（P17 在 64-LQFP 全为 NA，第 47 页）</td><td>—</td></tr>
+<tr><td>SCB3 全套信号</td><td>(0) 组：P13.0–P13.3；(1) 组：P17.x（第 63 页）</td><td>只有 (0) 组</td><td>用于协处理器 B</td></tr>
+<tr><td>SCB0 SPI</td><td>P0.0–P0.3 DS#2 列（HCon#30）</td><td>第 1–4 脚</td><td>用于协处理器 A</td></tr>
+<tr><td>TCPWM 触发输入（给心跳线）</td><td>P14.2：ACT#2 TC0_50_TR0、ACT#3 TC0_49_TR1（第 61 页）</td><td>第 40 脚</td><td>二选一，见 <a href="../chip/c11.html#board">c11</a></td></tr>
+<tr><td>Hibernate 唤醒</td><td>P23.7 Analog 列 HIBERNATE_WAKEUP[1]（第 51 页）</td><td>第 64 脚（本封装唯一，见 c14）</td><td>被调试 TDI 占用</td></tr>
+</tbody></table></div>
+<p>反查表是做硬件评审和改板时最有用的工具：它能在原理图定稿前回答“这个外设还有没有备用脚”“这根线换个脚还能不能用同一个外设实例”。比如上表说明，如果将来要在 HB-1 上加第三路 CAN0 通道，64-LQFP 上已经没有脚可用，只能换用 CAN1 组的其他通道或换更大封装。</p>
+
+<h3>反查的四步方法</h3>
+<ol>
+<li><strong>全文搜索功能名：</strong>在 D1 PDF 里搜例如“CAN0_1”“SCB3_”，记下每一处所在的页和行。注意 PDF 里的表格经常把一个名字折成两行（如“SCB3_MI / SO (0)”），搜不到时换短一点的关键字。</li>
+<li><strong>按封装筛选：</strong>对每一个出现位置，回到 Table 14 看这个端口在 64-LQFP 列是脚号还是 NA。</li>
+<li><strong>按路由组归类：</strong>同一外设实例的信号按 (0)、(1) 分组，只保留整组都可用的那一组。</li>
+<li><strong>和板上占用对比：</strong>拿引脚记录表划掉已经用掉的脚，剩下的才是真正的候选。</li>
+</ol>
+<p>反查的结论往往比正查更有价值，因为它揭示的是“没有选择余地”的约束。上表就给出了几个这样的约束：CAN0 通道 1 和通道 2 在本板都已经没有脚可用；SCB3 只能用 (0) 组；能做 Hibernate 唤醒的脚只有一个。这些结论应该写进硬件评审记录，而不是等软件配置时才发现。</p>
+<h2 id="lab">十、动手：三向查询器</h2>
+<p>下面的查询器收录了 HB-1 上全部用到的引脚<span class="ev board">假想板卡</span>，以及上文核对过的复用信息。可以按网络名、脚号或功能名三种方式查。输出会列出端口、所在手册页、使用的功能和 HSIOM 值、寄存器地址和位段。</p>
+<div class="lab" id="m5-lab">
+<div class="lab-row"><label for="m5-mode">查询方式</label><select id="m5-mode"><option value="net">按网络名</option><option value="pin">按 64-LQFP 脚号</option><option value="func">按功能名（反查）</option></select><label for="m5-q">关键字</label><input id="m5-q" value="SBC_INT_N" size="18"><button type="button" id="m5-go">查询</button></div>
+<div class="lab-row"><label for="m5-pick">或从列表选</label><select id="m5-pick"></select></div>
+<output id="m5-out" class="lab-out" aria-live="polite"></output>
+<noscript><p>纸面版：SBC_INT_N → 第 6 脚 → P2.1 → GPIO（HSIOM 0）→ HSIOM_PRT2_PORT_SEL0 @ 0x40300020 位 [12:8]；COPB_LINK_2 → 第 36 脚 → P13.2 → UART 方案 SCB3_RTS (0) 填 17 / SPI 方案 SCB3_CLK (0) 填 19 → HSIOM_PRT13_PORT_SEL0 @ 0x403000D0 位 [20:16]；AI_VBAT → 第 42 脚 → P18.1 → ADC[2]_1（HSIOM 0，模拟）→ 0x40300120 位 [12:8]；COPA_SPI_MISO → 第 1 脚 → P0.0 → SCB0_MISO (0)，DS#2 列表头 HCon#30 → 填 30 → 0x40300000 位 [4:0]；DBG_TDI → 第 64 脚 → P23.7 → SWJ_SWDOE_TDI（HCon#29）兼 HIBERNATE_WAKEUP[1] → HSIOM_PRT23_PORT_SEL1 @ 0x40300174 位 [28:24]。反查“CAN0_0”→ P2.0/P2.1（第 5/6 脚）或 P8.0/P8.1（第 21/22 脚）。</p></noscript>
+</div>
+
+<h2 id="calc">十一、纸面算例</h2>
+<h3>算例 1：三根线的 HSIOM 地址与位段</h3>
+<div class="calc">P13.2（COPB_LINK_2）：x = 13，n = 2 → y = 0
+  地址 = 0x4030_0000 + 0x10×13 = 0x4030_00D0
+  位段 = [8×2+4 : 8×2] = [20:16]；SPI 方案写 19 = 0x13，UART 方案写 17 = 0x11
+
+P18.6（ICAN_TXD，CAN1_2_TX，ACT#9）：x = 18，n = 6 → y = 1
+  地址 = 0x4030_0000 + 0x10×18 + 4 = 0x4030_0124
+  位段 = [8×2+4 : 8×2] = [20:16]；写 21 = 0x15
+
+P23.7（DBG_TDI）：x = 23，n = 7 → y = 1
+  地址 = 0x4030_0000 + 0x10×23 + 4 = 0x4030_0174
+  位段 = [8×3+4 : 8×3] = [28:24]；SWJ 功能为 29 = 0x1D</div>
+<p>P23 的两个地址 0x4030_0170 / 0x4030_0174 可以在 D2 的 HSIOM 寄存器汇总表（第 1033 页）里直接看到，用来验证公式。</p>
+<h3>算例 2：把整个端口的 PORT_SEL0 拼出来</h3>
+<p>HB-1 的 P13 用 SPI 方案时，P13.0–P13.3 都是 19（0x13）。PORT_SEL0 的四个字节从低到高依次是引脚 0、1、2、3，所以期望值是 <code>0x1313_1313</code>；UART 方案是 <code>0x1111_1111</code>。拿调试器读到这个寄存器时，按字节拆开就能一眼看出每个脚接到哪里（只读检查，不要在调试器里手改）。</p>
+<h3>算例 3：DS 列填错的后果</h3>
+<p>如果把 P0.0–P0.3 按“DS#2 → Table 13 里的 DS_2 = 14”去填，PORT_SEL0 = 0x0E0E_0E0E。表头 HCon#14 对应的是 DS#0 列：在 P0.2/P0.3 上是 SCB0 的 I²C（SCL/SDA），在 P0.0/P0.1 上 DS#0 列为空。结果是：两个脚接到了 I²C，两个脚接到了空位置，SPI 完全不工作，而且没有任何报错。正确值是 0x1E1E_1E1E（30 = 0x1E）。</p>
+
+<h3>算例 4：HB-1 引脚按 HSIOM 值分类</h3>
+<p>把 HB-1 引脚记录按 HSIOM 值统计<span class="ev board">假想板卡</span>（SCB3 按 SPI 方案）：值 0（GPIO 或模拟）——SBC_INT_N、CANB_STB、三根复位线（安全元件、协处理器 A、协处理器 B）、四根握手线、心跳、5 V 使能、Flash 写保护、AI_VBAT 及晶体脚等；值 17（ACT#5）——调试串口 2 根；值 19（ACT#7）——SPI4 的 6 根和 SCB3 的 4 根；值 21（ACT#9）——三路 CAN 共 6 根；值 29（DS#1）——调试口 5 根（含 TRSTN）；值 30（DS#2）——SCB0 SPI 4 根。这个分类本身就是一种检查：任何一根线的值落在这几类之外，都说明要么板子有新的用法，要么查错了表。</p>
+<h2 id="record">十二、把查表结果写成引脚记录</h2>
+<p>查表的成果应该落成一张表，每根线一行，供硬件、软件和测试三方共同评审。推荐的列和 HB-1 的一行示例<span class="ev board">假想板卡</span>：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>列</th><th>示例：CANB_TXD</th><th>依据</th></tr></thead><tbody>
+<tr><td>网络名 / 方向</td><td>CANB_TXD / MCU 输出</td><td>原理图</td></tr>
+<tr><td>封装脚号</td><td>38</td><td>D1 Table 14 第 45 页</td></tr>
+<tr><td>端口 / 类型 / 电源域</td><td>P14.0 / GPIO_STD / VDDIO_2</td><td>Table 14；Table 5 第 19 页</td></tr>
+<tr><td>功能 / 所在列 / HSIOM 值</td><td>CAN1_0_TX / ACT#9 / 21</td><td>Table 16 第 61 页表头 HCon#21</td></tr>
+<tr><td>寄存器 / 位段</td><td>HSIOM_PRT14_PORT_SEL0 @ 0x4030_00E0，[4:0]</td><td>D2 第 1037 页</td></tr>
+<tr><td>驱动模式 / 初始电平</td><td>强驱动输出 / 隐性电平（高）</td><td>c06、b05</td></tr>
+<tr><td>复位到初始化期间</td><td>高阻；收发器侧 TXD 内部上拉保持隐性</td><td>D3 第 297 页；收发器资料<span class="ev todo">待核实</span></td></tr>
+<tr><td>软件归属</td><td>Port 引脚 + Can 控制器（CAN1 组通道 0）</td><td>a02、a03</td></tr>
+<tr><td>备注</td><td>同脚 ACT#5/#7 为 SCB2 的 RX/MISO，本板不用</td><td>Table 16 第 61 页</td></tr>
+</tbody></table></div>
+<p>这张表的价值在于“依据”一列：任何人对某一格有疑问，都能直接翻到手册那一页核对，而不是去问写表的人“你是怎么知道的”。在 HB-1 这样 40 多根有效信号的板子上，完整的记录表也就一两页，却能消灭大部分引脚配置问题。</p>
+
+<h2 id="autosar">十三、软件里的编号：Port 引脚与 Dio 通道</h2>
+<p>查找链的最后一步落到 AUTOSAR 配置里，又会出现两套新的“名字”：</p>
+<ul>
+<li><strong>Port 引脚：</strong>在 Port 驱动配置里，每个引脚是一个容器，带有参数 <code>PortPinId</code>；应用代码使用配置工具生成的符号名，类型为 <code>Port_PinType</code>。R22-11 Port 规范（SWS_Port_00013、SWS_Port_00219）规定这个类型用于符号名，宽度为 uint8/16/32，由平台决定，并明确写着“用户应使用配置工具提供的符号名”。</li>
+<li><strong>Dio 通道：</strong>Dio 驱动里每个要读写的引脚是一个 <code>DioChannel</code> 容器，参数 <code>DioChannelId</code> 的值会被赋给生成的符号名（Dio 规范第 10 章）。</li>
+</ul>
+<p>这两个 ID 和“端口号.位号”之间的数值关系由供应商实现决定（常见做法是按端口号和位号线性编码，但不能假设）<span class="ev todo">按所用 MCAL 核实</span>。所以引脚记录里应当记的是<strong>符号名</strong>，而不是某个数字；代码里也只用符号名。还要注意，只有当作 GPIO 用的引脚才需要 Dio 通道；接到外设（如 CAN、SPI）的引脚只在 Port 里配置模式，由外设驱动使用，给它们建 Dio 通道反而会引出误写的风险。详细对照见 <a href="../autosar/a02.html#dio-api">a02</a>。</p>
+<h2 id="review">十四、查表结果自查清单</h2>
+<ol>
+<li>脚号是否取自<strong>本封装</strong>的那一列？有没有 NA？</li>
+<li>端口的电源域（Table 5）与对端器件电平是否匹配？</li>
+<li>功能所在的列是 ACT、DS 还是 Analog？HSIOM 值是否取自该列表头的 HCon#？</li>
+<li>同一外设实例的所有信号是否在同一个路由组 (n)？</li>
+<li>功能名拆出的外设实例在本器件存在吗（D1 Table 2）？</li>
+<li>这个脚是否还有别的“重要身份”——调试、唤醒、晶体、启动时被 ROM 接管？</li>
+<li>复位到驱动初始化之间，这根线靠什么保持安全电平？</li>
+<li>每一步结论旁边是否写了手册页码？</li>
+</ol>
+
+<h3>在板子上怎样只读地核对</h3>
+<p>纸面查表做完以后，第一次上电时可以用调试器<strong>只读</strong>地核对三样东西，不改任何寄存器：一是把每个用到的端口的 HSIOM_PRTx_PORT_SEL0/1 读出来，按字节拆开，与引脚记录里的 HSIOM 值逐个比对（算例 2 的方法）；二是读 GPIO_PRTx_CFG，按每脚 4 位拆出驱动模式和输入使能（位段算法见 <a href="../chip/c06.html#regs">c06</a>）；三是读 GPIO_PRTx_IN，确认外部上拉、下拉的线读到的电平符合原理图预期，比如 SBC_INT_N 在 SBC 无事件时应读到 1。三项都对得上，说明“纸面结论”和“芯片里的实际配置”一致；对不上时，先怀疑查表，再怀疑配置生成，最后才怀疑硬件。注意不要在外设窗口里展开有读副作用的寄存器（见 <a href="m04.html#side">m04</a>）。</p>
+<p>引脚记录还应该和原理图版本一起管理：硬件每次改版，把新旧两版记录逐行比较，变化的那几行就是软件必须重新检查的配置。很多“改版后某个功能不工作”的问题，正是因为原理图改了一根线，而软件配置没人跟着改。</p>
+<h2 id="debug">十五、排障：症状 → 证据 → 下一步</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>症状</th><th>先看的证据</th><th>下一步</th></tr></thead><tbody>
+<tr><td>外设完全没有波形</td><td>读 HSIOM_PRTx_PORT_SELy 对应字节</td><td>与表头 HCon# 对照；常见错误是填了序号</td></tr>
+<tr><td>SPI 时钟有、数据没有</td><td>各信号的路由组 (n)；MISO 所在脚的 HSIOM</td><td>确认四个信号同组、同为期望值</td></tr>
+<tr><td>引脚在 64 脚板上“找不到”</td><td>Table 14 的 64-LQFP 列</td><td>NA 表示没引出，换同实例的其他组或其他实例</td></tr>
+<tr><td>模拟读数偏差大</td><td>该脚 HSIOM 是否为 0、驱动模式是否高阻、输入缓冲是否关</td><td>按线 3 修正；见 c12 算例</td></tr>
+<tr><td>输出电平只有约 3.3 V 的一部分或不匹配</td><td>端口电源域（Table 5）</td><td>核对 VDDIO 供电与对端电平</td></tr>
+<tr><td>调试器连不上</td><td>调试脚是否被应用改成了 GPIO 或其他功能</td><td>检查启动后 P23.4–P23.7 的 HSIOM 是否仍为 29</td></tr>
+<tr><td>Hibernate 后外部信号叫不醒</td><td>唤醒脚是否引出、是否被别的功能占用</td><td>本封装只有 P23.7 可用；见 c14</td></tr>
+<tr><td>复位瞬间外部器件误动作</td><td>复位期间引脚为高阻，电平由外部决定</td><td>检查外部上下拉，不要指望软件</td></tr>
+</tbody></table></div>
+
+<h2 id="quiz">十六、自测</h2>
+<div class="quiz">
+<details><summary>1. 一个功能在 Table 16 的 ACT#7 列，HSIOM 填多少？在 Table 14 的 DS#1 列呢？</summary><p>ACT#7 列表头是 HCon#19，填 19；DS#1 列表头是 HCon#29，填 29。永远看表头 HCon#，不看序号。</p></details>
+<details><summary>2. 为什么 HB-1 上 COPA 的 SPI 要到 Table 14 里找，而不是 Table 16？</summary><p>SCB0 是能在 DeepSleep 工作的 SCB，它在 P0.0–P0.3 上的 SPI 功能列在 Table 14 的 DeepSleep 映射 DS#2 列（HCon#30）；Table 16 的 ACT 列只有它的串口功能。</p></details>
+<details><summary>3. P14.2 在 80-LQFP 上是 NA，在 64-LQFP 上是第 40 脚。这说明什么？</summary><p>引脚是否引出不随封装大小单调变化，必须逐行看自己封装那一列，不能从相邻端口或其他封装推断。</p></details>
+<details><summary>4. 想在 HB-1 上再用 CAN0 通道 1，可行吗？</summary><p>不行。CAN0_1 只出现在 P0.2/P0.3，这两个脚已经给了 SCB0 SPI；手册里没有别的脚提供 CAN0_1。</p></details>
+<details><summary>5. SPI 的 MISO 用 (0) 组的脚、CLK 用 (1) 组的脚，可能有什么问题？</summary><p>D1 Table 14/16 的脚注 2：标识符 (n) 的功能，AC 时序只在同一组内保证。混组可能能连通，但时序没有保证。</p></details>
+<details><summary>6. 模拟输入脚 AI_VBAT 的 HSIOM 填几？为什么不打开内部上拉？</summary><p>填 0（GPIO），模拟功能在 Table 14 的 Analog 列，不通过 ACT/DS 选择。内部上下拉会和外部分压并联，改变分压比，读数产生偏差。</p></details>
+<details><summary>7. 原理图上一根线经过两只并排电阻，其中一只标 NF，查表时要注意什么？</summary><p>这是装配选项：两只电阻只贴一只，决定这根线接到哪里或者用哪种接法。必须对照 BOM 或装配说明确认实际贴装，再选对应的 HSIOM 配置；软件最好为每种贴装各准备一套配置。</p></details>
+<details><summary>8. 为什么 64-LQFP 上 P6–P8 的高电平参考是 VDDD？</summary><p>D1 Table 5 的脚注 1：VDDIO_1 域（P6–P9）在 64-LQFP 封装上归 VDDD 域。表格主体写的是 VDDIO_1，只看主体会找错电源脚。</p></details>
+</div>
+
+<h2 id="sources">十七、来源与边界</h2>
+<ul class="source">
+<li>D1：Datasheet 002-28876 Rev.*J——Table 2 第 10 页；Table 5 第 19 页；Figure 12/13 第 35/36 页；Table 13 第 37 页；Table 14 第 39–51 页（本篇引用第 39、45、46、47、48、51 页）；Table 15 第 52 页；Table 16 第 54–67 页（本篇引用第 54、60、61、63、67 页，含脚注 1–4）；Table 17 第 68–69 页。</li>
+<li>D2：Registers TRM 002-29852 Rev.*E——HSIOM 寄存器汇总第 1033 页；HSIOM_PRT_PORT_SEL0 位域与枚举第 1037–1038 页（含初始化顺序注释）。</li>
+<li>D3：Architecture TRM 002-19314 Rev.*J——§22.8 上电时 I/O 状态与 TRSTN 改作 GPIO 的说明（第 297 页）；Flash 引导配置 TRSTN（第 660 页）；§32.5 启动 ROM 对调试脚的配置（第 661 页）；TOC2 的 SWJ_PINS_CTL（第 733 页）。</li>
+<li>假想内容：课堂板 HB-1 的所有网络名、连接关系与装配选项（据一份真实原理图改写，去掉了身份信息），以及“加第三路 CAN”等设想。</li>
+<li>待核实：HB-1 中 SBC 中断输出的电气形态；表中功能在各封装上的 AC 时序数值（本篇未展开）。</li>
+<li>边界：本篇只给查表方法与只读地址计算，不提供实板写寄存器或改变调试口配置的操作步骤。</li>
+</ul>
+<div class="pager"><a href="m04.html">← 读写陷阱</a><a class="nx" href="index.html">返回入门目录 →</a></div></main></div></body></html>

@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GPIO 引脚配置台 · i.MX6ULL</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0a0e17;color:#e6ecfa;font:15px/1.7 "Noto Sans SC","PingFang SC",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+.wrap{max-width:1040px;margin:0 auto;padding:34px 18px 70px}
+a.back{display:inline-block;margin:0 0 16px;padding:6px 12px;border:1px solid rgba(110,168,254,.28);border-radius:9px;color:#cfdcf7;text-decoration:none;font-size:12.5px}
+a.back:hover{border-color:#5ff1ef;color:#5ff1ef}
+h1{font-size:23px;margin:0 0 6px;letter-spacing:.3px}
+p.sub{color:#8b9cbb;font-size:13px;margin:0 0 20px}
+.grid{display:grid;grid-template-columns:290px 1fr;gap:14px;align-items:start}
+.panel{border:1px solid rgba(110,168,254,.16);border-radius:12px;padding:14px;background:linear-gradient(180deg,rgba(16,22,36,.92),rgba(11,16,27,.94))}
+.lbl{font-size:12px;color:#8b9cbb;margin:12px 0 6px}
+.lbl:first-child{margin-top:0}
+.btns{display:flex;flex-wrap:wrap;gap:6px}
+.btn{padding:5px 9px;border:1px solid rgba(110,168,254,.24);border-radius:8px;background:transparent;color:#cddcf7;font-size:12px;cursor:pointer;font-family:inherit;transition:.15s}
+.btn:hover{border-color:#5ff1ef;color:#5ff1ef}
+.btn.on{background:rgba(95,241,239,.14);border-color:#5ff1ef;color:#eafcff}
+.stage{border:1px solid rgba(110,168,254,.16);border-radius:12px;padding:16px;background:linear-gradient(180deg,rgba(16,22,36,.92),rgba(11,16,27,.94));min-height:430px}
+.svgbox{display:flex;justify-content:center;margin:4px 0 10px}
+.verdict{padding:9px 12px;border-radius:9px;font-size:13px;margin:8px 0 14px;border:1px solid rgba(110,168,254,.2);color:#cfe0ff;background:rgba(110,168,254,.06)}
+.verdict.warn{border-color:rgba(255,184,92,.5);color:#ffdca8;background:rgba(255,184,92,.08)}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+th,td{padding:6px 8px;border-bottom:1px solid rgba(110,168,254,.1);text-align:left}
+th{color:#8b9cbb;font-weight:500;font-size:11.5px}
+td.reg{font-family:ui-monospace,Consolas,monospace;color:#9fd8ff}
+td.val{font-family:ui-monospace,Consolas,monospace;color:#7ee7ff;text-align:right;white-space:nowrap}
+td.note{color:#8b9cbb}
+.why{margin-top:18px;border-left:2px solid #5ff1ef;padding:2px 0 2px 12px;color:#a9bad8;font-size:13px;line-height:1.8}
+.why b{color:#e6ecfa;font-weight:600}
+@media(max-width:860px){.grid{grid-template-columns:1fr}.stage{min-height:0}}
+</style></head>
+<body><div class="wrap">
+<a class="back" href="index.html">← 互动台目录</a> <a class="back" href="../index.html">⌂ 学习站入口</a> <a class="back" href="../../../index.html">⌂ 知识库</a>
+<h1>GPIO 引脚配置台</h1>
+<p class="sub">引脚不是「一个 GPIO」，是「一路复用开关 + 一组电气参数 + 一个 GPIO 寄存器」。按顺序配一遍，看每一步改变了什么。</p>
+
+<div class="grid">
+  <div class="panel">
+    <p class="lbl">① 引脚复用（IOMUXC MUX_MODE）</p>
+    <div class="btns" id="mux"></div>
+
+    <p class="lbl">② 方向（GPIO1_GDIR bit3）</p>
+    <div class="btns" id="dir"></div>
+
+    <p class="lbl">③ 输出值（GPIO1_DR bit3）</p>
+    <div class="btns" id="dr"></div>
+
+    <p class="lbl">④ 上下拉（PAD_CTL PKE / PUE / PUS）</p>
+    <div class="btns" id="pull"></div>
+
+    <p class="lbl">⑤ 驱动强度（PAD_CTL DSE）</p>
+    <div class="btns" id="dse"></div>
+
+    <p class="lbl">⑥ 外部电路</p>
+    <div class="btns" id="ext"></div>
+  </div>
+
+  <div class="stage">
+    <div class="svgbox">
+      <svg id="circuit" width="620" height="200" viewBox="0 0 620 200" xmlns="http://www.w3.org/2000/svg">
+        <g font-family="ui-monospace,Consolas,monospace" font-size="11" fill="#7f93b5">
+          <rect x="40" y="70" width="180" height="64" rx="8" fill="#111a2b" stroke="#2c3d5c"/>
+          <text x="52" y="90" fill="#9fd8ff">GPIO1_IO03</text>
+          <text x="52" y="108" id="pinMode">模式 0</text>
+          <text x="52" y="124" fill="#7ee7ff" id="pinLevel">电平 1</text>
+          <line x1="220" y1="102" x2="330" y2="102" stroke="#5b7bb0" stroke-width="2"/>
+          <circle cx="226" cy="102" r="3" fill="#7ee7ff"/>
+        </g>
+        <g id="load" font-family="ui-monospace,Consolas,monospace" font-size="11">
+          <rect x="330" y="78" width="120" height="46" rx="6" fill="#111a2b" stroke="#2c3d5c"/>
+          <circle cx="372" cy="101" r="13" fill="#3a2a12" stroke="#ffb85c" stroke-width="1.5" id="led"/>
+          <text x="392" y="96" fill="#c9d8f2">LED</text>
+          <text x="392" y="112" fill="#7f93b5" id="ledTxt">灭</text>
+          <line x1="450" y1="101" x2="490" y2="101" stroke="#5b7bb0" stroke-width="2"/>
+          <line x1="490" y1="101" x2="490" y2="150" stroke="#5b7bb0" stroke-width="2"/>
+          <line x1="470" y1="150" x2="510" y2="150" stroke="#5b7bb0" stroke-width="2"/>
+          <line x1="480" y1="140" x2="500" y2="140" stroke="#5b7bb0" stroke-width="2"/>
+          <text x="516" y="154" fill="#7f93b5">GND</text>
+        </g>
+        <g id="pullnet" font-family="ui-monospace,Consolas,monospace" font-size="11">
+          <line x1="130" y1="70" x2="130" y2="34" stroke="#5b7bb0" stroke-width="2"/>
+          <line x1="118" y1="34" x2="142" y2="34" stroke="#5b7bb0" stroke-width="2"/>
+          <text x="150" y="38" fill="#7f93b5" id="pullTxt">上拉 100K</text>
+        </g>
+      </svg>
+    </div>
+
+    <div class="verdict" id="verdict">按左侧任意按钮开始配置</div>
+
+    <table>
+      <tr><th>寄存器</th><th>值</th><th style="width:44%">含义</th></tr>
+      <tr><td class="reg">IOMUXC_SW_MUX_CTL_PAD_GPIO1_IO03</td><td class="val" id="vMux">0x5</td><td class="note" id="nMux">MUX_MODE = 0（GPIO）</td></tr>
+      <tr><td class="reg">IOMUXC_SW_PAD_CTL_PAD_GPIO1_IO03</td><td class="val" id="vPad">0x00000A8</td><td class="note" id="nPad">DSE / SPEED / PKE / PUE / PUS</td></tr>
+      <tr><td class="reg">GPIO1_GDIR</td><td class="val" id="vGdir">0x8</td><td class="note" id="nGdir">bit3 = 1 → 输出</td></tr>
+      <tr><td class="reg">GPIO1_DR</td><td class="val" id="vDr">0x8</td><td class="note" id="nDr">bit3 = 1 → 输出高</td></tr>
+      <tr><td class="reg">GPIO1_PSR</td><td class="val" id="vPsr">0x8</td><td class="note" id="nPsr">引脚实际电平</td></tr>
+    </table>
+  </div>
+</div>
+
+<div class="why">
+  <b>为什么配 GPIO 要动三个地方？</b> IOMUXC 决定「这个焊盘接给谁」，PAD_CTL 决定「电气上怎么接」（上拉、驱动、摆率），GPIO 寄存器决定「往哪个方向、什么值」。少一步都读到错的东西。<br>
+  <b>输入为什么读 PSR 不读 DR？</b> DR 是你想输出的值，PSR 是引脚上真实测到的电平；输入模式下 DR 不反映外部状态。<br>
+  <b>为什么复用不是 GPIO 时寄存器变了也没反应？</b> 焊盘已经交给外设（比如 I2C），GPIO 那一头的输入输出被隔离，改 GDIR/DR 只是改自己家的开关，线没接到外面。
+</div>
+</div>
+
+<script>
+(function(){
+  var st = { mux: 0, dir: 'out', dr: 1, pull: 'up', dse: 4, ext: 'led' };
+  var MUXS = [
+    { v: 0, t: 'GPIO', hw: 'GPIO1_IO03' },
+    { v: 2, t: 'PWM1', hw: 'PWM1_OUT' },
+    { v: 3, t: 'UART2_RX', hw: 'UART2_RXD' },
+    { v: 4, t: 'CSI', hw: 'CSI_DATA08' },
+    { v: 5, t: 'I2C1_SDA', hw: 'I2C1_SDA' }
+  ];
+  var PULLS = [
+    { v: 'none', t: '无', pke: 0, pue: 0, pus: 0, txt: '无上下拉' },
+    { v: 'up', t: '上拉', pke: 1, pue: 0, pus: 3, txt: '上拉 100K' },
+    { v: 'down', t: '下拉', pke: 1, pue: 1, pus: 2, txt: '下拉 100K' },
+    { v: 'keep', t: '保持', pke: 1, pue: 1, pus: 0, txt: '保持上一个值' }
+  ];
+  var DSES = [{ v: 0, t: '关' }, { v: 2, t: '弱' }, { v: 4, t: '中' }, { v: 6, t: '强' }];
+
+  function el(id){ return document.getElementById(id); }
+  function mkBtns(box, items, cur, onPick){
+    box.innerHTML = '';
+    items.forEach(function(it){
+      var b = document.createElement('button');
+      b.className = 'btn' + (it.v === cur ? ' on' : '');
+      b.textContent = it.t;
+      b.onclick = function(){ onPick(it.v); };
+      box.appendChild(b);
+    });
+  }
+  function pullOf(){ return PULLS.filter(function(p){ return p.v === st.pull; })[0]; }
+  function isGpio(){ return st.mux === 0; }
+
+  function padValue(){
+    var p = pullOf();
+    var v = (st.dse & 7);
+    v |= (2 << 3);            // SPEED = 中速
+    v |= (p.pke << 10);
+    v |= (p.pue << 9);
+    v |= (p.pus << 7);
+    return v;
+  }
+
+  function render(){
+    mkBtns(el('mux'), MUXS.map(function(m){ return { v: m.v, t: m.t }; }), st.mux, function(v){ st.mux = v; render(); });
+    mkBtns(el('dir'), [{ v: 'out', t: '输出' }, { v: 'in', t: '输入' }], st.dir, function(v){ st.dir = v; render(); });
+    mkBtns(el('dr'), [{ v: 1, t: '1 高' }, { v: 0, t: '0 低' }], st.dr, function(v){ st.dr = v; render(); });
+    mkBtns(el('pull'), PULLS.map(function(p){ return { v: p.v, t: p.t }; }), st.pull, function(v){ st.pull = v; render(); });
+    mkBtns(el('dse'), DSES.map(function(d){ return { v: d.v, t: d.t }; }), st.dse, function(v){ st.dse = v; render(); });
+    mkBtns(el('ext'), [{ v: 'led', t: 'LED' }, { v: 'key', t: '按键' }], st.ext, function(v){ st.ext = v; render(); });
+
+    var mux = MUXS.filter(function(m){ return m.v === st.mux; })[0];
+    var p = pullOf();
+    var gpio = isGpio();
+    var out = st.dir === 'out';
+    var level = out ? st.dr : (st.ext === 'key' ? (p.v === 'up' ? 1 : 0) : 0);
+    if (out && st.ext === 'key') { level = st.dr; }
+
+    el('pinMode').textContent = '模式 ' + st.mux + '：' + mux.hw;
+    el('pinLevel').textContent = '电平 ' + level;
+    el('pullTxt').textContent = p.txt;
+
+    var ledOn = out && st.dr === 1 && gpio;
+    el('led').setAttribute('fill', ledOn ? '#ffb85c' : '#3a2a12');
+    el('ledTxt').textContent = ledOn ? '亮' : '灭';
+
+    el('load').style.opacity = st.ext === 'led' ? 1 : 0.35;
+    el('pullnet').style.opacity = st.ext === 'led' ? 0.55 : 1;
+
+    el('vMux').textContent = '0x' + st.mux;
+    el('nMux').textContent = 'MUX_MODE = ' + st.mux + '（' + mux.t + '）';
+    el('vPad').textContent = '0x' + padValue().toString(16).toUpperCase().padStart(6, '0');
+    el('nPad').textContent = 'DSE=' + st.dse + ' · SPEED=中 · PKE=' + p.pke + ' · PUE=' + p.pue + ' · PUS=' + p.pus;
+    el('vGdir').textContent = '0x' + (out ? 8 : 0);
+    el('nGdir').textContent = 'bit3 = ' + (out ? 1 : 0) + ' → ' + (out ? '输出' : '输入');
+    el('vDr').textContent = '0x' + (st.dr ? 8 : 0);
+    el('nDr').textContent = 'bit3 = ' + st.dr + ' → 输出' + (st.dr ? '高' : '低');
+    el('vPsr').textContent = '0x' + (level ? 8 : 0);
+    el('nPsr').textContent = '引脚实际电平 ' + level;
+
+    var v = el('verdict');
+    if (!gpio) {
+      v.className = 'verdict warn';
+      v.textContent = 'MUX_MODE=' + st.mux + '：这个焊盘已经交给 ' + mux.hw + '，GPIO 那头被隔离。改 GDIR/DR 不会影响引脚。';
+    } else if (out) {
+      v.className = 'verdict';
+      v.textContent = '输出模式：GDIR 把 bit3 设成输出，DR 写 ' + st.dr + '，引脚拉到 ' + (st.dr ? '高' : '低') + '。当前驱动强度：' + (DSES.filter(function(d){ return d.v === st.dse; })[0] || { t: '-' }).t + '。';
+    } else {
+      v.className = 'verdict';
+      v.textContent = '输入模式：方向切到输入后读 PSR；' + (p.v === 'up' ? '上拉把空闲电平固定在高，按键按下会把它拉低。' : p.v === 'down' ? '下拉把空闲电平固定在低，按键接 VCC 按下会拉高。' : '没有上下拉时引脚悬空，读数不确定——这是最常见的坑。');
+    }
+  }
+  render();
+})();
+</script>
+</body></html>

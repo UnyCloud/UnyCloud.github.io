@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="手册、源码、配置、镜像和调试信息分别解决什么问题？"><title>p01 开发资料怎么分工 | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="../chip/deep.css"><script src="p01.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script>  <link rel="stylesheet" href="../shared/v3-stage.css"/>
+</head>
+<body style="--acc:#72c8ff"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn">☰ 目录</label><a class="home hide-sm" href="index.html">实践卷目录</a><a class="home" href="../index.html">⌂ 总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell"><aside id="sidebar" aria-label="通用实践"><div class="vol-h">通用实践 · 6 章</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li><li><a href="p01.html" class="active" aria-current="page"><span class="no">p01</span><span>开发资料怎么分工</span></a></li><li><a href="p02.html"><span class="no">p02</span><span>双核启动分析方法</span></a></li><li><a href="p03.html"><span class="no">p03</span><span>存储和镜像基础</span></a></li><li><a href="p04.html"><span class="no">p04</span><span>调试接口、符号与 SVD</span></a></li><li><a href="p05.html"><span class="no">p05</span><span>时钟、引脚和 CAN 的核对方法</span></a></li><li><a href="p06.html"><span class="no">p06</span><span>安全/HSM 与 OTA 的常见边界</span></a></li></ol><div class="vol-nav"><a href="../minimum/index.html">最小系统</a><a href="../index.html#part-p">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">脱敏的通用实践 · p01</div><h1>开发资料怎么分工：给陌生项目建一本“证据账本”</h1>
+<p class="lede">接手别人留下的项目，最危险的不是“看不懂”，而是“看懂了一个假的东西”：手册说有，就当成用了；代码里有，就当成链进去了；调试器里有符号，就当成板上跑的是它。本篇教你把手册、板级资料、源码、配置、生成物、链接产物、镜像和调试信息分成六级证据，用一本账本记录“哪件事凭什么相信”，并在 30 分钟内摸清一个陌生项目的全貌。</p>
+<div class="notice"><strong>证据范围：</strong>本篇是方法论。所有目录名、文件名、符号和数值都是<span class="ev hyp">假想示例</span>，不对应任何真实项目；芯片事实来自 D1/D2/D3 <span class="ev ds">原厂手册</span>；板卡为<span class="ev board">假想板卡</span>课堂板 HB-1（据一份真实原理图改写，见 <a href="../chip/c01.html#hb1">c01</a>）。本篇不需要连接任何硬件，也不提供任何会改变目标状态的步骤。</div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#why">先说一个场景：交接包里什么都有，什么都不能信</a></li>
+<li><a href="#concept">概念：证据账本与六级证据</a></li>
+<li><a href="#roles">八类资料各解决什么问题</a></li>
+<li><a href="#tree">一个假想项目树与 30 分钟摸底路线</a></li>
+<li><a href="#identity">“同一性”：怎样证明几份文件说的是同一次构建</a></li>
+<li><a href="#ledger">证据账本模板与结论措辞</a></li>
+<li><a href="#hb1">课堂板 HB-1 实例：“CANB 能发帧”该怎样记账</a></li>
+<li><a href="#autosar">与 AUTOSAR 的关系：配置、生成、编译、运行</a></li>
+<li><a href="#lab">交互实验：分诊器与结论分级器</a></li>
+<li><a href="#debug">常见误判与排查表</a></li>
+<li><a href="#drill">动手练习：一份假想交接包</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#sources">来源与边界</a></li></ol></nav>
+
+
+
+
+
+<div class="v3-intro-banner" id="p01-docs-microscope-sec">
+  <span class="v3-badge">V3 显微镜标杆 · 大白话 → 芯片/工程级实战</span>
+  <h2>🔬 互动实验室：工程资料分工与版本基线显微镜</h2>
+  <p>用 4 剧本看清芯片手册、Errata、原理图/HSI 与 MCAL/AUTOSAR 各自管辖边界，消灭“版本对不上”的跨组扯皮！</p>
+</div>
+
+<div id="p01-docs-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🧪 实验 ① · p01 芯片/板级/软件标准三层开发资料分工与基线锁</h3>
+    <div class="v3-controls">
+      <select class="v3-select" id="v3p01-sc" aria-label="选择实战剧本">
+          <option value="ok">✅ 正常治理：芯片+板级+软件三层边界清晰，统一基线台账锁定</option>
+          <option value="stale_hsi">💥 惨案 1：硬件改板换脚没更新 HSI，软件照旧表联调白耗 2 天</option>
+          <option value="mix_ver">⚠ 惨案 2：拿 6 年前 R4.2 老教程硬套 R22-11 新工具链满屏报错</option>
+          <option value="no_owner">💥 惨案 3：资料散落聊天群，3 个人用 3 版原理图各执一词</option>
+      </select>
+      <button type="button" class="v3-btn primary" id="v3p01-auto">▶ 自动慢放资料分工</button>
+      <button type="button" class="v3-btn" id="v3p01-next">⏭ 下一步</button>
+      <button type="button" class="v3-btn" id="v3p01-reset">↺ 重置</button>
+    </div>
+  </div>
+  <div class="v3-microscope-stage">
+    <svg class="v3-stage-svg" viewBox="0 0 680 185" role="img" aria-label="p01 芯片/板级/软件标准三层开发资料分工与基线锁">
+      <rect width="680" height="185" rx="10" fill="#0B131E"/>
+          <path id="w-p1-1" class="v3-wire" d="M 166 86 L 270 86" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="218" y="76" fill="#8FB0D0" font-size="10.5" text-anchor="middle">HSI 唯一接口契约</text>
+          <path id="w-p1-2" class="v3-wire" d="M 410 86 L 514 86" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="462" y="76" fill="#8FB0D0" font-size="10.5" text-anchor="middle">版次锁死绑定</text>
+          <path id="w-p1-3" class="v3-wire" d="M 584 124 L 584 156 L 96 156 L 96 124" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="340" y="148" fill="#8FB0D0" font-size="10.5" text-anchor="middle">改板联动评审 0 遗漏</text>
+          <g id="b-p1-hw" class="v3-box"><rect x="26" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#2EC4B6" stroke-width="1.8"/><text x="96" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">芯片+板级真相层</text><text x="96" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">D1/Errata/SCH/HSI</text></g>
+          <g id="b-p1-sw" class="v3-box"><rect x="270" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#4CC9F0" stroke-width="1.8"/><text x="340" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">标准+MCAL软件层</text><text x="340" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">R22-11/UM/ARXML</text></g>
+          <g id="b-p1-base" class="v3-box"><rect x="514" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#F7B801" stroke-width="1.8"/><text x="584" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">单源受控基线库</text><text x="584" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">版本矩阵+变更同步</text></g>
+      <g id="v3p01-orb" class="v3-orb" style="opacity:0">
+        <rect x="-76" y="-14" width="152" height="28" rx="14" fill="#1B3B5A" stroke="#7DE8F8" stroke-width="1.6"/>
+        <text id="v3p01-orb-txt" x="0" y="4" fill="#E6F1FF" font-size="11" font-weight="700" text-anchor="middle">准备就绪</text>
+      </g>
+    </svg>
+    <small id="v3p01-svg-cap" class="v3-svg-caption">点击“自动慢放”或切换实战剧本，用显微镜透视关键信号与工程边界。</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="v3p01-m-hw"><small>硬件资料层</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3p01-m-sw"><small>软件资料层</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3p01-m-base"><small>版本基线</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3p01-m-audit"><small>协作状态</small><strong>—</strong></div>
+  </div>
+  <div id="v3p01-verdict" class="v3-verdict">提示：切换不同惨案剧本，直观对比合规做法与量产高频踩坑。</div>
+</div>
+
+<div id="p01-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🛡 实验 ② · 逐行工程审计器（合规做法 vs 血泪反例）</h3>
+    <div style="display:flex;gap:.4rem;flex-wrap:wrap">
+      <button type="button" class="v3-btn primary" data-audit-mode="good">✅ 合规标杆配置</button>
+      <button type="button" class="v3-btn danger" data-audit-mode="bad">💥 高危排雷反例</button>
+    </div>
+  </div>
+  <div class="v3-audit-grid">
+    <div class="v3-audit-list" data-audit-list></div>
+    <div class="v3-verdict" data-audit-detail>点击左侧任一行配置/代码，查看逐行工程裁决。</div>
+  </div>
+</div>
+
+<div class="v3-diagram-grid">
+  <figure class="v3-diagram-card">
+    <img src="diagrams/v3-p01-docs.svg" alt="p01 芯片/板级/软件标准三层开发资料分工与基线锁" loading="lazy">
+    <figcaption>
+      <span><strong>高清 PlantUML 图解：</strong>p01 芯片/板级/软件标准三层开发资料分工与基线锁</span>
+      <span class="v3-diagram-actions">
+        <button type="button" class="v3-btn primary" data-v3-zoom-src="diagrams/v3-p01-docs.svg" data-v3-zoom-title="p01 芯片/板级/软件标准三层开发资料分工与基线锁">🔍 180% 放大查看</button>
+        <a class="v3-btn" href="diagrams/v3-p01-docs.puml" download style="text-decoration:none">⬇ .puml 源码</a>
+      </span>
+    </figcaption>
+  </figure>
+</div>
+
+
+<h2 id="why">一、先说一个场景：交接包里什么都有，什么都不能信</h2>
+<p>设想你接手一个别人维护了两年的双核 MCU 项目。同事离职前给了你一个压缩包，里面有：一个源码目录、一堆配置文件、一个“最新版”的二进制镜像、一份符号文件、几张原理图截图，还有一份写着“已通过联调”的测试记录。你的第一个任务是：<strong>确认第二路 CAN 能不能正常收发，如果不能，找出原因。</strong></p>
+<p>新人通常的做法是“从最熟悉的东西开始”：打开源码，搜索 CAN 相关的函数，看到有初始化和发送调用，就认为软件没问题；打开手册，看到芯片有 CAN FD，就认为硬件没问题；再把镜像下载到板子上，抓到总线上没有波形，于是开始怀疑收发器、怀疑线、怀疑自己。几个小时之后，你可能发现这个镜像根本不是用这份源码构建的，或者这份配置里启用的是另一个通道，或者这块板的修订版把收发器的待机脚接到了另一个引脚。</p>
+<p>这类时间浪费有一个共同的根源：<strong>每一份资料只能证明一件事，而你把它当成了证明另一件事的证据。</strong>手册能证明“这颗芯片有这个能力”，不能证明“这块板接了它”；源码能证明“作者打算怎么做”，不能证明“这次构建选了它”；符号文件能证明“当时构建里有这个名字”，不能证明“板子里的字节与它对应”。每多一次这样的“越级相信”，就多一个隐藏的假设；假设越多，最终的结论越不可靠，而你甚至不知道哪一个假设是错的。</p>
+<p>本篇的方法只有一句话：<strong>把每一个判断拆成“凭哪一级证据、证据的版本是否对得上、还缺什么”三栏，写进账本，缺什么就补什么，补不了就老实写“未证实”。</strong>这听起来很啰嗦，但它换来三样东西：第一，你能在 30 分钟内说清一个陌生项目“已知什么、未知什么”；第二，后续排查时每一步都有明确的下一步，而不是随机尝试；第三，你给别人的结论是可复核的，别人不用相信你，只需要对照账本。</p>
+<p>本篇与前面几卷的关系：<a href="../manual/m00.html">m00 资料地图</a>已经讲过“问什么问题查什么资料”；<a href="../minimum/s00.html">s00</a> 讲了“能运行”的三个层次；本篇把这些放到“接手陌生项目”这个具体情境里，加上“版本是否对得上”这一条横切要求。后面的 <a href="p02.html">p02</a>（双核启动）、<a href="p03.html">p03</a>（存储与镜像）、<a href="p04.html">p04</a>（调试与符号）、<a href="p05.html">p05</a>（时钟、引脚和 CAN）、<a href="p06.html">p06</a>（安全与更新边界）都是在这套账本方法上展开的专题。</p>
+
+<h2 id="concept">二、概念：证据账本与六级证据</h2>
+<p><strong>一句话概念：</strong>证据账本是一张表，每一行是一个“待证明的断言”，每一列是它所依赖的某一级证据的状态；任何断言能被宣布成立的强度，不能高于它最弱的那一级证据。</p>
+<h3>2.1 六级证据，各自能证明什么</h3>
+<p>下面把项目里的资料按“离真实运行有多远”排成六级。级别越高，离“板子上此刻正在发生什么”越近，但也越依赖低级证据的版本一致。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">级别</th><th scope="col">包含的资料</th><th scope="col">能证明</th><th scope="col">不能证明</th><th scope="col">怎样“过期”</th></tr></thead><tbody>
+<tr><td>L1 器件事实</td><td>数据手册、寄存器手册、架构手册、勘误</td><td>芯片（含封装）具备什么资源、寄存器怎样工作、电气极限是多少</td><td>板上接了什么；软件用了什么</td><td>手册修订号变化；勘误新增；与实际料号不匹配</td></tr>
+<tr><td>L2 板级事实</td><td>原理图、BOM、板卡修订说明、网表</td><td>引脚实际接到哪里、有无上下拉、电源域、外围器件</td><td>软件怎样配置这些引脚</td><td>板卡改版；装配选项（如 0 Ω 电阻）不同</td></tr>
+<tr><td>L3 标准与源码</td><td>AUTOSAR 规范、供应商驱动源码、应用源码</td><td>接口语义、作者意图、代码路径存在</td><td>本次构建是否编译、是否链接、是否被调用</td><td>源码版本与构建不是同一次提交</td></tr>
+<tr><td>L4 配置输入</td><td>配置工程、变体选择、条件宏、链接脚本、构建脚本</td><td>“打算”启用什么、放在哪里</td><td>生成器是否真的按它生成；工具链是否真的用到它</td><td>配置被手工改后未重新生成</td></tr>
+<tr><td>L5 生成与构建产物</td><td>生成的配置代码、编译输出、映射文件、ELF、镜像、哈希</td><td>这一次构建实际包含什么、符号放在哪个地址</td><td>此刻目标存储器里的字节是不是它</td><td>重新构建；镜像被后处理（如添加头部、校验）</td></tr>
+<tr><td>L6 运行观测</td><td>调试器读数、波形、串口日志、总线分析仪记录</td><td>此刻（在这个条件下）观察到什么</td><td>别的条件下是否一样；是否由被怀疑的代码产生</td><td>观测条件变化（冷启动/热复位、调试器是否连接）</td></tr></tbody></table></div>
+<p>这张表有三个使用要点。第一，<strong>断言的强度取决于最弱的一级</strong>：“CANB 能发帧”要同时有 L1（芯片有这个 CAN 实例并能复用到该引脚）、L2（板上接了收发器，待机脚电平正确）、L3/L4（软件配置了这个通道并调用发送）、L5（这次构建包含该配置）、L6（总线上抓到该节点的帧）；缺任何一级，就只能写“未证实”。第二，<strong>相邻级别之间有“版本接缝”</strong>：L3→L4→L5 要对得上同一次提交和同一个变体，L5→L6 要对得上板上实际烧录的那一份。接缝对不上，两边的结论都不能互相借用。第三，<strong>低级证据不能被高级证据“推翻”，只能被“新版本替代”</strong>：运行观测到的现象与手册矛盾，先怀疑自己的观测条件或手册版本，再去查勘误，不要直接说“手册错了”。</p>
+<h3>2.2 四种结论措辞</h3>
+<p>账本里的每个结论只用四种说法，避免含糊：</p>
+<ul><li><strong>已证实：</strong>有对应级别的证据，且版本接缝已核对。例如“L1 已证实：CYT2BL3CAS 的 64-LQFP 封装在 P14.0/P14.1 提供 CAN1_0 的 TX/RX（D1 Table 14）”。</li>
+<li><strong>推断：</strong>证据间接，靠逻辑推出。例如“由映射文件中该符号位于 CM4 区域，推断它由 CM4 执行”，要写明推断的前提。</li>
+<li><strong>未证实：</strong>没有证据，也没有反证。不写“没有问题”，只写“未验证”。</li>
+<li><strong>不适用：</strong>这一级对该断言没有意义。例如“芯片具备某能力”不需要 L6。</li></ul>
+<p>“推断”和“未证实”的区别很重要：推断有一条可以被反驳的推理链，未证实连链条都没有。一份好的账本里，“已证实”应该尽量多，“推断”都带着前提，“未证实”都配着“怎样才能证实”。</p>
+<div class="warnbox"><strong>常见陷阱：</strong>把“我没找到反证”写成“已证实”。账本里“没发现问题”只能记为“未证实”或“推断（前提：我查过的范围内无异常）”。</div>
+
+<h2 id="roles">三、八类资料各解决什么问题</h2>
+<p>项目里的文件千变万化，但按“解决什么问题”只有八类。接手项目时先把每个文件归到这八类之一，再决定读它的顺序与可信度。</p>
+<figure class="diagram inline-svg"><svg viewBox="0 0 760 300" role="img" aria-label="六级证据阶梯：从器件事实到运行观测，每一级只能证明一类断言，相邻级别之间有版本接缝" xmlns="http://www.w3.org/2000/svg" width="100%">
+<defs><marker id="p01a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#aabbd0"/></marker></defs>
+<g font-size="13" fill="#e2eaf2">
+<rect x="20" y="236" width="150" height="46" rx="6" fill="#16253a" stroke="#8fe3c5"/><text x="32" y="256">L1 器件事实</text><text x="32" y="273" font-size="11" fill="#aabbd0">手册 / 勘误</text>
+<rect x="150" y="190" width="150" height="46" rx="6" fill="#16253a" stroke="#b9c8ff"/><text x="162" y="210">L2 板级事实</text><text x="162" y="227" font-size="11" fill="#aabbd0">原理图 / BOM</text>
+<rect x="280" y="144" width="150" height="46" rx="6" fill="#16253a" stroke="#70d5d0"/><text x="292" y="164">L3 标准与源码</text><text x="292" y="181" font-size="11" fill="#aabbd0">意图 / 接口语义</text>
+<rect x="410" y="98" width="150" height="46" rx="6" fill="#16253a" stroke="#70d5d0"/><text x="422" y="118">L4 配置输入</text><text x="422" y="135" font-size="11" fill="#aabbd0">打算启用什么</text>
+<rect x="540" y="52" width="150" height="46" rx="6" fill="#16253a" stroke="#f2c18b"/><text x="552" y="72">L5 生成与构建产物</text><text x="552" y="89" font-size="11" fill="#aabbd0">这一次实际包含什么</text>
+<rect x="590" y="6" width="150" height="46" rx="6" fill="#16253a" stroke="#ff9f9f"/><text x="602" y="26">L6 运行观测</text><text x="602" y="43" font-size="11" fill="#aabbd0">此刻观察到什么</text></g>
+<g stroke="#aabbd0" fill="none" marker-end="url(#p01a)"><path d="M170,250 L190,236"/><path d="M300,204 L320,190"/><path d="M430,158 L450,144"/><path d="M560,112 L580,98"/><path d="M690,66 L700,52"/></g>
+<g font-size="11" fill="#f2c18b"><text x="196" y="232">接缝①：板卡修订 = 原理图版本？</text><text x="326" y="186">接缝②：源码提交 = 配置版本？</text><text x="456" y="140">接缝③：配置 = 生成输入？</text><text x="520" y="196">接缝④：镜像哈希 = 构建记录？</text><text x="440" y="248">接缝⑤：板上烧录 = 这一份镜像？</text></g>
+<text x="20" y="20" font-size="12" fill="#aabbd0">越往右上，越接近“板上此刻发生了什么”，也越依赖左下各级版本一致</text></svg>
+<figcaption>图 1 · 六级证据阶梯与版本接缝（简化图，原创）。每一级只能证明一类断言；接缝处必须核对“是不是同一个版本”。</figcaption></figure>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">资料类别</th><th scope="col">解决什么问题</th><th scope="col">解决不了什么</th><th scope="col">读之前先问</th><th scope="col">过期信号</th></tr></thead><tbody>
+<tr><td>① 原厂手册</td><td>芯片能做什么、寄存器怎样工作、电气极限、封装与引脚</td><td>板上怎样接、软件怎样配</td><td>修订号？适用料号？有无勘误？</td><td>文件名里的修订号落后于官网最新版</td></tr>
+<tr><td>② 板级资料</td><td>引脚落点、上拉下拉、电源域、外围器件</td><td>引脚被软件配成什么</td><td>是哪个板卡修订？装配选项如何？</td><td>截图没有标题栏；与实物丝印不符</td></tr>
+<tr><td>③ 源码</td><td>作者意图、接口语义、调用关系</td><td>本次是否编译进去</td><td>是哪次提交？有无本地未提交修改？</td><td>目录里有同名多份（备份、副本）</td></tr>
+<tr><td>④ 配置输入</td><td>启用哪些模块、通道、变体、内存布局</td><td>生成器是否按它生成</td><td>工具版本？是否有手工改动？变体是哪一个？</td><td>修改时间晚于生成物</td></tr>
+<tr><td>⑤ 生成物</td><td>这一次生成了什么代码和配置结构</td><td>是否被编译</td><td>对应哪份配置输入？生成日期？</td><td>生成物与配置输入的哈希无记录</td></tr>
+<tr><td>⑥ 链接产物</td><td>符号地址、段大小、内存占用</td><td>板上存储器的内容</td><td>是否与镜像同一次构建？</td><td>映射文件时间戳与镜像不一致</td></tr>
+<tr><td>⑦ 镜像</td><td>下载到存储器的字节（含头部、校验）</td><td>它由什么源码配置构建</td><td>格式？头部字段？哈希？</td><td>没有构建指纹；多个相似文件名</td></tr>
+<tr><td>⑧ 调试信息</td><td>符号、行号、寄存器描述，让运行观测可读</td><td>板上字节与符号是否对应</td><td>符号文件是否与镜像配套？目标核选对了吗？</td><td>符号地址与镜像向量表对不上</td></tr></tbody></table></div>
+<p>请注意这张表里有一个反直觉的事实：<strong>镜像本身几乎不携带“它是怎样来的”的信息。</strong>二进制镜像只是一串字节；是不是由这份源码、这个变体、这套配置构建的，靠的是“构建指纹”——一个把输入哈希、工具版本和时间记在一起的构建记录。没有构建指纹的镜像，只能当作“来历不明的字节”，不要给它配对任何源码或符号文件。第 5 节专门讲怎样用最少的信息建立这种配对。</p>
+<p>再看资料类别之间的依赖方向：①②是“底座”，决定一切的可能性；③④是“意图”；⑤⑥⑦是“事实”（这一次构建的事实）；⑧是“放大镜”。读的顺序也应该如此：<strong>先确认底座，再看意图，再核对事实，最后用放大镜观察运行。</strong>反过来先看放大镜（调试器里的符号）再回头找底座，是新人最常见的顺序，也是最容易被误导的顺序。</p>
+
+<h2 id="tree">四、一个假想项目树与 30 分钟摸底路线</h2>
+<p>下面是一个<span class="ev hyp">假想示例</span>的项目树。它是为了教学而新造的，目录名带编号前缀只是为了在文中好指代，真实项目的组织方式千差万别，但“这八类东西各在什么位置”的问题是通用的。</p>
+<pre class="calc">demo_ecu/
+├─ 00_specs/          原厂手册、标准规范（PDF，文件名里应带修订号）
+├─ 05_board/          原理图截图、BOM、板卡修订说明
+├─ 10_app_src/        应用层源码
+├─ 11_bsw_src/        基础软件与驱动源码（含供应商提供的部分）
+├─ 20_cfg_input/      配置工程与变体选择（“打算启用什么”）
+├─ 30_gen_out/        配置生成的代码与报告（可重建）
+├─ 40_link/           链接脚本与内存布局说明
+├─ 50_build_out/      编译输出：目标文件、映射文件、ELF
+├─ 60_release_pack/   发布镜像、哈希清单、构建记录
+└─ 70_dbg_support/    调试器配置、符号文件、寄存器描述文件</pre>
+<p>拿到这样一棵树，不要从任何一个文件开始读，先用 30 分钟做一次“摸底”。目标不是看懂，而是<strong>画出一张“哪一类资料在哪里、版本是否对得上、哪里有缺口”的地图</strong>。</p>
+<figure class="diagram inline-svg"><svg viewBox="0 0 760 210" role="img" aria-label="30 分钟摸底路线：先认底座，再列版本，再查接缝，再记账，最后写缺口" xmlns="http://www.w3.org/2000/svg" width="100%">
+<defs><marker id="p01b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#aabbd0"/></marker></defs>
+<g font-size="13" fill="#e2eaf2">
+<rect x="8" y="50" width="130" height="84" rx="8" fill="#16253a" stroke="#8fe3c5"/><text x="18" y="74">0–5 分钟</text><text x="18" y="94" font-size="12">认底座</text><text x="18" y="112" font-size="11" fill="#aabbd0">料号 / 封装 / 板卡修订</text>
+<rect x="158" y="50" width="130" height="84" rx="8" fill="#16253a" stroke="#b9c8ff"/><text x="168" y="74">5–10 分钟</text><text x="168" y="94" font-size="12">列版本</text><text x="168" y="112" font-size="11" fill="#aabbd0">手册修订 / 提交 / 变体</text>
+<rect x="308" y="50" width="130" height="84" rx="8" fill="#16253a" stroke="#70d5d0"/><text x="318" y="74">10–18 分钟</text><text x="318" y="94" font-size="12">查接缝</text><text x="318" y="112" font-size="11" fill="#aabbd0">哈希 / 时间戳 / 指纹</text>
+<rect x="458" y="50" width="130" height="84" rx="8" fill="#16253a" stroke="#f2c18b"/><text x="468" y="74">18–25 分钟</text><text x="468" y="94" font-size="12">建账本</text><text x="468" y="112" font-size="11" fill="#aabbd0">断言 × 六级证据</text>
+<rect x="608" y="50" width="140" height="84" rx="8" fill="#16253a" stroke="#ff9f9f"/><text x="618" y="74">25–30 分钟</text><text x="618" y="94" font-size="12">写缺口</text><text x="618" y="112" font-size="11" fill="#aabbd0">未证实 + 如何证实</text></g>
+<g stroke="#aabbd0" fill="none" marker-end="url(#p01b)"><path d="M138,92 H156"/><path d="M288,92 H306"/><path d="M438,92 H456"/><path d="M588,92 H606"/></g>
+<text x="8" y="170" font-size="12" fill="#aabbd0">全程只读：不运行脚本、不下载、不改任何文件；遇到会改变目标状态的入口，只记录它的存在与依赖。</text>
+<text x="8" y="190" font-size="12" fill="#aabbd0">产出：一页“资料地图”（谁在哪）+ 一张“接缝清单”（哪里对不上）+ 一份“缺口列表”。</text></svg>
+<figcaption>图 2 · 30 分钟摸底路线（简化图，原创）。时间是教学参考，重点是顺序：底座 → 版本 → 接缝 → 账本 → 缺口。</figcaption></figure>
+<h3>4.1 0–5 分钟：认底座</h3>
+<p>只回答三个问题，每个问题都要“从原件上读出来”，而不是“相信文件名”。</p>
+<ol><li><strong>芯片是什么？</strong>在 <code>00_specs/</code> 里看数据手册的文件名和首页：器件系列、修订号、日期。再到 <code>05_board/</code> 的原理图或 BOM 上找 MCU 的完整料号（订货码末尾的字符含义见 <a href="../manual/m01.html">m01</a>）。文件名里写着某型号，不等于板上贴的是它。</li>
+<li><strong>封装和引脚资源是什么？</strong>只看封装，不看系列最大值。例如本书的芯片在 64-LQFP 上，CAN FD 通道、SCB 数量都比系列最大值少（见 <a href="../chip/c01.html#package">c01 的资源对照</a>）。</li>
+<li><strong>板卡是哪一版？</strong>原理图标题栏、板卡丝印或修订说明里的修订号。如果截图没有标题栏，直接在账本里记“板卡修订：未知”。</li></ol>
+<p>这五分钟结束时，你应该能写出一句话：“器件=某料号/某封装/手册修订=某；板卡修订=某或未知。”写不出，就停下来补，后面的一切都依赖它。</p>
+<h3>4.2 5–10 分钟：列版本</h3>
+<p>把每一类资料的“版本标识”抄成一张表：手册的修订号和日期；源码的提交标识（如果有版本管理记录）或最后修改时间；配置输入的变体名与工具版本；生成物的生成日期和报告；构建输出的时间戳；镜像的文件名、大小、哈希；符号文件的时间戳。<strong>此刻只抄，不比较。</strong>抄的过程中你会发现很多“缺失”：没有哈希清单、没有构建记录、符号文件的时间戳比镜像还早。这些缺失正是账本里最有价值的内容。</p>
+<h3>4.3 10–18 分钟：查接缝</h3>
+<p>这一段最有技术含量：用最小的代价检验“几份文件是不是同一次构建的产物”。第 5 节给出五条“同一性检查”，按成本从低到高排列。做完后，每个接缝记一个状态：对上了 / 对不上 / 无法判断。</p>
+<h3>4.4 18–25 分钟：建账本</h3>
+<p>先写出你要回答的几个断言（例如“CANB 能发帧”“副核能启动”“某周期任务按期运行”），再按第 6 节的模板填每一级证据的状态。多数格子此时是“未证实”，没关系。</p>
+<h3>4.5 25–30 分钟：写缺口</h3>
+<p>把所有“未证实”整理成缺口列表，每一条配上“怎样证实”：需要哪份资料、需要谁来确认、需要什么观测条件。<strong>缺口列表就是你接下来的工作计划</strong>。如果某个缺口只能通过“改变目标状态”才能证实（例如需要下载新镜像、需要擦写），在列表里标“需授权与恢复方案”，不要自己动手。</p>
+
+<h3>4.6 摸底之后：怎样给缺口排优先级</h3>
+<p>缺口列表出来以后，不要按“容易程度”或“自己熟不熟”排序，而按两个维度排：<strong>多少个断言依赖它</strong>，以及<strong>证实它的代价和风险</strong>。依赖面最广的往往是“底座”类缺口：板卡修订号未知、镜像与符号文件是否配套未知。它们一旦补上，会同时把很多“未证实”变成“已证实”或“推断”。代价最低的是“只读、不需要硬件”的缺口：比较时间戳、核对哈希、核对向量表头两个字，应当排在最前面。风险最高的是“需要改变目标状态”的缺口，例如需要下载新镜像、擦写存储器、改变保护设置，它们必须单独走“授权与恢复方案”，不能因为“排在列表里”就顺手执行。这样排出来的计划，通常是：先补底座、再做只读接缝检查、最后才是需要硬件和授权的观测。</p>
+
+<h2 id="identity">五、“同一性”：怎样证明几份文件说的是同一次构建</h2>
+<p>前面说过，镜像不携带来历。要把 L3→L4→L5→L6 这条链接起来，需要若干“同一性检查”。它们都不需要硬件，也都是只读的。按成本从低到高：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">检查</th><th scope="col">怎么做（通用描述）</th><th scope="col">通过说明什么</th><th scope="col">不通过说明什么</th></tr></thead><tbody>
+<tr><td>1 时间戳顺序</td><td>配置输入 &lt; 生成物 &lt; 编译输出 &lt; 镜像，逐一比较文件时间</td><td>顺序合理，没有“先有结果后有输入”</td><td>顺序倒置：某一环被手工替换或复制过</td></tr>
+<tr><td>2 符号地址 ↔ 向量表</td><td>在映射文件或符号表里查向量表符号地址；再读镜像在对应偏移处的头两个字，看是否等于“栈顶地址”和“复位入口地址 + 1”</td><td>符号文件与镜像至少在向量表上一致</td><td>符号文件与镜像不配套（最常见的原因）</td></tr>
+<tr><td>3 段长度 ↔ 镜像大小</td><td>把映射文件里各装载段的长度相加，对比镜像文件大小（考虑头部和填充）</td><td>量级吻合</td><td>镜像被截断、补全或来自别的构建</td></tr>
+<tr><td>4 哈希清单</td><td>若发布包带哈希清单，重新计算镜像哈希并比较</td><td>镜像与清单一致</td><td>镜像被改动；或清单属于别的文件</td></tr>
+<tr><td>5 构建指纹</td><td>若构建过程把指纹（提交标识、变体名、时间）写进镜像或映射文件，读出它并与源码、配置的记录比较</td><td>整条链可以闭合</td><td>没有指纹：只能给出“推断”级结论</td></tr></tbody></table></div>
+<p>这五条里，第 2 条最实用，因为它几乎总能做：<strong>向量表是镜像里最“有特征”的东西</strong>。一份有效的向量表第一个字是一个落在 SRAM 范围内的栈顶地址，第二个字是一个落在 Flash 范围内、最低位为 1 的复位入口地址（Thumb 状态要求）。如果符号表里的复位入口地址加 1 和镜像里读到的第二个字对不上，那么符号文件和镜像一定不是同一次构建。这个判据在 <a href="../bringup/b01.html#startup">b01</a> 和 <a href="p02.html">p02</a> 里还会反复用到。</p>
+<p>反过来，通过检查 2 只能说明“符号文件与镜像在向量表上一致”，不能说明“它们和源码一致”，更不能说明“板上烧的是它们”。每通过一条，只把对应接缝的状态从“无法判断”改成“对上了（依据：某检查）”，不要把所有接缝一并宣布。</p>
+<div class="warnbox"><strong>常见陷阱：</strong>两个镜像文件名只差一个后缀或日期，大小也相近，就认为是“同一个文件的不同打包”。务必比较内容（哈希或头两个字），而不是文件名。</div>
+
+<h3>5.1 同一个名字出现在四个地方，应该相信谁？</h3>
+<p>“CANB”“CAN 通道 1”“第二个控制器”“CAN1_0”常常指同一个东西，也常常指不同的东西。配置工程里的对象有一个可读的短名，生成代码里它可能变成另一个符号或一个数字编号，链接器可能因为“未被引用”把某个符号删掉，运行时则只认地址和寄存器。<strong>名字相似不等于同一对象。</strong>稳妥的做法是为每个关键对象建一张“名字对照表”，一行一个功能，依次填：需求中的名字、板级网名、芯片实例与引脚、配置对象名、生成后的符号或编号、运行时能观察到的寄存器或地址。任何一格填不出来，就在账本里标缺项；任何两格互相矛盾（例如配置里选的是通道 0，而板级网名接的是通道 1），就是你找到的第一个真问题。</p>
+<p>这张对照表还有一个副产品：它让你分清<strong>“标识符”和“位置”</strong>。标识符（名字、编号）是人起的，会随工具和版本变化；位置（脚号、地址、寄存器位）是硬件决定的，只会随芯片和板卡改变。凡是需要写进结论的，优先写位置，其次写标识符并注明版本。</p>
+<h3>5.2 生成物能不能手改？</h3>
+<p>生成物通常可以由配置输入重建，但前提是输入、生成器版本、供应商包都被保存了下来。直接修改生成文件“把当前问题修好”，然后只保存修改后的文件，有两个后果：下次重新生成会覆盖掉修改；而配置输入从此无法解释镜像的行为。如果必须做临时验证，先查清厂商提供的官方扩展点，把试验与正式配置分开记录，并在账本里写明“此处有手工偏离”。接手项目时，遇到生成目录里时间戳比配置输入还新的文件，应当把它们记成“可疑偏离”，而不是默认可信。</p>
+
+<h2 id="ledger">六、证据账本模板与结论措辞</h2>
+<p>账本的格式不需要复杂，一张表就够：每行一个断言，每列一级证据，最后一列是“当前可宣布的结论”和“缺口”。下面是一份<span class="ev hyp">假想示例</span>的片段。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">断言</th><th scope="col">L1 器件</th><th scope="col">L2 板级</th><th scope="col">L3/L4 源码配置</th><th scope="col">L5 构建</th><th scope="col">L6 运行</th><th scope="col">可宣布</th></tr></thead><tbody>
+<tr><td>A. 芯片具备所需 CAN 通道</td><td>已证实</td><td>不适用</td><td>不适用</td><td>不适用</td><td>不适用</td><td>已证实（仅限器件能力）</td></tr>
+<tr><td>B. 板上该通道接了收发器</td><td>已证实</td><td>已证实</td><td>不适用</td><td>不适用</td><td>未证实</td><td>已证实（接线）；上电状态未证实</td></tr>
+<tr><td>C. 软件选中了该通道</td><td>不适用</td><td>不适用</td><td>推断</td><td>未证实</td><td>未证实</td><td>推断（读到配置，未核对生成）</td></tr>
+<tr><td>D. 这次构建含该配置</td><td>不适用</td><td>不适用</td><td>已证实</td><td>未证实（无指纹）</td><td>未证实</td><td>未证实</td></tr>
+<tr><td>E. 总线上能看到发送的帧</td><td>已证实</td><td>已证实</td><td>推断</td><td>未证实</td><td>未证实</td><td>未证实</td></tr></tbody></table></div>
+<p>读这张表时要注意<strong>“木桶规则”</strong>：断言 E 的可宣布状态不能强于它所依赖的各级最弱者。即使 L1、L2 都是“已证实”，只要 L5 是“未证实”，E 就是“未证实”。</p>
+<h3>6.1 缺口列表的写法</h3>
+<p>每个“未证实”必须配一个“怎样证实”。好的写法包含四个要素：<strong>要看什么、从哪里看、什么结果算通过、什么结果算不通过。</strong>例如：“要看：镜像中向量表头两个字。从哪里看：发布包里的镜像文件偏移 0 处。通过：第一个字落在 SRAM 范围，第二个字等于符号表中复位入口地址 + 1。不通过：不配套，需要重新取得与镜像配套的符号文件。”</p>
+<h3>6.2 向别人汇报时怎么写</h3>
+<p>汇报时不写“没有问题”，只写四种措辞。对比两种汇报：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">模糊的汇报</th><th scope="col">账本式汇报</th></tr></thead><tbody>
+<tr><td>“CAN 配置没问题，应该是硬件的问题。”</td><td>“配置输入里启用了该通道（已证实，依据：配置文件第某项）；但没有找到与镜像配套的生成记录（未证实）；因此不能判断硬件。建议先核对构建指纹，再测收发器待机脚电平。”</td></tr>
+<tr><td>“镜像是最新的。”</td><td>“镜像文件时间晚于最近一次提交（推断）；无哈希清单，无法确认内容（未证实）。”</td></tr></tbody></table></div>
+<p>账本式汇报更长，但它告诉读者两件事：你<strong>确定</strong>了什么，以及下一步<strong>该由谁补什么</strong>。这是团队协作里最有用的信息。</p>
+
+<h2 id="hb1">七、课堂板 HB-1 实例：“CANB 能发帧”该怎样记账</h2>
+<div class="board-card"><h3>课堂板 HB-1 <span class="ev board">假想板卡</span></h3>
+<p>课堂板 HB-1 上，第二路 CAN（CANB）使用芯片的 CAN1_0：TX 在 P14.0（脚 38），RX 在 P14.1（脚 39），经一颗独立收发器接到总线；收发器的待机控制脚接 P5.1（脚 8）。第一路 CAN（CANA）则走 SBC 内置收发器，P8.0/P8.1（脚 21/22）。下面用 CANB 演示怎样把一个“看起来很简单”的断言拆成账本。</p></div>
+<ol>
+<li><strong>L1 器件。</strong>在 D1 Table 14 查 P14.0/P14.1 的复用列：CAN1_0 的 TX/RX 在这一对引脚上；在 Table 1/2 查 64-LQFP 封装的 CAN FD 通道数。记：“已证实：该封装有 CAN1_0，引脚复用可达 P14.0/P14.1，依据 D1 Table 14。”（查表方法见 <a href="../manual/m05.html">m05</a>）</li>
+<li><strong>L2 板级。</strong>在原理图上从 TX、RX 两个网名追到收发器，再看收发器的待机脚是否接到 MCU 的 P5.1，以及是否有上拉/下拉决定复位期间的默认状态。记：“已证实：接线；待机脚极性由收发器手册决定，<span class="ev todo">待核实</span>。”<strong>注意</strong>：同一块板的不同修订可能把待机脚接到不同引脚，因此要先核对板卡修订。</li>
+<li><strong>L3 标准与源码。</strong>找到 CAN 驱动的接口规范（Can、CanIf 的 SWS，见 <a href="../autosar/a03.html">a03</a>）和供应商驱动的版本说明；在应用源码里找到发送调用点。记：“推断：源码中存在对该通道的发送调用（依据：某文件某函数）；是否启用取决于配置。”</li>
+<li><strong>L4 配置输入。</strong>在配置工程里找控制器通道的选择、波特率参数、硬件对象和 PDU 映射；确认选用的是 CAN1_0 对应的控制器，而不是另一个。记：“已证实/未证实”要看配置内容；如果配置里的通道号与 L2 的接线不一致，这就是第一个发现的矛盾。</li>
+<li><strong>L5 构建产物。</strong>确认生成物里有该通道的配置结构，映射文件里有对应符号，且各文件属于同一次构建（用第 5 节的检查）。记：“已证实/未证实”取决于接缝检查。</li>
+<li><strong>L6 运行观测。</strong>只在授权环境、用只读的方式观察：控制器是否进入运行状态，收发器待机脚的电平，总线上是否出现该节点的帧。<strong>如果缺少任何一项前置证据，这一级的观测结果只能解释为“现象”，不能解释为“原因”。</strong>例如：总线上没有帧，可能是 L2 的待机脚极性、L4 的通道号、L5 的构建不对应、或收发器供电，四者都能产生同一现象。</li></ol>
+<p>这个例子的重点不在 CAN 本身，而在<strong>顺序</strong>：从 L1 到 L6 逐级补齐，每级都有“怎样算证实”的判据。其中 L2 与 L4 之间的“通道号是否一致”是最常见的矛盾点，在 <a href="p05.html">p05</a> 里会作为专题展开。</p>
+
+<h2 id="autosar">八、与 AUTOSAR 的关系：配置、生成、编译、运行</h2>
+<p>AUTOSAR 项目天然适合账本方法，因为它把“同一件事”拆成了四个互不相同的阶段（见 <a href="../autosar/a01.html#four">a01 第一节“四件事”</a>）：</p>
+<ul><li><strong>配置：</strong>在配置工程里描述模块、通道、参数（对应 L4）。</li>
+<li><strong>生成：</strong>工具把配置翻译成代码和数据结构（对应 L5 的前半）。</li>
+<li><strong>编译链接：</strong>把源码、生成物和链接脚本变成可执行镜像（L5 的后半）。</li>
+<li><strong>运行：</strong>镜像在目标上执行，产生可观测现象（L6）。</li></ul>
+<p>四个阶段各有一个“可能没衔接上”的接缝：改了配置但没重新生成；重新生成了但没重新编译；编译了但没下载；下载了但调试时用了旧符号。账本里的 L4/L5/L6 三列，正是这几个接缝的状态记录。再加上“标准—供应商—集成者”的职责边界（标准规定接口语义，供应商实现驱动并提供配置参数，集成者决定放哪里、怎么用），你在读陌生项目时可以问三个问题：这个行为是<strong>标准规定的</strong>吗？是<strong>供应商扩展</strong>吗？还是<strong>集成者的选择</strong>？三者的“可信度来源”各不相同：第一种查规范，第二种查供应商文档，第三种只能查这个项目本身的配置与代码。</p>
+
+<h2 id="lab">九、交互实验：分诊器与结论分级器</h2>
+<div class="lab" id="p01-lab">
+<h3>实验 A：资料分诊器</h3>
+<p>选择你要回答的问题类型，查看首选资料、它属于哪一级证据、不能证明什么、需要交叉核对什么，以及本书里该去哪一章。</p>
+<div class="lab-row"><label for="p01-q">问题类型</label><select id="p01-q"></select></div>
+<output class="lab-out" id="p01-qout" aria-live="polite"></output>
+<h3>实验 B：结论分级器</h3>
+<p>为一个断言的六级证据各选一个状态，看看“当前可以宣布什么”。规则：可宣布强度不高于所依赖各级的最弱者；缺任何一级即为“未证实”。</p>
+<div class="lab-row"><label for="p01-claim">断言</label><select id="p01-claim"></select></div>
+<div id="p01-cells" class="lab-row"></div>
+<div class="lab-row"><button type="button" id="p01-reset">全部重置为“未证实”</button><button type="button" id="p01-fill">填入“已证实”演示</button></div>
+<output class="lab-out" id="p01-cout" aria-live="polite"></output>
+<noscript><p><strong>纸面版：</strong>准备六张便签，分别写 L1–L6。对一个断言，每张便签写“已证实/推断/未证实/不适用”。取出所有与该断言相关的便签（不适用的不算），其中最弱的那个状态就是整条断言能宣布的最高强度。</p></noscript></div>
+<p>建议玩法：在实验 B 里选“副核能启动”，把 L1 填“已证实”，L5 填“未证实”，观察结论怎样被拉低；再选“只要器件具备能力”，看“不适用”如何让断言只依赖 L1。</p>
+
+<h2 id="debug">十、常见误判与排查表</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">症状 / 误判</th><th scope="col">实际缺的证据</th><th scope="col">下一步</th></tr></thead><tbody>
+<tr><td>“手册写有这个外设，所以软件能用”</td><td>L2（板上接了没）、L4（启用了没）</td><td>查原理图与配置输入；先确认封装上有没有这个实例</td></tr>
+<tr><td>“代码里有这个函数，所以被执行了”</td><td>L5（是否链接）、L6（是否被调用）</td><td>在映射文件里找符号；确认调用路径在当前变体的条件宏范围内</td></tr>
+<tr><td>“符号文件在手，所以调试器显示的就是板上运行的”</td><td>接缝⑤（镜像与符号配套）</td><td>用检查 2：比较向量表头两个字与符号地址</td></tr>
+<tr><td>“配置改过了，所以行为变了”</td><td>L5（是否重新生成、重新编译、重新下载）</td><td>比较时间戳；查生成报告是否反映新参数</td></tr>
+<tr><td>“同事说‘已联调通过’”</td><td>该结论的条件与版本</td><td>索要记录：哪一块板、哪一版镜像、什么条件；缺一不可当证据</td></tr>
+<tr><td>“发布包里有三个镜像，哪个新用哪个”</td><td>构建指纹</td><td>比较哈希与头两个字；没有指纹就逐个记“来历不明”</td></tr>
+<tr><td>“原理图截图和实物一致”</td><td>板卡修订号</td><td>核对丝印与修订说明；装配选项（0 Ω 电阻）逐项核对</td></tr>
+<tr><td>“调试器连上看到的就是正常启动”</td><td>观测条件（调试器可能改变启动路径）</td><td>同时用不依赖调试器的证据交叉确认（见 <a href="../minimum/s01.html#stops">s01 第十二节</a>）</td></tr>
+<tr><td>“生成物改一行就好了”</td><td>下次重新生成会丢失；配置输入未解释结果</td><td>改配置输入或官方扩展点；试验与正式配置分开记录</td></tr>
+<tr><td>“这是平台通用脚本，里面有的区域就是本器件有的”</td><td>L1（器件容量）</td><td>逐行对照手册；通用脚本常含本器件没有的区域（见 <a href="../chip/c03.html#hb1">c03 第 5.3 节</a>）</td></tr></tbody></table></div>
+
+<h2 id="drill">十一、动手练习：一份假想交接包</h2>
+<p>同事留下的交接包里有：<code>release_pack/</code> 中三个镜像文件（名字分别带有“0612”“0618”“final”），一份符号文件（时间戳是 6 月 12 日），一份配置工程（最后修改 6 月 15 日），源码（无版本管理记录），原理图截图（无标题栏），测试记录一页（写着“CANB 收发 OK”）。</p>
+<ol><li>列出这六类资料各自处于六级证据的哪一级，并写出每一级你还缺什么。</li>
+<li>你要判断符号文件配套哪个镜像。写出你会做的两个只读检查，以及判据。</li>
+<li>测试记录写着“CANB 收发 OK”。为了把它当作证据，你需要向同事索要哪四项信息？</li></ol>
+<div class="quiz"><details><summary>参考答案</summary><p><strong>1.</strong>符号文件、镜像属 L5（构建产物）；配置工程 L4；源码 L3（无版本记录，版本接缝弱）；原理图截图 L2（无板卡修订，接缝缺失）；测试记录是 L6 的二手转述（条件不明）。缺的有：板卡修订号；源码提交标识；配置与符号文件的生成关联；镜像的哈希与构建指纹；测试时使用的镜像与板卡。</p><p><strong>2.</strong>检查 A：比较各镜像向量表头两个字与符号文件中栈顶、复位入口地址（+1）；检查 B：比较各装载段长度之和与镜像大小。哪个镜像的头两个字与符号文件一致，哪个才可能配套；符号时间戳 6 月 12 日，与名为“0612”的镜像在时间上一致，但这只是推断，不能代替内容检查。</p><p><strong>3.</strong>测试用的是哪一块板（修订号）、哪一个镜像（哈希）、当时的测试条件（对端节点、波特率、观测方式）、记录人与日期。</p></details></div>
+
+<h2 id="quiz">十二、自测</h2>
+<div class="quiz">
+<details><summary>1. 手册、原理图、源码各能证明什么？各举一个“不能证明”的例子。</summary><p>手册证明器件能力（不能证明板上接了）；原理图证明接线（不能证明软件配置了）；源码证明作者意图（不能证明本次构建编译进去）。</p></details>
+<details><summary>2. 为什么说“镜像不携带来历”？怎样补救？</summary><p>镜像只是字节，不记录由哪份源码和配置构建。补救：构建时写入指纹或保留哈希清单；检查 2（向量表与符号地址配对）可以给出推断级的配套判断。</p></details>
+<details><summary>3. 一个断言的 L1–L4 都是“已证实”，L5 是“未证实”，L6 是“已证实”。能宣布什么？</summary><p>不能宣布“已证实”。L6 的观测与被怀疑的构建之间缺接缝，现象可能来自别的构建，只能记为“现象已观测，来源未证实”。</p></details>
+<details><summary>4. “推断”和“未证实”有什么区别？</summary><p>推断有一条可以被反驳的推理链并写明前提；未证实则没有证据也没有反证。</p></details>
+<details><summary>5. 30 分钟摸底的产出是什么？</summary><p>一页资料地图、一张接缝清单和一份缺口列表；不是“看懂了”。</p></details></div>
+
+<h2 id="sources">十三、来源与边界</h2>
+<p class="source"><strong>来源：</strong>方法论本身是通用做法的归纳，不引用特定文献。芯片事实：D1（CYT2BL Datasheet 002-28876 Rev. *J）Table 1/2/14；D2（Registers TRM 002-29852 Rev. *E）；D3（Body Entry Architecture TRM 002-19314 Rev. *J）。标准：AUTOSAR CP R22-11（Layered Software Architecture、各 SWS）。链接章节：<a href="../manual/m00.html">m00</a>、<a href="../manual/m01.html">m01</a>、<a href="../manual/m05.html">m05</a>、<a href="../minimum/s00.html">s00</a>、<a href="../minimum/s01.html">s01</a>、<a href="../chip/c01.html">c01</a>、<a href="../chip/c03.html">c03</a>、<a href="../autosar/a01.html">a01</a>、<a href="../autosar/a03.html">a03</a>、<a href="../bringup/b01.html">b01</a>。</p>
+<p><strong>边界：</strong>本篇中的项目树、文件名、时间、数值全部是<span class="ev hyp">假想示例</span>；板卡为<span class="ev board">假想板卡</span>。本篇没有执行任何构建、下载或板级操作，也不对任何真实项目作出判断。收发器待机脚极性等细节标记为<span class="ev todo">待核实</span>。</p>
+<p class="source">相关章节：<a href="p02.html">p02 双核启动分析方法</a> · <a href="../bringup/b00.html">b00 上电前检查</a>。</p>
+<div class="pager"><a href="index.html">← 实践卷目录</a><a class="nx" href="p02.html">双核启动分析方法 →</a></div>
+<section class="v4-bench-check" id="v4-bench-p01" data-check-key="p01">
+  <h3><span class="v4-badge">工位核对清单</span> p01 接手老代码只读体检工位清单</h3>
+  <p class="v4-lead">边点板边打勾（进度自动保存在当前浏览器，支持离线工位复核）：</p>
+  <ul class="v4-check-list">
+    <li><input type="checkbox" id="v4chk-p01-1"><label for="v4chk-p01-1">【先备份再动手】只读拉取完整源码、构建产物（ELF/MAP/HEX）与链接脚本，做哈希留档。</label></li>
+    <li><input type="checkbox" id="v4chk-p01-2"><label for="v4chk-p01-2">【建立内存地图账本】从 .map 与链接脚本提取双核 Flash/SRAM 分区、堆栈大小与预留段边界。</label></li>
+    <li><input type="checkbox" id="v4chk-p01-3"><label for="v4chk-p01-3">【追踪复位入口】从 Reset_Handler 一路追到 SystemInit、CM4 释放点、EcuM_Init 与 StartOS。</label></li>
+    <li><input type="checkbox" id="v4chk-p01-4"><label for="v4chk-p01-4">【盘点中断与任务】列出全部 ISR 优先级与 OS Task 周期，标记是否存在高优长阻塞与关中断过久。</label></li>
+    <li><input type="checkbox" id="v4chk-p01-5"><label for="v4chk-p01-5">【核对编译器版本】确认工具链版本、优化等级与关键编译宏完全一致，能零差异复现原 HEX。</label></li>
+  </ul>
+  <div class="v4-check-bar"><span class="v4-check-stat">工位已核对：0 / 5</span><button type="button" class="v4-check-reset">清空本页勾选</button></div>
+</section>
+
+</main></div><script src="../shared/v3-stage.js" defer></script>
+<script src="wave5-prac-v3.js" defer></script>
+</body></html>

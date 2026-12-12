@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="配置输入、代码生成、模块初始化与周期调度是什么关系？"><title>a01 配置和初始化 | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="deep.css"><script src="a01.js" defer></script><link rel="stylesheet" href="../shared/v3-stage.css"><script src="../shared/v3-stage.js" defer></script><script src="wave3a-v3.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script></head>
+<body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录"><header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ AUTOSAR 专题</a><a class="home" href="../index.html">⌂ 全书总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell"><aside id="sidebar" aria-label="AUTOSAR 与芯片专题"><div class="vol-h">AUTOSAR 与芯片 · 16 章</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li><li><a href="a00.html"><span class="no">a00</span><span>AUTOSAR 是什么</span></a></li><li><a href="a01.html" class="active" aria-current="page"><span class="no">a01</span><span>配置与初始化</span></a></li><li><a href="a02.html"><span class="no">a02</span><span>时钟与引脚</span></a></li><li><a href="a03.html"><span class="no">a03</span><span>CAN 通信栈</span></a></li><li><a href="a04.html"><span class="no">a04</span><span>定时、PWM 和模拟输入</span></a></li><li><a href="a05.html"><span class="no">a05</span><span>非易失存储与看门狗</span></a></li><li><a href="a06.html"><span class="no">a06</span><span>诊断与通信</span></a></li><li><a href="a07.html"><span class="no">a07</span><span>密码与 HSM</span></a></li><li><a href="a08.html"><span class="no">a08</span><span>内存分段与 MemMap</span></a></li><li><a href="a09.html"><span class="no">a09</span><span>OS、中断与临界区</span></a></li><li><a href="a10.html"><span class="no">a10</span><span>SPI、串行外设与片选</span></a></li><li><a href="a11.html"><span class="no">a11</span><span>CAN 网络状态与收发器</span></a></li><li><a href="a12.html"><span class="no">a12</span><span>LIN 和其他通信</span></a></li><li><a href="a13.html"><span class="no">a13</span><span>诊断、错误与运行监测</span></a></li><li><a href="a14.html"><span class="no">a14</span><span>电源模式、唤醒和看门狗</span></a></li><li><a href="a15.html"><span class="no">a15</span><span>硬件相关扩展与测试</span></a></li></ol><div class="vol-nav"><a href="../index.html">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">AUTOSAR 与芯片 · a01</div><h1>配置与初始化：从描述到运行证据</h1><p class="lede">配置文件、生成代码、镜像、初始化顺序和周期调度是五件不同的事。本章沿 R22-11 的 EcuM、BswM、SchM 和 OS 规范，把课堂板 HB-1 从上电走到“CANB 可以发第一帧”，逐步说明谁在什么时候初始化谁，以及为什么不能换顺序。</p>
+<div class="notice"><strong>适用边界：</strong>标准以 AUTOSAR CP R22-11 为准，接口签名与服务号逐项对照了 ECU State Manager、BSW Mode Manager、RTE（含 SchM）、BSW General 和 OS 规范。HB-1 是据真实原理图改写的假想板卡；初始化列表、周期、规则和时间都是独立构造的假想示例。没有执行配置生成、编译或实板测试，文中不提供可直接上板的工程参数。</div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#v3-a01-microscope">🔬 00 V3 显微镜：EcuM → StartOS → SchM → BswM 启动接力与配置哈希审计</a></li>
+<li><a href="#why">本篇解决什么问题</a></li><li><a href="#concept">一句话概念与资料</a></li><li><a href="#four">五种对象与三类配置时间</a></li><li><a href="#timeline">上电全景：从复位到 RUN</a></li><li><a href="#preos">StartPreOS：EcuM_Init 里做什么</a></li><li><a href="#initblock">初始化块怎样分配</a></li><li><a href="#postos">StartPostOS 与 SchM</a></li><li><a href="#bswm">BswM：规则与动作列表</a></li><li><a href="#schm">周期函数怎样真正被调用</a></li><li><a href="#multicore">多核启动的标准表述</a></li><li><a href="#shutdown">关机：初始化的反向</a></li><li><a href="#boundary">标准、供应商与集成的边界</a></li><li><a href="#hb1">课堂板 HB-1：排一张启动表</a></li><li><a href="#lab">交互：启动阶段排序检查器</a></li><li><a href="#calc">纸面算例</a></li><li><a href="#debug">排障</a></li><li><a href="#quiz">自测</a></li><li><a href="#sources">来源与边界</a></li></ol></nav>
+
+
+<h2 id="v3-a01-microscope">零、启动显微镜：StartPreOS → StartOS → StartPostOS → RUN 全接力剧场</h2>
+<div class="v3-hero-badges">
+  <span class="v3-pill">🔬 EcuM/OS/SchM/BswM 启动显微镜</span>
+  <span class="v3-pill">⚡ 4 套全通/Hash报错/漏Timing/SBC拍复位剧本</span>
+  <span class="v3-pill">📐 UML 图解（可放大）</span>
+  <span class="v3-pill warn">🛡 启动顺序逐行审计器</span>
+</div>
+<div class="v3-analogy-grid">
+  <div class="v3-card"><strong>1. 五种对象别混为一谈</strong><span>需求 ≠ 配置 ARXML ≠ 生成物 ≠ 镜像 ≠ 运行证据，改了一处只重做一半必出一致性报错！</span></div>
+  <div class="v3-card"><strong>2. StartPreOS 还没 OS</strong><span>EcuM_Init 里先 Block0(Det) → 选 PB → 验一致性 Hash → Block I(Mcu/Port) → 进 StartOS！</span></div>
+  <div class="v3-card"><strong>3. StartPostOS 四连击</strong><span>SchM_Start → BswM_Init → SchM_Init → SchM_StartTiming；没开 Timing 前异步函数永不推进！</span></div>
+  <div class="v3-card"><strong>4. SBC 首次喂狗倒计时</strong><span>HB-1 的 SBC 上电看门狗已开始滴答！若 Spi 放太晚才初始化，上电中途就被 SBC 拉 XRES 拍死！</span></div>
+</div>
+
+<div id="a01-init-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ① · HB-1 上电从 EcuM_Init 到 BswM RUN 全链路启动显微镜</h3>
+    <span class="ev ds">AUTOSAR R22-11 EcuM / BswM / SchM SWS</span>
+  </div>
+  <div class="v3-controls">
+    <label for="a01-sc" style="color:#9cb8d4;font-size:.88rem">启动剧本：</label>
+    <select id="a01-sc">
+      <option value="ok">✅ 正常启动：StartPreOS(Hash通过) → StartOS → StartupTwo(SchM四连) → BswM 进 RUN</option>
+      <option value="hash_fail">💥 惨案 1：改参数只重编了 PBcfg 漏同步 PC 宏 → 一致性 Hash 失败进 EcuM_ErrorHook！</option>
+      <option value="pre_timing">💥 惨案 2：在 SchM_StartTiming 之前发起异步请求并死等 → 没人跑 MainFunction 永久卡死！</option>
+      <option value="sbc_wdt">💥 惨案 3：Spi 放太晚初始化 → 上电慢于 SBC 首次看门狗超时，被 SBC 拉低 XRES_L 拍重启！</option>
+    </select>
+    <button type="button" id="a01-auto" class="v3-btn primary">▶ 自动慢放启动链</button>
+    <button type="button" id="a01-next" class="v3-btn">下一拍 →</button>
+    <button type="button" id="a01-reset" class="v3-btn">重置</button>
+  </div>
+  <div class="v3-svg-stage" aria-label="🔬 实验 ① · HB-1 上电从 EcuM_Init 到 BswM RUN 全链路启动显微镜">
+    <svg viewBox="0 -8 680 180" width="680" height="180" role="img" aria-label="🔬 实验 ① · HB-1 上电从 EcuM_Init 到 BswM RUN 全链路启动显微镜">
+      <defs><marker id="a01m-cy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#3DDBD9"/></marker></defs>
+      <path id="w-a1-1" d="M 186 86 L 246 86" fill="none" stroke="#60A5FA" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a01m-cy)"/>
+      <path id="w-a1-2" d="M 436 86 L 494 86" fill="none" stroke="#3DDBD9" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a01m-cy)"/>
+      <path id="w-a1-3" d="M 580 130 L 580 154 L 340 154 L 340 130" fill="none" stroke="#34D399" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a01m-cy)"/>
+      <g id="b-a1-pre"><rect x="14" y="36" width="172" height="94" rx="10" fill="#13253A" stroke="#60A5FA" stroke-width="1.6"/><text x="100" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#93C5FD">StartPreOS</text><text x="100" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">Block0→PB→Hash→BlockI</text><text x="100" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">无 OS · 严禁阻塞</text></g>
+      <g id="b-a1-os"><rect x="248" y="36" width="188" height="94" rx="10" fill="#102C32" stroke="#3DDBD9" stroke-width="1.6"/><text x="342" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#3DDBD9">OS + StartupTwo</text><text x="342" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">SchM 4连→StartTiming</text><text x="342" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">唤醒周期 MainFunc</text></g>
+      <g id="b-a1-bswm"><rect x="496" y="36" width="170" height="94" rx="10" fill="#132F26" stroke="#34D399" stroke-width="1.6"/><text x="581" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#6EE7B7">BswM → RUN</text><text x="581" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">DriverInitBswM + RteStart</text><text x="581" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">SBC 喂狗 &amp; CANB 就绪</text></g>
+      <g id="a01-orb" class="v3-orb" style="opacity:0">
+        <rect x="-56" y="-13" width="112" height="26" rx="13" fill="#156B70" stroke="#8FE3C5" stroke-width="2"/>
+        <text id="a01-orb-txt" x="0" y="4" text-anchor="middle" font-size="10.5" font-weight="700" font-family="Consolas,monospace" fill="#FFFFFF">待命</text>
+      </g>
+    </svg>
+    <small id="a01-svg-cap" class="v3-svg-caption">待命</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="a01-m-stage"><small>启动阶段</small><strong>—</strong></div>
+    <div class="v3-metric" id="a01-m-hash"><small>一致性校验</small><strong>—</strong></div>
+    <div class="v3-metric" id="a01-m-sched"><small>调度与 Timing</small><strong>—</strong></div>
+    <div class="v3-metric" id="a01-m-wdt"><small>SBC/WDT 窗口</small><strong>—</strong></div>
+  </div>
+  <div id="a01-verdict" class="v3-verdict"></div>
+</div>
+
+<div id="a01-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🛡 实验 ② · EcuM / BswM / SchM 启动顺序逐行审计器</h3>
+    <div style="display:flex;gap:.4rem;flex-wrap:wrap">
+      <button type="button" class="v3-btn primary" data-audit-mode="good">✅ 合规标杆配置</button>
+      <button type="button" class="v3-btn danger" data-audit-mode="bad">💥 高危排雷反例</button>
+    </div>
+  </div>
+  <div class="v3-audit-grid">
+    <div class="v3-audit-list" data-audit-list></div>
+    <div class="v3-verdict" data-audit-detail>点击左侧任一行配置/代码，查看逐行工程裁决。</div>
+  </div>
+</div>
+
+<div class="v3-diagram-grid">
+  <figure class="v3-diagram-card">
+    <img src="diagrams/v3-a01-init.svg" alt="AUTOSAR R22-11 单核启动五棒交接与配置一致性哈希防护图" loading="lazy">
+    <figcaption>
+      <span><strong>高清 PlantUML 图解：</strong>AUTOSAR R22-11 单核启动五棒交接与配置一致性哈希防护图</span>
+      <span class="v3-diagram-actions">
+        <button type="button" class="v3-btn primary" data-v3-zoom-src="diagrams/v3-a01-init.svg" data-v3-zoom-title="AUTOSAR R22-11 单核启动五棒交接与配置一致性哈希防护图">🔍 180% 放大查看</button>
+        <a class="v3-btn" href="diagrams/v3-a01-init.puml" download style="text-decoration:none">⬇ .puml 源码</a>
+      </span>
+    </figcaption>
+  </figure>
+</div>
+
+
+<h2 id="why">一、本篇解决什么问题</h2>
+<p>设想课堂板 HB-1 <span class="ev board">假想板卡</span> 出现了三个现象：上电后偶尔被 SBC 复位一次，第二次又正常；CANB 的第一帧总比预期晚几百毫秒；改了一个 CAN 参数、只重新生成了一部分代码，结果启动就停在一个错误钩子里。三个现象看起来毫不相干，根因却都在“初始化”这一层：SBC 的看门狗在 MCU 的 SPI 驱动就绪前就开始计时；收发器模式请求发得比控制器启动早；预编译参数和后构建参数来自两次不同的生成。</p>
+<p>这些问题都不能靠读某一个驱动的源码解决，因为它们发生在模块之间的缝隙里。AUTOSAR 用几个专门的模块管理这些缝隙：EcuM 负责启动、关机和休眠的阶段划分；BswM 按规则执行模式切换动作，也负责初始化大部分 BSW 模块；SchM（BSW 调度器，随 RTE 生成）负责周期函数的调用和临界区；OS 负责任务、中断和多核同步。本章要讲清楚它们各管哪一段，以及在 CYT2BL 上落到哪里。</p>
+<p>读完后你应能：看着一份初始化列表说出每一项为什么在那里；解释 StartPreOS、StartOS、StartPostOS 之间的交接；读懂 BswM 的规则和动作列表；算出一个周期函数实际多久运行一次；说明这颗双核芯片在“单核 OS”和“多核 OS”两种方案下，CM4 是由谁释放的。</p>
+
+<h2 id="concept">二、一句话概念与资料</h2>
+<p><strong>一句话：</strong>配置描述决定“要什么”，生成器把它变成代码和数据，编译链接把选中的代码装进镜像；上电后由启动代码建立 C 环境，EcuM 在 OS 启动前初始化最基础的驱动，OS 启动后 SchM 和 BswM 接手，按规则初始化其余模块并启动 RTE，最后周期函数在 OS 任务里被调度运行。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">规范（R22-11）</th><th scope="col">本章使用的章节</th></tr></thead><tbody>
+<tr><td>ECU State Manager（Document ID 78）</td><td>§7.3 STARTUP（第 42–51 页：图 7.3、表 7.1 StartPreOS、表 7.2 StartPostOS、§7.3.4 一致性检查、表 7.3 推荐初始化块）；§7.9 多核（第 77–86 页）；§8.3 API（第 113–147 页）</td></tr>
+<tr><td>BSW Mode Manager（Document ID 313）</td><td>§7.1.3 立即与延迟处理（第 25–26 页）；§7.2.3 触发式与条件式动作列表、表 7.1 初始状态（第 32–33 页）；§8.3 API（第 50–65 页）；§10.2 配置容器</td></tr>
+<tr><td>RTE（Document ID 84）</td><td>Rte_Start/Rte_Stop/Rte_StartTiming（第 683–693 页）；SchM_Init/SchM_Start/SchM_StartTiming/SchM_Deinit（第 794–796 页）；RteBswModuleInstance 配置（约第 1054–1064 页）</td></tr>
+<tr><td>General Specification of BSW Modules（Document ID 578）</td><td>SWS_BSW_00150/00050 初始化函数（第 66 页）；SWS_BSW_00153/00154/00156 周期函数（第 70–71 页）；§10.1.5 配置类标签（第 78–79 页）</td></tr>
+<tr><td>Operating System（Document ID 34）</td><td>§7.9.4–7.9.5 多核启动（第 87–89 页）；StartCore、GetCoreID（第 169–170 页）；SWS_Os_00606（第 96 页）</td></tr>
+<tr><td>CYT2BL Datasheet、Architecture TRM</td><td>经本站 <a href="../chip/c02.html#boot">c02 启动顺序</a>、<a href="../chip/c04.html#boot">c04 启动流程</a>、<a href="../chip/c04.html#hb1">c04 HB-1 复位电路</a>转引</td></tr></tbody></table></div>
+<p>先修：<a href="a00.html">a00 分层总图</a>，<a href="../minimum/s05.html">s05 最小 AUTOSAR 初始化</a>（有逐步动画），<a href="../chip/c02.html">c02 双核与核间通信</a>。</p>
+
+<h2 id="four">三、五种对象与三类配置时间</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">对象</th><th scope="col">是什么</th><th scope="col">它本身不能证明什么</th></tr></thead><tbody>
+<tr><td>需求</td><td>功能、周期、硬件条件与故障处理要求</td><td>不能证明资源已配置，也不能证明硬件满足</td></tr>
+<tr><td>配置描述</td><td>对象、参数、引用及其约束的机器可读描述，可能有多个来源与变体</td><td>不能证明生成器用了这一份输入</td></tr>
+<tr><td>生成物</td><td>按输入、模板和工具版本产生的代码与配置数据</td><td>不能证明本次构建用了它，或与其他模块版本兼容</td></tr>
+<tr><td>镜像</td><td>编译链接后的可加载结果</td><td>不能证明被正确加载和执行</td></tr>
+<tr><td>运行证据</td><td>在明确设备、版本、条件下观察到的状态与结果</td><td>单次结果不能推广到所有工况；调试器可能改变时序</td></tr></tbody></table></div>
+<p>配置参数按“何时确定”分为三类，BSW General 规范的配置类标签用 x 和 – 标明每个参数允许的类别（§10.1.5，第 78–79 页）：<strong>预编译</strong>参数进入生成的源码，改了要重新编译；<strong>链接时</strong>参数以独立目标文件参与链接，改了要重新链接；<strong>后构建</strong>参数可以在代码构建之后单独生成、单独下载，甚至在初始化时从多套中选一套。<span class="ev ds">AUTOSAR 规范</span></p>
+<p>三类参数混在一起，就会出现“改了一处、只重做一部分”的风险。EcuM 规范为此专门写了 §7.3.4：配置工具对所有 BSW 模块的预编译和链接时参数计算一个散列值，写进 EcuMConfigConsistencyHash，同时也写进后构建配置的根结构 EcuM_ConfigType；EcuM_Init 在初始化第一个 BSW 模块之前比较两者，不一致就调用 EcuM_ErrorHook 并报告 ECUM_E_CONFIGURATION_DATA_INCONSISTENT（SWS_EcuM_02796、02798，第 48–49 页）。规范还解释了为什么不能用简单 CRC：参数 A 从 1 变 2、参数 B 从 2 变 1，CRC 可能不变；散列要同时覆盖参数名和值，并与参数在文件中的顺序无关（SWS_EcuM_02799）。</p>
+<p>这就是开头第三个现象的解释：后构建数据来自新一次生成，而预编译部分仍是旧的，启动时一致性检查失败，停在错误钩子里。它是一道保护，不是故障本身。</p>
+<p>初始化函数的入参也与配置类有关。BSW General 规定只有 EcuM 和 BswM 可以调用模块的初始化函数（SWS_BSW_00150）；若模块是后构建变体、或可从多套配置中选择，初始化函数必须拿到一个非空的配置指针，否则在开发错误检测打开时报告“无效配置集选择”（SWS_BSW_00050，第 66 页）。<span class="ev ds">AUTOSAR 规范</span> 换句话说，看到 <code>Can_Init(NULL_PTR)</code> 并不一定是错，要先查这个模块在本项目里是不是纯预编译变体。</p>
+
+<h2 id="timeline">四、上电全景：从复位到 RUN</h2>
+<p>EcuM 规范的图 7.3 给出单核启动的骨架：复位向量跳到启动代码，建立栈后调用 EcuM_Init；EcuM_Init 执行 StartPreOS 序列，最后调用 StartOS 交出控制权；OS 调用 StartupHook，再激活任务；一个自启动任务首先调用 EcuM_StartupTwo，执行 StartPostOS 序列（第 43 页）。下图把这个骨架放到 CYT2BL 上，并补上芯片侧在 EcuM 之前发生的事。</p>
+<figure class="diagram inline-svg"><svg viewBox="0 0 780 440" role="img" aria-label="HB-1 上电到 RUN 的时间线：SBC 释放复位，CM0+ 启动并释放 CM4，CM4 启动代码，EcuM_Init 的 StartPreOS，StartOS，EcuM_StartupTwo 的 StartPostOS，BswM 初始化其余模块并启动 RTE" style="width:100%;height:auto">
+<rect width="780" height="440" fill="#0d1726"/>
+<g font-size="12" fill="#dce7f2">
+<g fill="#a9bdd1" font-size="11"><text x="16" y="44">板上</text><text x="16" y="104">芯片 / 启动代码</text><text x="16" y="184">EcuM（PreOS）</text><text x="16" y="264">OS</text><text x="16" y="334">SchM / BswM</text><text x="16" y="404">RTE / 应用</text></g>
+<g stroke="#2b425c"><line x1="120" y1="70" x2="770" y2="70"/><line x1="120" y1="140" x2="770" y2="140"/><line x1="120" y1="220" x2="770" y2="220"/><line x1="120" y1="290" x2="770" y2="290"/><line x1="120" y1="370" x2="770" y2="370"/></g>
+<rect x="124" y="24" width="120" height="36" rx="6" fill="#14202f" stroke="#b9c8ff"/><text x="184" y="40" text-anchor="middle">SBC 建立 3.3 V</text><text x="184" y="54" text-anchor="middle" font-size="11">释放 XRES_L</text>
+<rect x="124" y="80" width="120" height="50" rx="6" fill="#14202f" stroke="#70d5d0"/><text x="184" y="98" text-anchor="middle">CM0+ 启动</text><text x="184" y="114" text-anchor="middle" font-size="11">（IMO 时钟）</text><text x="184" y="126" text-anchor="middle" font-size="11">释放 CM4 ①</text>
+<rect x="254" y="80" width="120" height="50" rx="6" fill="#14202f" stroke="#70d5d0"/><text x="314" y="100" text-anchor="middle">CM4 启动代码</text><text x="314" y="118" text-anchor="middle" font-size="11">栈、.data、.bss</text>
+<rect x="254" y="150" width="250" height="60" rx="6" fill="#1b2b42" stroke="#f2c18b"/><text x="379" y="168" text-anchor="middle" font-weight="700">EcuM_Init：StartPreOS</text><text x="379" y="186" text-anchor="middle" font-size="11">Block 0 → 选后构建配置 → 一致性检查</text><text x="379" y="202" text-anchor="middle" font-size="11">→ Block I（Mcu、Port…）→ 复位原因 → StartOS</text>
+<rect x="514" y="230" width="120" height="50" rx="6" fill="#1b2b42" stroke="#8fe3c5"/><text x="574" y="250" text-anchor="middle">StartupHook</text><text x="574" y="268" text-anchor="middle" font-size="11">激活自启动任务</text>
+<rect x="514" y="300" width="250" height="60" rx="6" fill="#1b2b42" stroke="#8fe3c5"/><text x="639" y="318" text-anchor="middle" font-weight="700">EcuM_StartupTwo：StartPostOS</text><text x="639" y="336" text-anchor="middle" font-size="11">SchM_Start → BswM_Init → SchM_Init</text><text x="639" y="352" text-anchor="middle" font-size="11">→ SchM_StartTiming</text>
+<rect x="514" y="380" width="250" height="48" rx="6" fill="#1d3550" stroke="#70d5d0"/><text x="639" y="398" text-anchor="middle">BswM 规则：初始化其余 BSW</text><text x="639" y="416" text-anchor="middle" font-size="11">→ 启动 RTE → 请求通信 → RUN</text>
+<g stroke="#70d5d0" stroke-width="1.5" fill="none" marker-end="url(#a1h)"><path d="M184 60 V78"/><path d="M244 105 H252"/><path d="M314 130 V148"/><path d="M504 180 C540 180 574 200 574 228"/><path d="M574 280 V298"/><path d="M639 360 V378"/></g>
+<text x="130" y="236" font-size="11" fill="#ff9f9f">① 单核 OS 方案：由 CM0+ 上的代码释放 CM4，</text><text x="130" y="252" font-size="11" fill="#ff9f9f">发生在 EcuM 之前；多核 OS 方案见第十节</text>
+</g>
+<defs><marker id="a1h" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" fill="#70d5d0"/></marker></defs>
+</svg><figcaption>图 1：HB-1 上电到 RUN 的时间线（简化图）。EcuM/OS/SchM/BswM 部分依据 EcuM SWS R22-11 图 7.3–7.5 与表 7.1–7.2 重绘；芯片部分见 c02、c04。<span class="ev board">假想板卡</span></figcaption></figure>
+<p>注意时间线上有一个“谁也不管”的区间：从 XRES_L 释放到 EcuM_Init 被调用。这段时间里只有芯片的启动 ROM、CM0+ 上的代码和 CM4 的启动代码在跑，没有任何 AUTOSAR 模块。EcuM 明确假定，在它被调用之前，MCU 已完成最小初始化，栈已建立，C 变量已初始化（§7.3.1，第 43 页）。<span class="ev ds">AUTOSAR 规范</span> 栈放在哪块 SRAM、ECC 初始化谁做、CM4 的向量表放在哪里，都在这段时间里由芯片启动代码决定（见 <a href="../chip/c04.html#handoff">c04 交接一节</a>）。</p>
+
+<h2 id="preos">五、StartPreOS：EcuM_Init 里做什么</h2>
+<p>EcuM 规范表 7.1 规定了 StartPreOS 序列的活动及其顺序（SWS_EcuM_02411，第 44 页），下表按顺序列出，并标出哪些是可配置开关的可选项、哪些是集成者要实现的回调（callout）。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">#</th><th scope="col">活动</th><th scope="col">说明</th></tr></thead><tbody>
+<tr><td>1</td><td>回调 EcuM_AL_SetProgrammableInterrupts（可选）</td><td>在可编程中断优先级的芯片上，OS 启动前设置优先级</td></tr>
+<tr><td>2</td><td>回调 EcuM_AL_DriverInitZero（Init Block 0）</td><td>只能初始化不使用后构建参数的模块；也可放任何 OS 前的底层初始化代码</td></tr>
+<tr><td>3</td><td>回调 EcuM_DeterminePbConfiguration</td><td>返回指向完整后构建配置根结构的指针，可依据引脚或非易失数据选择配置集</td></tr>
+<tr><td>4</td><td>检查配置一致性</td><td>失败则调用 EcuM_ErrorHook</td></tr>
+<tr><td>5</td><td>回调 EcuM_AL_DriverInitOne（Init Block I）</td><td>其余 OS 前需要的驱动初始化</td></tr>
+<tr><td>6</td><td>获取复位原因</td><td>调用 Mcu_GetResetReason，按 EcuMWakeupSource 配置映射为唤醒源并记住，留待 EcuM_MainFunction 验证</td></tr>
+<tr><td>7</td><td>选择默认关机目标</td><td>见 SWS_EcuM_02181</td></tr>
+<tr><td>8</td><td>回调 EcuM_LoopDetection（可选）</td><td>启用复位循环检测时，每次启动都调用</td></tr>
+<tr><td>9</td><td>StartOS</td><td>启动 AUTOSAR OS，EcuM_Init 不再返回</td></tr></tbody></table></div>
+<p>规范对这一阶段还有三条约束（第 46 页）：StartPreOS 应尽量短，驱动能放到 UP 阶段初始化的尽量后放；这一阶段不应使用中断，若必须使用，只允许一类中断（Category 1），因为二类中断需要运行中的 OS；StartPreOS 要初始化启动 OS 所需的全部基础软件（SWS_EcuM_02603）。规范还特意提醒：<code>Mcu_Init</code> 并不完成全部 MCU 初始化，还需要系统设计时确定的硬件相关步骤，放在 Block 0 或 Block I 的回调里。</p>
+<p><strong>HB-1 上的配置集选择。</strong>表 7.1 的第 3 步允许“依据引脚或非易失数据”从多套后构建配置中选择一套。HB-1 正好有一个现成的题目：SCB3 通过 0 Ω 装配选项在 SPI 与 UART（含 RTS/CTS）两种接法之间切换（见 <a href="../chip/c06.html">c06</a>、<a href="../chip/c09.html">c09</a>）。如果希望同一份镜像支持两种装配，可以准备两套后构建配置：一套把 P13.0–P13.3 复用为 SCB3 的 SPI 并配置 Spi 的序列，另一套复用为 UART 并配置相应的串口驱动；EcuM_DeterminePbConfiguration 在启动时读取一个表示装配状态的非易失编码值，返回对应的配置根指针。<span class="ev hyp">假想示例</span> 这里有三个陷阱：其一，选择发生在 Block 0 之后，Block 0 里的模块不能依赖它；其二，引脚复用由 Port 负责，Port 必须支持后构建变体，否则两套配置里的 Port 部分是同一份；其三，读取非易失编码的驱动此时尚未经过完整初始化，只能用 Block 0 中已就绪的最小访问方式。若装配状态无法可靠读出，宁可做成两份镜像，也不要让启动依赖一个不确定的输入。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">接口</th><th scope="col">服务号</th><th scope="col">同步 / 可重入</th><th scope="col">要点</th></tr></thead><tbody>
+<tr><td><code>void EcuM_Init(void)</code></td><td>0x01</td><td>同步 / 可重入</td><td>执行启动流程，调用 StartOS，不返回</td></tr>
+<tr><td><code>void EcuM_StartupTwo(void)</code></td><td>0x1A</td><td>同步 / 不可重入</td><td>实现 STARTUP II；必须由 StartOS 直接引发的任务调用，通常配为默认应用模式下的自启动任务（SWS_EcuM_02806）</td></tr>
+<tr><td><code>void EcuM_AL_DriverInitZero(void)</code></td><td>0x31</td><td>同步 / 不可重入</td><td>回调，配置工具按 EcuMDriverInitListZero 生成默认实现</td></tr>
+<tr><td><code>const EcuM_ConfigType* EcuM_DeterminePbConfiguration(void)</code></td><td>0x32</td><td>同步 / 不可重入</td><td>回调，返回后构建配置根指针</td></tr>
+<tr><td><code>void EcuM_AL_DriverInitOne(void)</code></td><td>0x33</td><td>同步 / 不可重入</td><td>回调，按 EcuMDriverInitListOne 生成</td></tr>
+<tr><td><code>void EcuM_AL_DriverInitBswM_&lt;x&gt;(void)</code></td><td>0x28</td><td>同步 / 不可重入</td><td>由 BswM 在初始化时调用，按每个 EcuMDriverInitListBswM 生成一个</td></tr>
+<tr><td><code>void EcuM_MainFunction(void)</code></td><td>0x18</td><td>周期函数</td><td>OS 运行期间的 EcuM 活动，包括唤醒验证</td></tr>
+<tr><td><code>void EcuM_Shutdown(void)</code></td><td>0x02</td><td>同步 / 可重入</td><td>通常在 ShutdownHook 中调用，执行 GO OFF II</td></tr></tbody></table></div>
+<p class="source">以上签名、服务号与同步性摘自 EcuM SWS R22-11 §8.3（第 113–147 页）。<span class="ev ds">AUTOSAR 规范</span></p>
+
+<p>表 7.1 第 6 步的“复位原因”在 HB-1 上有一层特殊含义。HB-1 的 XRES_L 由 SBC 的复位输出驱动（见 <a href="../chip/c04.html#hb1">c04</a>），所以 SBC 看门狗超时、SBC 检测到欠压、调试器拉低复位脚，在 MCU 看来都是同一种“外部复位”。Mcu_GetResetReason 只能报告芯片能区分的原因；要知道外部复位背后是哪一种，必须在 SBC 驱动初始化后再经 SPI 读 SBC 自己的复位原因寄存器。<span class="ev todo">待核实</span>（SBC 是否保留并如何清除该信息，以 SBC 手册为准。）因此，EcuM 在 StartPreOS 里记下的唤醒源只是第一层判断，完整的复位原因诊断要等到 SBC 驱动可用之后补齐。</p>
+<h2 id="initblock">六、初始化块怎样分配</h2>
+<p>EcuM 规范表 7.3 给出了一种“可能且推荐”的初始化块分配（第 51 页），并说明可按硬件和软件配置增删或调整：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">初始化块</th><th scope="col">推荐内容</th><th scope="col">规范注释</th></tr></thead><tbody>
+<tr><td>Block 0（EcuMDriverInitListZero）</td><td>Default Error Tracer；Diagnostic Event Manager 预初始化；访问后构建配置数据所需的驱动</td><td>Det 应最先初始化，使其他模块能上报开发错误；这些驱动不得依赖后构建配置或 OS 功能</td></tr>
+<tr><td>Block I（EcuMDriverInitListOne）</td><td>MCU、Port、通用定时器、看门狗驱动、看门狗管理、ADC、ICU、PWM、OCU</td><td>看门狗驱动仅指片内看门狗；外部看门狗可能需要 SPI</td></tr>
+<tr><td>BSW 初始化（EcuMDriverInitListBswM）</td><td>其余 BSW 模块</td><td>由 BswM 通过 EcuM_AL_DriverInitBswM_&lt;x&gt; 调用（§7.3.6，SWS_EcuM_04142）</td></tr></tbody></table></div>
+<p>表 7.3 的“外部看门狗可能需要 SPI”一句，对 HB-1 正中要害。HB-1 的 SBC 内含看门狗，必须经 SCB4 的 SPI 服务。如果 SBC 上电后看门狗就开始计时，那么从 XRES_L 释放到第一次喂狗的时间，必须短于 SBC 的初始超时；而喂狗依赖 Spi，Spi 又依赖 Mcu 的时钟和 Port 的引脚复用。若 Spi 被放在 BswM 的初始化列表里，第一次喂狗至少要等到 OS 启动、StartPostOS 完成、BswM 规则执行之后。启动稍慢一点（例如 PLL 锁定或 Flash 等待周期设置得保守），就会出现开头的第一个现象：偶发一次 SBC 复位，第二次因为 SBC 状态不同又正常。</p>
+<p>常见的应对有三种，各有代价：其一，把 Spi 和 SBC 驱动提前到 Block I，让第一次喂狗发生在 StartOS 之前，代价是 PreOS 阶段只能用轮询方式的 SPI；其二，在启动代码或 Block 0 中以最简方式先喂一次，代价是存在一段绕过标准驱动的代码，需要和后续驱动交接状态；其三，利用 SBC 的启动模式（如果 SBC 提供“首次喂狗前的长超时”），代价是依赖 SBC 的具体行为。哪一种可行，取决于 SBC 手册。<span class="ev todo">待核实</span> 参考工程类的真实项目里，看门狗相关驱动常常被放在比教科书更早的位置，原因正在于此。</p>
+<p>还要注意多核时的一条规则：若某项初始化没有指定所属核（EcuMEcucCoreDefinitionRef 缺失），它只在主核上执行（SWS_EcuM_04146，第 81 页）；若要在多个核上初始化同一模块，要在各核的列表里分别加入，并注意初始化函数通常不可重入，可能被不同核并行调用。</p>
+
+<h2 id="postos">七、StartPostOS 与 SchM</h2>
+<p>EcuM 规范表 7.2 列出 StartPostOS 的四项活动，都不是可选项，由 EcuM_StartupTwo 按顺序执行（SWS_EcuM_02932，第 46–47 页）：</p>
+<ol><li><strong>启动 BSW 调度器</strong>：<code>SchM_Start</code>（服务号 0x70，同步、不可重入）。</li>
+<li><strong>初始化 BSW 模式管理器</strong>：<code>BswM_Init(ConfigPtr)</code>（0x00，同步，有条件可重入），入参为后构建配置指针。</li>
+<li><strong>初始化 BSW 调度器</strong>：<code>SchM_Init(ConfigPtr)</code>（0x00，同步、不可重入），规范注释为“初始化 BSW 模块临界区所用的信号量”。</li>
+<li><strong>启动调度时序</strong>：<code>SchM_StartTiming</code>（0x76，同步、不可重入），开始 BSW 与 SWC 的周期事件。</li></ol>
+<p>这里的顺序有些反直觉：SchM_Start 在 BswM_Init 之前，而 SchM_Init 在 BswM_Init 之后。理解方式是，SchM_Start 让调度器的基础设施可用，BswM_Init 需要它；SchM_Init 准备好临界区，SchM_StartTiming 才真正打开周期事件，此后各模块的 MainFunction 才会被调用。<span class="ev ds">AUTOSAR 规范</span> 由此可以推出一个重要结论：<strong>在 SchM_StartTiming 之前，任何依赖 MainFunction 推进的异步请求都不会完成</strong>。如果某段代码在这之前请求了 CAN 控制器启动并原地等待结果，就会卡死。</p>
+<p>RTE 侧也有对应接口：<code>Rte_Start</code>（0x70）返回 RTE_E_OK 或 RTE_E_LIMIT（内部资源分配失败）；<code>Rte_Stop</code>（0x71）；<code>Rte_StartTiming</code>（0x76）。规范规定，每个分区的 BswM 负责为该核启动 RTE（EcuM §7.9.5，第 81 页），在 BswM 里对应的标准动作是 BswMRteStart。所以 RTE 何时启动，要去看 BswM 的规则，而不是 EcuM。</p>
+
+<h2 id="bswm">八、BswM：规则与动作列表</h2>
+<p>BswM 的核心是“模式仲裁”和“模式控制”。各模块把当前状态或请求报告给 BswM（例如 <code>BswM_EcuM_CurrentState</code> 0x28、<code>BswM_CanSM_CurrentState</code> 0x05，或通用的 <code>BswM_RequestMode</code> 0x02，都是同步、可重入），BswM 用配置好的规则评估这些输入，再执行相应的动作列表。<span class="ev ds">AUTOSAR 规范</span></p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">配置容器</th><th scope="col">作用</th></tr></thead><tbody>
+<tr><td>BswMModeRequestPort</td><td>一个输入：来自哪个模块、什么类型的请求；BswMRequestProcessing 选 BSWM_IMMEDIATE 或 BSWM_DEFERRED</td></tr>
+<tr><td>BswMModeCondition</td><td>对一个请求端口的比较条件，例如“EcuM 状态等于 RUN”</td></tr>
+<tr><td>BswMLogicalExpression</td><td>用与、或、非等把条件组合起来</td></tr>
+<tr><td>BswMRule</td><td>引用一个逻辑表达式，以及“为真”“为假”时各执行的动作列表；BswMRuleInitState 给出初始化后的“上一次结果”</td></tr>
+<tr><td>BswMActionList</td><td>有序的动作项；BswMActionListExecution 选 BSWM_TRIGGER 或 BSWM_CONDITION；每项有 BswMActionListItemIndex 和 BswMAbortOnFail</td></tr></tbody></table></div>
+<p><strong>立即与延迟。</strong>立即处理在调用者的上下文中执行仲裁，集成者要保证动作列表不会破坏系统性能和一致性；如果调用者可能在中断上下文中运行，还要遵守中断上下文的限制（第 25 页）。延迟处理则推迟到 <code>BswM_MainFunction</code>（0x03）中，使用了延迟条件的规则在每次主函数执行时都被评估（SWS_BswM_00060）。一条规则可以混用两种条件（SWS_BswM_00061）。</p>
+<p><strong>触发式与条件式。</strong>触发式的“真”动作列表只在规则结果从假变真时执行一次，“假”列表只在从真变假时执行（SWS_BswM_00011、00023）；条件式则每次评估得到相应结果都执行（SWS_BswM_00115、00116）。动作列表从最小的 ItemIndex 开始按升序执行，索引可以不连续但不能重复（SWS_BswM_00260）；某个动作返回 E_NOT_OK 且该项设置了 BswMAbortOnFail 时，整个列表中止（SWS_BswM_00055，第 32–33 页）。</p>
+<p><strong>初始化后的第一次评估</strong>由下表决定（BswM 表 7.1，SWS_BswM_00066，第 33 页）。它解释了一个常见困惑：为什么某条规则在启动后明明为真，它的动作却没有执行。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">BswMRuleInitState</th><th scope="col">BswMActionListExecution</th><th scope="col">首次评估为真</th><th scope="col">首次评估为假</th></tr></thead><tbody>
+<tr><td>BSWM_UNDEFINED</td><td>BSWM_TRIGGER</td><td>执行“真”列表</td><td>执行“假”列表</td></tr>
+<tr><td>BSWM_TRUE</td><td>BSWM_TRIGGER</td><td>不执行</td><td>执行“假”列表</td></tr>
+<tr><td>BSWM_FALSE</td><td>BSWM_TRIGGER</td><td>执行“真”列表</td><td>不执行</td></tr>
+<tr><td>任意</td><td>BSWM_CONDITION</td><td>执行“真”列表</td><td>执行“假”列表</td></tr></tbody></table></div>
+<p>BswM 能执行的标准动作由 BswMAvailableActions 预定义，例如 BswMEcuMDriverInitListBswM（触发 EcuM_AL_DriverInitBswM_&lt;x&gt;）、BswMRteStart、BswMSchMSwitch、BswMComMAllowCom、BswMComMModeSwitch、BswMPduGroupSwitch、BswMEcuMStateSwitch；此外也能调用任意 BSW 函数和用户回调（BswMUserCallout，SWS_BswM_00038、00039、00040、00054）。<span class="ev ds">AUTOSAR 规范</span></p>
+
+<h2 id="schm">九、周期函数怎样真正被调用</h2>
+<p>BSW General 规定，周期函数命名为 <code>&lt;Mip&gt;_MainFunction[_&lt;Sd&gt;]</code>，没有参数、没有返回值（SWS_BSW_00153、00154），并且不得进入任何等待状态（SWS_BSW_00156），因为它们必须能被分配到基本任务中运行（第 70–71 页）。规范举例，通信模块可以有 <code>Com_MainFunctionRx</code>、<code>Com_MainFunctionTx</code>、<code>Com_MainFunctionRouteSignals</code> 多个周期函数。<span class="ev ds">AUTOSAR 规范</span></p>
+<p>“周期”从哪里来？分层说明把 BSW 调度集中到 BSW 调度器：由集成者配置、由 RTE 生成器生成（页脚 145）；调度对象是各模块的主函数，触发它们的是 BswTimingEvent 等 BSW 事件，主函数还可以在特定模式下被禁止调度（页脚 146）。在 RTE 的配置里，每个 BSW 事件通过 RteBswEventToTaskMapping 映射到一个 OS 任务（RteBswMappedToTaskRef），并用 RteBswPositionInTask 给出在任务中的先后位置。任务本身又由 OS 的 Alarm 或调度表周期激活，Alarm 挂在 Counter 上，Counter 由一个硬件定时器中断推进。</p>
+<p>所以一个周期函数要被准时调用，下面这条链的每一环都必须成立：硬件定时器有时钟并产生中断 → OS Counter 前进 → Alarm 或调度表到期 → 激活任务 → 任务按 RteBswPositionInTask 顺序调用主函数 → 主函数所在模块已初始化且未被模式禁止。配置界面里写的“周期 10 ms”只是描述，链断在任何一环，它都不会自己发生。EcuM 规范对 EcuM_MainFunction 的周期给了一个提示：应考虑最短的唤醒验证超时，并且不应从可能调用 runnable 的任务中调用它（第 145 页）。</p>
+<p>SchM 的另一半职责是<strong>临界区</strong>。BSW 模块不直接调用 OS 的资源或关中断服务，而是在声明的排他区（ExclusiveArea）两端调用 <code>SchM_Enter_&lt;bsnp&gt;_&lt;name&gt;()</code> 和对应的 SchM_Exit，返回值为空；RTE 规范说明调度器不必支持对同一排他区的嵌套进入（§6.5.1，第 766–767 页）。<span class="ev ds">AUTOSAR 规范</span> 排他区最终用什么机制实现——全局关中断、只屏蔽某个优先级以下的中断、OS 资源，还是多核下的自旋锁——由集成者按任务映射选择、由生成器生成。这正是 StartPostOS 中 SchM_Init 要“初始化临界区所用的信号量”的原因：在它之前，任何依赖排他区的模块代码都不应运行。把 Com 的接收主函数和 CAN 接收中断放在不同优先级时，若排他区只是空宏，就可能读到半更新的信号。</p>
+<p>在 CYT2BL 上，提供 OS 时基的硬件通常是一个 TCPWM 计数器或 CM4 的 SysTick，由 OS 供应商的移植层决定；这个中断的优先级、它所在的核，都属于供应商扩展配置。<span class="ev todo">待核实</span> 若计数器的时钟来自 CLK_PERI 的某个分频器，那么 Mcu 的时钟配置改了，OS 节拍就会跟着变——这是“改了 PLL，周期函数全变慢”的典型原因（见 <a href="../chip/c05.html">c05</a>、<a href="../chip/c11.html">c11</a>）。</p>
+
+<h2 id="multicore">十、多核启动的标准表述</h2>
+<p>EcuM 规范 §7.9 用“分区”描述多核：一个分区映射到一个核，一个核可以有多个分区，分区不能跨核；BswM 要包含在每个分区里，OS 和 EcuM 每个核一份（第 77 页）。有一个由引导程序决定的主核：主核 EcuM 通过 EcuM_Init 启动，初始化部分驱动、确定后构建配置，然后启动其余各核；每个核的 EcuM 启动本核 OS 和本核所有 BswM（第 78 页）。主核在执行完 Init Block I 并处理完复位/唤醒相关事务后，对每个配置的核调用 StartCore，再调用 StartOS（图 7.19，第 83 页）；从核被激活后执行自己的启动例程，在本核上调用 EcuM_Init，EcuM_AL_DriverInitZero 和 DriverInitOne 在每个核上都会被调用，但实现必须只初始化本核负责的 MCAL 模块（SWS_EcuM_04145，第 84 页）。</p>
+<p>OS 规范补充了同步规则：所有属于 AUTOSAR 系统的核在 StartOS 中同步两次——全局 StartupHook 之前一次，调度开始之前一次（SWS_Os_00579、00580）；全局 StartupHook 在每个核上都被调用，可用 GetCoreID 区分（第 87–88 页）。<code>StartCore(CoreID, Status)</code> 的服务号 0x17，同步、不可重入；在已调用 StartOS 的核上再调用 StartCore，扩展状态下返回 E_OS_ACCESS（SWS_Os_00606）。OS 控制的核数由 OsNumberOfCores 离线配置，不配则为 1（SWS_Os_00583）。规范没有规定同步超时：被 StartCore 激活却不调用 StartOS 的核会让系统挂起，由集成者负责避免。R22-11 的修订记录还写明，早期版本中用于启动“非 AUTOSAR 核”的 StartNonAutosarCore 已被移除。<span class="ev ds">AUTOSAR 规范</span></p>
+<p>落到 CYT2BL 上，有两种常见方案：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">方案</th><th scope="col">CM4 由谁释放</th><th scope="col">EcuM 看到的世界</th><th scope="col">要核对的地方</th></tr></thead><tbody>
+<tr><td>单核 OS（OS 只在 CM4 上）</td><td>CM0+ 上的启动或安全相关代码，写 CM4 向量表基址并改 CM4 电源控制</td><td>一个已经在运行的单核系统，OsNumberOfCores 为 1</td><td>CM4 向量表 1024 字节对齐；CM0+ 侧服务（如 Flash 代办）经 IPC 提供，属于供应商扩展</td></tr>
+<tr><td>多核 OS（两核都运行 OS）</td><td>主核上的 StartCore，由 OS 移植层落到同样的寄存器操作</td><td>主核与从核各一个 EcuM、各自的 BswM</td><td>Spinlock 在没有 LDREX/STREX 的情况下如何实现；两核 StartOS 的应用模式一致</td></tr></tbody></table></div>
+<p>芯片侧的寄存器细节见 <a href="../chip/c02.html#cm4-ctrl">c02 CM4 控制寄存器</a>，低功耗时两核协调见 <a href="../chip/c14.html#multicore">c14</a>。真实项目里单核 OS 方案相当常见，此时“CM4 何时被释放”完全不在 AUTOSAR 的视野内，排查 CM4 起不来的问题，要先去看 CM0+ 侧的代码。</p>
+
+<h2 id="shutdown">十一、关机：初始化的反向</h2>
+<p>初始化讲清了，关机就容易理解，因为它基本是反过来走一遍。EcuM 规范规定，以 RESET 或 OFF 为目标调用 <code>EcuM_GoDownHaltPoll</code>（服务号 0x2C，同步，返回 E_OK 或 E_NOT_OK，只有配置过的用户可以调用）进入 SHUTDOWN 阶段，通常由 BswM 在规则动作中发起（§7.4，第 51–55 页）。<span class="ev ds">AUTOSAR 规范</span></p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">序列</th><th scope="col">活动（按顺序）</th></tr></thead><tbody>
+<tr><td>OffPreOS（表 7.4）</td><td>反初始化 BswM（BswM_Deinit，0x04）→ 反初始化 SchM（SchM_Deinit，0x01）→ 检查唤醒事件 → 若有挂起的唤醒事件，把关机目标改为 RESET → ShutdownOS（本 OS 任务的最后一个操作）</td></tr>
+<tr><td>OS 关闭</td><td>OS 调用 ShutdownHook；钩子中调用 EcuM_Shutdown，后者不再返回（SWS_EcuM_02953）</td></tr>
+<tr><td>OffPostOS（表 7.5）</td><td>回调 EcuM_OnGoOffTwo → 按目标调用回调 EcuM_AL_Reset 或 EcuM_AL_SwitchOff</td></tr></tbody></table></div>
+<p>有两条规则对 HB-1 很重要。第一，关机过程中发生的唤醒不会被丢弃：EcuM 要完成关机并立即重启（SWS_EcuM_02756）；因为 SchM 已经反初始化，周期函数不再运行，此时已无法做唤醒验证，哪些唤醒被考虑由 EcuMIgnoreWakeupEvValOffPreOS 决定（SWS_EcuM_04151、04152）。第二，EcuM_AL_SwitchOff 在 HB-1 上要怎么“关电”，取决于 SBC：MCU 自己无法切断自己的供电，只能通过 SPI 请求 SBC 进入休眠或关断模式，再由 SBC 撤掉 3.3 V。这一步依赖 Spi 在 OffPostOS 阶段仍然可用，而此时 OS 已经关闭，只能用轮询方式访问 SPI。<span class="ev todo">待核实</span>（以 SBC 手册和供应商 Spi 驱动对无 OS 调用的支持为准。）</p>
+<h2 id="boundary">十二、标准、供应商与集成者各管什么</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">内容</th><th scope="col">标准规定</th><th scope="col">供应商或工具决定</th><th scope="col">集成者配置决定</th></tr></thead><tbody>
+<tr><td>启动序列</td><td>表 7.1、7.2 的活动和顺序；回调的名字与签名</td><td>回调默认实现的生成方式；芯片启动代码</td><td>各初始化列表的内容与顺序</td></tr>
+<tr><td>配置一致性</td><td>必须在初始化第一个 BSW 模块前检查</td><td>散列算法</td><td>后构建数据的生成与下载流程</td></tr>
+<tr><td>BswM</td><td>规则、动作列表、初始状态的语义</td><td>生成的仲裁代码</td><td>全部规则和动作</td></tr>
+<tr><td>调度</td><td>周期函数命名、无参数、不得等待</td><td>OS 时基硬件与中断的实现</td><td>任务、周期、主函数在任务中的位置</td></tr>
+<tr><td>多核</td><td>StartCore、同步点、每核一个 EcuM</td><td>StartCore 落到芯片寄存器的方式</td><td>核数、分区、各模块所属核</td></tr></tbody></table></div>
+<p>读一份陌生项目的启动配置时，按这三列分别取证：标准列查 SWS，供应商列查模块手册和生成代码，集成列查配置本身。三列混在一起看，就容易把某个工具的默认值当成标准要求。</p>
+<h2 id="hb1">十三、课堂板 HB-1：排一张启动表</h2>
+<p>把以上规则用在 HB-1 上，按“这一项依赖什么、什么依赖它”排出一张假想的启动表。<span class="ev hyp">假想示例</span> 表中只列与本板硬件强相关的条目。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">阶段</th><th scope="col">条目</th><th scope="col">硬件理由</th></tr></thead><tbody>
+<tr><td>芯片启动</td><td>CM0+ 释放 CM4（单核 OS 方案）</td><td>CM4 是 OS 所在核；ECO 未就绪时仍可由 IMO 起步（见 <a href="../chip/c04.html">c04</a>）。Flash 引导交给用户代码的时钟由 TOC2_FLAGS.CLOCK_CONFIG 决定，可能是 IMO 8 MHz、IMO+FLL 25/50 MHz 或沿用 ROM 引导配置（D3 表 34-8，第 733 页；见 <a href="../minimum/s02.html">s02</a>），不要默认一定是 8 MHz</td></tr>
+<tr><td>Block 0</td><td>Det、Dem 预初始化</td><td>使后续模块能上报错误</td></tr>
+<tr><td>Block I</td><td>Mcu：ECO 16 MHz → PLL → 分频，等待锁定后切换</td><td>Spi、Can、OS 时基都依赖它</td></tr>
+<tr><td>Block I</td><td>Port：全部引脚复用；P11.1、P12.1 复位线先保持低</td><td>协处理器在本方配置完成前保持复位，避免它们驱动共享线</td></tr>
+<tr><td>Block I</td><td>Gpt、Icu、片内 Wdg</td><td>表 7.3 推荐位置；Icu 承载 P2.1 与 P14.2</td></tr>
+<tr><td>Block I（视 SBC 而定）</td><td>Spi 与 SBC 驱动，首次喂狗</td><td>SBC 看门狗初始超时可能短于 StartPostOS 完成的时间 <span class="ev todo">待核实</span></td></tr>
+<tr><td>StartPostOS</td><td>SchM_Start、BswM_Init、SchM_Init、SchM_StartTiming</td><td>表 7.2 固定顺序</td></tr>
+<tr><td>BswM 列表</td><td>Can、CanTrcv（SBC 型与引脚型）、CanIf、CanSM、PduR、Com、ComM，外部 Flash 驱动等</td><td>CanTrcv 依赖 Spi（CANA）或 Dio（CANB）</td></tr>
+<tr><td>BswM 规则</td><td>启动 RTE；EcuM 进入 RUN 后允许通信；释放协处理器复位</td><td>应用开始运行</td></tr></tbody></table></div>
+<p>表中“协处理器复位先保持低”值得单独说明。P11.1（COPB_RST_N）和 P12.1（COPA_RST_N）是开漏输出：复位期间引脚为高阻，协处理器的复位脚由各自的上拉决定状态，可能在 MCU 初始化完成前就已离开复位，开始驱动握手线和 SPI 的 MISO。如果希望协处理器严格在本方 Spi、Icu 就绪后才启动，Port 的初始值应把这两根线输出低，等 BswM 在通信建立后的规则里再用 Dio 释放；释放之后还要等待握手线给出就绪信号，才发起第一次链路访问。<span class="ev hyp">假想示例</span></p>
+<p>这张表也解释了开头的第二个现象。CANB 的第一帧需要：BswM 列表完成 → CanSM 请求控制器启动（异步，等 Can 主函数或中断确认）→ CanTrcv 把 P5.1 切到正常模式（异步）→ ComM 进入完全通信 → Com 的 I-PDU 组启动 → 等到下一个发送周期。每一步异步请求都至少要等一个主函数周期才得到确认，几个周期串起来，第一帧晚几十到上百毫秒是正常的；要缩短，就要减少串行等待的级数或缩短相关主函数的周期，而不是去改 CAN 驱动。</p>
+
+<h2 id="lab">十四、交互：启动阶段排序检查器</h2>
+<p>下面 13 个步骤被打乱了顺序。用 ↑ ↓ 调整，然后点“检查顺序”。检查器按规范的顺序要求（错误）和推荐做法（提醒）逐条判断，并给出依据。可以用 Tab 键在按钮间移动、空格或回车操作。</p>
+<section class="lab" id="order-lab" aria-labelledby="ol-title"><h3 id="ol-title">启动阶段排序检查器</h3>
+<ol id="ol-list" aria-label="可调整顺序的启动步骤" style="list-style:none;padding-left:0"></ol>
+<div class="lab-row"><button type="button" id="ol-check">检查顺序</button><button type="button" id="ol-reset">恢复打乱顺序</button><button type="button" id="ol-ref">显示参考顺序</button></div>
+<div class="lab-out" id="ol-out" role="status" aria-live="polite">尚未检查。</div>
+<noscript><p>浏览器未启用 JavaScript。纸面版参考顺序：① 启动代码建立栈与 C 变量；② EcuM_Init → Init Block 0；③ 选择后构建配置并检查一致性；④ Init Block I：Mcu 与时钟；⑤ Init Block I：Port；⑥ StartOS；⑦ 自启动任务调用 EcuM_StartupTwo → SchM_Start；⑧ BswM_Init；⑨ SchM_Init；⑩ SchM_StartTiming；⑪ BswM 执行其余 BSW 初始化；⑫ 启动 RTE；⑬ 收发器切到正常并请求通信。④⑤ 的先后为推荐而非强制。</p></noscript>
+</section>
+<p>做完后试一试：把“SchM_StartTiming”移到“BswM 动作：初始化其余 BSW”之后，检查器不会报错——规范并没有要求周期事件开始前完成全部 BSW 初始化；但把“收发器切到正常”移到它之前，就会报错，因为模式切换的完成依赖周期函数推进。</p>
+
+<h2 id="calc">十五、纸面算例</h2>
+<p><strong>算例 1：一个周期函数的实际周期与负载。</strong>设 OS Counter 每 1 ms 前进一次（由一个定时器中断推进），某循环 Alarm 的周期为 10 个 tick，激活一个基本任务；任务里按位置依次调用 6 个主函数，最坏执行时间分别为 60、80、15、10、40、20 µs。<span class="ev hyp">假想示例</span></p>
+<div class="calc">名义周期      = 10 tick × 1 ms = 10 ms
+单次最坏耗时  = 60 + 80 + 15 + 10 + 40 + 20 = 225 µs
+该任务 CPU 占用 = 225 µs ÷ 10 ms = 2.25 %
+若时钟方案改动使定时器输入频率减半，而 OS 未重新配置：
+实际 tick     = 2 ms，实际周期 = 20 ms（所有挂在该 Counter 上的周期翻倍）</div>
+<p>最后一行就是“改了 PLL，周期函数全变慢”的算术版本。验证时要实测任务的实际激活间隔，而不是相信配置里的数字。</p>
+<p><strong>算例 2：BswM 首次评估。</strong>规则 R 的表达式为“EcuM 状态 = RUN 且 CANB 收发器 = NORMAL”，真列表依次为 [10] 允许 ComM 通信、[20] 启动 Com 的 I-PDU 组、[30] 请求完全通信；BswMRuleInitState = BSWM_TRUE，执行方式 BSWM_TRIGGER，所有条件均为延迟处理。<span class="ev hyp">假想示例</span> 启动后第一次在 BswM_MainFunction 中评估时，若表达式已经为真，会发生什么？</p>
+<div class="calc">查 BswM 表 7.1：InitState = BSWM_TRUE，TRIGGER，首次评估为真 → 不执行
+结果：允许通信、启动 I-PDU 组、请求完全通信三个动作都不会发生
+直到 R 先变假再变真（假→真的跳变），真列表才执行
+修正：InitState 改为 BSWM_UNDEFINED 或 BSWM_FALSE，或改为 CONDITION 执行方式</div>
+<p>若真列表中 [20] 返回 E_NOT_OK 且设置了 BswMAbortOnFail，则 [30] 不会执行，而 [10] 已经生效——动作列表没有“回滚”。设计动作列表时，要让中途失败后的状态仍然安全。</p>
+<p><strong>算例 3：最早喂狗时刻。</strong>时间线沿用 <a href="../minimum/s05.html#sbcwdg">s05 第十一节</a>和 <a href="../bringup/b03.html">b03</a> 的假想数值：SBC 释放复位后，ROM 与 Flash 引导加 CM0+ 启动并释放 CM4 共约 5.3 ms，CM4 启动代码拷贝初值和清零 RAM 约 10.2 ms，EcuM Block 0 与 Block I 的 Mcu、Port 等约 3.6 ms（含等待晶体起振和 PLL 锁定），合计约 19.2 ms。方案甲把 Spi 与 SBC 驱动放在 Block I 末尾，轮询喂狗再加 0.5 ms；方案乙把它们放进 BswM 初始化列表，要再加 StartOS 与 EcuM_StartupTwo 约 1.0 ms、等 BswM 主函数最坏 8 ms、驱动初始化约 1.5 ms、再等 WdgM 主函数最坏 8 ms。<span class="ev hyp">假想示例</span></p>
+<div class="calc">方案甲（Spi 与 SBC 驱动在 Block I 末尾）：最早喂狗 ≈ 19.2 + 0.5 = 19.7 ms
+方案乙（放进 BswM 初始化列表）：          最早喂狗 ≈ 19.2 + 1.0 + 8 + 1.5 + 8 = 37.7 ms
+若 SBC 初始窗口为 32 ms（假想）：甲有约 12 ms 余量，乙超出约 6 ms</div>
+<p>这类时间只能实测确认：在启动代码、EcuM 回调和 SBC 驱动的关键点翻转一根空闲引脚或打时间戳，用示波器对齐 XRES_L 的上升沿。</p>
+
+<h2 id="debug">十六、排障</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">症状</th><th scope="col">证据</th><th scope="col">下一步</th></tr></thead><tbody>
+<tr><td>启动停在 EcuM_ErrorHook，错误为配置数据不一致</td><td>错误码；预编译与后构建生成物的时间和版本</td><td>同一次生成重新构建全部配置；确认下载的后构建数据与镜像匹配</td></tr>
+<tr><td>到不了 EcuM_Init</td><td>复位向量、栈指针、CM4 状态寄存器</td><td>回到芯片启动：CM4 是否被释放、向量表对齐（c02、c04）</td></tr>
+<tr><td>StartOS 之后没有任务运行</td><td>StartupHook 是否被调用；默认应用模式</td><td>检查自启动任务所属的应用模式与 StartOS 参数是否一致；多核时检查所有核是否都调用了 StartOS</td></tr>
+<tr><td>EcuM_StartupTwo 从未执行</td><td>调用它的任务是否为自启动或被显式激活</td><td>SWS_EcuM_02806：必须由 StartOS 直接引发的任务调用</td></tr>
+<tr><td>BswM 规则为真但动作没执行</td><td>RuleInitState、执行方式、请求端口的处理方式</td><td>对照 BswM 表 7.1；延迟条件要等 BswM_MainFunction 运行</td></tr>
+<tr><td>上电偶发外部看门狗复位</td><td>SBC 复位原因寄存器；首次喂狗时刻</td><td>按算例 3 测量；把 Spi 与 SBC 驱动提前，或使用 SBC 的启动长超时</td></tr>
+<tr><td>所有周期都变成原来的两倍</td><td>任务实际激活间隔；OS 时基定时器的输入时钟</td><td>时钟方案改动后同步更新 OS Counter 配置</td></tr>
+<tr><td>同一镜像在两种装配的板上，一种正常一种外设不工作</td><td>EcuM_DeterminePbConfiguration 返回了哪一套；装配编码的读值</td><td>核对装配编码与实际装配是否一致；确认 Port 也随配置集切换</td></tr><tr><td>多核时偶发启动挂起</td><td>各核是否到达 StartOS 的同步点</td><td>被 StartCore 激活的核必须调用 StartOS；规范不提供同步超时</td></tr></tbody></table></div>
+
+<h2 id="quiz">十七、自测</h2>
+<div class="quiz">
+<details><summary>1. EcuM_AL_DriverInitZero 里可以初始化使用后构建配置的模块吗？</summary><p>不可以。表 7.1 规定该回调只能初始化不使用后构建参数的模块，因为此时还没有调用 EcuM_DeterminePbConfiguration，也没有做一致性检查。</p></details>
+<details><summary>2. StartPostOS 的四项活动是什么顺序？为什么 SchM_StartTiming 之前不能等待 CAN 控制器启动完成？</summary><p>SchM_Start → BswM_Init → SchM_Init → SchM_StartTiming。Can_SetControllerMode 是异步的，完成依赖周期函数或中断推进；SchM_StartTiming 之前周期事件尚未开始，等待会卡住。</p></details>
+<details><summary>3. 谁可以调用模块的初始化函数？应用 SWC 能否在出错时自己调用 Can_Init 重来？</summary><p>BSW General 规定只有 EcuM 和 BswM 可以调用初始化函数（SWS_BSW_00150）。应用应通过模式请求让 BswM 执行相应动作，而不是直接调用。</p></details>
+<details><summary>4. 规则初始状态为 BSWM_FALSE、执行方式为 TRIGGER，首次评估为假，会执行什么？</summary><p>什么都不执行。只有从假变为真时才执行“真”列表（BswM 表 7.1）。</p></details>
+<details><summary>5. 在 HB-1 的单核 OS 方案里，CM4 是谁释放的？OsNumberOfCores 应为多少？</summary><p>由 CM0+ 上的代码在 EcuM 运行之前释放，这一步不在 AUTOSAR OS 的视野内；OS 只控制 CM4，OsNumberOfCores 为 1（不配置时默认也是 1）。</p></details>
+<details><summary>6. 为什么 HB-1 的 SBC 看门狗让 Spi 的初始化位置变得重要？</summary><p>SBC 看门狗要经 SPI 服务。若 SBC 复位释放后看门狗即开始计时，第一次喂狗必须早于其初始超时；Spi 放在 BswM 列表里，第一次喂狗要等到 OS 启动和 StartPostOS 之后，可能来不及。表 7.3 也提示外部看门狗可能需要 SPI。</p></details>
+</div>
+
+<h2 id="sources">十八、来源与边界</h2>
+<p class="source">AUTOSAR CP R22-11（PDF 页码）：<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_ECUStateManager.pdf">ECU State Manager</a>（ID 78，第 42–51、77–86、113–147 页）；<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_BSWModeManager.pdf">BSW Mode Manager</a>（ID 313，第 25–26、32–33、46–65 页及 §10.2）；<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_RTE.pdf">RTE</a>（ID 84，第 683–693、794–796 页及 RteBswModuleInstance 配置）；<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_BSWGeneral.pdf">General Specification of BSW Modules</a>（ID 578，第 66、70–71、78–79 页）；<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_OS.pdf">Operating System</a>（ID 34，第 87–89、96、169–170 页）；<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_EXP_LayeredSoftwareArchitecture.pdf">Layered Software Architecture</a>（ID 53，页脚编号 145–146）。芯片启动经本站 c02、c04 转引 CYT2BL Datasheet 002-28876 Rev.*J 与 Architecture TRM 002-19314。</p>
+<p><strong>哪些是假想：</strong>HB-1 启动表中的模块分配、BswM 规则、全部时间与周期数字、SBC 初始超时。<strong>哪些待核实：</strong>SBC 看门狗上电后的初始行为与超时；本芯片 OS 时基使用的硬件与中断配置方式（供应商扩展）；所用供应商版本中 EcuM 回调的生成方式与可选项。旧版图示 <a href="../minimum/diagrams/autosar-startup-chain.svg">最小系统卷启动依赖图</a>仍可作为补充。</p>
+<div class="pager"><a href="a00.html">← AUTOSAR 是什么</a><a class="nx" href="a02.html">时钟与引脚 →</a></div></main></div></body></html>

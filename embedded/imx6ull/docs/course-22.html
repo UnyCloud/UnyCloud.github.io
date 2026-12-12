@@ -1,0 +1,183 @@
+<!doctype html><html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>内存墙与局部性 · 卷 03 | i.MX6ULL 学习手册</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/viz.css">
+<link rel="stylesheet" href="../assets/iviz.css">
+<link rel="stylesheet" href="../assets/anim2.css">
+<link rel="stylesheet" href="../assets/anim.css">
+<link rel="stylesheet" href="../assets/cpu3.css">
+<link rel="stylesheet" href="../assets/ikit.css">
+<link rel="stylesheet" href="../assets/doc-compat.css">
+<link rel="stylesheet" href="../assets/mobile.css">
+<script src="../assets/readmode.js"></script>
+<script src="../assets/ikit.js" defer></script>
+<script src="../assets/anime.iife.min.js" defer></script>
+<script src="../assets/viz.js" defer></script>
+<script src="../assets/iviz.js" defer></script>
+<script src="../assets/anim2.js" defer></script>
+<script src="../assets/cpu3.js" defer></script>
+<script src="../assets/cpu-cycle.js" defer></script>
+<script src="../assets/catalog.js" defer></script>
+<script src="../assets/sidebar.js" defer></script>
+</head><body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+    <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+    <div class="spacer"></div>
+    <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home hide-sm" href="../juan/j03.html">☰ 本卷目录</a>
+  <a class="home" href="../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+<aside id="sidebar" data-root="../" data-page="docs/course-22.html"></aside>
+<main class="doc">
+  <div class="doc-kicker">卷 03<span>·</span>存储与地址<span>·</span>03.03</div>
+  <h1>内存墙与局部性</h1>
+  <p class="lede">Cache 之所以有用，是因为程序不是随机的：它反复用同一批数据（时间局部性），也倾向用相邻的数据（空间局部性）。这两条「局部性原理」是把程序性能拉回 CPU 侧的唯一杠杆。不懂局部性，就只能靠堆硬件；懂了局部性，一行代码顺序的调换就能让程序快 10 倍。</p>
+  <div class="doc-chips">
+    <span class="hot">★ 一读</span>
+    <span>纯读约 1 小时</span>
+    <span>左侧是本卷目录</span>
+    <span>理论为主 · 实作可跳</span>
+  </div>
+
+
+
+    
+    
+
+    <div class="anim2" data-json='{"title":"内存墙与局部性","hint":"逐帧看数据怎么走，可暂停单步","kind":"flow","nodes":[{"k":"原始：工作集 = 整个矩阵"},{"k":"选块大小 TS"},{"k":"按块遍历"},{"k":"未命中骤降"}],"frames":[{"i":0,"d":"远超 Cache，每次都在等 DDR"},{"i":1,"d":"3 × TS² × 4 字节 ≤ Cache 容量"},{"i":2,"d":"块内数据反复命中"},{"i":3,"d":"从 O(N³) 次降到 O(N³/TS) 次"}]}'></div>
+
+    <div class="viz" data-kind="compare" data-title="同一个算法，两种访问模式" data-sub="差距不在算法，在「数据是不是挨着」" data-json='{"bad":{"t":"差局部性","items":["链表遍历：每次跳到一个远地址","二维数组按列访问：每步跳 4KB","大量小对象分散在堆上","实测相对耗时：100"]},"good":{"t":"好局部性","items":["数组遍历：连续地址，一次搬一整行","二维数组按行访问：顺序推进","对象按类型集中存放（SoA）","实测相对耗时：10~20"]},"note":"注意：这在复杂度分析里完全看不出来——两者都是 O(n)。所以「大 O 一样但实测差 10 倍」的现象非常常见，答案通常在 Cache 里。"}'></div>
+
+    <div class="card">
+      <h4>这一课要回答的问题</h4>
+      <p>① 时间局部性与空间局部性分别是什么？② 为什么「大 O 相同」实测能差 10 倍？③ 分块（tiling）怎么用？④ 内核为什么大量用链表而不是数组？⑤ 内存墙还会越来越糟吗？</p>
+    </div>
+
+    <h2 id="s1">1. 两条局部性</h2>
+
+    <table>
+      <thead><tr><th>类型</th><th>定义</th><th>典型来源</th><th>受益的机制</th></tr></thead>
+      <tbody>
+        <tr><td><b>时间局部性</b></td><td>刚访问过的，很快还会再访问</td><td>循环变量、热函数、栈顶</td><td>Cache 保留 + 寄存器分配</td></tr>
+        <tr><td><b>空间局部性</b></td><td>访问了 A，很可能访问 A+4</td><td>数组、结构体、顺序代码</td><td>按行搬运 + 预取</td></tr>
+      </tbody>
+    </table>
+
+    <p>程序的真实行为高度符合这两条：<b>90% 的时间花在 10% 的代码上</b>（时间局部性），且这 10% 的代码通常访问少量集中的数据（空间局部性）。这就是 Cache 能生效的根本原因。</p>
+
+    <h2 id="s2">2. 分块：把「大」切成「小到能装进 Cache」</h2>
+
+    <p>矩阵乘法是经典案例：朴素三重循环对 B 的访问是「按列跳」，局部性极差。分块后，每块数据在 Cache 里被反复使用，未命中骤降。</p>
+
+    <pre><code>// 朴素：B 按列访问，每步跳 N*4 字节
+for (i) for (j) for (k) C[i][j] += A[i][k] * B[k][j];
+
+// 分块：一次只处理 TS×TS 的小块（TS 取 16~64，约等于 Cache 行数）
+for (ii += TS) for (jj += TS) for (kk += TS)
+    for (i in ii..ii+TS) for (j in jj..jj+TS) for (k in kk..kk+TS)
+        C[i][j] += A[i][k] * B[k][j];</code></pre>
+
+    <p>实测提升常常是 3~10 倍，而算法复杂度完全没变。<b>这就是「懂硬件」带来的、纯算法视角看不到的优化空间。</b></p>
+
+    <div class="viz" data-kind="flow" data-title="分块为什么有效：把工作集压进 Cache" data-sub="块大小要选得让三个小块同时装进 L1/L2" data-json='{"steps":[{"n":"原始：工作集 = 整个矩阵","d":"远超 Cache，每次都在等 DDR"},{"n":"选块大小 TS","d":"3 × TS² × 4 字节 ≤ Cache 容量"},{"n":"按块遍历","d":"块内数据反复命中"},{"n":"未命中骤降","d":"从 O(N³) 次降到 O(N³/TS) 次"}],"note":"TS 不是越大越好：太大装不进 Cache，就退化回原始版本。经验值让 3 个块合计约占 L1 的一半，给其它数据留空间。"}'></div>
+
+    <h2 id="s3">3. 为什么内核大量用链表</h2>
+
+    <p>这看起来违背局部性：链表节点分散、遍历慢。但内核的选择理由是<b>「增删的代价」而不是「遍历的速度」</b>：</p>
+
+    <ul>
+      <li>进程、文件、socket 都在动态创建销毁，数组要预留或搬移，链表 O(1) 插入删除。</li>
+      <li>内核的遍历次数远少于用户态的数据处理，局部性损失可以接受。</li>
+      <li>现代内核已经在改：<code>hlist</code>（单指针头）、<code>xarray</code>（基数树，适合稀疏大索引）、<code>list_lru</code>（按 NUMA 节点分桶）都在减少跳转。</li>
+    </ul>
+
+    <p>这条对比很值得记住：<b>数据结构的选择是「访问模式 + 更新模式」的联合优化，不是单一指标的最优。</b></p>
+
+    <h2 id="s4">4. 内存墙的未来</h2>
+
+    <pre><code># 三十年的大致趋势（量级示意）
+# CPU 每周期性能：×1000 以上
+# DRAM 延迟（ns）：从 ~100ns 降到 ~50ns，改进不到 2 倍
+# → 相对差距扩大了几百倍
+# 缓解手段：多级 Cache、预取、乱序执行、SIMD、多核、近存计算</code></pre>
+
+    <p>这也是为什么「数据局部性」正在成为比「算法复杂度」更重要的工程指标：AI 推理、图计算、数据库，最后都在拼内存带宽与访问模式。</p>
+
+    <h2 id="s5">5. 实验：量化局部性的价值</h2>
+
+    <pre><code># 板子上（C 程序）
+perf stat -e cache-references,cache-misses,cycles,instructions ./matmul
+
+# 关注两个比值：
+#   cache-misses / cache-references   → 未命中率
+#   instructions / cycles             → IPC
+# 分块前后各跑一次，你会看到未命中率明显下降、IPC 上升
+
+# 也可以用 valgrind --tool=cachegrind 在 PC 上做详细模拟
+valgrind --tool=cachegrind ./matmul</code></pre>
+
+    <p>Cachegrind 会给出「D1 miss rate、LL miss rate」，并可按源码行定位。<b>它是你在没有硬件计数器时，理解局部性最方便的工具。</b></p>
+
+    <h2 id="s6">6. 三条常见误解</h2>
+
+    <div class="viz" data-kind="compare" data-title="关于局部性的误解" data-sub="左边是想当然，右边是实际" data-json='{"bad":{"t":"想当然","items":["算法复杂度决定性能，O(n) 就是 O(n)","数组一定比链表快","预取是硬件的事，软件管不了"]},"good":{"t":"实际","items":["同样 O(n)，常数项可能差 10 倍，差距主要来自内存访问模式","遍历数组快、频繁插入删链表快——取决于访问/更新比例","软件可通过「提前触发访问」帮助预取（软件预取指令、分批处理）"]},"note":"「数组一定更快」是新手最常见的绝对化结论。正确说法是：顺序遍历数组更快；频繁在中间增删，链表更快。"}'></div>
+
+    <h2 id="s7">7. 自测与动手</h2>
+
+    <div class="q"><span class="n">1</span><p>举一个只有时间局部性、没有空间局部性的例子。</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>反复读同一个全局变量（如计数器），地址固定，不涉及相邻数据。</p>
+    </div></details>
+
+    <div class="q"><span class="n">2</span><p>分块大小怎么选？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>让「同时活跃的几块数据」合计不超过 Cache 容量（常取一半留余量），且是行大小的整数倍。</p>
+    </div></details>
+
+    <div class="q"><span class="n">3</span><p>为什么链表的遍历慢但内核还用它？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>内核更看重 O(1) 插入删除与无需连续大块内存；遍历不是最热路径，且已有 hlist/xarray 等改良结构。</p>
+    </div></details>
+
+    <div class="q"><span class="n">4</span><p>内存墙的本质是什么？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>CPU 性能提升速度远超 DRAM 延迟改进速度，导致「每次未命中的相对代价」逐年增大。</p>
+    </div></details>
+
+    <div class="q"><span class="n">5</span><p>cache-misses / cache-references 这个比值说明什么？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>未命中率。它高说明访问模式差或工作集太大；优化方向是改布局、分块、减少随机访问。</p>
+    </div></details>
+
+    <div class="steps">
+      <ol>
+        <li>实现朴素与分块的矩阵乘法，在板子上各跑一次 <code>perf stat</code>。</li>
+        <li>用 cachegrind 定位你程序里未命中最多的一行源码。</li>
+        <li>把一个链表改成数组（或反过来），实测两种场景的耗时。</li>
+        <li>把一个大结构体数组拆成两个（SoA），看是否变快。</li>
+      </ol>
+    </div>
+
+    <div class="note">
+      <b>下一课预告</b>
+      前面讲的全是「原理」。第 23 课开始动手：用 perf 把 CPI、未命中率、分支失败率全部量出来，建立「先测再改」的工作习惯。
+    </div>
+
+  
+    <div class="iviz" data-kind="slider" data-iviz="1" data-json='{"title":"改变遍历步长，看利用率塌下来","hint":"64B 一行示意","label":"访问步长","unit":" B","min":1,"max":256,"step":1,"value":4,"presets":[{"t":"1（连续）","v":1},{"t":"4（int）","v":4},{"t":"64（刚好一行）","v":64},{"t":"256（跨 4 行）","v":256}],"note":"步长超过一行，每搬进来的一行只用到一个字节，剩下的全浪费——这就是「数据布局决定性能」。把结构体按访问顺序重排，常常比换 CPU 更有效。","out":[{"k":"一行用到","expr":"(100 * Math.min(v, 64) / 64).toFixed(0)","unit":"%"},{"k":"搬运放大","expr":"(Math.max(v, 64) / 64).toFixed(1)","unit":" 倍"},{"k":"每行有效字节","expr":"Math.min(v, 64)","unit":" B"}]}'></div>
+  
+
+<nav class="pager">
+  <a href="course-21.html"><span>← 上一篇</span><b>Cache 三参数</b></a>
+  <a class="nx" href="course-23.html"><span>下一篇 →</span><b>用 perf 量化</b></a>
+</nav>
+<footer class="doc-foot">本篇属于《i.MX6ULL · 从比特到产品》十四卷主线，共 113 篇。左侧是本卷篇目；「动手 / 实作」段落默认折叠，右下角可一键展开。</footer>
+</main>
+</div>
+</body></html>

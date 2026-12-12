@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>一颗 LED 点亮全链路：用户态 → 驱动 → 设备树 → 硬件 · i.MX6ULL</title>
+<style>
+*{box-sizing:border-box}
+:root{
+  --bg:#0a0e17; --card:#101726; --line:rgba(110,168,254,.18);
+  --fg:#e6ecfa; --muted:#8ea0c0; --cy:#3ddbd9; --ac:#7c9cff; --ok:#43d6a8; --warn:#ffb85c; --bad:#ff6b7a;
+  --mono:ui-monospace,SFMono-Regular,"Cascadia Mono",Consolas,monospace;
+}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+.wrap{max-width:1060px;margin:0 auto;padding:24px 16px 52px}
+body.in-iframe .wrap{padding:12px 12px 24px}
+body.in-iframe .nav-top{display:none}
+.nav-top{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px}
+a.back{display:inline-block;padding:6px 12px;border:1px solid rgba(110,168,254,.28);border-radius:9px;color:#cfdcf7;text-decoration:none;font-size:12.5px}
+a.back:hover{border-color:var(--cy);color:var(--cy)}
+h1{font-size:22px;margin:0 0 6px}
+.sub{color:var(--muted);font-size:13.5px;margin:0 0 14px}
+.box{border:1px solid var(--line);border-radius:14px;padding:16px;background:linear-gradient(180deg,rgba(16,23,38,.94),rgba(11,16,28,.96));margin-bottom:14px}
+.btns{display:flex;flex-wrap:wrap;gap:7px;align-items:center}
+.btn{padding:7px 12px;border-radius:8px;border:1px solid rgba(110,168,254,.26);background:rgba(255,255,255,.03);color:#d5e2fa;font:600 12.5px/1.2 inherit;cursor:pointer;transition:.15s}
+.btn:hover{border-color:var(--cy);color:#fff}
+.btn.on{background:rgba(61,219,217,.2);border-color:var(--cy);color:#fff}
+.btn.go{background:linear-gradient(95deg,#3b82f6,#2dd4bf);border-color:transparent;color:#051018;font-weight:800}
+.btn.go:hover{filter:brightness(1.1);color:#051018}
+.btn.bad.on{background:rgba(255,107,122,.22);border-color:var(--bad);color:#ffd5da}
+
+.layout{display:grid;grid-template-columns:1.25fr .85fr;gap:14px;margin-top:14px}
+.chain{display:flex;flex-direction:column;gap:8px}
+.step{padding:11px 13px;border-radius:11px;border:1px solid var(--line);background:#0c1322;transition:.25s;position:relative}
+.step .top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.step b{font-size:13.5px;color:#dce8ff}
+.step .tag{font:700 11px/1 var(--mono);padding:3px 7px;border-radius:999px;background:rgba(255,255,255,.05);color:var(--muted)}
+.step p{margin:5px 0 0;font-size:12.5px;color:#8ea0c0}
+.step code{font-family:var(--mono);color:#9fd8ff;font-size:12px}
+.step.pass{border-color:rgba(67,214,168,.55);background:rgba(67,214,168,.08)}
+.step.pass .tag{background:rgba(67,214,168,.2);color:#9effdd}
+.step.active{border-color:var(--cy);background:rgba(61,219,217,.14);box-shadow:0 0 18px rgba(61,219,217,.22);transform:translateX(4px)}
+.step.active .tag{background:var(--cy);color:#06121a}
+.step.fail{border-color:var(--bad);background:rgba(255,107,122,.14);box-shadow:0 0 18px rgba(255,107,122,.24)}
+.step.fail .tag{background:var(--bad);color:#fff}
+
+.board{border:1px solid var(--line);border-radius:12px;padding:14px;background:#0a111f;display:flex;flex-direction:column;gap:12px}
+.term{background:#060911;border:1px solid rgba(110,168,254,.2);border-radius:10px;padding:10px 12px;font:500 12.5px/1.6 var(--mono);color:#b7d0f7;min-height:94px;white-space:pre-wrap}
+.term .pr{color:#43d6a8}
+.term .err{color:#ff7b89}
+.regs{font:500 12px/1.65 var(--mono);background:#080e1a;border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.regs div{display:flex;justify-content:space-between;border-bottom:1px solid rgba(255,255,255,.05);padding:3px 0}
+.regs div:last-child{border:0}
+.regs span{color:var(--muted)}
+.regs b{color:#7ee7ff}
+.regs b.bad{color:#ff6b7a}
+
+.narr{margin-top:12px;padding:11px 14px;border-radius:10px;border-left:3px solid var(--cy);background:rgba(61,219,217,.07);font-size:13.5px;color:#dce8ff}
+@media(max-width:860px){.layout{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="nav-top">
+    <a class="back" href="index.html">← 互动台目录</a>
+    <a class="back" href="../index.html">⌂ i.MX6ULL 学习站</a>
+    <a class="back" href="../../../index.html">⌂ 知识库</a>
+  </div>
+  <h1>一颗 LED 点亮全链路：用户态 → 驱动 → 设备树 → 硬件</h1>
+  <p class="sub">敲下一句 <code>echo 1 &gt; /dev/led</code>，中间到底经历了哪 6 层？还可以一键「故意埋坑」，亲眼看驱动写错哪一步灯就不会亮！</p>
+
+  <div class="box">
+    <div class="btns" style="margin-bottom:10px">
+      <button type="button" class="btn go" id="btnOn">▶ echo 1 &gt; /dev/led（点灯）</button>
+      <button type="button" class="btn" id="btnOff">echo 0 &gt; /dev/led（灭灯）</button>
+    </div>
+    <div class="btns">
+      <span style="font-size:12px;color:var(--muted)">排障实验（故意埋个坑）：</span>
+      <button type="button" class="btn on" data-bug="none">✓ 全链路正常</button>
+      <button type="button" class="btn bad" data-bug="dts">坑① 设备树 compatible 拼错</button>
+      <button type="button" class="btn bad" data-bug="clk">坑② 忘开时钟门控 CCGR1</button>
+      <button type="button" class="btn bad" data-bug="mux">坑③ 引脚复用不是 ALT5(GPIO)</button>
+      <button type="button" class="btn bad" data-bug="dir">坑④ 方向 GDIR 配成输入(0)</button>
+    </div>
+
+    <div class="layout">
+      <div class="chain" id="chain">
+        <div class="step" id="st0"><div class="top"><b>① 用户态 Shell</b><span class="tag">User Space</span></div><p>执行 <code>echo 1 &gt; /dev/led</code>，打开设备文件并调用 <code>write(fd, "1", 1)</code>。</p></div>
+        <div class="step" id="st1"><div class="top"><b>② 系统调用 SVC → VFS 虚拟文件系统</b><span class="tag">Kernel</span></div><p>CPU 切入内核态，VFS 按 <code>/dev/led</code> 的主次设备号找到已注册的字符设备。</p></div>
+        <div class="step" id="st2"><div class="top"><b>③ 字符设备驱动 · file_operations.write</b><span class="tag">Driver</span></div><p>通过 <code>copy_from_user()</code> 安全读出字符 <code>'1'</code>，决定要点亮 LED。</p></div>
+        <div class="step" id="st3"><div class="top"><b>④ 设备树 DTS ↔ platform 总线匹配</b><span class="tag">DTS / Probe</span></div><p id="dtsDesc">内核用 <code>compatible = "alientek,led"</code> 匹配驱动，从 DTS 读出 <code>GPIO1_IO03</code>。</p></div>
+        <div class="step" id="st4"><div class="top"><b>⑤ 芯片寄存器：CCM 时钟 + IOMUXC + GPIO1</b><span class="tag">MMIO</span></div><p id="regDesc">写虚拟映射地址（<code>ioremap</code>），依次保证时钟开启、复用 ALT5、方向输出、写 DR。</p></div>
+        <div class="step" id="st5"><div class="top"><b>⑥ 物理引脚 GPIO1_IO03 电平驱动 LED</b><span class="tag">Hardware</span></div><p id="hwDesc">引脚输出低电平（开发板 LED 低有效），3.3V → 限流电阻 → LED → 引脚形成回路发光！</p></div>
+      </div>
+
+      <div class="board">
+        <div class="term" id="term"><span class="pr">root@imx6ull:~#</span> 等待命令…点上方「echo 1 > /dev/led」开始！</div>
+
+        <svg viewBox="0 0 340 165" style="width:100%;height:auto;border-radius:10px;border:1px solid rgba(110,168,254,.18);background:#070d18">
+          
+          <rect x="14" y="14" width="312" height="137" rx="10" fill="#0d1b2a" stroke="#243a59" stroke-width="1.5"/>
+          <text x="26" y="34" fill="#6b82a6" font-size="11" font-family="monospace">i.MX6ULL 开发板</text>
+          
+          <rect x="28" y="48" width="110" height="82" rx="8" fill="#131f33" stroke="#476696" stroke-width="1.5"/>
+          <text x="83" y="84" text-anchor="middle" fill="#cfe2ff" font-size="13" font-weight="700" font-family="monospace">i.MX6ULL</text>
+          <text x="83" y="103" text-anchor="middle" fill="#7c96bd" font-size="10.5" font-family="monospace">GPIO1_IO03</text>
+          
+          <line id="pcbWire" x1="138" y1="89" x2="222" y2="89" stroke="#314769" stroke-width="4"/>
+          <text id="wireLbl" x="180" y="79" text-anchor="middle" fill="#8ea0c0" font-size="10.5" font-family="monospace">高阻/灭</text>
+          
+          <circle id="ledGlow" cx="256" cy="89" r="34" fill="rgba(255,75,92,0)"/>
+          <circle id="ledBulb" cx="256" cy="89" r="20" fill="#2b171d" stroke="#66323c" stroke-width="2.5"/>
+          <text id="ledLbl" x="256" y="133" text-anchor="middle" fill="#8ea0c0" font-size="11.5" font-weight="700">LED0：熄灭</text>
+        </svg>
+
+        <div class="regs" id="regsBox"></div>
+      </div>
+    </div>
+
+    <div class="narr" id="narr">选一个模式，点上方绿色按钮运行动画，直观感受 Linux 从一行命令到硬件通电的完整路径。</div>
+  </div>
+</div>
+
+<script>
+(function(){
+  if(window.self !== window.top) document.body.classList.add('in-iframe');
+
+  var bug = 'none', timer = null, ledState = 0;
+
+  function renderRegs(wantOn, passedAll){
+    var clkOk = bug !== 'clk';
+    var muxOk = bug !== 'mux';
+    var dirOk = bug !== 'dir';
+    var dtsOk = bug !== 'dts';
+    var drVal = (dtsOk && clkOk && wantOn) ? 0 : 1; // 低电平点亮
+    var psrVal = (passedAll && wantOn) ? 0 : 1;
+    document.getElementById('regsBox').innerHTML =
+      '<div><span>DTS compatible</span><b class="'+(dtsOk?'':'bad')+'">'+(dtsOk?'"alientek,led" ✓':'"alientek,ld" ✗ 拼错!')+'</b></div>' +
+      '<div><span>CCM_CCGR1[27:26]</span><b class="'+(clkOk?'':'bad')+'">'+(clkOk?'0b11 (GPIO1时钟开)':'0b00 (时钟关!)')+'</b></div>' +
+      '<div><span>IOMUXC MUX_MODE</span><b class="'+(muxOk?'':'bad')+'">'+(muxOk?'0x5 (ALT5=GPIO)':'0x0 (I2C1_SDA 错!)')+'</b></div>' +
+      '<div><span>GPIO1_GDIR bit3</span><b class="'+(dirOk?'':'bad')+'">'+(dirOk?'1 (输出模式)':'0 (输入模式 错!)')+'</b></div>' +
+      '<div><span>GPIO1_DR bit3</span><b>'+drVal+(drVal===0?' (输出低→点亮)':' (输出高→熄灭)')+'</b></div>' +
+      '<div><span>GPIO1_PSR bit3</span><b>'+psrVal+' (引脚实测)</b></div>';
+  }
+
+  function setLed(lit){
+    var glow = document.getElementById('ledGlow');
+    var bulb = document.getElementById('ledBulb');
+    var wire = document.getElementById('pcbWire');
+    var lbl = document.getElementById('ledLbl');
+    var wlbl = document.getElementById('wireLbl');
+    if(lit){
+      glow.setAttribute('fill', 'rgba(255,82,102,0.35)');
+      bulb.setAttribute('fill', '#ff4d63');
+      bulb.setAttribute('stroke', '#ffc2ca');
+      wire.setAttribute('stroke', '#3ddbd9');
+      wlbl.textContent = '0V 导通!';
+      wlbl.setAttribute('fill', '#3ddbd9');
+      lbl.textContent = 'LED0：红灯常亮 💡';
+      lbl.setAttribute('fill', '#ff8594');
+    }else{
+      glow.setAttribute('fill', 'rgba(255,75,92,0)');
+      bulb.setAttribute('fill', '#2b171d');
+      bulb.setAttribute('stroke', '#66323c');
+      wire.setAttribute('stroke', '#314769');
+      wlbl.textContent = '3.3V / 截止';
+      wlbl.setAttribute('fill', '#8ea0c0');
+      lbl.textContent = 'LED0：熄灭';
+      lbl.setAttribute('fill', '#8ea0c0');
+    }
+  }
+
+  function clearSteps(){
+    for(var i=0;i<6;i++){
+      var el = document.getElementById('st'+i);
+      el.classList.remove('active','pass','fail');
+    }
+  }
+
+  function runFlow(wantOn){
+    if(timer){ clearInterval(timer); timer = null; }
+    clearSteps();
+    setLed(false);
+    ledState = wantOn ? 1 : 0;
+    var cmd = wantOn ? 'echo 1 > /dev/led' : 'echo 0 > /dev/led';
+    var term = document.getElementById('term');
+    term.innerHTML = '<span class="pr">root@imx6ull:~#</span> ' + cmd + '\n执行中…';
+
+    var failAt = -1, failMsg = '', termErr = '';
+    if(bug === 'dts'){
+      failAt = 3;
+      failMsg = '<b style="color:var(--bad)">卡在第 ④ 层（设备树匹配）！</b>DTS 里写成 <code>"alientek,ld"</code>，和驱动里的 <code>"alientek,led"</code> 对不上，<code>probe()</code> 从未执行，连 <code>/dev/led</code> 都不会创建！';
+      termErr = '\n<span class="err">sh: can\'t create /dev/led: No such device</span>';
+    }else if(bug === 'clk' && wantOn){
+      failAt = 4;
+      failMsg = '<b style="color:var(--bad)">卡在第 ⑤ 层（时钟门控）！</b>CCM_CCGR1 没给 GPIO1 开时钟，CPU 往 GPIO1 写寄存器会被外设忽略（甚至总线挂死），灯绝对不会亮！';
+      termErr = '\n<span class="err">[kernel] GPIO1 clock gated! 写入被硬件丢弃</span>';
+    }else if(bug === 'mux' && wantOn){
+      failAt = 4;
+      failMsg = '<b style="color:var(--bad)">卡在第 ⑤ 层（IOMUXC 复用）！</b>GPIO1_DR 确实写进去了，但引脚复用开关拨在 <code>ALT0 (I2C1_SDA)</code> 没连到 GPIO1 模块，信号根本出不去！';
+      termErr = '\n<span class="err">[提示] 命令返回成功，但板子 LED 纹丝不动（查 pinctrl!）</span>';
+    }else if(bug === 'dir' && wantOn){
+      failAt = 4;
+      failMsg = '<b style="color:var(--bad)">卡在第 ⑤ 层（GDIR 方向）！</b>GPIO1_GDIR bit3 = 0（输入模式），输出缓冲器是关闭的，写 DR 寄存器推不动外部 LED！';
+      termErr = '\n<span class="err">[提示] 命令返回成功，但引脚呈高阻态，灯不亮（查 GDIR!）</span>';
+    }
+
+    renderRegs(wantOn, false);
+    var cur = 0;
+    document.getElementById('st0').classList.add('active');
+    timer = setInterval(function(){
+      if(cur === failAt){
+        document.getElementById('st'+cur).classList.remove('active');
+        document.getElementById('st'+cur).classList.add('fail');
+        document.getElementById('narr').innerHTML = failMsg;
+        term.innerHTML = '<span class="pr">root@imx6ull:~#</span> ' + cmd + termErr;
+        clearInterval(timer); timer = null;
+        return;
+      }
+      document.getElementById('st'+cur).classList.remove('active');
+      document.getElementById('st'+cur).classList.add('pass');
+      cur++;
+      if(cur >= 6){
+        clearInterval(timer); timer = null;
+        renderRegs(wantOn, true);
+        setLed(wantOn);
+        term.innerHTML = '<span class="pr">root@imx6ull:~#</span> ' + cmd + '\n<span class="pr">root@imx6ull:~#</span> ' + (wantOn ? '# ✓ LED 已点亮！' : '# ✓ LED 已熄灭');
+        document.getElementById('narr').innerHTML = wantOn
+          ? '<b style="color:var(--ok)">✓ 全链路跑通！</b>你只敲了 17 个字符，内核替你完成了权限切换、设备查找、DTS 解析和 4 个硬件寄存器配置。试着点上面任意「坑①~④」，看看常见驱动 Bug 分别卡在哪一步！'
+          : '已将 <code>GPIO1_DR bit3</code> 写 1（输出高电平 3.3V），LED 两端无压差，灯熄灭。';
+        return;
+      }
+      document.getElementById('st'+cur).classList.add('active');
+    }, 460);
+  }
+
+  document.querySelectorAll('[data-bug]').forEach(function(b){
+    b.onclick = function(){
+      bug = b.dataset.bug;
+      document.querySelectorAll('[data-bug]').forEach(function(x){ x.classList.toggle('on', x===b); });
+      clearSteps(); setLed(false);
+      renderRegs(false, false);
+      document.getElementById('narr').innerHTML = '已切换情景：<b>' + b.textContent + '</b>，点击上方「echo 1 > /dev/led」看动画结果！';
+    };
+  });
+  document.getElementById('btnOn').onclick = function(){ runFlow(true); };
+  document.getElementById('btnOff').onclick = function(){ runFlow(false); };
+
+  renderRegs(false, false);
+})();
+</script>
+</body>
+</html>

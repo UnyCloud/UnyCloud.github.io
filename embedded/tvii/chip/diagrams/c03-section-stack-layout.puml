@@ -1,0 +1,42 @@
+@startuml
+skinparam backgroundColor #0D1726
+skinparam defaultFontName "Microsoft YaHei UI"
+skinparam defaultFontSize 13
+skinparam shadowing false
+skinparam rectangle {
+  BackgroundColor #13253A
+  BorderColor #53789C
+  FontColor #EDF6FF
+}
+title Flash 与 SRAM 物理剖面：七大段 (.text/.rodata/.data/.bss/.noinit/Heap/Stack) 与栈溢出路线
+
+package "Code Flash (LMA · 断电不丢 · 只读)" {
+  rectangle ".vectors 中断向量表 (1024 B 对齐)" as VEC #102C32
+  rectangle ".text 机器指令代码 (函数体)" as TXT #13253A
+  rectangle ".rodata 只读常量 (const / 字符串)" as RO #13253A
+  rectangle ".data 初值原稿 (LMA 备份：counter=7)" as DLMA #2A2116
+  VEC -[hidden]down- TXT
+  TXT -[hidden]down- RO
+  RO -[hidden]down- DLMA
+}
+
+package "SRAM 512 KB (VMA · 0x0800_0000 ~ 0x0807_FFFF)" {
+  rectangle "前 2 KB 原厂保留禁区 (0x0800_0000–07FF)" as RSV #2F181D
+  rectangle ".data 运行副本 (启动从 LMA 拷入：counter)" as DVMA #102C32
+  rectangle ".bss 清零区 (启动刷 0：errors)" as BSS #13253A
+  rectangle ".noinit 保留候选区 (须校验+供电+ECC)" as NOINIT #2A2116
+  rectangle "Heap 堆区 (malloc 向上生长 ↑ · 车规多禁用)" as HEAP #18293D
+  rectangle "空闲缓冲间隙 (安全水位线)" as GAP #0B1522
+  rectangle "Stack 栈区 (局部变量/中断现场 · SP 向下满递减 ↓)" as STK #102C32
+  rectangle "末尾 6 KB Errata [138]/[229] 避让区" as TAIL #2A2116
+  RSV -[hidden]down- DVMA
+  DVMA -[hidden]down- BSS
+  BSS -[hidden]down- NOINIT
+  NOINIT -[hidden]down- HEAP
+  HEAP -[hidden]down- GAP
+  GAP -[hidden]down- STK
+  STK -[hidden]down- TAIL
+}
+
+DLMA -right-> DVMA : 启动 CopyTable 搬运
+@enduml

@@ -1,0 +1,311 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>4.4 迭代器模式 ITERATOR · C 与 C++ 双实现</title>
+<meta name="description" content="迭代器：调用方只写 next()，不关心底层是数组还是链表。">
+<meta name="theme-color" content="#08090c">
+<link rel="stylesheet" href="../assets/pd.css">
+<script src="../assets/dp-demo.js"></script>
+</head>
+<body>
+<div class="bg" aria-hidden="true"></div>
+
+<header class="topbar">
+  <div class="topbar-in">
+    <label for="navChk" class="nav-toggle">☰ 目录</label>
+    <a class="brand" href="../index.html"><i></i>设计模式<small>C / C++ 双实现</small></a>
+    <span class="tb-sp"></span>
+    <a class="tb" href="../p1/c01.html">导读</a>
+    <a class="tb" href="../../../index.html">知识库</a>
+    <a class="tb" href="../index.html">目录</a>
+  </div>
+</header>
+
+<input type="checkbox" id="navChk" class="nav-chk" hidden>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+
+<div class="shell">
+  <aside id="sidebar">
+    <div class="vol-h" id="sideHead">设计模式全书 · 25 章<label for="navChk" class="nav-x" aria-label="收起目录">✕</label></div>
+    <ol id="sideList"></ol>
+    <div class="vol-nav" id="volNav"></div>
+  </aside>
+
+  <div class="wrap">
+  <div class="ch-meta"><span class="lv">篇四 · 行为型</span><span class="sep">/</span>第 4 章<span class="sep">/</span>约 28 分钟</div>
+  <h1>迭代器模式<span class="en">ITERATOR</span></h1>
+  <p class="lede">集合的存储方式会变：今天是数组，明天是链表。如果调用方直接写下标 <code>a[i]</code>，换存储就要改遍所有遍历。迭代器把“怎么走”封装起来：<b>调用方只要 next()，拿到下一个元素或结束</b>。</p>
+  <div class="chips"><span class="chip ok">遍历与存储解耦</span><span class="chip">统一 next 接口</span><span class="chip">C 用游标结构 · C++ 用 begin/end</span></div>
+
+  <section class="sec" id="s1">
+    <h2><span class="n">01</span>问题：坏代码长什么样</h2>
+    
+    
+      <div class="prose">
+        <p>坏写法是暴露下标：</p>
+        <pre><code>for (int i = 0; i &lt; n; i++)
+    sum += data[i];</code></pre>
+        <p>换成链表后 <code>data[i]</code> 不成立，所有循环都要重写；如果集合内部有“跳过无效项”的规则，也会散落到每个调用方。</p>
+        <p>迭代器只暴露 <code>next()</code>：内部记住走到哪，调用方写 <code>while ((p = next(&amp;it)))</code>。存储换了，迭代器实现换，调用方不动。</p>
+      </div>
+  </section>
+
+  <section class="sec" id="s2">
+    <h2><span class="n">02</span>结构：游标 + next</h2>
+    <p class="subh">左边是调用方，中间是迭代器游标，右边是集合。</p>
+    
+  
+    <div class="fig">
+      <div class="fig-h"><b>游标记住位置，调用方只看下一个</b><span>structure</span></div>
+      <div class="diagram">
+<svg viewBox="0 0 880 360" role="img" aria-label="游标记住位置，调用方只看下一个">
+  <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5876a4"/></marker></defs>
+  <g class="node" data-role="client" data-note="不写下标，不关心数组还是链表。"><rect x="24" y="140" width="150" height="76" rx="10"/><text class="nm" x="38" y="164">调用方</text><text class="ty" x="38" y="183">求和</text><text class="mt" x="38" y="201">while(next)</text></g>
+  <g class="node" data-role="it" data-note="游标持有集合引用和当前位置。"><rect x="250" y="140" width="190" height="84" rx="10"/><text class="nm" x="264" y="164">Iterator</text><text class="ty" x="264" y="183">游标</text><text class="mt" x="264" y="201">data/n/i</text></g>
+  <g class="node" data-role="coll" data-note="集合只提供数据和长度。"><rect x="520" y="56" width="190" height="74" rx="10"/><text class="nm" x="534" y="80">Collection</text><text class="ty" x="534" y="99">集合</text><text class="mt" x="534" y="117">10 20 30 40 50</text></g>
+  <g class="node" data-role="end" data-note="越界返回空，循环自然结束。"><rect x="520" y="212" width="190" height="74" rx="10"/><text class="nm" x="534" y="236">end</text><text class="ty" x="534" y="255">结束</text><text class="mt" x="534" y="273">NULL</text></g>
+  <line x1="174" y1="178" x2="250" y2="178" stroke="#5876a4" stroke-width="1.4" marker-end="url(#ar)"/>
+  <text x="212.0" y="170.0" fill="#8fa3c4" font-size="10.5" text-anchor="middle">next</text>
+  <line x1="440" y1="160" x2="520" y2="100" stroke="#5876a4" stroke-width="1.4" marker-end="url(#ar)"/>
+  <text x="480.0" y="122.0" fill="#8fa3c4" font-size="10.5" text-anchor="middle">取元素</text>
+  <line x1="440" y1="200" x2="520" y2="242" stroke="#5876a4" stroke-width="1.4" marker-end="url(#ar)"/>
+  <text x="480.0" y="213.0" fill="#8fa3c4" font-size="10.5" text-anchor="middle">到头</text>
+</svg>
+      </div>
+      <div class="rolebar"><span class="rb-h">职责</span><span class="rb-t">迭代器是“位置 + 取下一个”的组合，不是集合本身。</span></div>
+    </div>
+    <div class="fig puml-fig"><div class="fig-h"><b>标准 UML 类图</b><span>GoF 角色命名 · plantuml.com 渲染</span></div><div class="puml-shot"><img src="../assets/puml/cls-4-4.svg" alt="迭代器模式 的标准 UML 类图" decoding="async"></div></div><details class="puml-box"><summary>PlantUML 源码 · cls-4-4.puml</summary><pre><code>@startuml
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+interface Iterator {
+  +hasNext() : bool
+  +next() : T
+}
+interface Aggregate {
+  +createIterator() : Iterator
+}
+class ConcreteIterator {
+  -cursor
+  +hasNext() : bool
+  +next() : T
+}
+class ConcreteAggregate {
+  -items
+  +createIterator() : Iterator
+}
+Iterator &lt;|.. ConcreteIterator
+Aggregate &lt;|.. ConcreteAggregate
+ConcreteAggregate ..&gt; ConcreteIterator : creates
+note right of Iterator : 只暴露 next，\n不暴露内部存储
+@enduml</code></pre></details>
+  </section>
+
+  <section class="sec" id="s3">
+    <h2><span class="n">03</span>两份实现：C 与 C++</h2>
+    
+    <p class='subh'>C 版迭代器是一个带下标的游标结构；C++ 版实现 <code>begin/end</code>，直接支持 range-for。</p>
+      <div class="codecard">
+        <div class="ch"><span class="lang">C</span><span class="fn">iterator.c</span><button class="copy">复制</button></div>
+        <pre><code>/* 迭代器 · 遍历数组集合
+ * gcc -std=c11 -Wall -Wextra iterator.c -o iterator
+ */
+#include &lt;stdio.h&gt;
+
+typedef struct {
+    const int *data;
+    int n;
+    int i;
+} iter_t;
+
+static void iter_init(iter_t *it, const int *data, int n)
+{
+    it-&gt;data = data; it-&gt;n = n; it-&gt;i = 0;
+}
+
+static const int *iter_next(iter_t *it)
+{
+    if (it-&gt;i &gt;= it-&gt;n) return NULL;
+    return &amp;it-&gt;data[it-&gt;i++];
+}
+
+int main(void)
+{
+    int nums[] = { 10, 20, 30, 40, 50 };
+    iter_t it;
+    iter_init(&amp;it, nums, 5);
+
+    const int *p;
+    int sum = 0;
+    while ((p = iter_next(&amp;it)) != NULL) {
+        printf("  取到 %d\n", *p);
+        sum += *p;
+    }
+    printf("总和 = %d\n", sum);
+    printf("调用方没有用到下标，换链表也不用改这里\n");
+    return 0;
+}</code></pre>
+      </div>
+    <div class="run">
+      <div class="ch"><b>RUN</b><span>./iterator.exe</span></div>
+      <pre>  取到 10
+  取到 20
+  取到 30
+  取到 40
+  取到 50
+总和 = 150
+调用方没有用到下标，换链表也不用改这里</pre>
+    </div>
+      <div class="codecard">
+        <div class="ch"><span class="lang">C++</span><span class="fn">iterator.cpp</span><button class="copy">复制</button></div>
+        <pre><code>// 迭代器 · 遍历数组集合
+// g++ -std=c++17 -Wall -Wextra iterator.cpp -o iterator_cpp
+#include &lt;cstdio&gt;
+#include &lt;vector&gt;
+
+class Range {
+public:
+    explicit Range(std::vector&lt;int&gt; v) : v_(std::move(v)) {}
+
+    class Iter {
+    public:
+        explicit Iter(const int* p) : p_(p) {}
+        bool operator!=(const Iter&amp; o) const { return p_ != o.p_; }
+        void operator++() { ++p_; }
+        int operator*() const { return *p_; }
+    private:
+        const int* p_;
+    };
+
+    Iter begin() const { return Iter(v_.data()); }
+    Iter end() const { return Iter(v_.data() + v_.size()); }
+
+private:
+    std::vector&lt;int&gt; v_;
+};
+
+int main()
+{
+    Range r({ 10, 20, 30, 40, 50 });
+    int sum = 0;
+    for (int x : r) {
+        std::printf("  取到 %d\n", x);
+        sum += x;
+    }
+    std::printf("总和 = %d\n", sum);
+    std::puts("range-for 背后就是 begin/end 迭代器");
+    return 0;
+}</code></pre>
+      </div>
+    <div class="run">
+      <div class="ch"><b>RUN</b><span>./iterator_cpp.exe</span></div>
+      <pre>  取到 10
+  取到 20
+  取到 30
+  取到 40
+  取到 50
+总和 = 150
+range-for 背后就是 begin/end 迭代器</pre>
+    </div>
+    <div class="srcbar">
+      <div class="srcbar-h"><b>本章源码与编译</b><span>gcc -std=c11 -Wall -Wextra iterator.c -o iterator · g++ -std=c++17 -Wall -Wextra iterator.cpp -o iterator_cpp</span></div>
+      <div class="srcbar-links">
+        <a class="src-dl" href="../src/iterator.c" download>⬇ iterator.c</a>
+        <a class="src-dl" href="../src/iterator.cpp" download>⬇ iterator.cpp</a>
+        <a class="src-dl" href="../src/Makefile" download>⬇ Makefile</a>
+      </div>
+      <p class="srcbar-tip">全站 24 组源码：<code>make -C src</code> 一键编译到 <code>src/bin/</code>，<code>make -C src run</code> 编译并逐个运行，<code>make -C src clean</code> 清理。</p>
+    </div>
+  </section>
+
+  <section class="sec" id="s4">
+    <h2><span class="n">04</span>运行与演示</h2>
+    
+    
+<div class="demo" id="demo">
+  <div class="demo-h"><b>遍历五个数，求总和</b><span>调用方只调 next，不碰下标。</span></div>
+  <div class="stage">
+    <div class="dflow" id="dflow"></div>
+    <div class="dbar" id="dbar">未开始</div>
+    <div class="dctl">
+      <button class="btn" id="dPrev">复位</button>
+      <button class="btn" id="dNext">单步</button>
+      <button class="btn" id="dPlay">自动</button>
+      <button class="btn" id="dReset">清日志</button>
+    </div>
+    <div class="dnote" id="dnote">点上面的方框，看它在这次流程里负责什么。</div>
+    <div class="log" id="dlog"></div>
+  </div>
+</div>
+<script>dpDemo({nodes:[{id:'c',label:'调用方',sub:'while',note:''}, {id:'i',label:'迭代器',sub:'i=0..4',note:''}, {id:'d',label:'集合',sub:'10..50',note:''}, {id:'e',label:'结束',sub:'NULL',note:''}],steps:[{hi:['c', 'i', 'd'],t:'next 返回 10'}, {hi:['i', 'd'],t:'next 返回 20、30'}, {hi:['i', 'd'],t:'next 返回 40、50'}, {hi:['i', 'e'],t:'再 next：越界，返回 NULL'}, {hi:['c'],t:'循环结束，总和 150'}]});</script>
+
+  </section>
+
+  <section class="sec" id="s5">
+    <h2><span class="n">05</span>C 与 C++ 对照</h2>
+    
+    
+    <div class="tbl">
+      <table>
+        <thead><tr><th>角色</th><th>C 版</th><th>C++ 版</th><th>差别意味着什么</th></tr></thead>
+        <tbody><tr><td>迭代器形态</td><td>游标结构 + <code>next</code></td><td><code>begin()/end()</code> + <code>operator++</code></td><td>C 手动，C++ 可 range-for</td></tr><tr><td>结束条件</td><td>返回 <code>NULL</code></td><td><code>it != end()</code></td><td>都不能越界读</td></tr><tr><td>存储耦合</td><td>迭代器知道数组</td><td>迭代器持有容器引用</td><td>调用方都不知道</td></tr><tr><td>跳过无效项</td><td>在 <code>next</code> 里过滤</td><td>在 <code>operator++</code> 里过滤</td><td>规则收敛一处</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="sec" id="s6">
+    <h2><span class="n">06</span>代价与坑</h2>
+    
+    <div class="prose"><p class="subh">参考教程：<a href="https://refactoringguru.cn/design-patterns/iterator" target="_blank" rel="noopener">refactoringguru.cn</a></p><ul><li><b>迭代器比集合活得久</b>集合销毁后游标悬空；C++ 用引用要保证生命周期。</li><li><b>遍历中修改集合</b>一边 next 一边 push 会让游标失效；需要快照或显式失效检测。</li><li><b>返回内部指针</b>C 版返回元素地址，集合扩容后地址失效；要么值拷贝，要么约定不扩容。</li></ul></div>
+  </section>
+
+  <section class="sec" id="s7">
+    <h2><span class="n">07</span>生产实例与 PlantUML</h2>
+    
+    
+    <p class="subh">生产实例：千万行数据导出（游标分页）</p>
+    <div class="prose">
+      <p>导出报表不能一次性 <code>SELECT</code> 全表，也不能用 <code>OFFSET</code> 翻页：越往后越慢，还会重复/漏行。迭代器封装游标：每次取一批，记住最后一条主键，调用方只写 <code>while (next())</code>，内存里最多一批。</p>
+<ul><li><b>稳定性</b>：按主键升序，批次之间不重不漏。</li>
+<li><b>背压</b>：下游写得慢时暂停拉取，避免内存堆积。</li>
+<li><b>续传</b>：任务失败后从最后位点继续，不从头扫。</li></ul>
+      <h3 class="mini-h">生产约束</h3>
+      <ul class="cons"><li>迭代器要暴露“还有没有下一批”，不能靠异常结束</li><li>游标字段必须唯一且有索引，否则仍会漏行</li><li>连接和游标要确保关闭，失败路径也要释放</li></ul>
+    </div>
+    <div class="fig puml-fig">
+      <div class="fig-h"><b>PlantUML · sequence</b><span>plantuml.com 渲染</span></div>
+      <div class="puml-shot"><img src="../assets/puml/dp-4-4.svg" alt="生产实例：千万行数据导出（游标分页） 的 PlantUML 图" decoding="async"></div>
+    </div>
+    <details class="puml-box"><summary>PlantUML 源码 · dp-4-4.puml</summary><pre><code>@startuml
+autonumber
+participant "Exporter" as E
+participant "CursorIterator" as I
+participant "Database" as D
+participant "S3Writer" as W
+
+E -&gt; I: open(table="orders", batch=1000)
+loop 直到没有下一批
+  I -&gt; D: SELECT ... WHERE id &gt; :lastId ORDER BY id LIMIT 1000
+  D --&gt; I: rows[1000] + lastId
+  I --&gt; E: batch
+  E -&gt; W: write(part-000N.csv)
+end
+I --&gt; E: EOF
+note over I: 内存里最多一批；失败从 lastId 续传
+@enduml</code></pre></details>
+    
+    <div class="refs"><h3 class="mini-h">真实出处 · 点开看真代码与原文档</h3><ul class="refs-list"><li><a class="rf-n" href="https://www.dre.vanderbilt.edu/~schmidt/PDF/gof-frameworks.pdf" target="_blank" rel="noopener">Schmidt · Iterator（遍历顺序作为参数）</a><span class="rf-w">Vanderbilt · Patterns &amp; Frameworks Tutorial</span><span class="rf-t">Expression_Tree 提供 begin(traversal_order) / end(traversal_order)，迭代器控制 accept() 的调用顺序，调用方不接触树的内部存储。</span></li></ul></div>
+
+  </section>
+  <div class="ch-nav" id="chNav"></div>
+  </div>
+</div>
+
+<script src="../assets/pd.js"></script>
+<script src="../assets/dp-data.js"></script>
+<script src="../assets/dp-nav.js"></script>
+<script>dpNav('p4');</script>
+</body>
+</html>

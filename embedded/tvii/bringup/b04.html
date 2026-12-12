@@ -1,0 +1,474 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="从时钟源、PLL/FLL、时钟路径到外设时钟怎么核对？"><title>b04 配置时钟并启动系统 | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="../chip/deep.css"><script src="b04.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script>  <link rel="stylesheet" href="../shared/v3-stage.css"/>
+</head>
+<body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录"><header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ 本卷目录</a><a class="home" href="../index.html">⌂ 总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell"><aside id="sidebar" aria-label="从上电到正常运行 · 8 篇"><div class="vol-h">从上电到正常运行 · 8 篇</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li><li><a href="b00.html"><span class="no">b00</span><span>上电准备</span></a></li><li><a href="b01.html"><span class="no">b01</span><span>CM0+ 启动</span></a></li><li><a href="b02.html"><span class="no">b02</span><span>CM4 与 IPC</span></a></li><li><a href="b03.html"><span class="no">b03</span><span>AUTOSAR 调度</span></a></li><li><a href="b04.html" class="active" aria-current="page"><span class="no">b04</span><span>时钟配置</span></a></li><li><a href="b05.html"><span class="no">b05</span><span>GPIO 配置</span></a></li><li><a href="b06.html"><span class="no">b06</span><span>CAN 收发</span></a></li><li><a href="b07.html"><span class="no">b07</span><span>运行与诊断</span></a></li></ol><div class="vol-nav"><a href="../minimum/index.html">最小系统原理</a><a href="../index.html">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">配置实操 · b04</div><h1>配置时钟并启动系统<br><em>从课堂板的 16 MHz 晶体出发，一步一步配出可验收的时钟树</em></h1>
+<p class="lede">这一篇是“跟着做”的教程：拿着课堂板 HB-1 的原理图和原厂手册，先倒推每个时钟消费者需要什么，再逐项填写 Mcu 的配置、推导 PLL 与分频、安排初始化与超时处理，最后用只读检查和波形验收。原理细节不在这里重复，每一步都链接到对应的深度章节。</p>
+<div class="notice"><strong>证据范围：</strong>频率上限、PLL 约束、寄存器地址与字段来自 <span class="ev ds">原厂手册</span>（D1 Datasheet 002-28876 Rev.*J、D2 Registers TRM 002-29852 Rev.*E、D3 Architecture TRM 002-19314 Rev.*J）；接口与标准参数来自 AUTOSAR CP R22-11 SWS MCU Driver；晶体与引脚来自 <span class="ev board">假想板卡</span> HB-1；所有频率方案、分频取值、超时预算都是 <span class="ev hyp">假想示例</span>。本篇属于“可手工推导的示意”，没有用实际配置工具生成，也没有上板测量。</div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#goal">本篇目标与完成标志</a></li>
+<li><a href="#pre">先决条件</a></li>
+<li><a href="#theory">硬件速览：配置要落到哪里</a></li>
+<li><a href="#s1">步骤 1：列消费者，定目标</a></li>
+<li><a href="#s2">步骤 2：Mcu 通用与模块参数</a></li>
+<li><a href="#s3">步骤 3：两套时钟设置</a></li>
+<li><a href="#s4">步骤 4：ECO 晶体</a></li>
+<li><a href="#s5">步骤 5：推导 PLL</a></li>
+<li><a href="#s6">步骤 6：等待周期</a></li>
+<li><a href="#s7">步骤 7：根时钟与内核分频</a></li>
+<li><a href="#s8">步骤 8：外设分频与参考点</a></li>
+<li><a href="#s9">步骤 9：时钟监控与故障通知</a></li>
+<li><a href="#s10">步骤 10：低功耗模式与睡前改接</a></li>
+<li><a href="#init">生成与初始化：调用顺序和超时</a></li>
+<li><a href="#variants">变更与评审</a></li>
+<li><a href="#verify">可观察现象与验收</a></li>
+<li><a href="#lab">交互：时钟配置向导</a></li>
+<li><a href="#debug">失败排查</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#refs">来源与边界</a></li>
+</ol></nav>
+
+
+
+
+
+<div class="v3-intro-banner" id="b04-clk-microscope-sec">
+  <span class="v3-badge">V3 显微镜标杆 · 大白话 → 芯片/工程级实战</span>
+  <h2>🔬 互动实验室：系统与外设时钟实战切频显微镜</h2>
+  <p>演练“先加 Flash WS 与 PERI÷2 → 启 16MHz ECO → 等 PLL0 锁定 → 无毛刺分发 → 实测频率”五步铁律！</p>
+</div>
+
+<div id="b04-clk-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🧪 实验 ① · b04 HB-1 16MHz ECO → PLL0 160MHz 切钟实战链</h3>
+    <div class="v3-controls">
+      <select class="v3-select" id="v3b04-sc" aria-label="选择实战剧本">
+          <option value="ok">✅ 正常路径：先设 MAIN_WS=1 & PERI÷2 → PLL0 锁 160MHz → 实测精准</option>
+          <option value="no_ws">💥 惨案 1：漏升 Flash 等待周期直接切 160MHz，瞬间 HardFault</option>
+          <option value="eco_dead">💥 惨案 2：16MHz 晶振虚焊/电容错不起振，无超时死等卡死</option>
+          <option value="peri_over">💥 惨案 3：忘了配 CLK_PERI÷2，外设桥吃 160MHz 超频乱套</option>
+      </select>
+      <button type="button" class="v3-btn primary" id="v3b04-auto">▶ 自动慢放切钟实战</button>
+      <button type="button" class="v3-btn" id="v3b04-next">⏭ 下一步</button>
+      <button type="button" class="v3-btn" id="v3b04-reset">↺ 重置</button>
+    </div>
+  </div>
+  <div class="v3-microscope-stage">
+    <svg class="v3-stage-svg" viewBox="0 0 680 185" role="img" aria-label="b04 HB-1 16MHz ECO → PLL0 160MHz 切钟实战链">
+      <rect width="680" height="185" rx="10" fill="#0B131E"/>
+          <path id="w-b4-1" class="v3-wire" d="M 166 86 L 270 86" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="218" y="76" fill="#8FB0D0" font-size="10.5" text-anchor="middle">16MHz 基准</text>
+          <path id="w-b4-2" class="v3-wire" d="M 410 86 L 514 86" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="462" y="76" fill="#8FB0D0" font-size="10.5" text-anchor="middle">DistributePll</text>
+          <path id="w-b4-3" class="v3-wire" d="M 584 124 L 584 156 L 96 156 L 96 124" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="340" y="148" fill="#8FB0D0" font-size="10.5" text-anchor="middle">示波器量 1kHz/CLK_OUT 校验</text>
+          <g id="b-b4-eco" class="v3-box"><rect x="26" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#2EC4B6" stroke-width="1.8"/><text x="96" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">16MHz 外部 ECO</text><text x="96" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">先加 WS=1 / ÷2</text></g>
+          <g id="b-b4-pll" class="v3-box"><rect x="270" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#4CC9F0" stroke-width="1.8"/><text x="340" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">PLL0 锁定 160M</text><text x="340" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">GetPllStatus=LOCK</text></g>
+          <g id="b-b4-peri" class="v3-box"><rect x="514" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#F7B801" stroke-width="1.8"/><text x="584" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">外设分频+实测</text><text x="584" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">PERI 80M / CAN 40M</text></g>
+      <g id="v3b04-orb" class="v3-orb" style="opacity:0">
+        <rect x="-76" y="-14" width="152" height="28" rx="14" fill="#1B3B5A" stroke="#7DE8F8" stroke-width="1.6"/>
+        <text id="v3b04-orb-txt" x="0" y="4" fill="#E6F1FF" font-size="11" font-weight="700" text-anchor="middle">准备就绪</text>
+      </g>
+    </svg>
+    <small id="v3b04-svg-cap" class="v3-svg-caption">点击“自动慢放”或切换实战剧本，用显微镜透视关键信号与工程边界。</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="v3b04-m-eco"><small>晶振 ECO</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3b04-m-ws"><small>Flash WS</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3b04-m-pll"><small>PLL0 状态</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3b04-m-peri"><small>外设时钟</small><strong>—</strong></div>
+  </div>
+  <div id="v3b04-verdict" class="v3-verdict">提示：切换不同惨案剧本，直观对比合规做法与量产高频踩坑。</div>
+</div>
+
+<div id="b04-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🛡 实验 ② · 逐行工程审计器（合规做法 vs 血泪反例）</h3>
+    <div style="display:flex;gap:.4rem;flex-wrap:wrap">
+      <button type="button" class="v3-btn primary" data-audit-mode="good">✅ 合规标杆配置</button>
+      <button type="button" class="v3-btn danger" data-audit-mode="bad">💥 高危排雷反例</button>
+    </div>
+  </div>
+  <div class="v3-audit-grid">
+    <div class="v3-audit-list" data-audit-list></div>
+    <div class="v3-verdict" data-audit-detail>点击左侧任一行配置/代码，查看逐行工程裁决。</div>
+  </div>
+</div>
+
+<div class="v3-diagram-grid">
+  <figure class="v3-diagram-card">
+    <img src="diagrams/v3-b04-clock.svg" alt="b04 HB-1 16MHz ECO → PLL0 160MHz 切钟实战链" loading="lazy">
+    <figcaption>
+      <span><strong>高清 PlantUML 图解：</strong>b04 HB-1 16MHz ECO → PLL0 160MHz 切钟实战链</span>
+      <span class="v3-diagram-actions">
+        <button type="button" class="v3-btn primary" data-v3-zoom-src="diagrams/v3-b04-clock.svg" data-v3-zoom-title="b04 HB-1 16MHz ECO → PLL0 160MHz 切钟实战链">🔍 180% 放大查看</button>
+        <a class="v3-btn" href="diagrams/v3-b04-clock.puml" download style="text-decoration:none">⬇ .puml 源码</a>
+      </span>
+    </figcaption>
+  </figure>
+</div>
+
+
+<h2 id="goal">一、本篇目标与完成标志</h2>
+<p>上一篇（<a href="b03.html">b03</a>）让 AUTOSAR 的初始化链和调度跑了起来，但那时芯片一直运行在复位后的内部时钟上。这一篇要把系统切到由晶体参考的 PLL 上，并让每一个外设拿到经过计算、可以证明的输入频率。做完以后，应该能同时看到下面五个现象，缺任何一个都不能说“时钟配好了”：</p>
+<ol>
+<li><strong>根时钟来源正确：</strong>只读检查 CLK_ROOT_SELECT0 的 ROOT_MUX 指向 PATH1，CLK_PATH_SELECT1 指向 ECO，PLL 状态寄存器的 LOCKED 为 1、失锁粘滞位为 0。</li>
+<li><strong>频率可以被外部测到：</strong>用一个由 Gpt 驱动的 1 kHz 翻转脚测周期，误差在晶体容差量级（百万分之几十），而不是内部振荡器的百分之几。</li>
+<li><strong>参考点与真实分频一致：</strong>配置里每个 McuClockReferencePoint 的频率数值，与按寄存器读回的分频算出来的结果逐项相同。</li>
+<li><strong>通信速率正确：</strong>调试串口发 0x55，每位宽度与 115200 bps 的理论值相差不到 0.1%；CAN 发一帧，位时间与名义值一致。</li>
+<li><strong>失败分支可解释：</strong>人为假设 PLL 未锁定时，软件走到预先设计的降级路径，并留下可读的证据，而不是卡死或以错误频率继续跑。</li>
+</ol>
+<p>第五条最容易被跳过。真实项目里，“晶体没起振”“PLL 没锁定”这类问题往往出现在量产后的某个温度点或某一批料上，届时系统怎么表现，完全取决于今天的配置和初始化代码有没有为它留路。</p>
+
+<h2 id="pre">二、先决条件</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>前提</th><th>为什么需要</th><th>在哪里确认</th></tr></thead><tbody>
+<tr><td>上电与复位已通过 <a href="b00.html">b00</a> 的检查</td><td>VCCD、VDDD 不稳时，PLL 锁定与 Flash 读取都不可靠，时钟问题会和电源问题混在一起</td><td>b00 的核对表；<a href="../minimum/s00.html">s00</a></td></tr>
+<tr><td>CM0+、CM4 都能进入 main（<a href="b01.html">b01</a>、<a href="b02.html">b02</a>）</td><td>Mcu_Init 要在 C 运行环境建立以后才能调用</td><td><a href="../minimum/s01.html">s01</a> 的停点表</td></tr>
+<tr><td>EcuM 能执行到驱动初始化列表（<a href="b03.html">b03</a>）</td><td>本篇的调用都放在 EcuM 的初始化块里</td><td><a href="../autosar/a01.html">a01</a></td></tr>
+<tr><td>手边有 D1 表 48/49/53、D2 第 1694–1695 页、D3 §18</td><td>所有约束都要能逐条对上原文</td><td><a href="../chip/c05.html#limits">c05 的约束表</a></td></tr>
+<tr><td>晶体规格书或匹配报告</td><td>ECO 的修调值和起振时间只能来自晶体厂的匹配测试</td><td>没有时，本篇相关项一律标“待核实”</td></tr>
+<tr><td>能只读访问寄存器的调试器，一台示波器</td><td>验收需要寄存器读数和外部波形两类证据</td><td>测低功耗时要断开调试器（见步骤 10）</td></tr>
+</tbody></table></div>
+<p>工具只泛称“配置工具”“编译器”“调试器”。不同供应商的配置工具界面差别很大，但它们背后都是同一组决定：时钟源、PLL 三个分频、根时钟与内核分频、等待周期、外设分频器、参考点和监控。只要把这组决定写成表、每一项都有依据，换哪种工具都能照着填。</p>
+
+<h2 id="theory">三、硬件速览：配置要落到哪里</h2>
+<p>CYT2BL 的时钟从“源”经过“路径”到“根时钟”，再分给内核、总线和外设。HB-1 上可用的高速源只有两个：内部的 IMO（约 8 MHz，±4%）和外部 16 MHz 晶体驱动的 ECO；板上没有 32.768 kHz 晶体，所以低频只能用内部的 ILO。完整原理见 <a href="../chip/c05.html#tree">c05 时钟树</a>，全链路的六个阶段见 <a href="../minimum/s02.html#timeline">s02</a>。下图只画本篇要配置的那几处。</p>
+<figure class="diagram inline-svg" role="img" aria-label="HB-1 时钟配置落点图：16 MHz ECO 经 PATH1 进入 PLL，Q=2、P=30、OUT=2 得到 120 MHz；CLK_HF0 不分频为 120 MHz，CM4 取 120 MHz；CLK_PERI 二分频为 60 MHz，CM0+ 取 60 MHz；外设分频器从 CLK_PERI 得到 CAN 20 MHz、串口 1.8426 MHz、定时 3 MHz；IMO 作为复位默认和降级时钟；ILO 给看门狗和低频域。图中标出了十个配置步骤的编号。">
+<svg viewBox="0 0 860 380" width="100%" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="b4a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#aabbd0"/></marker></defs>
+<rect x="0" y="0" width="860" height="380" fill="#0d1726"/>
+<g font-size="13" fill="#e2eaf2">
+<rect x="20" y="40" width="130" height="52" rx="8" fill="none" stroke="#f2c18b"/><text x="34" y="62">ECO 16 MHz</text><text x="34" y="82" fill="#aabbd0" font-size="11">P21.2/P21.3 晶体</text>
+<rect x="20" y="130" width="130" height="52" rx="8" fill="none" stroke="#70d5d0"/><text x="34" y="152">IMO ≈8 MHz</text><text x="34" y="172" fill="#aabbd0" font-size="11">复位默认 / 降级</text>
+<rect x="20" y="300" width="130" height="52" rx="8" fill="none" stroke="#70d5d0"/><text x="34" y="322">ILO0/ILO1</text><text x="34" y="342" fill="#aabbd0" font-size="11">≈32 kHz，WDT/低频</text>
+<rect x="200" y="40" width="120" height="52" rx="8" fill="none" stroke="#b9c8ff"/><text x="214" y="62">PATH1 选 ECO</text><text x="214" y="82" fill="#aabbd0" font-size="11">步骤 4</text>
+<rect x="360" y="30" width="150" height="72" rx="8" fill="none" stroke="#b9c8ff"/><text x="372" y="52">PLL0</text><text x="372" y="70" font-size="12">Q=2 · P=30 · OUT=2</text><text x="372" y="90" fill="#aabbd0" font-size="11">Fvco 240 → 120 MHz · 步骤 5</text>
+<rect x="560" y="40" width="130" height="52" rx="8" fill="none" stroke="#8fe3c5"/><text x="572" y="62">CLK_HF0 120</text><text x="572" y="82" fill="#aabbd0" font-size="11">步骤 6、7、9</text>
+<rect x="720" y="20" width="125" height="40" rx="8" fill="none" stroke="#8fe3c5"/><text x="732" y="45">CM4 120 MHz</text>
+<rect x="720" y="80" width="125" height="40" rx="8" fill="none" stroke="#8fe3c5"/><text x="732" y="105">CLK_PERI 60</text>
+<rect x="720" y="140" width="125" height="40" rx="8" fill="none" stroke="#8fe3c5"/><text x="732" y="165">CM0+ 60 MHz</text>
+<rect x="520" y="200" width="325" height="120" rx="8" fill="none" stroke="#f2c18b"/><text x="532" y="222">外设分频器（步骤 8）</text>
+<text x="532" y="246" font-size="12">CAN0/CAN1：div_8 ÷3 → 20 MHz</text>
+<text x="532" y="268" font-size="12">SCB5 串口：div_24_5 32+18/32 → 1.8426 MHz</text>
+<text x="532" y="290" font-size="12">Gpt 计数：div_16 ÷20 → 3 MHz</text>
+<text x="532" y="310" font-size="12" fill="#aabbd0">SCB/ADC 等按各章另算</text>
+<rect x="200" y="260" width="250" height="60" rx="8" fill="none" stroke="#ff9f9f"/><text x="212" y="284">CSV 监控 + 失败通知（步骤 9）</text><text x="212" y="306" fill="#aabbd0" font-size="11">睡前改接 PLL 参考（步骤 10）</text>
+</g>
+<g stroke="#aabbd0" stroke-width="1.5" fill="none">
+<path d="M150,66 H198" marker-end="url(#b4a)"/><path d="M320,66 H358" marker-end="url(#b4a)"/><path d="M510,66 H558" marker-end="url(#b4a)"/>
+<path d="M690,60 L718,42" marker-end="url(#b4a)"/><path d="M690,70 L718,98" marker-end="url(#b4a)"/><path d="M782,120 V138" marker-end="url(#b4a)"/>
+<path d="M782,120 Q760,180 700,198" marker-end="url(#b4a)"/>
+<path d="M150,156 Q420,150 560,80" stroke-dasharray="5 4" marker-end="url(#b4a)"/>
+</g>
+<text x="330" y="140" font-size="11" fill="#aabbd0">虚线：PLL 未分发前，根时钟仍来自 IMO（或引导交接时钟）</text>
+</svg>
+<figcaption>图 1　HB-1 时钟配置落点（简化图；频率为假想示例，约束出处见各步骤）。</figcaption></figure>
+<p>配置时要分清三种东西。<strong>硬件寄存器</strong>是最终被写入的事实；<strong>AUTOSAR 标准参数</strong>只覆盖“有几套时钟设置、对外公布哪些参考点频率、是否有 PLL、是否通知时钟故障”这类与芯片无关的部分；<strong>供应商扩展参数</strong>则承担 ECO 修调、PLL 分频、等待周期、外设分频器这些与芯片绑定的细节，名称和组织方式随供应商不同。本篇在每张配置卡里都把这三者分开写。</p>
+<figure class="diagram inline-svg" role="img" aria-label="启动时钟时间线：上电后硬件默认 IMO 8 MHz；原厂 Flash 引导可能按 TOC2 设置交接 8、25 或 50 MHz；用户启动代码沿用交接时钟拷贝和清零 RAM；EcuM 调用 Mcu_Init、Mcu_InitClock 后 ECO 起振最多约 10 ms，PLL 锁定最多 35 µs；确认锁定后 Mcu_DistributePllClock 切到 120 MHz；之后外设驱动按参考点初始化。">
+<svg viewBox="0 0 860 230" width="100%" xmlns="http://www.w3.org/2000/svg">
+<rect x="0" y="0" width="860" height="230" fill="#0d1726"/>
+<g font-size="12" fill="#e2eaf2">
+<line x1="30" y1="120" x2="840" y2="120" stroke="#aabbd0"/>
+<rect x="30" y="80" width="110" height="34" fill="rgba(112,213,208,.15)" stroke="#70d5d0"/><text x="38" y="102">复位：IMO 8</text>
+<rect x="140" y="80" width="140" height="34" fill="rgba(185,200,255,.12)" stroke="#b9c8ff"/><text x="146" y="102">引导：8/25/50 交接</text>
+<rect x="280" y="80" width="140" height="34" fill="rgba(185,200,255,.12)" stroke="#b9c8ff"/><text x="288" y="102">启动代码（同交接）</text>
+<rect x="420" y="80" width="190" height="34" fill="rgba(242,193,139,.15)" stroke="#f2c18b"/><text x="428" y="102">ECO 起振 ≤ ~10 ms</text>
+<rect x="610" y="80" width="60" height="34" fill="rgba(242,193,139,.15)" stroke="#f2c18b"/><text x="614" y="102">锁定</text>
+<rect x="670" y="80" width="170" height="34" fill="rgba(143,227,197,.15)" stroke="#8fe3c5"/><text x="678" y="102">分发后 120 MHz</text>
+<text x="420" y="150">Mcu_Init → Mcu_InitClock（返回 E_OK，不等锁定）</text>
+<text x="560" y="172">轮询 Mcu_GetPllStatus（带超时）</text>
+<text x="640" y="194">Mcu_DistributePllClock → 外设初始化</text>
+<text x="30" y="60" fill="#aabbd0">时间（不按比例）→</text>
+</g></svg>
+<figcaption>图 2　从复位到分发的时钟时间线（简化图；交接时钟见 D3 表 34-8，起振与锁定时间见 D1 表 52、53）。</figcaption></figure>
+
+<h2 id="s1">四、步骤 1：列出时钟消费者，再定目标频率</h2>
+<p>新手最常见的做法是先在工具里填一个“系统频率”，然后看外设能凑出什么。正确的顺序相反：先列出每个消费者要什么，再找一个能同时满足它们的根频率。HB-1 的消费者清单如下 <span class="ev hyp">假想示例</span>：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>消费者</th><th>需求</th><th>对根频率的影响</th><th>深度章节</th></tr></thead><tbody>
+<tr><td>CM4 应用与 OS</td><td>算力够用即可，假设 120 MHz 有充足余量</td><td>CLK_FAST 不超过 160 MHz；超过 100 MHz 要加等待周期</td><td><a href="../chip/c05.html#limits">c05</a></td></tr>
+<tr><td>CM0+</td><td>CLK_SLOW 不超过 100 MHz</td><td>CLK_HF0 &gt; 100 MHz 时，CM0+ 只能取一半；D1 表 48 列出 120/60 这一组合</td><td><a href="../chip/c02.html">c02</a></td></tr>
+<tr><td>CAN0/CAN1 三路</td><td>clk_can 推荐 20、40 或 80 MHz，且不超过 100 MHz</td><td>需要能从 CLK_PERI 整数分频得到</td><td><a href="../chip/c08.html#timing">c08</a></td></tr>
+<tr><td>SCB5 调试串口 115200 bps</td><td>16 倍过采样，SCB 时钟约 1.8432 MHz</td><td>可以用小数分频器，对根频率不敏感</td><td><a href="../chip/c09.html#uart">c09</a></td></tr>
+<tr><td>SCB0/SCB4 的 SPI</td><td>按对端器件的最高速率与时序</td><td>按 c09 的过采样规则另算</td><td><a href="../chip/c09.html#spi">c09</a></td></tr>
+<tr><td>Gpt / OS 时基</td><td>整数微秒级分辨率，1 ms 节拍可整除</td><td>3 MHz 计数时 1 ms = 3000 拍</td><td><a href="../chip/c11.html">c11</a></td></tr>
+<tr><td>看门狗、低功耗计时</td><td>只能用 ILO</td><td>与高速时钟无关，但要在步骤 9 中被监控</td><td><a href="../chip/c15.html#wdt">c15</a></td></tr>
+</tbody></table></div>
+<p>把这些需求叠在一起：CLK_PERI 必须能被 3 整除到 20 MHz（或 2、4 等整除到 40、80），又不能超过 100 MHz；CM4 想要 100 MHz 以上。120 MHz 的 CLK_HF0 加 60 MHz 的 CLK_PERI 是一个干净的解：20 MHz 的 CAN 时钟是 60 的三分之一，3 MHz 的计时基是 60 的二十分之一，串口用小数分频补足。这正是 <a href="../chip/c05.html#board">c05</a> 已经给出的方案，本篇沿用它，让各卷的数字保持一致。</p>
+<p>如果把目标推到表 48 允许的最高组合呢？CLK_HF0 处在最大值时，CLK_PERI 必须再分频才能回到 100 MHz 以内，D2 第 720 页也明确提醒此时 PERI 分频不能为 0；等待周期、功耗和 EMI 都会更紧，而 CAN、串口能得到的频率点也随之改变，需要按同样的方法重新倒推。选型时不要“能高就高”，而要问“哪个消费者真的需要”。</p>
+
+<h2 id="s2">五、步骤 2：Mcu 通用参数与模块参数</h2>
+<p>打开配置工具的 Mcu 模块，先填与芯片无关的几个标准开关。它们决定后面哪些接口会被编译进来。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>标准参数（容器）</th><th>本例取值</th><th>用途与依据</th><th>依赖与验证</th></tr></thead><tbody>
+<tr><td><code>McuDevErrorDetect</code>（McuGeneralConfiguration）</td><td>开发阶段 TRUE</td><td>打开后，参数错误、未初始化调用会报到 Det，错误码见 SWS 第 18 页：如 MCU_E_PARAM_CLOCK 0x0B、MCU_E_PLL_NOT_LOCKED 0x0E、MCU_E_UNINIT 0x0F</td><td>需要 Det 已初始化；量产是否保留按项目策略</td></tr>
+<tr><td><code>McuInitClock</code></td><td>TRUE</td><td>FALSE 时 Mcu_InitClock 不可用（SWS_Mcu_00210）。时钟由启动代码自己配时才设 FALSE</td><td>本篇的调用顺序依赖它为 TRUE</td></tr>
+<tr><td><code>McuNoPll</code></td><td>FALSE</td><td>表示硬件有 PLL；TRUE 时 Mcu_DistributePllClock 不可用（SWS_Mcu_00205），Mcu_GetPllStatus 恒返回 MCU_PLL_STATUS_UNDEFINED（SWS_Mcu_00206）</td><td>与步骤 5 的 PLL 设置一致</td></tr>
+<tr><td><code>McuClockSrcFailureNotification</code>（McuModuleConfiguration）</td><td>ENABLED</td><td>启用时钟故障通知；硬件不支持时应设 DISABLED（ECUC_Mcu_00170）。启用后时钟源故障作为扩展生产错误 MCU_E_CLOCK_FAILURE 报给 Dem</td><td>需要步骤 9 的 CSV 与 Dem 事件配合</td></tr>
+<tr><td><code>McuNumberOfMcuModes</code>、<code>McuModeSettingConf</code></td><td>3 种模式</td><td>RUN、SLEEP、DEEPSLEEP；Hibernate 不作为普通模式，原因见步骤 10 与 <a href="../autosar/a14.html">a14</a></td><td>模式编号只用生成的符号名</td></tr>
+<tr><td><code>McuRamSectors</code>、<code>McuResetSetting</code></td><td>按 <a href="../autosar/a02.html#mode-ram">a02</a> 另定</td><td>与时钟无关，但同在本模块</td><td>—</td></tr>
+</tbody></table></div>
+<p>这一步看似琐碎，却决定了后面能不能“看到错误”。开发阶段如果把 McuDevErrorDetect 关掉，在锁定前调用 Mcu_DistributePllClock 只会安静地得到 E_NOT_OK（SWS_Mcu_00142），而调用者如果又没检查返回值，系统就会在内部时钟上一路跑下去，直到某个串口开始乱码才被发现。</p>
+
+<h2 id="s3">六、步骤 3：建两套时钟设置</h2>
+<p>标准用 <code>McuClockSettingConfig</code> 容器描述“一套时钟设置”，用 <code>McuClockSettingId</code>（0..255，生成符号名）区分，作为 <code>Mcu_InitClock(ClockSetting)</code> 的参数。容器下的 <code>McuClockReferencePoint</code> 列出这套设置对外公布的频率点，每个点的 <code>McuClockReferencePointFrequency</code> 以 Hz 为单位（ECUC_Mcu_00175，SWS 第 53 页）。</p>
+<p>HB-1 建两套 <span class="ev hyp">假想示例</span>：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>设置（符号名示意）</th><th>来源与频率</th><th>用途</th></tr></thead><tbody>
+<tr><td><code>CS_SAFE_IMO</code></td><td>全部来自 IMO，CLK_HF0 = 8 MHz，CLK_PERI = 8 MHz，不启用 PLL</td><td>降级运行：晶体或 PLL 故障时仍能维持最基本的诊断与通信以外的功能</td></tr>
+<tr><td><code>CS_RUN_120</code></td><td>ECO 16 MHz → PLL 120 MHz，按图 1</td><td>正常运行</td></tr>
+</tbody></table></div>
+<p>为什么要专门建一套降级设置？因为“PLL 没锁定”时，外设驱动仍然会读取参考点频率来计算自己的分频。如果系统只建了一套设置，PLL 失败后外设仍以为输入是 60 MHz，实际只有 8 MHz，串口和 CAN 的速率全错；而一套独立的降级设置能让上层明确知道“现在是哪套时钟”，进而决定哪些驱动不应启动。这件事标准没有规定怎么做，属于系统设计，本篇在“生成与初始化”一节给出一种做法。</p>
+
+<h2 id="s4">七、步骤 4：ECO 晶体</h2>
+<div class="board-card"><h3>配置项卡：ECO（供应商扩展参数）</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>项目</th><th>取值</th><th>范围与依据</th><th>依赖 / 验证</th></tr></thead><tbody>
+<tr><td>晶体频率</td><td>16 MHz <span class="ev board">假想板卡</span></td><td>D1 SID330：3.988–33.34 MHz</td><td>与原理图、BOM 一致；参考点计算以此为源</td></tr>
+<tr><td>负载电容、修调值（ATRIM/WDTRIM/FTRIM/GTRIM/RTRIM）</td><td><span class="ev todo">待核实</span></td><td>只能来自晶体厂匹配测试（D1 脚注 16，用户指南 002-30194）</td><td>两只 10 pF 负载电容估算 CL ≈ 8–9 pF，见 <a href="../chip/c05.html#board">c05</a></td></tr>
+<tr><td>起振等待超时</td><td>10 ms 预算 <span class="ev hyp">假想示例</span></td><td>D1 SID334：4 MHz 晶体最长 10 ms；SID335：33 MHz 晶体最长 1 ms；16 MHz 的值手册未直接给出 <span class="ev todo">待核实</span></td><td>超时后进入降级分支</td></tr>
+<tr><td>就绪判据</td><td>ECO_READY 与 ECO_OK 同时为 1</td><td>CLK_ECO_STATUS（0x40261524），READY 只是计时到点，OK 表示幅度合格</td><td>只读检查两个位</td></tr>
+<tr><td>路径选择</td><td>PATH1 ← ECO（PATH_MUX = 2）</td><td>CLK_PATH_SELECT1（0x40261204），复位值 0 = IMO</td><td>读回 = 2</td></tr>
+</tbody></table></div></div>
+<p>起振超时为什么取 10 ms？手册只给出 4 MHz 与 33 MHz 两个端点的最大值，16 MHz 落在中间。取较宽的那一端作为预算，是在没有晶体匹配数据时的保守做法；拿到匹配报告后应换成报告里的实测上限加余量。这个预算还有一个副作用要算进系统：如果 HB-1 的 SBC 看门狗在上电后的首次窗口很紧，10 ms 的起振等待会直接吃掉其中一大块，<a href="../minimum/s05.html">s05</a> 已经算过这条时间线。</p>
+<p>原理图上 ECO 的两只负载电容接到 VSSQ 并单点接地，ECO_OUT 一侧还留了串联电阻位。这些都是晶体能否稳定起振的硬件前提，软件无法补救；如果板上换了晶体型号，修调值也必须重新匹配。</p>
+
+<h2 id="s5">八、步骤 5：推导 PLL 三个分频</h2>
+<p>CYT2BL 的 PLL 输出公式（D2 第 1695 页）是：Fpll = P × (Fref ÷ Q) ÷ OUT。五条约束来自 D1 表 53 与 D2 字段范围：输入 3.988–33.3 MHz、鉴相 Fpfd 3.988–8 MHz、VCO 170–400 MHz（PLL_LF_MODE = 0 时 200–400）、输出 11–160 MHz；Q 取 1–20、P 取 22–112、OUT 取 2–16。</p>
+<div class="calc">目标 120 MHz，参考 16 MHz（ECO）             [假想示例]
+第 1 步：选 Q，使 Fpfd 落在 3.988–8 MHz
+  Q=1 → 16 MHz   超出上限，非法
+  Q=2 → 8 MHz    合法（取上限，抖动条件与 D1 SID342 的测试条件相同）
+  Q=3 → 5.33 MHz 合法，但 120/5.33 不是整数倍
+第 2 步：选 OUT，使 Fvco = 120 × OUT 落在 200–400 MHz
+  OUT=2 → 240 MHz  合法，PLL_LF_MODE = 0
+  OUT=3 → 360 MHz  合法；OUT=4 → 480 MHz 超出
+第 3 步：P = Fvco ÷ Fpfd
+  OUT=2：P = 240 ÷ 8 = 30   （22–112 之内）
+  OUT=3：P = 360 ÷ 8 = 45   （也合法）
+选定：Q=2，P=30，OUT=2；字段直接写除数本身（不减 1）
+期望 CLK_PLL_CONFIG0 = ENABLE[31]=1 | OUTPUT_DIV[20:16]=2 | REFERENCE_DIV[12:8]=2 | FEEDBACK_DIV[6:0]=30
+                     = 0x8000_0000 | 0x0002_0000 | 0x0000_0200 | 0x0000_001E = 0x8002_021E
+（BYPASS_SEL[29:28]=0 AUTO，LOCK_DELAY[26:25]=0，PLL_LF_MODE[27]=0）</div>
+<p>两组合法解（OUT=2 与 OUT=3）该选哪个？VCO 越高，输出相位噪声通常越小，但功耗略增；D1 的抖动参数是在 Fpfd = 8 MHz、Fvco = 320 MHz 的条件下给出的，两组都不完全符合，抖动是否满足要求需另行核实 <span class="ev todo">待核实</span>。教程选 OUT=2，是因为它与 <a href="../chip/c05.html#pll">c05</a> 的推导一致，便于读者对照。</p>
+<div class="board-card"><h3>配置项卡：PLL（供应商扩展参数）</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>项目</th><th>取值</th><th>依据</th><th>容易错的地方</th></tr></thead><tbody>
+<tr><td>PLL 参考源</td><td>PATH1 = ECO</td><td>步骤 4</td><td>参考源选 IMO 时上限只有 155 MHz（D1 表 49 脚注 4）</td></tr>
+<tr><td>REFERENCE_DIV / FEEDBACK_DIV / OUTPUT_DIV</td><td>2 / 30 / 2</td><td>D2 第 1694 页字段范围</td><td>工具里有的填“物理除数”，有的填“字段编码”，必须确认是哪一种</td></tr>
+<tr><td>PLL_LF_MODE</td><td>0</td><td>Fvco 240 MHz 在 200–400 之间</td><td>Fvco 在 170–200 之间时必须为 1</td></tr>
+<tr><td>旁路方式</td><td>AUTO 或 LOCKED_OR_NOTHING</td><td>D2 第 1695 页</td><td>见下文</td></tr>
+<tr><td>锁定超时</td><td>200 µs 预算 <span class="ev hyp">假想示例</span></td><td>D1 SID340：锁定最长 35 µs；使能后至少等 1 µs 再看状态（D3 §18.3.1）</td><td>超时计数必须按“可能的最快 CPU 时钟”标定，见“生成与初始化”</td></tr>
+</tbody></table></div></div>
+<p>旁路方式决定锁定前下游拿到什么：AUTO 在未锁定时输出参考时钟（16 MHz），锁定后自动切到 PLL；LOCKED_OR_NOTHING 在未锁定时直接关掉输出，D2 说明它与时钟监控兼容。如果根时钟已经指向 PATH1、下游外设又已开始工作，AUTO 会让它们先经历 16 MHz、再跳到 120 MHz 的“频率突变”。按本篇的顺序——先锁定、后分发——两种方式在启动时表现相同；差别主要出现在 DeepSleep 唤醒后 PLL 重新锁定的那段时间，详见步骤 10 与 <a href="../minimum/s06.html#restore">s06</a>。</p>
+<p>D3 §18.3.1 还有两条硬规则：分频值必须在使能之前写好，不能和 ENABLE 在同一次写里一起改；PLL 使能时不能改分频。配置工具生成的初始化代码一般会遵守，但如果项目在运行期切换时钟设置（例如低功耗策略要求降频），就必须先关 PLL、改值、再使能，切换期间根时钟要先退回 IMO。</p>
+
+<h2 id="s6">九、步骤 6：等待周期——必须在升频之前</h2>
+<p>CLK_HF0 超过 100 MHz，Flash、ROM、SRAM 的访问都要多加一个等待周期，而且<strong>必须在升频之前设置</strong>（D3 §8.2.2.2 第 128 页、§11.2.1 第 164 页、§10.2.2 第 159 页）。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>存储器</th><th>寄存器与字段</th><th>≤100 MHz</th><th>100–160 MHz</th><th>本例</th></tr></thead><tbody>
+<tr><td>Code Flash</td><td>FLASHC_FLASH_CTL（0x40240000）.MAIN_WS[3:0]</td><td>0</td><td>1</td><td>1</td></tr>
+<tr><td>ROM</td><td>CPUSS_ROM_CTL.SLOW_WS / FAST_WS</td><td>0 / 0</td><td>1 / 0</td><td>1 / 0</td></tr>
+<tr><td>SRAM</td><td>CPUSS_RAMx_CTL0.SLOW_WS / FAST_WS</td><td>0 / 0</td><td>1 / 0</td><td>1 / 0</td></tr>
+</tbody></table></div>
+<p>在配置工具里，这几项通常是 Mcu 的供应商扩展参数，有的工具会根据目标频率自动推导，有的需要手填。不论哪种，都要在验收时读回寄存器确认。顺序反了的后果是：切换那一瞬间取指读到错误数据，系统进 HardFault，而且这种问题对温度和芯片个体敏感，在实验室常温下可能完全复现不出来。降频时顺序相反：先降频并确认生效，再减等待周期。</p>
+<p>FLASHC_FLASH_CTL 的复位值是 0x0011_0000（D2 第 937 页），MAIN_WS 为 0。这意味着在 120 MHz 方案里，如果谁漏掉了这一步，Flash 会以零等待被 120 MHz 访问，超出了它的规格。</p>
+
+<h2 id="s7">十、步骤 7：根时钟与内核分频</h2>
+<div class="board-card"><h3>配置项卡：根时钟与内核分频（供应商扩展参数）</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>节点</th><th>寄存器与字段</th><th>物理分频</th><th>字段编码</th><th>结果与检查</th></tr></thead><tbody>
+<tr><td>CLK_HF0 来源</td><td>CLK_ROOT_SELECT0（0x40261240）.ROOT_MUX[3:0]</td><td>—</td><td>1（PATH1）</td><td>只能在 PLL 锁定后切换（由 Mcu_DistributePllClock 完成）</td></tr>
+<tr><td>CLK_HF0 预分频</td><td>CLK_ROOT_SELECT0.ROOT_DIV[5:4]</td><td>÷1</td><td>0</td><td>120 MHz ≤ 160</td></tr>
+<tr><td>CLK_FAST（CM4）</td><td>CPUSS_CM4_CLOCK_CTL（0x40200008）.FAST_INT_DIV[15:8]</td><td>÷1</td><td>0（除以 1+值）</td><td>120 MHz</td></tr>
+<tr><td>CLK_PERI</td><td>CPUSS_CM0_CLOCK_CTL（0x40201008）.PERI_INT_DIV[31:24]</td><td>÷2</td><td>1</td><td>60 MHz ≤ 100</td></tr>
+<tr><td>CLK_SLOW（CM0+）</td><td>CPUSS_CM0_CLOCK_CTL.SLOW_INT_DIV[15:8]</td><td>÷1（从 CLK_PERI）</td><td>0</td><td>60 MHz ≤ 100</td></tr>
+</tbody></table></div></div>
+<p>注意两种编码并存：PLL 的三个字段“写除数本身”，内核分频字段“写除数减 1”。期望的 CPUSS_CM0_CLOCK_CTL 读回值是 0x0100_0000（PERI_INT_DIV = 1，SLOW_INT_DIV = 0）。另一个顺序要求是：<strong>先设好 PERI、SLOW 的分频，再把根时钟切到 120 MHz</strong>，否则切换那一刻 CLK_PERI 和 CLK_SLOW 会短暂等于 120 MHz，超出 100 MHz 上限（<a href="../chip/c05.html#regs">c05</a> 的概念顺序）。</p>
+
+<h2 id="s8">十一、步骤 8：外设分频器与参考点</h2>
+<p>CYT2BL 有 32 个 8 位整数分频器、16 个 16 位整数分频器和 8 个 24.5 位小数分频器，任何一个都可以通过 PERI_CLOCK_CTLx 接到 D1 表 23 中第 x 号外设时钟输出上（<a href="../chip/c05.html#peri">c05</a>）。整数分频字段写“除数减 1”，启用顺序是：写 PERI_DIV_xx_CTLx → 通过 PERI_DIV_CMD 选类型和编号并置 ENABLE；改已使能的分频器要先 DISABLE。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>用途</th><th>分频器</th><th>物理除数</th><th>字段</th><th>结果</th><th>验证</th></tr></thead><tbody>
+<tr><td>CAN0、CAN1（三路共用一个）</td><td>div_8 #0</td><td>3</td><td>INT8_DIV = 2</td><td>20.000 MHz</td><td>CAN 位时间（<a href="b06.html">b06</a>）</td></tr>
+<tr><td>SCB5 调试串口</td><td>div_24_5 #0</td><td>32 + 18/32 = 32.5625</td><td>INT24_DIV = 31，FRAC5_DIV = 18 <span class="ev todo">待核实</span></td><td>1.842610 MHz → 115 163 bps（−0.032%）</td><td>示波器测 0x55 位宽</td></tr>
+<tr><td>Gpt / 计数基</td><td>div_16 #0</td><td>20</td><td>INT16_DIV = 19</td><td>3.000 MHz</td><td>1 kHz 翻转脚</td></tr>
+</tbody></table></div>
+<p>三路 CAN 共用一个 div_8 分频器是有意的：硬件上每个 CAN 通道各有自己的外设时钟输出（D1 表 23），完全可以分别接不同的分频器；让三者共用一个，能保证它们的时钟严格同源同频，三路位时序可以用同一套推导。反过来，串口与 Gpt 各用独立的分频器，是为了将来单独调整其中一个时不牵连另一个。配置表里要给每个分频器写清“谁在用”，否则以后有人为了改串口速率去动一个被 Gpt 共用的分频器，OS 节拍会随之改变，而这种牵连在工具界面上几乎看不出来。</p>
+<p>分频器配好后，把结果“公布”给使用者：在 <code>CS_RUN_120</code> 下为每个使用者建一个 McuClockReferencePoint，填入<strong>按真实分频算出来的</strong>频率。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>参考点（示意名）</th><th>McuClockReferencePointFrequency</th><th>使用者</th></tr></thead><tbody>
+<tr><td>RP_CPU_FAST</td><td>120000000</td><td>OS 时基若用 SysTick（内核时钟）</td></tr>
+<tr><td>RP_PERI</td><td>60000000</td><td>需要知道外设总线频率的驱动</td></tr>
+<tr><td>RP_CAN</td><td>20000000</td><td>Can 驱动的控制器时钟引用</td></tr>
+<tr><td>RP_UART5</td><td>1842610</td><td>串口驱动（供应商实现）</td></tr>
+<tr><td>RP_GPT</td><td>3000000</td><td>Gpt 通道的时钟引用</td></tr>
+</tbody></table></div>
+<p>参考点是“申报值”，不是测量值。最隐蔽的错误是：分频器改了，参考点没改；或者参考点名字里带着频率，改了除数却没改名字。工具通常不会报错，而上层驱动会按错误的输入频率算出错误的波特率。所以验收时一定要做“读回分频 → 重算 → 与参考点比对”这一步（见“可观察现象与验收”）。另一个约束是串口参考点 1 842 610 Hz 并不等于理想的 1 843 200 Hz：如果供应商串口驱动用参考点频率反算分频，它算出来的应当正好是 32.5625，否则说明驱动与 Mcu 配置之间对“谁负责分频”有误解 <span class="ev todo">待核实（以供应商实现说明为准）</span>。</p>
+
+<h2 id="s9">十二、步骤 9：时钟监控与故障通知</h2>
+<p>CSV 用参考时钟数一个窗口，检查被监控时钟在窗口内走了多少拍（<a href="../chip/c05.html#csv">c05</a>、<a href="../chip/c15.html#csv">c15</a>）。对 CLK_HF0 = 120 MHz，以 IMO 为参考（容差 ±4%），允许被监控时钟偏差 ±5%，按 D3 第 247 页的步骤：</p>
+<div class="calc">Target = 200 ÷ 4 = 50                      [假想示例]
+Period = 50 ÷ (8/120) = 750
+Lower  = 750 × 7.68 ÷ 126 = 45.7 → 44（向下取整再减 1）
+Upper  = 750 × 8.32 ÷ 114 = 54.7 → 56（向上取整再加 1）
+窗口时长 ≈ 750 ÷ 120 MHz = 6.25 µs；字段按“值减 1”写入（待核实，以 D2 字段说明为准）</div>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>配置决定</th><th>本例</th><th>依据与理由</th></tr></thead><tbody>
+<tr><td>CSV_HF0 动作</td><td>复位</td><td>故障结构本身靠 CLK_HF0 运行，CLK_HF0 的 CSV 必须选复位（D3 §18.8）</td></tr>
+<tr><td>其他 CSV 动作</td><td>故障上报</td><td>给软件安全收尾的机会</td></tr>
+<tr><td>重配时钟前</td><td>先关 CSV，配完再开</td><td>CSV 不知道时钟正在被重配，否则会误报</td></tr>
+<tr><td>标准侧</td><td>McuClockSrcFailureNotification = ENABLED</td><td>时钟源故障以 MCU_E_CLOCK_FAILURE 报 Dem（SWS 第 18 页扩展生产错误）</td></tr>
+<tr><td>Dem 事件</td><td>建一个假想事件“时钟源故障”</td><td>去抖与故障码设计见 <a href="../autosar/a13.html">a13</a></td></tr>
+</tbody></table></div>
+<p>真实项目里常见的一种情况是：调试阶段 CSV 老是误报，于是被整体关掉，量产前又忘了评估要不要打开。是否启用时钟监控属于功能安全决定，至少应在配置评审表里留下结论和理由。</p>
+
+<h2 id="s10">十三、步骤 10：低功耗模式与睡前改接</h2>
+<p>为 <code>McuModeSettingConf</code> 建 RUN、SLEEP、DEEPSLEEP 三种模式。和时钟直接相关的是 DeepSleep：进入时 IMO、ECO、PLL 全部关闭；D3 表 17-3 要求以 ECO 为参考的 PLL 在进入前改接（<a href="../minimum/s06.html#enter">s06</a>）。唤醒后时钟配置寄存器还在，但晶体要重新起振、PLL 要重新锁定，根时钟在那之前跑在 IMO 上。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>阶段</th><th>谁负责（常见分工）</th><th>要检查的配置</th></tr></thead><tbody>
+<tr><td>睡前：根时钟退回 IMO，PLL 参考改接或关闭</td><td>供应商 Mcu_SetMode 内部，或调用前由 EcuM 回调完成 <span class="ev todo">待核实</span></td><td>DEEPSLEEP 模式对应的供应商扩展项</td></tr>
+<tr><td>睡前：串口、CAN 停在帧边界</td><td>ComM/CanSM 与各驱动</td><td><a href="../autosar/a14.html">a14</a></td></tr>
+<tr><td>醒后：重新 Mcu_InitClock → 轮询锁定 → 分发</td><td>EcuM 的唤醒重启流程</td><td>与启动时同一套 CS_RUN_120</td></tr>
+<tr><td>醒后：外设按参考点重新初始化</td><td>EcuM_AL_DriverRestart</td><td>未恢复时钟前不要启用依赖时钟的外设</td></tr>
+</tbody></table></div>
+<p>测低功耗时要断开调试器：连着调试器时，“进入 DeepSleep”会变成进入 Sleep，电源和时钟都不变（D3 §17.3.6 第 225 页）。在调试器下测出“唤醒后时钟立即正确”，不能推广到量产工况。Hibernate 唤醒等于复位，时钟会从步骤 4 重新走一遍，所以不在这里单独配置。</p>
+
+<h2 id="init">十四、生成与初始化：调用顺序和超时</h2>
+<p>四个接口的标准定义（R22-11 SWS MCU Driver 第 8 章，逐项核对）：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>接口</th><th>ID / 同步 / 重入</th><th>要点</th></tr></thead><tbody>
+<tr><td><code>void Mcu_Init(const Mcu_ConfigType* ConfigPtr)</code></td><td>0x00 / 同步 / 不可重入</td><td>初始化 MCU 驱动；其他接口都要在它之后调用（第 24 页）</td></tr>
+<tr><td><code>Std_ReturnType Mcu_InitClock(Mcu_ClockType ClockSetting)</code></td><td>0x02 / 同步 / 不可重入</td><td>初始化 PLL 与其他时钟选项；启动锁定后<strong>立即返回，不等待锁定</strong>（SWS_Mcu_00137/00138）；须在 Mcu_Init 之后（00139）（第 26–27 页）</td></tr>
+<tr><td><code>Mcu_PllStatusType Mcu_GetPllStatus(void)</code></td><td>0x04 / 同步 / 可重入</td><td>返回 MCU_PLL_LOCKED、MCU_PLL_UNLOCKED 或 MCU_PLL_STATUS_UNDEFINED；Mcu_Init 之前或 McuNoPll = TRUE 时返回 UNDEFINED（00132/00206）（第 29 页）</td></tr>
+<tr><td><code>Std_ReturnType Mcu_DistributePllClock(void)</code></td><td>0x03 / 同步 / 不可重入</td><td>把 PLL 时钟接入分发并移除原时钟源（00140/00141）；锁定前调用返回 E_NOT_OK 且不做任何动作（00142）；若硬件已自动接入则直接返回（00056）（第 27–28 页）</td></tr>
+</tbody></table></div>
+<p>下面是 HB-1 在 EcuM 初始化块中的一种做法。它是条件示例，不是标准规定的唯一顺序，并且<strong>不可直接执行</strong>：</p>
+<div class="calc">/* EcuM 驱动初始化列表一（示意，不可直接执行） */
+Mcu_Init(&amp;McuConfigSet);
+if (Mcu_InitClock(CS_RUN_120) != E_OK)       goto degraded;     /* 参数或状态错误 */
+t0 = 读一个与 CPU 频率无关的时基（例如由 ILO 或 IMO 驱动的计数器）;
+while (Mcu_GetPllStatus() != MCU_PLL_LOCKED) {
+    if (经过时间(t0) &gt; ECO_预算 + PLL_预算)  goto degraded;    /* 10 ms + 0.2 ms，假想 */
+}
+if (Mcu_DistributePllClock() != E_OK)        goto degraded;
+记录 "RUN_120 已生效"; 初始化依赖参考点的驱动（Can、Spi、Gpt…）;
+return;
+degraded:
+记录故障证据（返回值、PLL 状态、ECO 状态位）并报告 Dem（若已可用）;
+Mcu_InitClock(CS_SAFE_IMO);                  /* 回到全 IMO 设置 */
+置“降级”标志：不初始化对频率精度敏感的驱动（CAN 等），只保留诊断所需的最小功能;</div>
+<p>这里有三个设计点值得逐一说明。</p>
+<p><strong>第一，超时不要用空循环计数。</strong>CPU 进入 Mcu_InitClock 时跑在什么频率上，取决于原厂 Flash 引导的交接设置：D3 表 34-8（第 733 页）说明 TOC2_FLAGS.CLOCK_CONFIG 可能让引导以 8、25 或 50 MHz 交接，并且引导结束后保持不变（<a href="../minimum/s02.html#timeline">s02</a>）。一个按 8 MHz 标定为 10 ms 的空循环，在 50 MHz 下只有 1.6 ms，会在晶体还没起振时就误判超时。用一个频率与 CPU 无关的计数器计时，或者按“可能的最快频率”标定循环次数，才能保证超时“至少”有预算那么长。</p>
+<p><strong>第二，ECO 的等待放在哪里，取决于供应商实现。</strong>标准只说 Mcu_InitClock 不等 PLL 锁定，没说是否等 ECO 起振。如果供应商实现在 Mcu_InitClock 内部等 ECO，那么它可能阻塞到 10 ms；如果不等，ECO 未就绪时 PLL 就锁不上，等待会落在外面的轮询里。两种情况下上面的总预算都成立，但阻塞位置不同，对 SBC 看门狗时间线的影响也不同 <span class="ev todo">待核实（以供应商实现说明为准）</span>。</p>
+<p><strong>第三，有的实现提供“锁定后自动分发”。</strong>此时硬件或驱动在锁定后自己切换根时钟，Mcu_DistributePllClock 按 SWS_Mcu_00056 直接返回。调用它仍然无害，并且让代码在两种实现之间可移植；但验收时要确认“谁切的”，否则切换时刻与外设初始化的先后关系会不清楚。</p>
+<p>超时预算算例 <span class="ev hyp">假想示例</span>：ECO 起振 10 ms + PLL 使能后等待 1 µs + 锁定 35 µs + 余量，取 10.2 ms。若 SBC 看门狗首次窗口假设为 32 ms，<a href="../minimum/s05.html">s05</a> 的时间线中启动代码已用去约 12 ms（8 MHz 交接时拷贝和清零 RAM），时钟这一段再用去 10.2 ms，剩余不到 10 ms 给 Port、Spi 初始化和首次喂狗。这个数字说明：时钟初始化不只是“配对频率”，还直接影响系统能否活过上电后的第一个看门狗窗口。</p>
+
+<h2 id="variants">十五、变更与评审：换晶体、降级运行和评审记录</h2>
+<h3>练习：如果下一版板子换成 12 MHz 晶体</h3>
+<p>硬件改版时，时钟配置是最容易被“沿用”的部分。假设下一版 HB-1 因为供货原因把晶体换成 12 MHz <span class="ev hyp">假想示例</span>，目标仍是 120 MHz。重新走一遍步骤 5：</p>
+<div class="calc">参考 12 MHz
+Q=2 → Fpfd 6 MHz（3.988–8 之内）       Q=1 → 12 MHz 越界；Q=3 → 4 MHz 合法
+OUT=3 → Fvco 360 MHz → P = 360 ÷ 6 = 60   （合法，PLL_LF_MODE = 0）
+OUT=2 → Fvco 240 MHz 也合法；OUT=4 → 480 MHz 越界
+Q=3：Fpfd 4 MHz，鉴相频率更低，抖动通常更大
+选 Q=2、P=60、OUT=3（VCO 更高）；CLK_PLL_CONFIG0 期望 = 0x8003_023C
+其余（等待周期、PERI/SLOW 分频、外设分频器、参考点）全部不变</div>
+<p>要改的只有四处：ECO 频率、PLL 反馈与输出分频、晶体修调值；要<strong>重新验证</strong>的却包括第一层到第三层全部验收项，以及起振超时预算（晶体变了，起振时间也变了）。真实项目里出现过的一种情况是：只改了 BOM，配置里的 ECO 频率仍写着旧值，于是所有参考点都按旧晶体推算，所有速率都按 12/16 的比例偏了 25%。只要验收里有“外部 1 kHz 翻转脚”这一项，这种错误在第一次上电就会暴露。</p>
+<h3>降级运行到底能做什么</h3>
+<p>“生成与初始化”一节给出了降级分支：PLL 失败时退回全 IMO 设置。退回之后系统能做什么，要用数字来回答。IMO 的容差是 ±4%（D1 表 50），而 CAN 每个节点只允许约 0.7% 的时钟偏差（<a href="../minimum/s02.html#tol">s02</a> 的容差算例），所以降级状态下 <strong>CAN 不应启动</strong>；串口两端总容差约 4.9%，IMO 下理论上勉强可用，但没有余量，适合只输出一条诊断信息、不适合可靠通信；GPIO、ADC、看门狗服务不依赖精确频率，可以继续工作。由此得出一条系统级设计结论：降级运行的目标是“安全地留下证据并维持监督”，而不是“继续提供完整功能”。是否需要更复杂的降级策略（例如用 FLL 把 IMO 倍频到更高频率以维持算力），取决于系统需求，标准不作规定。</p>
+<h3>评审记录：每一项都要能回答“依据是什么”</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>评审问题</th><th>本例的回答</th></tr></thead><tbody>
+<tr><td>目标频率由哪些消费者决定？</td><td>CM4 算力、CAN 推荐 20 MHz、Gpt 整数微秒（步骤 1）</td></tr>
+<tr><td>PLL 三个分频满足哪五条约束？</td><td>步骤 5 的推导，每条附 D1/D2 出处</td></tr>
+<tr><td>等待周期何时设置、由谁设置？</td><td>升频前；由 Mcu 初始化实现，验收读回</td></tr>
+<tr><td>每个参考点是否等于真实分频结果？</td><td>验收第二层逐项重算</td></tr>
+<tr><td>超时用什么计时，预算多少？</td><td>与 CPU 无关的时基；10.2 ms</td></tr>
+<tr><td>失败时系统做什么？</td><td>退回 CS_SAFE_IMO，记录证据，不启动 CAN</td></tr>
+<tr><td>是否启用时钟监控？结论与理由？</td><td>启用；CLK_HF0 选复位，其余上报</td></tr>
+<tr><td>低功耗前后谁负责改接和恢复？</td><td>待核实供应商实现，验收时断开调试器实测</td></tr>
+</tbody></table></div>
+<p>这张表的价值在于“可交接”：换人维护或板子改版时，下一个人能直接看到每个数字从哪里来，而不必从工具界面里反推当初的意图。</p>
+
+<h2 id="verify">十六、可观察现象与验收</h2>
+<p>验收分三层，全部是只读或无破坏的操作。</p>
+<h3>第一层：寄存器读数</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>寄存器（地址）</th><th>期望值</th><th>不符时说明什么</th></tr></thead><tbody>
+<tr><td>CLK_ECO_STATUS（0x40261524）</td><td>ECO_OK = 1，ECO_READY = 1</td><td>晶体未起振或幅度不足：查修调值、焊接、负载电容</td></tr>
+<tr><td>CLK_PATH_SELECT1（0x40261204）</td><td>PATH_MUX = 2（ECO）</td><td>PLL 参考选错了源</td></tr>
+<tr><td>CLK_PLL_CONFIG0（0x40261600）</td><td>0x8002_021E</td><td>分频与预期不同：查工具里填的是除数还是编码</td></tr>
+<tr><td>CLK_PLL_STATUS0（0x40261640）</td><td>LOCKED = 1，UNLOCK_OCCURRED = 0</td><td>失锁粘滞位为 1 说明曾经失锁（RW1C，读后可清）</td></tr>
+<tr><td>CLK_ROOT_SELECT0（0x40261240）</td><td>ROOT_MUX = 1，ROOT_DIV = 0</td><td>仍为 0：分发没有发生，系统跑在 IMO 上</td></tr>
+<tr><td>CPUSS_CM4_CLOCK_CTL / CPUSS_CM0_CLOCK_CTL</td><td>0x0000_0000 / 0x0100_0000</td><td>CM0+ 或外设超频风险</td></tr>
+<tr><td>FLASHC_FLASH_CTL（0x40240000）</td><td>MAIN_WS = 1</td><td>等待周期漏设：高温下可能取指出错</td></tr>
+</tbody></table></div>
+<h3>第二层：重算参考点</h3>
+<p>把分频器寄存器的读数代回公式，逐个算出外设时钟，再与配置里的参考点频率比较。不一致的地方，就是上层驱动会算错速率的地方。交互向导的最后一栏就是做这件事。</p>
+<h3>第三层：外部波形</h3>
+<ul>
+<li><strong>1 kHz 翻转脚：</strong>Gpt 以 3 MHz 计数、3000 拍一次通知，在通知里用 Dio 翻转一个空闲测试脚；示波器测得周期应为 2.000 ms（高低各 1 ms）。如果是 2.000 ms 的 1/15 或 15 倍，说明 Gpt 的参考点和实际时钟错了一档（<a href="../minimum/s05.html">s05</a> 的“节拍慢 15 倍”）。</li>
+<li><strong>串口 0x55：</strong>0x55 加起止位在线上是一串交替的 0/1，每位宽度应为 1/115163 ≈ 8.683 µs；若约为 8.4 µs 或 9.0 µs，多半是小数分频没生效、退化成了整数分频。</li>
+<li><strong>CAN 位时间：</strong>按 <a href="b06.html">b06</a> 的位时序，500 kbit/s 时每位 2 µs、250 kbit/s 时 4 µs。</li>
+</ul>
+<p>为什么一定要有外部波形？因为寄存器读数只证明“配置写进去了”，证明不了“晶体真的是 16 MHz”。如果 BOM 上误贴了另一种频率的晶体，所有寄存器都对，所有速率却都按比例偏了。<a href="../chip/c05.html#csv">c05</a> 介绍的校准计数器可以在没有示波器时做同样的检查：用 ECO 计数一个 ILO 窗口，看比值是否落在 ILO 容差内。</p>
+<div class="calc">校准计数器复核晶体频率（不可直接执行，仅示意计算）      [假想示例]
+计数器 1 用 ILO0 递减，初值 328（标称 32.768 kHz 下约 10 ms）
+计数器 2 用 ECO 递增，计数器 1 到 0 时读出 N2
+若晶体确为 16 MHz：N2 ≈ 16 000 000 × 328 ÷ 32 768 ≈ 160 156
+ILO0 本身有 ±5% 容差 → N2 合理范围约 152 100 – 168 200
+若读到约 120 100：比值只有 0.75 → 很可能是 12 MHz 晶体被当作 16 MHz 配置
+结论：这个方法分辨不了 ±0.1% 级的晶体偏差，但能可靠发现“贴错型号”这类 25% 级的错误</div>
+<p>这个算例也说明了两种测量的分工：校准计数器用来排除“量级错误”，示波器上的翻转脚和串口位宽用来确认“精度合格”。二者都只读、都不改变系统状态，可以在每次改版后的第一次上电时固定执行。</p>
+
+<h2 id="lab">十七、交互：时钟配置向导</h2>
+<div class="lab" id="b4-lab" aria-labelledby="b4-lab-h"><h3 id="b4-lab-h">时钟配置向导（假想数值）</h3>
+<p>输入晶体频率、PLL 三个分频和各级分频，向导按 D1/D2 的约束逐条检查，给出等待周期要求、期望寄存器值和参考点表。所有数值只用于练习。</p>
+<div class="lab-row"><label>ECO（MHz）<input id="b4-fref" type="number" value="16" min="1" max="40" step="0.001"></label><label>Q<input id="b4-q" type="number" value="2" min="1" max="20"></label><label>P<input id="b4-p" type="number" value="30" min="1" max="127"></label><label>OUT<input id="b4-o" type="number" value="2" min="1" max="31"></label></div>
+<div class="lab-row"><label>ROOT ÷<select id="b4-root"><option>1</option><option>2</option><option>4</option><option>8</option></select></label><label>CM4 ÷<input id="b4-fast" type="number" value="1" min="1" max="256"></label><label>PERI ÷<input id="b4-peri" type="number" value="2" min="1" max="256"></label><label>SLOW ÷<input id="b4-slow" type="number" value="1" min="1" max="256"></label></div>
+<div class="lab-row"><label>CAN 分频（整数）<input id="b4-can" type="number" value="3" min="1" max="256"></label><label>串口：整数<input id="b4-ui" type="number" value="32" min="1" max="16777216"></label><label>小数 /32<input id="b4-uf" type="number" value="18" min="0" max="31"></label><label>波特率<input id="b4-baud" type="number" value="115200" min="300" max="4000000"></label><label>Gpt 分频<input id="b4-gpt" type="number" value="20" min="1" max="65536"></label></div>
+<div class="lab-row"><button type="button" id="b4-run">检查配置</button><button type="button" id="b4-160">换成 160 MHz 练习</button><button type="button" id="b4-bad">载入一个有错的配置</button></div>
+<output id="b4-out" class="lab-out" aria-live="polite">点击“检查配置”。</output>
+<noscript><div class="calc">纸面版（默认值）：
+ECO 16 → Q=2 → Fpfd 8 ✓ → P=30 → Fvco 240 ✓（LF_MODE=0）→ OUT=2 → 120 MHz ✓
+CLK_HF0 120 ✓（&gt;100，需 Flash/ROM/SRAM 等待周期各加 1）
+CM4 120 ✓ · CLK_PERI 60 ✓ · CM0+ 60 ✓（表 48：120/60）
+CAN 20 MHz ✓（推荐 20/40/80） · 串口 1.842610 MHz → 115163 bps（−0.032%） · Gpt 3 MHz
+CLK_PLL_CONFIG0 期望 0x8002021E · CPUSS_CM0_CLOCK_CTL 期望 0x01000000</div></noscript>
+</div>
+<p>建议练习：①把 Q 改成 1，看鉴相频率越界；②点“换成 160 MHz 练习”，看 PERI 分频为 1 时的警告；③点“载入一个有错的配置”，先自己找出所有越界项，再与工具结果对照。</p>
+
+<h2 id="debug">十八、失败排查</h2>
+<p>排查原则：从最早没有证据的那一层查起，不要跳过上游直接改下游。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>症状</th><th>先看的证据</th><th>下一步</th></tr></thead><tbody>
+<tr><td>程序能跑，但串口和 CAN 速率全都按同一比例偏</td><td>CLK_ROOT_SELECT0.ROOT_MUX</td><td>为 0：分发没发生；查 Mcu_DistributePllClock 的返回值与调用位置</td></tr>
+<tr><td>所有速率偏同一个小比例（如 +2%）</td><td>外部 1 kHz 翻转周期</td><td>若寄存器都对：怀疑晶体型号或频率与 BOM 不符；用校准计数器复核</td></tr>
+<tr><td>每次上电都走降级分支</td><td>CLK_ECO_STATUS 两个位、超时计时方式</td><td>ECO_OK = 0：硬件或修调值；ECO_OK = 1 但仍超时：超时太短，检查是否用空循环在高交接频率下计时</td></tr>
+<tr><td>偶发：上电后极少数情况进 HardFault</td><td>FLASHC_FLASH_CTL.MAIN_WS、故障地址</td><td>等待周期在升频后才设，或降频顺序反了</td></tr>
+<tr><td>只有串口偏 1% 左右</td><td>分频器类型与 FRAC 字段</td><td>小数部分没生效或被配成了整数分频器</td></tr>
+<tr><td>Gpt 周期是期望的 15 倍或 1/15</td><td>参考点与实际计数时钟</td><td>参考点按 PLL 频率填，但实际在 IMO 下计数（或相反）</td></tr>
+<tr><td>上电后几十毫秒被外部复位</td><td>SBC 复位原因、时钟段耗时</td><td>时钟初始化阻塞过久，挤占了首次喂狗；见 <a href="../minimum/s05.html">s05</a></td></tr>
+<tr><td>CSV 频繁报故障</td><td>重配时钟前是否关了 CSV；窗口上下限</td><td>按步骤 9 重新计算并核对字段编码</td></tr>
+<tr><td>唤醒后一段时间内通信异常</td><td>唤醒后是否重新锁定并分发</td><td>外设在时钟恢复前就被启用；见步骤 10 与 <a href="../minimum/s06.html#restore">s06</a></td></tr>
+<tr><td>连着调试器时低功耗一切正常，断开后唤醒失败</td><td>测量条件</td><td>调试器会把 DeepSleep 变成 Sleep；断开调试器重测</td></tr>
+</tbody></table></div>
+
+<h2 id="quiz">十九、自测</h2>
+<div class="quiz">
+<details><summary>1. 为什么 Q=1、P=15、OUT=2 也能得到 120 MHz，却不能用？</summary><p>Q=1 时鉴相频率为 16 MHz，超出 3.988–8 MHz 的上限（D1 SID349C）；P=15 也小于 FEEDBACK_DIV 的最小值 22。最终频率对，中间量越界，同样非法。</p></details>
+<details><summary>2. Mcu_InitClock 返回 E_OK，是否说明 PLL 已经锁定？</summary><p>不是。SWS_Mcu_00138 规定它启动锁定后立即返回、不等待锁定。必须用 Mcu_GetPllStatus 确认 MCU_PLL_LOCKED 后再分发。</p></details>
+<details><summary>3. 锁定前调用 Mcu_DistributePllClock 会怎样？</summary><p>按 SWS_Mcu_00142 返回 E_NOT_OK 且不做任何动作；开启开发错误检测时，实现还可能报 MCU_E_PLL_NOT_LOCKED（0x0E）。如果调用者不检查返回值，系统会继续跑在原时钟上。</p></details>
+<details><summary>4. 为什么超时计时不能用按 8 MHz 标定的空循环？</summary><p>原厂引导可能以 25 或 50 MHz 交接（D3 表 34-8），同样的循环次数在高频下时间更短，会在晶体还没起振时误判超时。应使用与 CPU 频率无关的时基，或按可能的最快频率标定。</p></details>
+<details><summary>5. 参考点频率填 1 843 200 Hz 而实际分频得到 1 842 610 Hz，有什么风险？</summary><p>参考点是上层驱动计算的输入。若串口驱动按参考点反算分频，会得到与 Mcu 实际配置不一致的结果；验收时重算会发现两者不符。参考点必须等于按真实分频算出的值。</p></details>
+<details><summary>6. 120 MHz 方案中，为什么必须先设 PERI 分频再切根时钟？</summary><p>切换瞬间若 PERI_INT_DIV 仍为 0，CLK_PERI 和 CLK_SLOW 会短暂等于 120 MHz，超过 100 MHz 的上限（D1 表 49）。先设分频，切换后各级立即处在合法范围内。</p></details>
+</div>
+
+<h2 id="refs">二十、来源与边界</h2>
+<p class="source">原厂资料：D1 Datasheet 002-28876 Rev.*J——表 48/49（频率组合与上限，第 193 页）、表 50/51（IMO/ILO，第 194 页）、表 52（ECO，SID330–335，第 194–195 页）、表 53（PLL，SID340–349C，第 195–197 页）、表 23（外设时钟输出编号，第 97–100 页）。D2 Registers TRM 002-29852 Rev.*E——CLK_PLL_CONFIG 字段与 BYPASS_SEL/LOCK_DELAY 编码（第 1694–1695 页）、FLASHC_FLASH_CTL（第 937 页）、PERI 分频（第 720、1160–1161 页）。D3 Architecture TRM 002-19314 Rev.*J——§8.2.2.2（第 128 页）、§10.2.2（第 159 页）、§11.2.1（第 164 页）等待周期；§17.3.6（第 225 页）调试器影响；表 17-3 低功耗转换；§18.3.1 PLL 启用规则；§18.8 CSV（第 247 页）；表 34-8 引导交接时钟（第 733 页）。<br>
+AUTOSAR：<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_MCUDriver.pdf">SWS MCU Driver（R22-11）</a>——§7.2 错误码（第 18 页）；§8.3 接口（第 24–29 页，SWS_Mcu_00137/00138/00139/00140/00141/00142/00056/00132/00205/00206/00210）；§10 配置（ECUC_Mcu_00170、00175、00183，第 45–53 页）。<br>
+本卷其他篇：原理见 <a href="../chip/c05.html">c05</a>、<a href="../minimum/s02.html">s02</a>，标准见 <a href="../autosar/a02.html">a02</a>。<br>
+边界：HB-1 的晶体与引脚来自一份真实原理图改写的 <span class="ev board">假想板卡</span>；全部频率方案、分频、超时与参考点为 <span class="ev hyp">假想示例</span>，属于“可手工推导的示意”，未用实际工具生成、编译或上板。待核实：16 MHz 晶体起振上限与修调值；小数分频字段编码；Mcu_InitClock 是否内部等待 ECO；睡前改接由谁完成；抖动是否满足要求。</p>
+<div class="pager"><a href="b03.html">← 搭建 AUTOSAR 初始化与调度</a><a class="nx" href="b05.html">配置 Port 并驱动 GPIO →</a></div>
+<section class="v4-bench-check" id="v4-bench-b04" data-check-key="b04">
+  <h3><span class="v4-badge">工位核对清单</span> b04 时钟树与 Mcu 配置工位清单</h3>
+  <p class="v4-lead">边点板边打勾（进度自动保存在当前浏览器，支持离线工位复核）：</p>
+  <ul class="v4-check-list">
+    <li><input type="checkbox" id="v4chk-b04-1"><label for="v4chk-b04-1">【ECO 起振验证】读回 SRSS_CLK_ECO_STATUS 确认 ECO_OK=1 且 ECO_READY=1，记录实测起振时间。</label></li>
+    <li><input type="checkbox" id="v4chk-b04-2"><label for="v4chk-b04-2">【PLL 锁相核对】核对 PLL0 倍频参数、读回 LOCKED=1 且 UNLOCK_OCCURRED=0。</label></li>
+    <li><input type="checkbox" id="v4chk-b04-3"><label for="v4chk-b04-3">【时钟分频上限】确认 CLK_HF0 ≤ 160 MHz、CLK_PERI ≤ 80 MHz、CLK_SLOW ≤ 100 MHz 均未超标。</label></li>
+    <li><input type="checkbox" id="v4chk-b04-4"><label for="v4chk-b04-4">【外设时钟实测】通过 CLK_OUT 或 TCPWM 输出翻转，用示波器反算实测主频误差在容差内。</label></li>
+    <li><input type="checkbox" id="v4chk-b04-5"><label for="v4chk-b04-5">【CSV 监控检查】启用时钟监控后确认 SRSS_RES_CAUSE2 无误报，拔晶振测试可按预期触发故障。</label></li>
+  </ul>
+  <div class="v4-check-bar"><span class="v4-check-stat">工位已核对：0 / 5</span><button type="button" class="v4-check-reset">清空本页勾选</button></div>
+</section>
+
+</main>
+</div><script src="../shared/v3-stage.js" defer></script>
+<script src="wave5b-v3.js" defer></script>
+</body></html>

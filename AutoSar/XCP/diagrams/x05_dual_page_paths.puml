@@ -1,0 +1,26 @@
+@startuml
+!include _style.puml
+top to bottom direction
+title 图 5-3 · ECU 页切换四大实现架构与标定持久化双路线
+
+package "A. 四种 ECU 侧页切换实现对比（PAG 底层落地方案）" {
+  rectangle "① 指针表间接寻址 (AUTOSAR 单/双指针)\n• 原理: Rte_PrmPtr 指向 Flash(P0) 或 RAM(P1)\n• 优点: 无硬件依赖，Cortex-M 通用\n• 代价: 间接访存开销 + 多核换指针需同步" as M1
+  rectangle "② 双缓冲 memcpy (Ping-Pong Buffer)\n• 原理: Active/Shadow 两份 RAM 结构体\n• 优点: 写 Shadow 不影响控制环，切页拷指针/整块\n• 代价: 2x RAM 占用，大标定段耗时久" as M2
+  rectangle "③ 硬件 Overlay (TC3xx OVC，详见 x06)\n• 原理: CPU 总线硬件比较器将 PFlash 重定向 EMEM/LMU\n• 优点: 代码 0 侵入、单周期无开销、三核原子同步\n• 代价: 依赖硬件 OVC 块与对齐，需处理 D-Cache" as M3
+  rectangle "④ 影子 RAM (Shadow RAM / 整段搬运)\n• 原理: 启动将全部标定常量从 Flash 拷入 .cal_ram\n• 优点: 实现最简单，直接修改 RAM 即可\n• 代价: 常驻吃 RAM，默认无独立 RP 参考页" as M4
+
+  M1 -[hidden]down-> M2
+  M2 -[hidden]down-> M3
+  M3 -[hidden]down-> M4
+}
+
+package "B. 掉电持久化双路线（标定成果如何留存）" {
+  rectangle "路线 1 · 离线合入量产基线（整车开发主推）\n1. 在线调参完成 (Page 1 EMEM)\n2. 上位机导出 .dcm / .par / .cdf 参数集\n3. Hex 合并工具合入量产 .hex/.s19\n4. Git/PLM 受控发布并重刷 PFlash\n✔ 不占 NvM 空间、可审计可回溯" as P1
+
+  rectangle "路线 2 · 协议级 ECU 自存 NvM（台架/无人值守）\n1. SET_SEGMENT_MODE(0xE6, FREEZE=1)\n2. SET_REQUEST(0xF9, STORE_CAL_REQ)\n3. 后台 NvM_WriteBlock 写入 Fee/DFlash\n4. 等待 EV_STORE_CAL (0xFD 0x03) 后断电\n✔ 无需重新刷写，但消耗 DFlash 寿命与容量" as P2
+
+  P1 -[hidden]down-> P2
+}
+
+M4 -[hidden]down-> P1
+@enduml

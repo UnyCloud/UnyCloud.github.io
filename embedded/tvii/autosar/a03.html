@@ -1,0 +1,505 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="从硬件通道到 Can、CanIf、PduR、Com，再到上层数据"><title>a03 CAN 通信栈 | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="deep.css"><link rel="stylesheet" href="../shared/v2-labs.css"><script src="../shared/v2-labs.js" defer></script><link rel="stylesheet" href="../shared/v3-stage.css"><script src="../shared/v3-stage.js" defer></script><script src="wave3a-v3.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script>  <script src="../shared/v4-wave-labs.js" defer></script>
+</head>
+<body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录"><header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ AUTOSAR 专题</a><a class="home" href="../index.html">⌂ 全书总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell"><aside id="sidebar" aria-label="AUTOSAR 与芯片专题"><div class="vol-h">AUTOSAR 与芯片 · 16 章</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li><li><a href="a00.html"><span class="no">a00</span><span>AUTOSAR 是什么</span></a></li><li><a href="a01.html"><span class="no">a01</span><span>配置与初始化</span></a></li><li><a href="a02.html"><span class="no">a02</span><span>时钟与引脚</span></a></li><li><a href="a03.html" class="active" aria-current="page"><span class="no">a03</span><span>CAN 通信栈</span></a></li><li><a href="a04.html"><span class="no">a04</span><span>定时、PWM 和模拟输入</span></a></li><li><a href="a05.html"><span class="no">a05</span><span>非易失存储与看门狗</span></a></li><li><a href="a06.html"><span class="no">a06</span><span>诊断与通信</span></a></li><li><a href="a07.html"><span class="no">a07</span><span>密码与 HSM</span></a></li><li><a href="a08.html"><span class="no">a08</span><span>内存分段与 MemMap</span></a></li><li><a href="a09.html"><span class="no">a09</span><span>OS、中断与临界区</span></a></li><li><a href="a10.html"><span class="no">a10</span><span>SPI、串行外设与片选</span></a></li><li><a href="a11.html"><span class="no">a11</span><span>CAN 网络状态与收发器</span></a></li><li><a href="a12.html"><span class="no">a12</span><span>LIN 和其他通信</span></a></li><li><a href="a13.html"><span class="no">a13</span><span>诊断、错误与运行监测</span></a></li><li><a href="a14.html"><span class="no">a14</span><span>电源模式、唤醒和看门狗</span></a></li><li><a href="a15.html"><span class="no">a15</span><span>硬件相关扩展与测试</span></a></li></ol><div class="vol-nav"><a href="../index.html">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">AUTOSAR 与芯片 · a03</div><h1>CAN 通信栈：一个信号怎样变成总线上的一帧</h1>
+<p class="lede">应用调用一次 <code>Com_SendSignal</code>，总线上要隔几毫秒才出现一帧；对端回了一帧，应用要再隔几毫秒才读到新值。中间经过 Com、PduR、CanIf、Can 四个模块，以及 M_CAN 控制器、消息 RAM 和收发器。本篇把这条路逐层拆开：每层收什么、交什么、谁回调谁、在什么上下文里执行，最后落到 CYT2BL 的 CAN FD 通道和课堂板 HB-1 的三路 CAN。</p>
+<div class="notice"><strong>证据范围：</strong>标准内容以 AUTOSAR Classic Platform R22-11 的 SWS 为准：CAN Driver（文档 ID 11）、CAN Interface（12）、PDU Router（35）、COM（15）。API 签名、服务号和同步属性逐条照规范第 8 章抄录，页码为规范 PDF 页。芯片事实来自 Infineon Datasheet 002-28876 Rev. *J、寄存器 TRM 002-29852 Rev. *E、架构 TRM 002-19314 Rev. *J 第 23 章，细节见 <a href="../chip/c08.html">c08 CAN FD</a>。课堂板 HB-1 是据一份真实原理图改写的<span class="ev board">假想板卡</span>；文中所有 PDU 名、CAN ID、周期、缓冲深度都是<span class="ev hyp">假想示例</span>，不代表任何产品。硬件对象怎样映射到消息 RAM 属于供应商驱动的实现，标为<span class="ev todo">待核实</span>。</div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#v3-a03-microscope">🔬 00 V3 显微镜：Com → PduR → CanIf → Can → SBC 全栈发帧与丢帧排障</a></li>
+<li><a href="#v2-can-tour">⚡ 1 分钟大白话 + 6 站 UML 时序 + CAN_BUSY 动画（V2）</a></li>
+<li><a href="#why">本篇解决什么问题</a></li>
+<li><a href="#concept">一句话概念与资料</a></li>
+<li><a href="#layers">分层位置：谁调用谁</a></li>
+<li><a href="#tx">发送路径逐步走</a></li>
+<li><a href="#rx">接收路径逐步走</a></li>
+<li><a href="#hoh">硬件对象 HTH/HRH 与消息 RAM</a></li>
+<li><a href="#mode">中断、轮询与 MainFunction</a></li>
+<li><a href="#ctrl">控制器状态与 PDU 通道模式</a></li>
+<li><a href="#id">CAN ID、FD 与长度</a></li>
+<li><a href="#hb1">课堂板 HB-1：三路 CAN 的映射</a></li>
+<li><a href="#vendor">标准与供应商实现的边界</a></li>
+<li><a href="#calc">纸面算例：端到端时延预算</a></li>
+<li><a href="#debug">排障：症状 → 证据 → 下一步</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#sources">来源与边界</a></li>
+</ol></nav>
+
+
+
+  <section id="v4-lab-a03-pdu" class="v4-wave-lab lab" aria-label="a03 · CAN 信号→I-PDU→L-PDU→MRAM 封装传送带"></section>
+<h2 id="v3-a03-microscope">零（显微镜）：CAN 通信栈四站流转、邮箱爆箱与物理层排障剧场</h2>
+<div class="v3-hero-badges">
+  <span class="v3-pill">🔬 Com→PduR→CanIf→Can 显微镜</span>
+  <span class="v3-pill">⚡ 4 套全通/PduGroup未开/CAN_BUSY/收发器未醒剧本</span>
+  <span class="v3-pill">📐 UML 图解（可放大）</span>
+  <span class="v3-pill warn">🛡 CAN 栈配置逐行审计器</span>
+</div>
+<div class="v3-analogy-grid">
+  <div class="v3-card"><strong>1. 四层对象绝别混叫</strong><span>应用发的是 Signal → Com 拼成 I-PDU → CanIf 翻译成带 CAN ID 的 L-PDU → Can 写进 MRAM 变物理帧！</span></div>
+  <div class="v3-card"><strong>2. 发不出先查两道闸门</strong><span>Com_SendSignal 返回 E_OK 却无帧？90% 是 Com I-PDU Group 没 START，或 CanIf PduMode 还在 OFFLINE！</span></div>
+  <div class="v3-card"><strong>3. FullCAN vs BasicCAN</strong><span>突发多帧挤一个发送邮箱必报 CAN_BUSY！关键帧独立配 FullCAN HTH，普通帧配 CanIf TxBuffer 排队！</span></div>
+  <div class="v3-card"><strong>4. 过 Can_Write 找示波器</strong><span>如果 Can_Write=E_OK 却没 TxConfirmation，直接量收发器 STB 模式脚与 CANH/CANL 终端电阻 120Ω！</span></div>
+</div>
+
+<div id="a03-canstack-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ① · Com → PduR → CanIf → MCAL Can → SBC 收发器发帧显微镜</h3>
+    <span class="ev ds">AUTOSAR R22-11 Com / PduR / CanIf / Can SWS</span>
+  </div>
+  <div class="v3-controls">
+    <label for="a03-sc" style="color:#9cb8d4;font-size:.88rem">发帧剧本：</label>
+    <select id="a03-sc">
+      <option value="ok">✅ 正常闭环：Com 打包 → PduR 路由 → CanIf 查 HTH → Can 写 MRAM → ACK &amp; TxConfirmation</option>
+      <option value="pdu_stopped">💥 惨案 1：BswM 忘开 Com_IpduGroupStart → 应用发信号返回 E_OK，总线 0 帧静音！</option>
+      <option value="tx_busy">💥 惨案 2：高频突发帧挤单邮箱且未开 TxBuffer → Can_Write 返回 CAN_BUSY 直接丢包！</option>
+      <option value="no_ack">💥 惨案 3：协议栈一路绿灯但收发器仍 STANDBY / 缺第二节点 → 永远无 ACK 与 TxConfirmation！</option>
+    </select>
+    <button type="button" id="a03-auto" class="v3-btn primary">▶ 自动慢放发帧</button>
+    <button type="button" id="a03-next" class="v3-btn">下一拍 →</button>
+    <button type="button" id="a03-reset" class="v3-btn">重置</button>
+  </div>
+  <div class="v3-svg-stage" aria-label="🔬 实验 ① · Com → PduR → CanIf → MCAL Can → SBC 收发器发帧显微镜">
+    <svg viewBox="0 -8 680 180" width="680" height="180" role="img" aria-label="🔬 实验 ① · Com → PduR → CanIf → MCAL Can → SBC 收发器发帧显微镜">
+      <defs><marker id="a03m-cy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#3DDBD9"/></marker></defs>
+      <path id="w-a3-1" d="M 186 86 L 246 86" fill="none" stroke="#60A5FA" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a03m-cy)"/>
+      <path id="w-a3-2" d="M 436 86 L 494 86" fill="none" stroke="#3DDBD9" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a03m-cy)"/>
+      <path id="w-a3-3" d="M 580 130 L 580 154 L 100 154 L 100 130" fill="none" stroke="#34D399" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a03m-cy)"/>
+      <g id="b-a3-com"><rect x="14" y="36" width="172" height="94" rx="10" fill="#13253A" stroke="#60A5FA" stroke-width="1.6"/><text x="100" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#93C5FD">Com + PduR</text><text x="100" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">Signal → I-PDU 打包</text><text x="100" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">PduGroup 闸门!</text></g>
+      <g id="b-a3-canif"><rect x="248" y="36" width="188" height="94" rx="10" fill="#102C32" stroke="#3DDBD9" stroke-width="1.6"/><text x="342" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#3DDBD9">CanIf 抽象层</text><text x="342" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">L-PDU + HTH 邮箱映射</text><text x="342" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">ONLINE 闸门 + 队列</text></g>
+      <g id="b-a3-can"><rect x="496" y="36" width="170" height="94" rx="10" fill="#132F26" stroke="#34D399" stroke-width="1.6"/><text x="581" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#6EE7B7">Can + 收发器</text><text x="581" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">写 MRAM → 物理总线</text><text x="581" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">ACK → TxConfirm</text></g>
+      <g id="a03-orb" class="v3-orb" style="opacity:0">
+        <rect x="-56" y="-13" width="112" height="26" rx="13" fill="#156B70" stroke="#8FE3C5" stroke-width="2"/>
+        <text id="a03-orb-txt" x="0" y="4" text-anchor="middle" font-size="10.5" font-weight="700" font-family="Consolas,monospace" fill="#FFFFFF">待命</text>
+      </g>
+    </svg>
+    <small id="a03-svg-cap" class="v3-svg-caption">待命</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="a03-m-pdu"><small>协议数据单元</small><strong>—</strong></div>
+    <div class="v3-metric" id="a03-m-route"><small>路由 / 闸门</small><strong>—</strong></div>
+    <div class="v3-metric" id="a03-m-mbox"><small>HTH 邮箱</small><strong>—</strong></div>
+    <div class="v3-metric" id="a03-m-bus"><small>物理总线 / ACK</small><strong>—</strong></div>
+  </div>
+  <div id="a03-verdict" class="v3-verdict"></div>
+</div>
+
+<div id="a03-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🛡 实验 ② · CAN 通信栈关键配置与中断回调逐行审计器</h3>
+    <div style="display:flex;gap:.4rem;flex-wrap:wrap">
+      <button type="button" class="v3-btn primary" data-audit-mode="good">✅ 合规标杆配置</button>
+      <button type="button" class="v3-btn danger" data-audit-mode="bad">💥 高危排雷反例</button>
+    </div>
+  </div>
+  <div class="v3-audit-grid">
+    <div class="v3-audit-list" data-audit-list></div>
+    <div class="v3-verdict" data-audit-detail>点击左侧任一行配置/代码，查看逐行工程裁决。</div>
+  </div>
+</div>
+
+<div class="v3-diagram-grid">
+  <figure class="v3-diagram-card">
+    <img src="diagrams/v3-a03-canstack.svg" alt="AUTOSAR CAN 通信栈四站计数二分定位与双向回调时序图" loading="lazy">
+    <figcaption>
+      <span><strong>高清 PlantUML 图解：</strong>AUTOSAR CAN 通信栈四站计数二分定位与双向回调时序图</span>
+      <span class="v3-diagram-actions">
+        <button type="button" class="v3-btn primary" data-v3-zoom-src="diagrams/v3-a03-canstack.svg" data-v3-zoom-title="AUTOSAR CAN 通信栈四站计数二分定位与双向回调时序图">🔍 180% 放大查看</button>
+        <a class="v3-btn" href="diagrams/v3-a03-canstack.puml" download style="text-decoration:none">⬇ .puml 源码</a>
+      </span>
+    </figcaption>
+  </figure>
+</div>
+
+
+<h2 id="v2-can-tour">零、1 分钟大白话、6 站时序 UML 与 CAN_BUSY 动画</h2>
+<div class="v2-analogy">
+  <div class="v2-analogy-hd"><span class="v2-badge">零基础秒懂</span>把 CAN 通信栈想象成“发一单跨城顺丰快递”</div>
+  <p>应用层只喊一句“把车速 88 发出去”，为什么中间要过 4 个模块？因为每个人只操心一件事，互不串岗：</p>
+  <div class="v2-map-grid">
+    <div class="v2-map-card"><strong>1. Com（打包员）</strong><span>把“车速/油量”几个小物件塞进一个 8 字节纸箱（I-PDU）</span></div>
+    <div class="v2-map-card"><strong>2. PduR（分拣台）</strong><span>不拆箱，看箱号直接转给 CAN 出口（或 LIN/以太网）</span></div>
+    <div class="v2-map-card"><strong>3. CanIf（贴运单 + 候车室）</strong><span>贴 CAN ID、查总线是否在线；底层满时负责暂存缓冲</span></div>
+    <div class="v2-map-card"><strong>4. Can Drv（装车发车）</strong><span>把帧塞进 CYT2BL Message RAM 硬件邮箱，发完回传签收单</span></div>
+  </div>
+</div>
+
+<figure class="v2-uml" role="img" aria-label="UML 时序图：Com 经 PduR、CanIf、Can 驱动发送一帧到总线，再通过 TxConfirmation(E_OK) 逐级回传确认">
+<svg viewBox="0 0 880 265" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="a03a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#3ddbd9"/></marker>
+    <marker id="a03b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#34d399"/></marker>
+  </defs>
+  <rect width="880" height="265" rx="10" fill="#0b1320"/>
+  <g font-family="system-ui,sans-serif" font-size="12.5" fill="#e2e8f0" text-anchor="middle">
+    <rect x="20" y="14" width="126" height="32" rx="7" fill="#162844" stroke="#60a5fa"/><text x="83" y="35" font-weight="700">Com</text>
+    <rect x="195" y="14" width="126" height="32" rx="7" fill="#162844" stroke="#a78bfa"/><text x="258" y="35" font-weight="700">PduR</text>
+    <rect x="370" y="14" width="136" height="32" rx="7" fill="#162844" stroke="#fbbf24"/><text x="438" y="35" font-weight="700">CanIf</text>
+    <rect x="555" y="14" width="136" height="32" rx="7" fill="#162844" stroke="#3ddbd9"/><text x="623" y="35" font-weight="700">Can (MCAL)</text>
+    <rect x="735" y="14" width="126" height="32" rx="7" fill="#162844" stroke="#34d399"/><text x="798" y="35" font-weight="700">M_CAN 总线</text>
+  </g>
+  <g stroke="#334155" stroke-dasharray="4 4">
+    <line x1="83" y1="46" x2="83" y2="250"/><line x1="258" y1="46" x2="258" y2="250"/>
+    <line x1="438" y1="46" x2="438" y2="250"/><line x1="623" y1="46" x2="623" y2="250"/>
+    <line x1="798" y1="46" x2="798" y2="250"/>
+  </g>
+  <g font-family="system-ui,sans-serif" font-size="11.5" fill="#cbd5e1">
+    <line x1="83" y1="74" x2="252" y2="74" stroke="#3ddbd9" stroke-width="2" marker-end="url(#a03a)"/>
+    <text x="92" y="68">1. PduR_ComTransmit()</text>
+    <line x1="258" y1="100" x2="432" y2="100" stroke="#3ddbd9" stroke-width="2" marker-end="url(#a03a)"/>
+    <text x="272" y="94">2. CanIf_Transmit()</text>
+    <line x1="438" y1="126" x2="617" y2="126" stroke="#3ddbd9" stroke-width="2" marker-end="url(#a03a)"/>
+    <text x="450" y="120">3. Can_Write(Hth, ID, sdu)</text>
+    <line x1="623" y1="152" x2="792" y2="152" stroke="#3ddbd9" stroke-width="2" marker-end="url(#a03a)"/>
+    <text x="636" y="146">4. 写 Message RAM 发帧</text>
+    <line x1="798" y1="190" x2="629" y2="190" stroke="#34d399" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#a03b)"/>
+    <text x="652" y="184" fill="#6ee7b7">5. TX 完成中断 (ACK ✓)</text>
+    <line x1="623" y1="214" x2="444" y2="214" stroke="#34d399" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#a03b)"/>
+    <text x="454" y="208" fill="#6ee7b7">6. CanIf_TxConfirmation()</text>
+    <line x1="438" y1="238" x2="89" y2="238" stroke="#34d399" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#a03b)"/>
+    <text x="150" y="232" fill="#6ee7b7">7. PduR/Com_TxConfirmation(E_OK)（停机清理时传 E_NOT_OK）</text>
+  </g>
+</svg>
+<figcaption>UML 顺序图：AUTOSAR CAN 发送与回执全链路（依据 AUTOSAR CP R22-11 Com/PduR/CanIf/Can SWS <span class="ev ds">AUTOSAR 规范</span>）。</figcaption>
+</figure>
+
+<div id="lab-a03-can" class="lab v2-lab"></div>
+
+<div class="v2-pitfall">
+  <strong class="pf-hd">⚠ 专家级避坑清单（CAN 发不出/丢帧最常见的 4 个死穴）</strong>
+  <ul>
+    <li><strong><code>Can_Write</code> 返回 <code>E_OK</code> 却死活没波形：</strong><code>E_OK</code> 只代表写进了硬件邮箱，不代表总线发出去了！立刻查收发器 <code>STB</code> 引脚是否还卡在待机模式，或总线终端电阻 120 Ω 未接导致无 ACK 卡死重传。</li>
+    <li><strong>突发多帧就丢包（<code>CAN_BUSY</code>）：</strong>未开启 <code>CanIfPublicTxBuffering</code> 或 <code>CanIfBufferSize=0</code> 时，遇到 <code>CAN_BUSY</code> 直接丢帧；开启缓冲后同一 PDU 会新覆盖旧，若需发事件队列务必把不同消息分到独立 HTH 或加大缓冲！</li>
+    <li><strong>在 <code>TxConfirmation</code> 中断回调里做耗时重活：</strong>中断模式下 <code>CanIf_TxConfirmation → Com_TxConfirmation</code> 直接跑在硬件 ISR 上下文里，里边千万别写死循环或调阻塞 API！</li>
+    <li><strong>三层 PDU ID 编号对不上号：</strong>Com、PduR、CanIf 各自维护一套从 0 开始的局部 <code>PduIdType</code>，排障看日志切忌把三个模块的“3 号”当成同一帧，务必对照生成头文件映射表。</li>
+  </ul>
+</div>
+
+<h2 id="why">一、本篇解决什么问题</h2>
+<p>课堂板 HB-1 有三路 CAN：CANA 经 SBC 内置收发器接车身总线 A，CANB 经独立收发器接总线 B，ICAN 不经收发器、直接连到板上的射频协处理器 A（接法见 <a href="../chip/c08.html#hb1">c08 第十节</a>）。<span class="ev board">假想板卡</span>设想一个练习任务：</p>
+<ol>
+<li>每 200 ms 在 CANB 上发一帧 <code>HB_Status</code>（标准帧 ID 0x3A1，8 字节），其中一个 8 位信号是电池电压的折算值；</li>
+<li>在 CANB 上接收网关发来的 <code>GW_Cmd</code>（0x2E5，8 字节），应用读其中一个 2 位的命令信号；</li>
+<li>在 ICAN 上与协处理器 A 交换一帧 64 字节的 CAN FD 报文 <code>COPA_Data</code>（0x18A/0x18B，数据相位提速）。</li>
+</ol>
+<p class="ev-line"><span class="ev hyp">假想示例</span> 以上 PDU 名、ID、周期全部为本站虚构。</p>
+<p>做这个练习的人经常遇到三种现象，本篇的各节会逐一给出原因：</p>
+<ul>
+<li><strong>现象 A：</strong><code>Com_SendSignal</code> 返回 <code>E_OK</code>，示波器上 TX 脚没有任何波形。可能是 PDU 通道模式还没切到在线、I-PDU 组没启动，也可能是控制器还在 STOPPED。</li>
+<li><strong>现象 B：</strong>总线分析仪能看到 0x2E5，应用读到的信号却一直是初值。可能是硬件过滤或 CanIf 软件过滤没放行，也可能是长度检查丢帧，还可能是 Com 的接收 I-PDU 组没启动。</li>
+<li><strong>现象 C：</strong>负载升高后偶尔丢发送确认，Com 报发送超时。可能是 HTH 只配了一个缓冲且没开 CanIf 发送缓冲，<code>Can_Write</code> 返回 <code>CAN_BUSY</code> 后数据被丢弃。</li>
+</ul>
+<p>要回答“为什么”，先得知道每一层的边界：Com 只认信号和 I-PDU，PduR 只认 PDU ID 和路由，CanIf 只认 L-PDU、硬件对象句柄和控制器，Can 只认硬件对象和寄存器。任何一层都不“知道”另一层的全部信息，信息靠配置时生成的映射表串起来。</p>
+
+<h2 id="concept">二、一句话概念与资料</h2>
+<p><strong>一句话：</strong>CAN 通信栈是四层“交接”：Com 把信号打包成 I-PDU，PduR 按路由表把 I-PDU 交给 CanIf，CanIf 把它翻译成带 CAN ID 的 L-PDU 并选定硬件发送对象，Can 驱动把 L-PDU 写进控制器；接收方向反过来，确认和指示都以回调的形式逐层向上传。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>资料</th><th>版本 / 文档 ID</th><th>本篇用到的章节（PDF 页）</th></tr></thead><tbody>
+<tr><td>Specification of CAN Driver</td><td>R22-11 / ID 11，133 页</td><td>§7 状态机与 HOH；§8.2 类型（第 57–62 页）；§8.3 API（第 62–84 页）；§8.5 调度函数（第 85–87 页）；§10 配置（第 98–132 页）</td></tr>
+<tr><td>Specification of CAN Interface</td><td>R22-11 / ID 12，224 页</td><td>§7.19 PDU 通道模式；§8.3 API（第 80–108 页）；§8.4 回调（第 108–120 页）；§10 配置（第 158 页起）</td></tr>
+<tr><td>Specification of PDU Router</td><td>R22-11 / ID 35，136 页</td><td>§7 路由；§8.3.2/8.3.3 上下层接口（第 76–83 页）</td></tr>
+<tr><td>Specification of COM</td><td>R22-11 / ID 15，243 页</td><td>§8.3 API（第 83–107 页）；§8.4 回调（第 107–114 页）；§8.5 调度（第 115–117 页）</td></tr>
+<tr><td>CYT2BL 架构 TRM</td><td>002-19314 Rev. *J</td><td>第 23 章 CAN FD（消息 RAM、过滤、缓冲）</td></tr>
+</tbody></table></div>
+<p>几个术语必须先分清，否则后面的接口表读不懂：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>术语</th><th>含义</th><th>出现在哪一层</th></tr></thead><tbody>
+<tr><td>信号（signal）</td><td>应用关心的一个量，有位位置、长度、字节序、初值</td><td>Com 与 RTE</td></tr>
+<tr><td>I-PDU</td><td>交互层 PDU，若干信号打包而成；用 <code>PduIdType</code> 编号</td><td>Com、PduR</td></tr>
+<tr><td>L-PDU / L-SDU</td><td>数据链路层 PDU：L-SDU 是数据部分，L-PDU 再加上 CAN ID 和 DLC</td><td>CanIf、Can</td></tr>
+<tr><td>HOH / HTH / HRH</td><td>硬件对象句柄；HTH 用于发送，HRH 用于接收；类型 <code>Can_HwHandleType</code></td><td>CanIf 与 Can 之间</td></tr>
+<tr><td>BasicCAN / FullCAN</td><td>一个硬件对象可收发多个 ID（Basic），或只对应一个 ID（Full）；配置参数 <code>CanHandleType</code> 取 BASIC/FULL</td><td>Can 配置</td></tr>
+<tr><td>PDU 通道模式</td><td><code>CanIf_PduModeType</code>：<code>CANIF_OFFLINE</code>、<code>CANIF_TX_OFFLINE</code>、<code>CANIF_TX_OFFLINE_ACTIVE</code>、<code>CANIF_ONLINE</code></td><td>CanIf，由 CanSM 设置</td></tr>
+</tbody></table></div>
+<p>注意“ID”一词在这条链上至少有三种意思：<code>PduIdType</code> 是软件句柄（每个模块各自编号），<code>Can_IdType</code> 是总线上的 CAN 标识符，<code>Can_HwHandleType</code> 是硬件对象编号。三者之间的换算全部由配置生成，代码里看到一个数字时要先确认它是哪一种。</p>
+
+<h2 id="layers">三、分层位置：谁调用谁</h2>
+<figure class="diagram inline-svg" role="img" aria-label="CAN 通信栈分层图：Com、PduR、CanIf、Can 四层由上到下，向下是 Transmit 与 Write 请求，向上是 RxIndication 与 TxConfirmation 回调；Can 驱动之下是 M_CAN 通道、消息 RAM 和收发器；CanSM 从侧面控制 CanIf 的控制器模式与 PDU 模式">
+<svg viewBox="0 0 900 470" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="a3d" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#70d5d0"/></marker><marker id="a3u" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#f2c18b"/></marker></defs>
+<g font-size="13" fill="#e2eaf2">
+<rect x="230" y="20" width="300" height="50" rx="8" fill="#16304a" stroke="#70d5d0"/><text x="380" y="42" text-anchor="middle" font-weight="bold">Com</text><text x="380" y="60" text-anchor="middle" font-size="12">信号 ↔ I-PDU，周期 / 事件发送，超时监测</text>
+<rect x="230" y="105" width="300" height="50" rx="8" fill="#16304a" stroke="#70d5d0"/><text x="380" y="127" text-anchor="middle" font-weight="bold">PduR</text><text x="380" y="145" text-anchor="middle" font-size="12">按路由表转发，PDU ID 换算</text>
+<rect x="230" y="190" width="300" height="50" rx="8" fill="#16304a" stroke="#70d5d0"/><text x="380" y="212" text-anchor="middle" font-weight="bold">CanIf</text><text x="380" y="230" text-anchor="middle" font-size="12">L-PDU ↔ CAN ID / HTH / HRH，软件过滤，缓冲</text>
+<rect x="230" y="275" width="300" height="50" rx="8" fill="#16304a" stroke="#70d5d0"/><text x="380" y="297" text-anchor="middle" font-weight="bold">Can（MCAL）</text><text x="380" y="315" text-anchor="middle" font-size="12">硬件对象 ↔ 寄存器 / 消息 RAM，中断</text>
+<rect x="230" y="360" width="300" height="90" rx="8" fill="#101d30" stroke="#4d6a8a"/><text x="380" y="382" text-anchor="middle" font-weight="bold">硬件</text><text x="380" y="402" text-anchor="middle" font-size="12">M_CAN 通道（CAN0/CAN1 组）</text><text x="380" y="420" text-anchor="middle" font-size="12">消息 RAM：过滤器、Rx FIFO、Tx 缓冲</text><text x="380" y="438" text-anchor="middle" font-size="12">收发器 / SBC / 板内直连</text>
+<line x1="330" y1="70" x2="330" y2="103" stroke="#70d5d0" marker-end="url(#a3d)"/><line x1="330" y1="155" x2="330" y2="188" stroke="#70d5d0" marker-end="url(#a3d)"/><line x1="330" y1="240" x2="330" y2="273" stroke="#70d5d0" marker-end="url(#a3d)"/><line x1="330" y1="325" x2="330" y2="358" stroke="#70d5d0" marker-end="url(#a3d)"/>
+<line x1="430" y1="103" x2="430" y2="72" stroke="#f2c18b" marker-end="url(#a3u)"/><line x1="430" y1="188" x2="430" y2="157" stroke="#f2c18b" marker-end="url(#a3u)"/><line x1="430" y1="273" x2="430" y2="242" stroke="#f2c18b" marker-end="url(#a3u)"/><line x1="430" y1="358" x2="430" y2="327" stroke="#f2c18b" marker-end="url(#a3u)"/>
+<text x="220" y="92" text-anchor="end" font-size="12" fill="#70d5d0">PduR_ComTransmit</text><text x="220" y="177" text-anchor="end" font-size="12" fill="#70d5d0">CanIf_Transmit</text><text x="220" y="262" text-anchor="end" font-size="12" fill="#70d5d0">Can_Write</text><text x="220" y="347" text-anchor="end" font-size="12" fill="#70d5d0">写 Tx 缓冲、置 TXBAR</text>
+<text x="540" y="92" font-size="12" fill="#f2c18b">Com_RxIndication / Com_TxConfirmation</text><text x="540" y="177" font-size="12" fill="#f2c18b">PduR_CanIfRxIndication / …TxConfirmation</text><text x="540" y="262" font-size="12" fill="#f2c18b">CanIf_RxIndication / CanIf_TxConfirmation</text><text x="540" y="347" font-size="12" fill="#f2c18b">中断或轮询发现新帧 / 发送完成</text>
+<rect x="20" y="190" width="150" height="50" rx="8" fill="#1c2a44" stroke="#b9c8ff"/><text x="95" y="212" text-anchor="middle" font-weight="bold">CanSM</text><text x="95" y="230" text-anchor="middle" font-size="12">见 a11</text>
+<line x1="170" y1="215" x2="228" y2="215" stroke="#b9c8ff" stroke-dasharray="4 3" marker-end="url(#a3d)"/>
+<text x="95" y="258" text-anchor="middle" font-size="11" fill="#b9c8ff">控制器模式、PDU 模式</text>
+</g></svg>
+<figcaption>图 1：CAN 通信栈的分层与调用方向（简化图）。青色箭头为向下的请求，橙色箭头为向上的回调。图中 <code>PduR_ComTransmit</code>、<code>PduR_CanIfRxIndication</code> 是按规范命名模式 <code>PduR_&lt;User:Up&gt;Transmit</code>、<code>PduR_&lt;User:Lo&gt;RxIndication</code> 展开的名字。来源：Layered Software Architecture、各模块 SWS。</figcaption>
+</figure>
+<p>CAN 栈有两条“控制线”和一条“数据线”。数据线就是图 1 的竖直路径。控制线一条来自 CanSM：它通过 <code>CanIf_SetControllerMode</code> 启停控制器，通过 <code>CanIf_SetPduMode</code> 打开或关闭发送接收，并接收总线关闭（Bus-Off）通知；另一条来自 Com 自己的 I-PDU 组控制：<code>Com_IpduGroupStart</code>/<code>Com_IpduGroupStop</code> 决定哪些 I-PDU 参与收发，通常由 BswM 依据通信状态调用。两条控制线都打开、数据线配置正确，一帧才真正上总线。网络状态部分在 <a href="a11.html">a11</a> 详述，本篇只讲它们对数据线的影响。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>模块</th><th>向上提供</th><th>向下调用</th><th>需要上层实现的回调</th></tr></thead><tbody>
+<tr><td>Com</td><td><code>Com_SendSignal</code>、<code>Com_ReceiveSignal</code>、I-PDU 组控制</td><td><code>PduR_ComTransmit</code></td><td>—（自己实现 <code>Com_RxIndication</code>、<code>Com_TxConfirmation</code>、<code>Com_TriggerTransmit</code> 供 PduR 调用）</td></tr>
+<tr><td>PduR</td><td><code>PduR_&lt;User:Up&gt;Transmit</code></td><td><code>CanIf_Transmit</code>（或 CanTp 等）</td><td>向上转发 <code>&lt;Up&gt;_RxIndication</code>、<code>&lt;Up&gt;_TxConfirmation</code></td></tr>
+<tr><td>CanIf</td><td><code>CanIf_Transmit</code>、模式 API</td><td><code>Can_Write</code>、<code>Can_SetControllerMode</code>、收发器 API</td><td><code>&lt;User_RxIndication&gt;</code>、<code>&lt;User_TxConfirmation&gt;</code>、<code>&lt;User_ControllerBusOff&gt;</code> 等</td></tr>
+<tr><td>Can</td><td><code>Can_Write</code>、<code>Can_SetControllerMode</code> 等</td><td>寄存器</td><td>调用 <code>CanIf_RxIndication</code>、<code>CanIf_TxConfirmation</code>、<code>CanIf_ControllerBusOff</code>、<code>CanIf_ControllerModeIndication</code></td></tr>
+</tbody></table></div>
+<p>一个容易忽视的规则：<strong>上层模块不得跳层。</strong>Com 不直接调 CanIf，CanIf 也不直接把数据交给 Com。PduR 看似“只是转发”，但它是网关、多播、TP 与非 TP 混合路由的唯一入口；把它省掉的“优化”在工程里通常不被配置工具接受。CanIf 允许上层是 CDD（复杂驱动），这时 CDD 直接实现 <code>&lt;User_RxIndication&gt;</code>，但仍要通过 CanIf 访问硬件。</p>
+
+<h2 id="tx">四、发送路径逐步走</h2>
+<p>以 <code>HB_Status</code> 为例，假设它在 Com 中配置为周期发送（<code>ComTxModeMode</code> = PERIODIC，<code>ComTxModeTimePeriod</code> = 0.2 s），其中的电池电压信号 <code>ComTransferProperty</code> = PENDING。<span class="ev hyp">假想示例</span> 下面按调用顺序走一遍，每步给出规范出处。</p>
+<figure class="diagram inline-svg" role="img" aria-label="发送与确认时序图：应用调用 Com_SendSignal 只更新信号缓冲；Com_MainFunctionTx 到周期时调用 PduR_ComTransmit；PduR 调 CanIf_Transmit；CanIf 解析出 HTH 与 CAN ID 后调 Can_Write；控制器发送成功后由中断或 Can_MainFunction_Write 调 CanIf_TxConfirmation，再经 PduR 调 Com_TxConfirmation">
+<svg viewBox="0 0 900 430" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="a3s" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#70d5d0"/></marker><marker id="a3c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#f2c18b"/></marker></defs>
+<g font-size="12.5" fill="#e2eaf2">
+<g font-weight="bold" text-anchor="middle"><text x="70" y="24">应用 / RTE</text><text x="210" y="24">Com</text><text x="360" y="24">PduR</text><text x="510" y="24">CanIf</text><text x="650" y="24">Can</text><text x="800" y="24">M_CAN</text></g>
+<g stroke="#4d6a8a" stroke-dasharray="3 4"><line x1="70" y1="32" x2="70" y2="420"/><line x1="210" y1="32" x2="210" y2="420"/><line x1="360" y1="32" x2="360" y2="420"/><line x1="510" y1="32" x2="510" y2="420"/><line x1="650" y1="32" x2="650" y2="420"/><line x1="800" y1="32" x2="800" y2="420"/></g>
+<line x1="70" y1="55" x2="208" y2="55" stroke="#70d5d0" marker-end="url(#a3s)"/><text x="140" y="50" text-anchor="middle">Com_SendSignal</text>
+<text x="215" y="78">① 只更新信号缓冲，返回 E_OK</text>
+<rect x="200" y="95" width="20" height="40" fill="#16304a" stroke="#70d5d0"/><text x="225" y="112">② Com_MainFunctionTx：</text><text x="225" y="128">周期到，打包 I-PDU</text>
+<line x1="210" y1="150" x2="358" y2="150" stroke="#70d5d0" marker-end="url(#a3s)"/><text x="285" y="145" text-anchor="middle">PduR_ComTransmit</text>
+<line x1="360" y1="175" x2="508" y2="175" stroke="#70d5d0" marker-end="url(#a3s)"/><text x="435" y="170" text-anchor="middle">CanIf_Transmit</text>
+<text x="515" y="196">③ 查 CAN ID、HTH、PDU 模式</text>
+<line x1="510" y1="215" x2="648" y2="215" stroke="#70d5d0" marker-end="url(#a3s)"/><text x="580" y="210" text-anchor="middle">Can_Write(Hth, PduInfo)</text>
+<line x1="650" y1="238" x2="798" y2="238" stroke="#70d5d0" marker-end="url(#a3s)"/><text x="725" y="233" text-anchor="middle">写 Tx 缓冲，置 TXBAR</text>
+<text x="655" y="258">④ 返回 E_OK 或 CAN_BUSY</text>
+<rect x="790" y="270" width="20" height="45" fill="#16304a" stroke="#f2c18b"/><text x="785" y="292" text-anchor="end">⑤ 仲裁、发送、收到 ACK</text><text x="785" y="308" text-anchor="end">IR.TC 置位 → 中断或轮询</text>
+<line x1="650" y1="335" x2="512" y2="335" stroke="#f2c18b" marker-end="url(#a3c)"/><text x="580" y="330" text-anchor="middle">CanIf_TxConfirmation</text>
+<line x1="510" y1="360" x2="362" y2="360" stroke="#f2c18b" marker-end="url(#a3c)"/><text x="435" y="355" text-anchor="middle">PduR_CanIfTxConfirmation</text>
+<line x1="360" y1="385" x2="212" y2="385" stroke="#f2c18b" marker-end="url(#a3c)"/><text x="285" y="380" text-anchor="middle">Com_TxConfirmation</text>
+<text x="215" y="410">⑥ 清超时监测，按配置通知应用</text>
+</g></svg>
+<figcaption>图 2：周期发送一帧的调用时序（简化图）。①–⑥ 与正文步骤对应；虚线是各模块的生命线。来源：COM SWS §8.3–8.5，PduR SWS §8.3.2–8.3.3，CanIf SWS §7.9–7.12，Can SWS §7.5、§8.3.3。</figcaption>
+</figure>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>步骤</th><th>调用（签名照抄规范）</th><th>服务号 / 同步性</th><th>要点</th></tr></thead><tbody>
+<tr><td>①</td><td><code>uint8 Com_SendSignal(Com_SignalIdType SignalId, const void* SignalDataPtr)</code></td><td>0x0a / Asynchronous</td><td>只更新信号对象。返回 <code>E_OK</code>、<code>COM_SERVICE_NOT_AVAILABLE</code>（所属 I-PDU 组已停止）或 <code>COM_BUSY</code>（大数据类型的 TP 缓冲被锁）。返回 <code>E_OK</code> 不代表已发出（COM 第 88–89 页）</td></tr>
+<tr><td>②</td><td><code>void Com_MainFunctionTx(void)</code></td><td>0x19</td><td>由调度周期调用，处理周期、重复和最小间隔（<code>ComMinimumDelayTime</code>）。信号若为 TRIGGERED 且 I-PDU 为 DIRECT/MIXED，规范要求“最迟在下一次 main function 内”发送（SWS_Com_00625，第 89 页）</td></tr>
+<tr><td>②→③</td><td><code>Std_ReturnType PduR_&lt;User:Up&gt;Transmit(PduIdType TxPduId, const PduInfoType* PduInfoPtr)</code></td><td>0x49 / Synchronous</td><td>Com 用自己的 PDU ID 调用；PduR 换成 CanIf 的 PDU ID 转发（PduR 第 76 页）。单播时把下层返回值原样返回（SWS_PduR_00432）</td></tr>
+<tr><td>③</td><td><code>Std_ReturnType CanIf_Transmit(PduIdType TxPduId, const PduInfoType* PduInfoPtr)</code></td><td>0x49 / Synchronous</td><td>由 <code>TxPduId</code> 解析出控制器、HTH 和 CAN ID（第 84 页）。控制器不在 <code>CAN_CS_STARTED</code> 或发送路径不在线时拒绝（SWS_CANIF_00317）；PDU 通道为 <code>CANIF_OFFLINE</code> 时报运行时错误 <code>CANIF_E_STOPPED</code> 并返回 <code>E_NOT_OK</code>（SWS_CANIF_00382，第 42 页）</td></tr>
+<tr><td>③→④</td><td><code>Std_ReturnType Can_Write(Can_HwHandleType Hth, const Can_PduType* PduInfo)</code></td><td>0x06 / Synchronous，可重入</td><td><code>PduInfo</code> 中的 <code>swPduHandle</code> 是 CanIf 的 Tx PDU ID，<code>id</code> 是 CAN ID，<code>length</code>、<code>sdu</code> 是数据（SWS_CANIF_00318，第 84–85 页）。硬件对象被占用时返回 <code>CAN_BUSY</code>，<strong>不取消正在发送的帧</strong>（SWS_Can_00213，第 81 页）</td></tr>
+<tr><td>⑤</td><td><code>void CanIf_TxConfirmation(PduIdType CanTxPduId)</code></td><td>0x13 / Synchronous</td><td>Can 驱动在帧成功发出后调用，参数就是先前保存的 <code>swPduHandle</code>。调用上下文是中断（中断模式）或任务（轮询模式）（第 109–110 页）</td></tr>
+<tr><td>⑥</td><td><code>void PduR_&lt;User:Lo&gt;TxConfirmation(PduIdType TxPduId, Std_ReturnType result)</code> → <code>void Com_TxConfirmation(PduIdType TxPduId, Std_ReturnType result)</code></td><td>0x40 / Synchronous</td><td>注意 R22-11 中 <code>CanIf_TxConfirmation</code> 只有一个参数，而 PduR 与 Com 的确认带 <code>result</code>：正常发送确认向上转发时传 <code>E_OK</code>（SWS_CANIF_00439）；若控制器切入 <code>CAN_CS_STOPPED</code> 清理发送缓冲，则以 <code>E_NOT_OK</code> 通知上层（SWS_CANIF_00739）<span class="ev ds">AUTOSAR 规范</span></td></tr>
+</tbody></table></div>
+<h3>4.1 CAN_BUSY 之后发生什么</h3>
+<p><code>Can_Write</code> 返回 <code>CAN_BUSY</code> 表示“此刻没有空闲的硬件发送对象”，规范的处理分两种情况（CanIf SWS §7.11，第 44–48 页）：</p>
+<ul>
+<li><strong>CanIf 发送缓冲开着：</strong>全局参数 <code>CanIfPublicTxBuffering</code> 为真，并且该 L-PDU 通过 <code>CanIfTxPduBufferRef</code> 指向的 <code>CanIfBufferCfg</code> 的 <code>CanIfBufferSize</code> 大于 0，CanIf 就把这次请求存进缓冲（SWS_CANIF_00381、00835、00836），<code>CanIf_Transmit</code> 返回 <code>E_OK</code>。同一 L-PDU 已经在缓冲里时，用新数据覆盖旧数据（SWS_CANIF_00068）。等硬件对象空出来（下一次发送确认时），CanIf 再从缓冲里取出发送。</li>
+<li><strong>缓冲大小为 0：</strong><code>CanIfBufferCfg</code> 只用来引用 HTH，没有存储能力，<code>CanIf_Transmit</code> 返回 <code>E_NOT_OK</code>，由上层负责重试（第 85 页注释）。对周期 I-PDU 来说，Com 会在下一个周期重发新值；但对事件型 I-PDU，这一次就丢了。</li>
+</ul>
+<p>规范还限制：指向 FullCAN 类型 HTH 的缓冲，大小只能配 0（第 46 页）。原因是 FullCAN 对象只对应一个 L-PDU，上一帧还没发完就来新请求，说明发送节奏超过了总线能力，缓冲只会把问题推迟。</p>
+<div class="warnbox"><strong>现象 C 的解释：</strong>假如 CANB 只配了一个 BasicCAN 类型的 HTH，并且 <code>CanIfBufferSize</code> = 0，那么在同一个 Com 调度周期里连续触发两个事件型 I-PDU，第二个 <code>Can_Write</code> 必然遇到 <code>CAN_BUSY</code>，<code>CanIf_Transmit</code> 返回 <code>E_NOT_OK</code>。Com 对这个 I-PDU 的发送超时监测随后报超时。处理办法有三：给 HTH 增加硬件缓冲（<code>CanHwObjectCount</code>）、打开 CanIf 缓冲，或者错开发送时刻。哪一种合适取决于网络时序分析。<span class="ev hyp">假想示例</span></div>
+
+<h3>4.2 触发发送：让驱动在“最后一刻”取数据</h3>
+<p>直接发送时，数据在 <code>CanIf_Transmit</code> 那一刻就被拷进硬件缓冲或 CanIf 缓冲；若硬件对象一直忙，最终发出的可能是几毫秒前的旧值。规范提供另一种方式“触发发送”（trigger transmit）：上层调用 <code>CanIf_Transmit</code> 时 <code>SduDataPtr</code> 可以为空（SWS_CANIF_00882，第 85 页），Can 驱动在硬件对象真正空出来时回调 <code>CanIf_TriggerTransmit</code>（0x41），CanIf 再经 PduR 调到 <code>Com_TriggerTransmit</code>（0x41，COM 第 107 页），由 Com 把<strong>当时最新</strong>的数据拷进驱动提供的缓冲。前提是对应硬件对象的 <code>CanTriggerTransmitEnable</code> 为真（SWS_Can_00503、00504，第 82 页），CanIf 侧 <code>CanIfTxPduTriggerTransmit</code> 为真。</p>
+<p>这种方式适合“值变化快、只关心最新值”的信号，代价是回调链更长，并且 Com 的回调在驱动上下文（常是中断）里执行。它也说明了一件事：发送路径并不总是“自上而下一次性完成”，有时下层会反过来向上层要数据。<span class="ev ds">规范</span></p>
+<h2 id="rx">五、接收路径逐步走</h2>
+<p>以 CANB 接收 <code>GW_Cmd</code>（0x2E5）为例。<span class="ev hyp">假想示例</span></p>
+<ol>
+<li><strong>硬件过滤与存储。</strong>M_CAN 按消息 RAM 里的过滤器元素逐个比较 ID，第一个匹配的元素决定去向：Rx FIFO 0/1、专用 Rx 缓冲或拒收；全都不匹配时按全局过滤配置 GFC 处理，复位值是“存入 Rx FIFO 0”（见 <a href="../chip/c08.html#mram">c08 §5.2</a>）。<span class="ev ds">原厂手册</span></li>
+<li><strong>Can 驱动发现新帧。</strong>中断模式下，Rx FIFO 新元素或专用缓冲新数据的中断进入驱动 ISR；轮询模式下，在 <code>Can_MainFunction_Read</code>（服务号 0x08）里检查标志。驱动从消息 RAM 读出 ID、DLC、数据，确认 FIFO 元素已取走，然后调用 CanIf。</li>
+<li><strong>CanIf 接收指示：</strong><code>void CanIf_RxIndication(const Can_HwType* Mailbox, const PduInfoType* PduInfoPtr)</code>，服务号 0x14，同步、可重入（第 110 页）。<code>Mailbox</code> 给出 CAN ID、HRH 和控制器。CanIf 依次做三件事：
+  <ul>
+  <li>按 HRH 找到候选的 Rx L-PDU 列表，BasicCAN 对象时再做<strong>软件过滤</strong>（§7.20，第 63 页起），找出具体是哪个 L-PDU；找不到就丢弃。</li>
+  <li><strong>数据长度检查</strong>（§7.21，第 66 页）：全局 <code>CanIfPrivateDataLengthCheck</code> 打开且该 PDU 的 <code>CanIfRxPduDataLengthCheck</code> 未关闭时，收到的长度小于 <code>CanIfRxPduDataLength</code> 的帧被拒绝，并报运行时错误 <code>CANIF_E_INVALID_DATA_LENGTH</code>（SWS_CANIF_00026、00902、00168）。</li>
+  <li>调用配置的上层回调（<code>CanIfRxPduUserRxIndicationUL</code> 选 PDUR 时为 PduR）。</li>
+  </ul></li>
+<li><strong>PduR 转发：</strong><code>PduR_CanIfRxIndication</code>（模式 <code>PduR_&lt;User:Lo&gt;RxIndication</code>，服务号 0x42）对每个目的端调用 <code>&lt;Up&gt;_RxIndication</code>（SWS_PduR_00621）。</li>
+<li><strong>Com 接收：</strong><code>void Com_RxIndication(PduIdType RxPduId, const PduInfoType* PduInfoPtr)</code>，服务号 0x42（第 109 页）。若该 I-PDU 的 <code>ComIPduSignalProcessing</code> = IMMEDIATE，信号的通知在本函数内直接调用；若为 DEFERRED，本函数只复制数据，解包和通知推迟到 <code>Com_MainFunctionRx</code>（0x18）（SWS_Com_00300、00301）。</li>
+<li><strong>应用读取：</strong><code>uint8 Com_ReceiveSignal(Com_SignalIdType SignalId, void* SignalDataPtr)</code>，服务号 0x0b，同步（第 90 页）。</li>
+</ol>
+<p>注意第 3、5 步的<strong>执行上下文</strong>：中断模式下，<code>CanIf_RxIndication</code>、PduR 和 Com 的 <code>Com_RxIndication</code> 都在 CAN 接收中断里执行。Can SWS 明确要求：即使是轮询方式，回调实现也要按“好像在 ISR 中”来写（§7.8，第 50–51 页）。所以 IMMEDIATE 模式下的应用通知函数也跑在中断里，不能做耗时操作。很多项目把车身网络上的 I-PDU 都设成 DEFERRED，就是为了把解包和通知挪到任务上下文。</p>
+<div class="warnbox"><strong>现象 B 的排查顺序：</strong>① 分析仪确认 ID 与 DLC；② 读控制器的新数据标志或 FIFO 填充级，确认硬件收到了（没收到就查过滤器和 GFC）；③ 在 CanIf 的 DET 运行时错误里查 <code>CANIF_E_INVALID_DATA_LENGTH</code>；④ 确认接收 I-PDU 所属的 I-PDU 组已经 <code>Com_IpduGroupStart</code>；⑤ DEFERRED 时确认 <code>Com_MainFunctionRx</code> 确实在被调度。⑤ 是最常见的“忘了”：配置里有 main function，但调度表里没有。</div>
+
+
+<h3>5.1 BasicCAN 接收与软件过滤</h3>
+<p>FullCAN 接收对象只对应一个 CAN ID，CanIf 根据 HRH 就能确定是哪个 Rx L-PDU；BasicCAN 接收对象可以收一批 ID，硬件过滤只是“粗筛”，CanIf 还要做一次“细筛”，把 CAN ID 对到具体的 Rx L-PDU 上。细筛的算法由 <code>CanIfPrivateSoftwareFilterType</code> 选择，规范列出四种：LINEAR（线性查找）、TABLE（查表）、INDEX（按索引）、BINARY（二分查找）（CanIf 第 160 页）。选哪种主要影响接收中断里的执行时间：一个 HRH 下挂几十个 L-PDU 时，线性查找的最坏时间可能比二分查找长一个数量级。另一个工具是 <code>CanIfHrhRangeRxPduLowerCanId</code> 等“ID 范围”参数，它让一个 HRH 先按 ID 区间判断，再进入细筛。</p>
+<p>硬件过滤和软件过滤要配合设计：硬件放得太宽，FIFO 被无关帧占满，CanIf 在中断里做大量无效查找；硬件收得太窄，需要的帧根本到不了 CanIf。一个实用的检查方法是：把网络矩阵里本节点需要接收的 ID 列成表，逐个确认它能通过某个 <code>CanHwFilter</code>，再确认不需要的高频 ID 被挡在外面。<span class="ev hyp">假想示例</span></p>
+<h2 id="hoh">六、硬件对象 HTH/HRH 与消息 RAM</h2>
+<p>Can 驱动把控制器的收发资源抽象为“硬件对象”（Hardware Object），每个对象在配置中是一个 <code>CanHardwareObject</code> 容器。规范定义的关键参数如下（Can SWS §10，第 123–131 页）：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>参数</th><th>含义</th><th>和 M_CAN 的关系（简化）</th></tr></thead><tbody>
+<tr><td><code>CanObjectId</code></td><td>硬件对象编号，即 HOH。在一个驱动内唯一，从 0 开始连续不留空；HRH 与 HTH 共用同一编号范围，规范举例为 HRH0=0、HRH1=1、HTH0=2、HTH1=3（第 125 页）</td><td>纯软件编号</td></tr>
+<tr><td><code>CanObjectType</code></td><td>RECEIVE 或 TRANSMIT</td><td>决定落在 Rx 区段还是 Tx 区段</td></tr>
+<tr><td><code>CanHandleType</code></td><td>BASIC 或 FULL</td><td>FULL 常映射到专用 Rx/Tx 缓冲；BASIC 常映射到 Rx FIFO 或 Tx FIFO/队列</td></tr>
+<tr><td><code>CanIdType</code></td><td>STANDARD、EXTENDED 或 MIXED</td><td>决定用 11 位还是 29 位过滤器</td></tr>
+<tr><td><code>CanHwObjectCount</code></td><td>该对象可用的硬件缓冲个数</td><td>FIFO 深度或专用缓冲个数</td></tr>
+<tr><td><code>CanHwFilter</code>（<code>CanHwFilterCode</code>、<code>CanHwFilterMask</code>）</td><td>接收对象的 ID 过滤码与掩码，可多组</td><td>每组对应一个“ID + 掩码”型过滤器元素</td></tr>
+<tr><td><code>CanControllerRef</code></td><td>属于哪个控制器</td><td>决定写哪个通道的消息 RAM 区段</td></tr>
+<tr><td><code>CanHardwareObjectUsesPolling</code></td><td>该对象是否轮询</td><td>决定是否打开对应中断</td></tr>
+<tr><td><code>CanFdPaddingValue</code>、<code>CanTriggerTransmitEnable</code></td><td>FD 补齐字节；是否允许 <code>Can_Write</code> 传空 SDU、由驱动回调取数</td><td>见第九节</td></tr>
+</tbody></table></div>
+<p>标准只规定了“对象”的语义，<strong>没有规定</strong>对象到 M_CAN 消息 RAM 区段的映射。“FULL → 专用缓冲、BASIC → FIFO”是常见做法，但一个驱动完全可以把 BASIC 发送对象映射到“发送队列”（按 ID 优先级）而不是“发送 FIFO”（按写入顺序），两者对内部优先级反转的影响完全不同（见 <a href="../chip/c08.html#mram">c08 §5.3</a>）。映射规则、过滤器元素的生成方式、消息 RAM 的起始地址是驱动自动排还是要手填，都要按所用驱动的手册核对。<span class="ev todo">待核实</span></p>
+<h3>6.1 算一算消息 RAM：从 HOH 到字数</h3>
+<p>设 CANB 配置了以下对象。<span class="ev hyp">假想示例</span> 数据域按 8 字节（每元素 2 个头部字 + 2 个数据字 = 4 字），11 位过滤器每个 1 字。</p>
+<div class="calc">HRH0  BASIC  RECEIVE  STANDARD  过滤 2 组        → 11 位过滤器 2 字
+                                  CanHwObjectCount=12 → Rx FIFO0 12 × 4 = 48 字
+HRH1  FULL   RECEIVE  STANDARD  过滤 1 组（0x2E5） → 过滤器 1 字 + 专用 Rx 缓冲 1 × 4 = 4 字
+HTH0  BASIC  TRANSMIT           CanHwObjectCount=4  → Tx 队列 4 × 4 = 16 字
+HTH1  FULL   TRANSMIT  （0x3A1）                    → 专用 Tx 缓冲 1 × 4 = 4 字
+------------------------------------------------------------
+合计 2 + 48 + 1 + 4 + 16 + 4 = 75 字 = 300 字节</div>
+
+<p>这 300 字节必须落在 CAN1 组 32 KB 消息 RAM 中，并且和同组 ICAN 通道的区段不重叠。M_CAN 不检查重叠，两个通道各自单独测都正常、一起满负荷时才出错，这是 <a href="../chip/c08.html#hb1">c08 §10.4</a> 强调要在“多路同时工作”条件下验证的原因。如果驱动自动排布消息 RAM，要在生成物或调试器里把各区段的起始地址读出来，自己画一张地图核对；如果需要手填，更要画图。</p>
+<h3>6.2 BasicCAN 发送与内部优先级反转</h3>
+<p>多个 L-PDU 共用一个 BasicCAN 发送对象时，Can SWS 允许“多路复用发送”（参数 <code>CanMultiplexedTransmission</code>）：一个 HTH 背后有多个硬件缓冲，驱动选空闲的那个写入。规范在 §7.5 的注释里指出，按优先级排序 L-PDU 可以避免 BasicCAN 多路复用发送的“内部优先级反转”；另一种办法是把所有 HTH 都配成 FullCAN，前提是硬件能按 CAN ID 仲裁（第 46–47 页）。M_CAN 的发送队列模式和专用缓冲之间都按 ID 仲裁，满足这个前提；发送 FIFO 模式则按写入顺序，不满足。所以同一份 AUTOSAR 配置，在“驱动用 FIFO”与“驱动用队列”两种实现下，网络时序可能不同。<span class="ev ds">原厂手册</span><span class="ev todo">待核实</span>（以所用驱动的映射为准）</p>
+
+
+<h3>6.3 配置引用链：从信号到硬件对象</h3>
+<p>代码里看不到“哪个信号走哪个硬件对象”，这条关系完全在配置的引用链里。以 <code>HB_Status</code> 为例，从上往下依次是：<span class="ev hyp">假想示例</span></p>
+<ol>
+<li>Com 的 <code>ComSignal</code> 属于某个 <code>ComIPdu</code>（经 <code>ComIPduSignalRef</code>）；<code>ComIPdu</code> 用 <code>ComPduIdRef</code> 引用 EcuC 模块中的一个全局 PDU 对象。</li>
+<li>PduR 的路由路径 <code>PduRRoutingPath</code> 里，源 <code>PduRSrcPduRef</code> 指向同一个全局 PDU，目的 <code>PduRDestPduRef</code> 指向另一个全局 PDU（CanIf 那一侧的）。</li>
+<li>CanIf 的 <code>CanIfTxPduCfg</code> 用 <code>CanIfTxPduRef</code> 引用这个目的 PDU，并给出 <code>CanIfTxPduCanId</code>、<code>CanIfTxPduCanIdType</code>、<code>CanIfTxPduType</code>（静态或动态）；它通过 <code>CanIfTxPduBufferRef</code> 指向一个 <code>CanIfBufferCfg</code>。</li>
+<li><code>CanIfBufferCfg</code> 用 <code>CanIfBufferHthRef</code> 指向一个 <code>CanIfHthCfg</code>；后者用 <code>CanIfHthIdSymRef</code> 指向 Can 驱动的 <code>CanHardwareObject</code>，用 <code>CanIfHthCanCtrlIdRef</code> 指向 <code>CanIfCtrlCfg</code>。</li>
+<li><code>CanIfCtrlCfg</code> 用 <code>CanIfCtrlCanCtrlRef</code> 指向 Can 驱动的 <code>CanController</code>，后者再由驱动映射到物理通道。</li>
+</ol>
+<p>排查“这帧为什么从错误的通道发出去”时，就沿这条链逐个读引用。链上任何一环指错，生成器通常不会报错，因为每一环单独看都是合法的。</p>
+<h2 id="mode">七、中断、轮询与 MainFunction</h2>
+<p>Can 驱动对每类事件可以选择中断或轮询，规范要求“完全不用中断”也必须能配置出来（SWS_Can_00007，第 50 页）。控制器级的参数有 <code>CanTxProcessing</code>、<code>CanRxProcessing</code>、<code>CanBusoffProcessing</code>、<code>CanWakeupProcessing</code>，取值为 INTERRUPT、POLLING 或 MIXED（MIXED 时由各硬件对象的 <code>CanHardwareObjectUsesPolling</code> 决定）。轮询时，事件在下列调度函数里处理：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>调度函数</th><th>服务号</th><th>处理内容</th><th>周期参数</th></tr></thead><tbody>
+<tr><td><code>Can_MainFunction_Write</code></td><td>0x01</td><td>轮询发送完成，调用 <code>CanIf_TxConfirmation</code></td><td><code>CanMainFunctionRWPeriods</code>（可多组）</td></tr>
+<tr><td><code>Can_MainFunction_Read</code></td><td>0x08</td><td>轮询新接收帧，调用 <code>CanIf_RxIndication</code></td><td>同上</td></tr>
+<tr><td><code>Can_MainFunction_BusOff</code></td><td>0x09</td><td>轮询总线关闭，调用 <code>CanIf_ControllerBusOff</code></td><td><code>CanMainFunctionBusoffPeriod</code></td></tr>
+<tr><td><code>Can_MainFunction_Wakeup</code></td><td>0x0a</td><td>轮询唤醒事件</td><td><code>CanMainFunctionWakeupPeriod</code></td></tr>
+<tr><td><code>Can_MainFunction_Mode</code></td><td>0x0c</td><td>轮询控制器模式变化，调用 <code>CanIf_ControllerModeIndication</code></td><td><code>CanMainFunctionModePeriod</code></td></tr>
+</tbody></table></div>
+<p>表中服务号与周期参数见 Can SWS 第 85–87 页与第 101–102 页。注意 <code>Can_MainFunction_Mode</code> 即使在“全中断”配置下也常常需要：<code>Can_SetControllerMode</code> 是<strong>异步</strong>的（服务号 0x03，第 66 页），模式切换的完成要么由中断报告，要么由这个函数轮询后报告。M_CAN 的 <code>CCCR.INIT</code> 写入后要等它在 CAN 时钟域同步完成才能读回新值（见 <a href="../chip/c08.html#states">c08 第八节</a>），所以“写了就立刻算完成”的实现是不对的。</p>
+<h3>7.1 两种方式的取舍</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>方面</th><th>中断</th><th>轮询</th></tr></thead><tbody>
+<tr><td>接收时延</td><td>中断响应时间级</td><td>最坏多一个轮询周期</td></tr>
+<tr><td>CPU 负载</td><td>随报文数线性增加，突发时集中</td><td>固定节拍，突发时被 FIFO 吸收</td></tr>
+<tr><td>FIFO 深度要求</td><td>小</td><td>≥ 一个轮询周期内可能到达的最多帧数</td></tr>
+<tr><td>回调上下文</td><td>ISR（OS 二类中断）</td><td>调度函数所在任务</td></tr>
+<tr><td>临界区</td><td>上层访问共享数据要防中断抢占</td><td>同优先级任务内相对简单</td></tr>
+</tbody></table></div>
+<p>FIFO 深度可以这样估：250 kbit/s 下最短的经典标准帧（DLC=0）不计填充位是 44 位，加 3 位帧间隔共 47 位，约 188 µs 一帧。轮询周期 4 ms 时，最坏一个周期内最多约 21 帧到达本节点的硬件过滤器。真正通过过滤器、进入 FIFO 的只是其中关心的 ID，一般远少于 21，但设计时应按网络矩阵统计“同一轮询周期内本节点最多接收几帧”，并留余量。<span class="ev hyp">假想示例</span></p>
+<p>在 CYT2BL 上，每个 CAN 通道有两条中断线（int0/int1），通过 <code>ILS</code> 把不同中断源分到两条线上（见 c08）。驱动一般只用其中一条，或者把“接收”和“错误/总线关闭”分开。中断线要在 OS 中注册为二类 ISR 并分配到正确的 CPU，否则回调里调用 OS 服务会出错；中断路由见 <a href="../chip/c07.html">c07</a>，OS 侧见 <a href="a09.html">a09</a>。</p>
+
+
+<h3>7.2 驱动层的“临界区”</h3>
+<p>Can 驱动另外提供 <code>Can_DisableControllerInterrupts</code>（0x04）和 <code>Can_EnableControllerInterrupts</code>（0x05），只屏蔽某一个控制器的中断。规范要求它们可以嵌套：禁止调用了几次，就要使能几次，中断才真正恢复（SWS_Can_00202）。CanIf 等上层用它保护“读改写硬件对象”的短临界区，代价比关全局中断小。应用代码一般不应直接调用它们；需要保护共享数据时，优先使用 SchM 的独占区（见 <a href="a09.html">a09</a>）。</p>
+<h2 id="ctrl">八、控制器状态与 PDU 通道模式</h2>
+<p>Can 驱动为每个控制器维护一个状态机，类型 <code>Can_ControllerStateType</code>：<code>CAN_CS_UNINIT</code>、<code>CAN_CS_STARTED</code>、<code>CAN_CS_STOPPED</code>、<code>CAN_CS_SLEEP</code>（Can SWS §7.3，第 36 页起）。关键迁移和 M_CAN 的对应关系如下：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>迁移</th><th>触发</th><th>规范要求</th><th>M_CAN 上大致对应（简化）</th></tr></thead><tbody>
+<tr><td>UNINIT → STOPPED</td><td><code>Can_Init</code>（0x00）</td><td>初始化后控制器处于 STOPPED</td><td>配置位时序、消息 RAM、过滤器，<code>CCCR.INIT</code>=1</td></tr>
+<tr><td>STOPPED → STARTED</td><td><code>Can_SetControllerMode(…, CAN_CS_STARTED)</code></td><td>用同一配置重新初始化后启动（SWS_Can_00384）</td><td>清 <code>CCCR.INIT</code>，等待同步完成</td></tr>
+<tr><td>STARTED → STOPPED</td><td><code>…CAN_CS_STOPPED</code></td><td>取消未发出的报文</td><td>置 <code>CCCR.INIT</code></td></tr>
+<tr><td>STARTED → STOPPED（硬件）</td><td>总线关闭</td><td>转到 STOPPED，通知 <code>CanIf_ControllerBusOff</code>，取消待发报文，<strong>禁止或抑制自动恢复</strong>（SWS_Can_00020、00272–00274，第 42–43 页）</td><td>Bus-Off 时硬件自动置 <code>INIT</code>，不会自行恢复，正好符合</td></tr>
+<tr><td>STOPPED ↔ SLEEP</td><td><code>…CAN_CS_SLEEP</code></td><td>硬件没有可被总线唤醒的睡眠模式时，驱动模拟一个“逻辑 SLEEP”，硬件保持 STOPPED（SWS_Can_00258、00404、00290，第 37–40 页）</td><td>M_CAN 本身没有总线唤醒检测，按“逻辑 SLEEP”处理较合理；唤醒由收发器或 SBC 完成。驱动是否另用组级 <code>STOP_REQ</code> 停时钟，以驱动手册为准<span class="ev todo">待核实</span></td></tr>
+</tbody></table></div>
+<p>CanIf 在控制器状态之上再加一层“PDU 通道模式”（CanIf SWS §7.19，第 59–63 页），类型 <code>CanIf_PduModeType</code>：</p>
+<ul>
+<li><code>CANIF_OFFLINE</code>：收发都关。此时 <code>CanIf_Transmit</code> 返回 <code>E_NOT_OK</code> 并报 <code>CANIF_E_STOPPED</code>。</li>
+<li><code>CANIF_TX_OFFLINE</code>：只收不发。</li>
+<li><code>CANIF_TX_OFFLINE_ACTIVE</code>：发送请求被接受，但不写硬件，CanIf 在 <code>CanIf_Transmit</code> 里立即调用上层的发送确认（SWS_CANIF_00072，第 63 页）。用于“ECU 被动模式”，例如诊断要求节点保持安静、但上层逻辑不能因为收不到确认而报错。</li>
+<li><code>CANIF_ONLINE</code>：收发都开。</li>
+</ul>
+<p><code>CanIf_SetPduMode</code>（0x09，同步）只有在控制器处于 <code>CAN_CS_STARTED</code> 时才接受（SWS_CANIF_00874，第 90 页）。所以正常启动顺序一定是：先由 CanSM 调 <code>CanIf_SetControllerMode(…, CAN_CS_STARTED)</code>，等 <code>CanIf_ControllerModeIndication</code>（0x17）报告已启动，再调 <code>CanIf_SetPduMode(…, CANIF_ONLINE)</code>。这一串动作是 CanSM 状态机 <code>CANSM_BSM_S_PRE_FULLCOM</code> 和效果 <code>E_FULL_COM</code> 的内容，详见 <a href="a11.html#cansm">a11 第五节</a>。</p>
+<div class="warnbox"><strong>现象 A 的解释：</strong><code>Com_SendSignal</code> 返回 <code>E_OK</code> 只说明信号缓冲更新了、I-PDU 组没停。真正发不出的常见原因依次是：ComM 没有用户请求 FULL_COMMUNICATION，CanSM 就不会启动控制器；控制器已启动但 PDU 模式仍是 OFFLINE；I-PDU 组未启动（这时 <code>Com_SendSignal</code> 会返回 <code>COM_SERVICE_NOT_AVAILABLE</code>，可据此区分）；CANB 收发器 STB 还在待机电平。前两个看 CanSM 的当前状态，最后一个看 P5.1 的电平。</div>
+
+<h2 id="id">九、CAN ID、FD 与长度</h2>
+<p><code>Can_IdType</code> 是 32 位，<strong>最高两位编码帧类型</strong>：00 经典标准帧，01 CAN FD 标准帧，10 经典扩展帧，11 CAN FD 扩展帧（SWS_Can_00416，第 58 页）。因此 CanIf 在调 <code>Can_Write</code> 前，要按 <code>CanIfTxPduCanIdType</code> 把这两位加到配置的 CAN ID 上（SWS_CANIF_00243，第 85 页）；接收时，Can 驱动用同样的两位告诉 CanIf 收到的是经典帧还是 FD 帧（SWS_Can_00501）。调试时如果在 CanIf 层看到 0x400003A1 这样的值，不要以为 ID 错了，那是“FD 标准帧 0x3A1”。</p>
+<p>FD 帧的数据长度只能是 0–8、12、16、20、24、32、48、64 字节。上层交下来的 <code>SduLength</code> 不是合法值时，Can 驱动用下一个更大的合法 DLC 发送，多出来的字节填 <code>CanFdPaddingValue</code>（SWS_Can_00502，第 83 页）。例如 ICAN 上若某次只交 50 字节，驱动会发 64 字节，后 14 字节为填充值。接收端要靠 I-PDU 自身的长度字段或固定布局区分有效数据，不能假定“收到多少就是多少”。<span class="ev hyp">假想示例</span></p>
+<p>FD 位速率切换由控制器配置决定：控制器有 <code>CanControllerFdBaudrateConfig</code> 子容器时才工作在 FD 模式，其中 <code>CanControllerTxBitRateSwitch</code> 决定发送 FD 帧时是否在数据相位提速（Can SWS §10，第 118–122 页）。一帧是否以 FD 格式发送，则由 CAN ID 的那一位决定。所以“控制器能 FD”“这帧是 FD”“这帧提速”是三个独立的条件。</p>
+<p>CanIf 还提供 <code>CanIf_SetDynamicTxId</code>（0x0c）给“动态 L-PDU”在运行时改 CAN ID，用于诊断响应地址等场景；发送缓冲里的动态 L-PDU 要连 ID 一起缓存（SWS_CANIF_00849）。普通周期报文都是静态 L-PDU。</p>
+
+<h2 id="hb1">十、课堂板 HB-1：三路 CAN 的映射</h2>
+<div class="board-card">
+<h3>从原理图到 CanIf：一张对照表 <span class="ev board">假想板卡</span></h3>
+<p>引脚、物理通道与外部器件来自原理图（见 <a href="../chip/c08.html#hb1">c08 第十节</a>）；逻辑编号、速率和对象数量是<span class="ev hyp">假想示例</span>。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>项目</th><th>CANA</th><th>CANB</th><th>ICAN</th></tr></thead><tbody>
+<tr><td>引脚（64-LQFP）</td><td>P8.0 TX / P8.1 RX</td><td>P14.0 TX / P14.1 RX</td><td>P18.6 TX / P18.7 RX</td></tr>
+<tr><td>物理组 / 通道</td><td>CAN0 通道 0</td><td>CAN1 通道 0</td><td>CAN1 通道 2</td></tr>
+<tr><td>物理层</td><td>SBC 内置收发器</td><td>独立收发器，STB 接 P5.1</td><td>无收发器，板内直连协处理器 A</td></tr>
+<tr><td><code>CanControllerId</code>（假想）</td><td>0</td><td>1</td><td>2</td></tr>
+<tr><td>名义 / 数据速率（假想）</td><td>250 kbit/s，经典帧</td><td>250 kbit/s，经典帧</td><td>800 kbit/s / 4 Mbit/s，FD 提速</td></tr>
+<tr><td>CanIf 收发器配置</td><td><code>CanIfTrcvCfg</code> → SBC 的收发器驱动</td><td><code>CanIfTrcvCfg</code> → 经 Dio 控制 STB 的收发器驱动</td><td>不配</td></tr>
+<tr><td>CanSM 网络</td><td>有 <code>CanSMTransceiverId</code></td><td>有 <code>CanSMTransceiverId</code></td><td>无收发器，状态机跳过收发器步骤</td></tr>
+<tr><td>消息 RAM 规划</td><td>CAN0 组内单独规划</td><td colspan="2">CAN1 组 32 KB 内两路共同规划，不得重叠</td></tr>
+</tbody></table></div>
+</div>
+<p><strong>逻辑编号与物理通道是两回事。</strong>CanIf 和 CanSM 都用 <code>ControllerId</code> 称呼控制器，这个编号来自 <code>CanIfCtrlCfg</code>，再经 <code>CanIfCtrlCanCtrlRef</code> 引用到 Can 驱动的 <code>CanController</code>；驱动再把 <code>CanControllerId</code> 映射到某个组的某个通道。HB-1 的 ICAN 在物理上是“CAN1 组的通道 2”，在软件里很可能是“控制器 2”，两个 2 恰好相等只是巧合。排查时一定要从配置里把这条链完整读出来。</p>
+<p><strong>ICAN 没有收发器时，CanSM 怎么办？</strong>CanSM SWS 规定：网络没有配置收发器时，<code>CANSM_BSM_S_PRE_FULLCOM</code> 子状态机在 <code>S_TRCV_NORMAL</code> 直接以 <code>T_TRCV_NORMAL_INDICATED</code> 继续（SWS_CanSM_00558，CanSM 第 50 页）；进入无通信时，不支持部分网络的分支同样不涉及收发器。所以“没有收发器”在标准里是合法配置，只是少了唤醒检测和收发器诊断。<span class="ev ds">规范</span></p>
+<p>ICAN 的特殊风险在 c08 已经讲过：协处理器 A 复位或掉电时，与门输出可能被钳在显性，HB-1 这一侧会很快进入总线关闭。CanSM 会按配置的恢复时间反复尝试重启（见 <a href="a11.html#bor">a11 第六节</a>），每次重启都会再次总线关闭。真实项目常见两种处理：用协处理器 A 的握手线或心跳（HB-1 有 COPA_ALIVE 和一对握手线）判断对方就绪后再请求通信；或者在 ICAN 网络上把恢复间隔放长，并让上层在“对方未就绪”期间不把发送超时当故障。前者需要应用或 CDD 介入 ComM 请求，后者只改配置。<span class="ev hyp">假想示例</span></p>
+<h3>10.1 一次完整的启动序列（假想）</h3>
+<ol>
+<li><code>EcuM</code> 启动时依次初始化 Mcu、Port、Dio、Spi（SBC 需要）、Can、CanTrcv、CanIf、CanSM、PduR、Com、ComM 等（顺序以 EcuM/BswM 配置为准，见 <a href="a01.html">a01</a>）。此时三个控制器都在 STOPPED，PDU 模式 OFFLINE。</li>
+<li>BswM 依据 ECU 状态调用 <code>ComM_CommunicationAllowed(…, TRUE)</code>，应用（或其 ComM 用户）调用 <code>ComM_RequestComMode(User, COMM_FULL_COMMUNICATION)</code>。</li>
+<li>ComM 调 <code>CanSM_RequestComMode(network, COMM_FULL_COMMUNICATION)</code>（0x02，异步）。CanSM 对 CANB 依次：收发器切 NORMAL（<code>CanIf_SetTrcvMode</code> → 收发器驱动 → P5.1 输出正常模式电平）→ 控制器 STOPPED → STARTED → <code>CanIf_SetPduMode(…, CANIF_ONLINE)</code> → 通知 ComM 与 BswM。</li>
+<li>BswM 收到 <code>CANSM_BSWM_FULL_COMMUNICATION</code> 后调用 <code>Com_IpduGroupStart</code> 启动该网络的 I-PDU 组。</li>
+<li>Com 的周期发送开始生效，第一帧 <code>HB_Status</code> 最迟在一个 <code>ComTxModeTimePeriod</code> 后出现（若配置了 <code>ComTxModeTimeOffset</code>，则按偏移）。</li>
+</ol>
+<p>任何一步卡住，前面的步骤都“看起来成功”。所以验证时要按这五步，逐步读出状态，不要只看最后有没有波形。</p>
+
+<h3>10.2 假想 PDU 清单与配置取舍</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>PDU</th><th>通道 / ID / 长度</th><th>方向与模式</th><th>为什么这样配</th></tr></thead><tbody>
+<tr><td><code>HB_Status</code></td><td>CANB / 0x3A1 / 8</td><td>发送，PERIODIC 0.2 s，FullCAN HTH</td><td>周期报文用专用缓冲，数据“更新后再请求发送”，不与其他报文抢缓冲</td></tr>
+<tr><td><code>GW_Cmd</code></td><td>CANB / 0x2E5 / 8</td><td>接收，FullCAN HRH，DEFERRED</td><td>命令信号需要可靠接收；DEFERRED 把解包挪出中断</td></tr>
+<tr><td>其他广播报文</td><td>CANB / 多个 ID</td><td>接收，BasicCAN HRH + 软件过滤</td><td>数量多、各自不重要，用一个 FIFO 加细筛省硬件资源</td></tr>
+<tr><td><code>COPA_Data</code></td><td>ICAN / 0x18A 发、0x18B 收 / 64</td><td>收发，FD 提速，触发发送</td><td>板内大数据量、对方只关心最新值</td></tr>
+</tbody></table></div>
+<p class="ev-line"><span class="ev hyp">假想示例</span> 表中所有名称、ID、长度与周期都是本站为练习虚构。真实项目里这些取舍来自网络矩阵与时序分析，不能照搬。</p>
+<h2 id="vendor">十一、标准与供应商实现的边界</h2>
+<p>同样叫 Can 驱动，不同供应商的实现可以在下列方面不同。标准只要求外部行为一致，下面这些都要查所用驱动的手册和发布说明，本站不做假设：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>差异类型</th><th>为什么重要</th><th>怎么核实</th></tr></thead><tbody>
+<tr><td>硬件对象到消息 RAM 区段的映射；是否自动排布起始地址</td><td>决定 RAM 是否够用、两路是否重叠</td><td>读生成物里的区段起始与元素数，自己画图</td></tr>
+<tr><td>BasicCAN 发送用 FIFO 还是队列</td><td>影响内部优先级反转与时序分析</td><td>驱动手册；或读 <code>TXBC.TFQM</code></td></tr>
+<tr><td>中断线分配、ISR 名称、与 OS 的集成方式</td><td>漏注册或分到错误的核会导致无回调</td><td>OS 配置与驱动集成说明</td></tr>
+<tr><td>可选 API 是否提供（如 <code>Can_SetBaudrate</code>、时间戳、错误计数读取）</td><td>上层模块依赖它们时会编译失败或功能缺失</td><td>驱动的 API 列表与配置开关</td></tr>
+<tr><td>睡眠与唤醒的实现（逻辑 SLEEP、是否停时钟）</td><td>影响低功耗和唤醒路径</td><td>驱动手册，见 <a href="a14.html">a14</a></td></tr>
+<tr><td>供应商扩展配置参数（时钟引用细节、ECC 处理、消息 RAM 选项等）</td><td>标准参数名之外的“隐藏开关”</td><td>配置工具中的供应商扩展参数说明</td></tr>
+<tr><td>多核分区（<code>CanControllerEcucPartitionRef</code> 等）</td><td>控制器归哪个核，回调在哪个核执行</td><td>EcuC 分区配置，见 <a href="a09.html">a09</a></td></tr>
+</tbody></table></div>
+<p>CanIf、PduR、Com 是“与硬件无关”的模块，供应商差异主要在性能优化和可选功能上；Can 驱动是 MCAL，和芯片绑得最紧，差异最大。所以排障时遇到“标准说应该这样、实际不是”，优先怀疑 Can 驱动的实现选择，其次才是上层。</p>
+
+<h2 id="calc">十二、纸面算例：端到端时延预算</h2>
+<p>问题：HB-1 应用在 <code>t0</code> 时刻更新一个 TRIGGERED 信号，所属 I-PDU 为 DIRECT 模式，在 CANB（250 kbit/s，经典 8 字节标准帧）上发出；网关随后回一帧 <code>GW_Cmd</code>，HB-1 应用读取。估算最坏时延。<span class="ev hyp">假想示例</span></p>
+<p>假设：<code>Com_MainFunctionTx</code> 与 <code>Com_MainFunctionRx</code> 周期 4 ms；<code>ComMinimumDelayTime</code> = 0；Can 收发均为中断模式；软件路径（Com → PduR → CanIf → Can）耗时 50 µs；接收中断到 <code>Com_RxIndication</code> 结束 20 µs；接收 I-PDU 为 DEFERRED；读取信号的应用任务周期 10 ms；总线上比 0x3A1 优先级高、可能同时排队的帧最多 2 帧。</p>
+<div class="calc">一帧长度（8 字节标准帧，最坏填充）
+  不计填充位：1+11+1+1+1+4 + 64 + 15+1+2+7 = 108 位
+  最坏填充位：⌊(34 + 64 − 1) / 4⌋ = 24 位      （34 = SOF 到 CRC 之前的控制位数）
+  帧间隔：3 位          合计 108 + 24 + 3 = 135 位
+  250 kbit/s 每位 4 µs → 一帧 540 µs
+
+发送侧最坏
+  等 Com_MainFunctionTx         4.000 ms
+  软件路径                       0.050 ms
+  阻塞：一帧低优先级帧正在发送   0.540 ms
+  干扰：2 帧更高优先级帧         1.080 ms
+  自身发送                       0.540 ms
+  ------------------------------------------
+  t0 → 帧在总线上结束            6.210 ms
+
+接收侧最坏（从 GW_Cmd 帧结束算起）
+  接收中断到 Com_RxIndication    0.020 ms
+  等 Com_MainFunctionRx 解包     4.000 ms
+  等应用任务读取                10.000 ms
+  ------------------------------------------
+  帧结束 → 应用读到新值         14.020 ms</div>
+<p>两点结论。第一，最大头是两个调度周期，而不是总线：总线占 2.16 ms，调度等待占 18 ms。想缩短时延，先调整 main function 与应用任务的相位或周期，或者把关键 I-PDU 改成 IMMEDIATE（注意那样通知会在中断里执行）。第二，如果 Can 接收改成轮询（<code>Can_MainFunction_Read</code> 周期 4 ms），接收侧再加 4 ms；这就是轮询换来的确定性要付出的代价。上面的“阻塞 + 干扰”是简化的响应时间分析，严格分析要用网络上所有报文的周期和长度迭代计算。</p>
+
+<h2 id="debug">十三、排障：症状 → 证据 → 下一步</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>症状</th><th>先看的证据</th><th>下一步</th></tr></thead><tbody>
+<tr><td><code>Com_SendSignal</code> 返回 <code>COM_SERVICE_NOT_AVAILABLE</code></td><td>I-PDU 组状态</td><td>查 BswM 是否在 FULL_COM 后调用了 <code>Com_IpduGroupStart</code></td></tr>
+<tr><td>返回 E_OK 但总线无帧</td><td>CanSM 当前状态；<code>CanIf_GetControllerMode</code>；<code>CanIf_GetPduMode</code></td><td>控制器未 STARTED 查 ComM 请求；PDU 模式 OFFLINE 查 CanSM；都正常再查收发器模式</td></tr>
+<tr><td>DET 报 <code>CANIF_E_STOPPED</code></td><td>运行时错误记录</td><td>发送时 PDU 通道仍为 OFFLINE；检查请求时序，通信建立前不要发送</td></tr>
+<tr><td>偶发发送超时，负载高时更多</td><td><code>Can_Write</code> 返回 <code>CAN_BUSY</code> 次数；HTH 的 <code>CanHwObjectCount</code>；<code>CanIfBufferSize</code></td><td>增加硬件缓冲或打开 CanIf 缓冲；检查同一 HTH 上的突发发送</td></tr>
+<tr><td>分析仪有帧，应用读不到</td><td>控制器新数据标志或 FIFO 填充级</td><td>无：查过滤器与 GFC；有：查 <code>CANIF_E_INVALID_DATA_LENGTH</code>、I-PDU 组、<code>Com_MainFunctionRx</code> 调度</td></tr>
+<tr><td>收到的值偶尔是旧值</td><td>Rx FIFO 溢出标志（<code>RF0L</code> 等）</td><td>轮询周期内到达帧数超过 FIFO 深度；加深 FIFO 或改中断</td></tr>
+<tr><td>发送确认回调里的应用代码偶尔导致其他中断延迟变大</td><td>确认回调的执行上下文与耗时</td><td>中断模式下确认链在 CAN 中断里执行；把耗时处理挪到任务，回调里只置标志</td></tr>
+<tr><td>同一帧从错误的通道发出</td><td>第六节 6.3 的引用链</td><td>逐环读 <code>CanIfTxPduBufferRef</code>、<code>CanIfBufferHthRef</code>、<code>CanIfHthIdSymRef</code>、<code>CanIfCtrlCanCtrlRef</code></td></tr>
+<tr><td>CanIf 层看到 ID 为 0x400003A1</td><td><code>Can_IdType</code> 高两位</td><td>不是错：01 表示 FD 标准帧；查该 PDU 是否本应为经典帧</td></tr>
+<tr><td>ICAN 一上电就反复总线关闭</td><td>TEC、<code>PSR.BO</code>；协处理器 A 的复位与心跳线</td><td>对方未就绪；按第十节加入就绪条件或放长恢复间隔</td></tr>
+<tr><td>CANA 与 CANB 同时工作时偶发乱码</td><td>两组消息 RAM 地图</td><td>同组区段重叠或越界；CANA 与 CANB 不在同组，重点查 CANB 与 ICAN</td></tr>
+</tbody></table></div>
+
+<h2 id="quiz">十四、自测</h2>
+<div class="quiz">
+<details><summary>1. <code>Com_SendSignal</code> 返回 E_OK，说明帧已经发出去了吗？</summary><p>没有。它是异步服务（0x0a），只更新信号对象。真正的发送发生在之后的 <code>Com_MainFunctionTx</code> 或触发发送中，还要经过 PduR、CanIf 的模式检查和硬件仲裁。</p></details>
+<details><summary>2. <code>Can_Write</code> 返回 <code>CAN_BUSY</code>，CanIf 一定会缓存这次请求吗？</summary><p>不一定。需要 <code>CanIfPublicTxBuffering</code> 打开，且该 L-PDU 引用的 <code>CanIfBufferCfg</code> 的 <code>CanIfBufferSize</code> 大于 0；FullCAN HTH 的缓冲只能为 0。否则 <code>CanIf_Transmit</code> 返回 <code>E_NOT_OK</code>，由上层重试。</p></details>
+<details><summary>3. 为什么 <code>CanIf_SetPduMode(…, CANIF_ONLINE)</code> 在启动时可能返回 E_NOT_OK？</summary><p>控制器还没进入 <code>CAN_CS_STARTED</code>（SWS_CANIF_00874）。<code>Can_SetControllerMode</code> 是异步的，要等 <code>CanIf_ControllerModeIndication</code> 报告启动完成。</p></details>
+<details><summary>4. Bus-Off 后谁负责恢复？M_CAN 会自己恢复吗？</summary><p>Can 驱动必须禁止或抑制自动恢复（SWS_Can_00274），只通知 <code>CanIf_ControllerBusOff</code>，由 CanSM 按恢复策略重新启动控制器。M_CAN 总线关闭时硬件置 <code>INIT</code>，不会自行恢复，与规范要求一致。</p></details>
+<details><summary>5. ICAN 不配收发器，CanSM 的启动流程会卡在“等收发器 NORMAL”吗？</summary><p>不会。网络没有配置收发器时，规范规定直接以 <code>T_TRCV_NORMAL_INDICATED</code> 继续（SWS_CanSM_00558）。</p></details>
+<details><summary>6. 一个 I-PDU 设成 IMMEDIATE，它的信号通知函数在什么上下文执行？</summary><p>在 <code>Com_RxIndication</code> 里执行；中断模式下它处在 CAN 接收中断的调用链中，所以通知函数要按 ISR 的约束编写，不能阻塞或做耗时操作。</p></details>
+</div>
+
+<h2 id="sources">十五、来源与边界</h2>
+<p class="source">AUTOSAR CP R22-11：<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_CANDriver.pdf">CAN Driver</a>（§7.3 控制器状态机第 36–43 页；§7.5 发送第 44–47 页；§7.8 通知第 50 页；§8.2 <code>Can_IdType</code> 第 58 页；§8.3 API 第 62–84 页；§8.5 调度函数第 85–87 页；§10 配置第 98–132 页）、<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_CANInterface.pdf">CAN Interface</a>（§7.9–7.12 发送与缓冲第 42–49 页；§7.19 PDU 通道模式第 59–63 页；§7.20–7.21 软件过滤与长度检查第 63–66 页；§8.3–8.4 API 与回调第 80–120 页）、<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_PDURouter.pdf">PDU Router</a>（§8.3.2–8.3.3 第 76–83 页）、<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_COM.pdf">COM</a>（§8.3 第 83–107 页；回调第 107–114 页；调度第 115–117 页）、<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_CANStateManager.pdf">CAN State Manager</a>（§7.2.22 第 49–52 页）。</p>
+<p class="source">Infineon：CYT2BL Datasheet 002-28876 Rev. *J（Table 1、Table 12）；架构 TRM 002-19314 Rev. *J 第 23 章（消息 RAM、过滤、发送缓冲、Bus-Off 与 INIT）；寄存器 TRM 002-29852 Rev. *E（CCCR、GFC、TXBC）。芯片细节与页码见 <a href="../chip/c08.html#sources">c08 来源</a>。</p>
+<p class="source"><strong>边界：</strong>HB-1 是据真实原理图改写的假想板卡；所有 PDU 名、CAN ID、速率、周期、缓冲深度、软件耗时均为假想示例。硬件对象到消息 RAM 的映射、发送缓冲是 FIFO 还是队列、睡眠实现，标为待核实，以所用驱动和规范版本为准。本篇未做任何实板验证。</p>
+<div class="pager"><a href="a02.html">← 时钟与引脚</a><a class="nx" href="a04.html">定时、PWM 和模拟输入 →</a></div></main></div></body></html>

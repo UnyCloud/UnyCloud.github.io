@@ -1,0 +1,364 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="应用、RTE、基础软件、MCAL、芯片和外设之间怎样协作？"><title>a00 AUTOSAR 是什么 | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="deep.css"><link rel="stylesheet" href="layers-lab.css"><link rel="stylesheet" href="../shared/v2-labs.css"><script src="layers-lab.js" defer></script><script src="../shared/v2-labs.js" defer></script><link rel="stylesheet" href="../shared/v3-stage.css"><script src="../shared/v3-stage.js" defer></script><script src="wave3a-v3.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script></head>
+<body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录"><header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ AUTOSAR 专题</a><a class="home" href="../index.html">⌂ 全书总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell"><aside id="sidebar" aria-label="AUTOSAR 与芯片专题"><div class="vol-h">AUTOSAR 与芯片 · 16 章</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li><li><a href="a00.html" class="active" aria-current="page"><span class="no">a00</span><span>AUTOSAR 是什么</span></a></li><li><a href="a01.html"><span class="no">a01</span><span>配置与初始化</span></a></li><li><a href="a02.html"><span class="no">a02</span><span>时钟与引脚</span></a></li><li><a href="a03.html"><span class="no">a03</span><span>CAN 通信栈</span></a></li><li><a href="a04.html"><span class="no">a04</span><span>定时、PWM 和模拟输入</span></a></li><li><a href="a05.html"><span class="no">a05</span><span>非易失存储与看门狗</span></a></li><li><a href="a06.html"><span class="no">a06</span><span>诊断与通信</span></a></li><li><a href="a07.html"><span class="no">a07</span><span>密码与 HSM</span></a></li><li><a href="a08.html"><span class="no">a08</span><span>内存分段与 MemMap</span></a></li><li><a href="a09.html"><span class="no">a09</span><span>OS、中断与临界区</span></a></li><li><a href="a10.html"><span class="no">a10</span><span>SPI、串行外设与片选</span></a></li><li><a href="a11.html"><span class="no">a11</span><span>CAN 网络状态与收发器</span></a></li><li><a href="a12.html"><span class="no">a12</span><span>LIN 和其他通信</span></a></li><li><a href="a13.html"><span class="no">a13</span><span>诊断、错误与运行监测</span></a></li><li><a href="a14.html"><span class="no">a14</span><span>电源模式、唤醒和看门狗</span></a></li><li><a href="a15.html"><span class="no">a15</span><span>硬件相关扩展与测试</span></a></li></ol><div class="vol-nav"><a href="../index.html">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">AUTOSAR 与芯片 · a00</div><h1>AUTOSAR 是什么？<br><em>从业务请求走到芯片引脚</em></h1><p class="lede">把应用、RTE、基础软件、芯片驱动和板上器件分别认清，才能知道一项功能该在哪里配置、出了错该找谁。本章用课堂板 HB-1 上的两条真实路径贯穿全篇：SBC 拉低中断线后，应用怎样得知；应用想在 CANB 上发一帧，要经过哪些模块。</p>
+<div class="notice"><strong>阅读边界：</strong>标准以 AUTOSAR Classic Platform R22-11 的公开规范为准；分层架构说明（Layered Software Architecture）是信息性文档，具体要求以同版本各模块的 SWS 为准。芯片为 CYT2BL（64-LQFP），板卡是据一份真实原理图改写的假想课堂板 HB-1。所有配置数值、周期和通道均为假想示例，不代表任何产品；没有使用供应商工具生成、编译或连接开发板。</div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#v3-a00-microscope">🔬 00 V3 显微镜：四层写字楼上下行电梯 + 越层/CDD 避坑审计</a></li>
+<li><a href="#v2-autosar-tour">⚡ 1 分钟大白话 + 四层写字楼 UML + 穿层动画（V2）</a></li><li><a href="#why">本篇解决什么问题</a></li><li><a href="#concept">一句话概念与资料</a></li><li><a href="#layers">分层总图：四层加一列</a></li><li><a href="#lab">动手：两条路径逐层前进</a></li><li><a href="#app-rte">应用层与 RTE</a></li><li><a href="#bsw">BSW 的功能分组</a></li><li><a href="#mcal">MCAL 与 CYT2BL 外设对照</a></li><li><a href="#ecuab">ECU 抽象、外部器件与 CDD</a></li><li><a href="#path-irq">路径一：SBC_INT_N 到应用</a></li><li><a href="#path-can">路径二：应用到 CANB</a></li><li><a href="#vendor">标准、供应商与集成的边界</a></li><li><a href="#calc">纸面算例：一帧要等多久</a></li><li><a href="#gpio">入门案例：低有效输出</a></li><li><a href="#build">配置、生成、编译、运行</a></li><li><a href="#debug">排障：沿层次找证据</a></li><li><a href="#quiz">自测</a></li><li><a href="#sources">来源与边界</a></li></ol></nav>
+
+
+<h2 id="v3-a00-microscope">零（显微镜）：四层写字楼上下行电梯、越层红线与 CDD 边界</h2>
+<div class="v3-hero-badges">
+  <span class="v3-pill">🔬 ASW→RTE→BSW→MCAL 穿层显微镜</span>
+  <span class="v3-pill">⚡ 4 套下行发帧/上行中断/越层/滥用 CDD 剧本</span>
+  <span class="v3-pill">📐 UML 图解（可放大）</span>
+  <span class="v3-pill warn">🛡 分层红线逐行审计器</span>
+</div>
+<div class="v3-analogy-grid">
+  <div class="v3-card"><strong>1. 顶楼 ASW = 纯业务脑子</strong><span>只认信号名和车灯/模式逻辑，永远不写芯片寄存器地址，换 MCU 零改动！</span></div>
+  <div class="v3-card"><strong>2. 电梯 RTE = 工具生成胶水</strong><span>自动把 SWC 与 BSW 接起来并托管 SchM 调度，手改生成文件下次会被一键覆盖！</span></div>
+  <div class="v3-card"><strong>3. 中楼 BSW = 标准物业</strong><span>Services 管协议与模式、EcuAb 屏蔽板卡差异（如高低有效与 SBC 外部驱动）。</span></div>
+  <div class="v3-card"><strong>4. 1 楼 MCAL + CDD</strong><span>只有 MCAL 能直接摸 CYT2BL 寄存器；CDD 仅作受控例外，绝不能绕开总线仲裁偷摸硬件！</span></div>
+</div>
+
+<div id="a00-stack-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ① · AUTOSAR 四层写字楼双向穿层显微镜（下行 CANB / 上行 SBC_INT_N）</h3>
+    <span class="ev ds">AUTOSAR CP R22-11 Layered Arch · HB-1</span>
+  </div>
+  <div class="v3-controls">
+    <label for="a00-sc" style="color:#9cb8d4;font-size:.88rem">穿层剧本：</label>
+    <select id="a00-sc">
+      <option value="tx_ok">✅ 下行全通：ASW Rte_Write → Com/PduR/CanIf → MCAL Can → CAN1_0 发出</option>
+      <option value="irq_up">✅ 上行中断：SBC 拉低 P2.1 → ICU/Port 短 ISR 唤醒任务 → SWC 获电源事件</option>
+      <option value="bypass_reg">💥 惨案 1：ASW 越层直接解引用 0x4031xxxx 外设地址 → 换板必炸、MPU 直接枪毙！</option>
+      <option value="cdd_abuse">💥 惨案 2：嫌麻烦把所有驱动全塞进 CDD 偷摸 SCB4 → 与标准 Spi 撞车数据错乱！</option>
+    </select>
+    <button type="button" id="a00-auto" class="v3-btn primary">▶ 自动穿层演示</button>
+    <button type="button" id="a00-next" class="v3-btn">下一拍 →</button>
+    <button type="button" id="a00-reset" class="v3-btn">重置</button>
+  </div>
+  <div class="v3-svg-stage" aria-label="🔬 实验 ① · AUTOSAR 四层写字楼双向穿层显微镜（下行 CANB / 上行 SBC_INT_N）">
+    <svg viewBox="0 -8 680 180" width="680" height="180" role="img" aria-label="🔬 实验 ① · AUTOSAR 四层写字楼双向穿层显微镜（下行 CANB / 上行 SBC_INT_N）">
+      <defs><marker id="a00m-cy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#3DDBD9"/></marker></defs>
+      <path id="w-a0-1" d="M 186 86 L 246 86" fill="none" stroke="#60A5FA" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a00m-cy)"/>
+      <path id="w-a0-2" d="M 436 86 L 494 86" fill="none" stroke="#3DDBD9" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a00m-cy)"/>
+      <path id="w-a0-3" d="M 580 130 L 580 154 L 100 154 L 100 130" fill="none" stroke="#34D399" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a00m-cy)"/>
+      <g id="b-a0-asw"><rect x="14" y="36" width="172" height="94" rx="10" fill="#13253A" stroke="#60A5FA" stroke-width="1.6"/><text x="100" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#93C5FD">ASW + RTE</text><text x="100" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">Rte_Write / Runnable</text><text x="100" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">纯业务 · 0 寄存器</text></g>
+      <g id="b-a0-bsw"><rect x="248" y="36" width="188" height="94" rx="10" fill="#102C32" stroke="#3DDBD9" stroke-width="1.6"/><text x="342" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#3DDBD9">Services + EcuAb</text><text x="342" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">Com·PduR·CanIf·IoHwAb</text><text x="342" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">路由 + 板卡抽象</text></g>
+      <g id="b-a0-mcal"><rect x="496" y="36" width="170" height="94" rx="10" fill="#132F26" stroke="#34D399" stroke-width="1.6"/><text x="581" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#6EE7B7">MCAL + 硬件</text><text x="581" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">Can/Dio/Spi → CYT2BL</text><text x="581" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">唯一合法寄存器层</text></g>
+      <g id="a00-orb" class="v3-orb" style="opacity:0">
+        <rect x="-56" y="-13" width="112" height="26" rx="13" fill="#156B70" stroke="#8FE3C5" stroke-width="2"/>
+        <text id="a00-orb-txt" x="0" y="4" text-anchor="middle" font-size="10.5" font-weight="700" font-family="Consolas,monospace" fill="#FFFFFF">待命</text>
+      </g>
+    </svg>
+    <small id="a00-svg-cap" class="v3-svg-caption">待命</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="a00-m-layer"><small>当前楼层</small><strong>—</strong></div>
+    <div class="v3-metric" id="a00-m-iface"><small>接口抽象</small><strong>—</strong></div>
+    <div class="v3-metric" id="a00-m-ctx"><small>执行上下文</small><strong>—</strong></div>
+    <div class="v3-metric" id="a00-m-hw"><small>硬件边界</small><strong>—</strong></div>
+  </div>
+  <div id="a00-verdict" class="v3-verdict"></div>
+</div>
+
+<div id="a00-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🛡 实验 ② · AUTOSAR 分层规范与越层代码逐行审计器</h3>
+    <div style="display:flex;gap:.4rem;flex-wrap:wrap">
+      <button type="button" class="v3-btn primary" data-audit-mode="good">✅ 合规标杆配置</button>
+      <button type="button" class="v3-btn danger" data-audit-mode="bad">💥 高危排雷反例</button>
+    </div>
+  </div>
+  <div class="v3-audit-grid">
+    <div class="v3-audit-list" data-audit-list></div>
+    <div class="v3-verdict" data-audit-detail>点击左侧任一行配置/代码，查看逐行工程裁决。</div>
+  </div>
+</div>
+
+<div class="v3-diagram-grid">
+  <figure class="v3-diagram-card">
+    <img src="diagrams/v3-a00-stack.svg" alt="AUTOSAR 四层加一列（CDD）上下行穿层与排障二分切面图" loading="lazy">
+    <figcaption>
+      <span><strong>高清 PlantUML 图解：</strong>AUTOSAR 四层加一列（CDD）上下行穿层与排障二分切面图</span>
+      <span class="v3-diagram-actions">
+        <button type="button" class="v3-btn primary" data-v3-zoom-src="diagrams/v3-a00-stack.svg" data-v3-zoom-title="AUTOSAR 四层加一列（CDD）上下行穿层与排障二分切面图">🔍 180% 放大查看</button>
+        <a class="v3-btn" href="diagrams/v3-a00-stack.puml" download style="text-decoration:none">⬇ .puml 源码</a>
+      </span>
+    </figcaption>
+  </figure>
+</div>
+
+
+<h2 id="v2-autosar-tour">零、1 分钟大白话、四层写字楼 UML 与穿层互动动画</h2>
+<div class="v2-analogy">
+  <div class="v2-analogy-hd"><span class="v2-badge">零基础秒懂</span>把 AUTOSAR 想象成一栋“职责分明的四层写字楼”</div>
+  <p>裸机代码就像“路边小摊”：老板既炒菜又收钱又修电路，换个炉灶（换芯片）整家店就得重装。而 <strong>AUTOSAR Classic Platform</strong> 把汽车软件拆成了 4 层标准写字楼——<strong>换芯片只换 1 楼电工（MCAL），改板卡只动 2 楼物业（EcuAb），顶楼老板（应用算法）一行代码都不用改！</strong></p>
+  <div class="v2-map-grid">
+    <div class="v2-map-card"><strong>顶楼 · ASW 应用层</strong><span>纯业务脑子（车灯/车门/控制算法），不认芯片型号和引脚号</span></div>
+    <div class="v2-map-card"><strong>电梯 · RTE 胶水层</strong><span>工具自动生成的传话总机，彻底隔离应用与底层 BSW</span></div>
+    <div class="v2-map-card"><strong>中楼 · Services + EcuAb</strong><span>通信(Com/CanIf)、诊断(Dcm)、存储(NvM/Fee)与板级抽象</span></div>
+    <div class="v2-map-card"><strong>1楼 · MCAL + CDD</strong><span>唯一能直接摸 CYT2BL 寄存器的电工（Can/Spi/Dio/Fls）</span></div>
+  </div>
+</div>
+
+<figure class="v2-uml" role="img" aria-label="UML 分层架构图：ASW 通过 RTE 访问 Services、ECU Abstraction、MCAL 到 CYT2BL 硬件，右侧 CDD 纵向贯通">
+<svg viewBox="0 0 860 275" xmlns="http://www.w3.org/2000/svg">
+  <rect width="860" height="275" rx="10" fill="#0b1320"/>
+  <g font-family="system-ui,sans-serif" text-anchor="middle">
+    <rect x="24" y="18" width="650" height="44" rx="8" fill="#1b2e4b" stroke="#60a5fa"/>
+    <text x="349" y="38" fill="#f1f5f9" font-size="13.5" font-weight="700">ASW 应用软件层（SWC1 · 车灯控制 / SWC2 · 故障监测 / SWC3 · OTA 管理）</text>
+    <text x="349" y="54" fill="#93c5fd" font-size="11">纯 C 业务逻辑 · 换 MCU 芯片 0 行代码改动</text>
+
+    <rect x="24" y="72" width="812" height="34" rx="7" fill="#113344" stroke="#3ddbd9"/>
+    <text x="430" y="94" fill="#9bf5f3" font-size="13" font-weight="700">RTE（Runtime Environment）—— 工具自动生成的“传话电梯 / 虚拟功能总线”</text>
+
+    <rect x="24" y="116" width="650" height="40" rx="7" fill="#17283f" stroke="#a78bfa"/>
+    <text x="349" y="141" fill="#e2e8f0" font-size="12.5" font-weight="700">BSW · 服务层 Services（OS · Com · PduR · Dcm · Dem · NvM · BswM · EcuM）</text>
+
+    <rect x="24" y="164" width="650" height="40" rx="7" fill="#17283f" stroke="#fbbf24"/>
+    <text x="349" y="189" fill="#fde68a" font-size="12.5" font-weight="700">BSW · ECU 抽象层 EcuAb（CanIf · CanTrcv · Fee · IoHwAb · WdgIf）— 屏蔽板卡差异</text>
+
+    <rect x="24" y="212" width="650" height="42" rx="7" fill="#17283f" stroke="#34d399"/>
+    <text x="349" y="232" fill="#6ee7b7" font-size="12.5" font-weight="700">BSW · 微控制器抽象层 MCAL（Mcu · Port · Dio · Can · Spi · Fls · Gpt · Adc）</text>
+    <text x="349" y="248" fill="#94a3b8" font-size="10.5">由芯片原厂提供 · 直接操作 CYT2BL 硅片寄存器</text>
+
+    <rect x="688" y="116" width="148" height="138" rx="8" fill="#2b1d33" stroke="#f472b6"/>
+    <text x="762" y="156" fill="#fbcfe8" font-size="13" font-weight="700">CDD</text>
+    <text x="762" y="176" fill="#f9a8d4" font-size="11.5">复杂设备驱动</text>
+    <text x="762" y="198" fill="#cbd5e1" font-size="10.5">非标外设/超低延迟</text>
+    <text x="762" y="214" fill="#cbd5e1" font-size="10.5">安全直通通道</text>
+    <text x="762" y="234" fill="#fca5a5" font-size="10">须谨慎使用防耦合</text>
+  </g>
+</svg>
+<figcaption>UML 组件分层图：AUTOSAR Classic Platform R22-11 四层加一列（CDD）职责边界（<span class="ev ds">AUTOSAR 规范</span>）。</figcaption>
+</figure>
+
+<div id="lab-a00-stack" class="lab v2-lab"></div>
+
+<div class="v2-pitfall">
+  <strong class="pf-hd">⚠ 专家级避坑清单（初学 AUTOSAR 最容易踩偏的 4 个认知误区）</strong>
+  <ul>
+    <li><strong>在 ASW 里手痒直接 <code>#include</code> 芯片寄存器头文件：</strong>一旦越层直写寄存器，不仅换板/换芯灾难级返工，在开启 MPU 内存保护的量产安全 ECU 上还会当场触发 MemManage Fault！</li>
+    <li><strong>把“手改生成代码（<code>*_Cfg.c</code> / <code>Rte.c</code>）”当捷径：</strong>下次工具链重新生成时你的改动会被一键覆盖，所有配置修改必须回到 ARXML 配置工具中落地。</li>
+    <li><strong>遇到疑难杂症全堆进 CDD：</strong>CDD 是给非标器件或微秒级硬实时留的应急逃生梯，滥用 CDD 等于把好不容易买来的 AUTOSAR 退化回难以维护的裸机意大利面条。</li>
+    <li><strong>只背模块名字不查“谁在哪个上下文调用”：</strong>排障时务必顺着“任务/ISR → RTE → Services → EcuAb → MCAL → 物理波形”二分排查，先切一刀看问题是卡在协议栈还是芯片引脚！</li>
+  </ul>
+</div>
+
+<h2 id="why">一、本篇解决什么问题</h2>
+<p>课堂板 HB-1 <span class="ev board">假想板卡</span> 上，第 6 脚 P2.1 接着 SBC 的中断输出 SBC_INT_N，平时被 47 kΩ 上拉到 3.3 V，SBC 有事件时把它拉低；第 38、39 脚 P14.0/P14.1 是 CAN1_0 的发送和接收，接一颗独立 CAN 收发器，收发器的待机脚由第 8 脚 P5.1（CANB_STB）控制。这两条线在裸机程序里都只是“几行寄存器”：配好 GPIO 中断，在中断函数里读 SBC；配好 CAN 控制器，往发送缓冲区写一帧。</p>
+<p>可一旦这块板要和几十个功能一起长期维护，问题就来了：读 SBC 要用 SPI，而同一条 SPI 总线上还挂着外部 Flash 和安全元件，谁来排队？CAN 帧里的某个字节是哪个应用的数据，换一个网络矩阵要改几处？收发器还在待机时就调用发送，会怎样？上电时谁先初始化时钟、谁再初始化 CAN？这些问题都不是“寄存器怎么写”，而是<strong>职责怎么划分</strong>。AUTOSAR Classic Platform 给出的就是这样一套划分方法、接口和配置描述。</p>
+<p>读完本章，你应能做到三件事：其一，看到一个模块名，说出它在哪一层、谁调用它、它最终碰到芯片的哪个外设；其二，沿 HB-1 的两条路径，列出每一层的输入、输出和“成功”的含义；其三，出了问题时，知道第一份证据该去哪一层取。后续 a01–a15 逐个模块深入，本章是地图。</p>
+
+<h2 id="concept">二、一句话概念与资料</h2>
+<p><strong>一句话：</strong>AUTOSAR CP 把 ECU 软件分成应用层、运行时环境（RTE）和基础软件（BSW），BSW 再分为服务层、ECU 抽象层、微控制器抽象层（MCAL）以及纵向贯穿的复杂驱动（CDD）；每个标准模块有规定的职责、接口和配置参数，供应商按规范实现，集成者用配置把它们连成一个具体 ECU。</p>
+<p>它不是一个可以拷进芯片就能运行的固件，也不等于某个操作系统。标准化换来的是可移植和可分工，但仍要处理版本兼容、供应商差异、芯片驱动、工具链和硬件事实。<strong>“符合 AUTOSAR”不等于“功能正确”</strong>：标准只规定接口和行为边界，频率对不对、引脚接没接、收发器有没有醒，还得靠芯片手册、原理图和测量。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">资料</th><th scope="col">本章用到的位置</th><th scope="col">用途</th></tr></thead><tbody>
+<tr><td>Layered Software Architecture（Document ID 53，R22-11，信息性）</td><td>页脚编号 23–29（层次总览、MCAL/ECU 抽象/服务层/RTE/CDD）、32（外部驱动）、38（MCAL 模块组）、41/42/45（I/O、通信、板载器件抽象）、131（后构建配置）、145–146（BSW 调度）</td><td>层次定义与模块归属</td></tr>
+<tr><td>SWS Port（ID 40）、DIO（ID 20）、MCU Driver</td><td>第 8 章 API：Port_Init、Dio_WriteChannel、Mcu_Init 等</td><td>引脚与时钟入口</td></tr>
+<tr><td>SWS COM（ID 15）、PDU Router（ID 35）、CAN Interface（ID 12）、CAN Driver（ID 11）、CAN Transceiver Driver（ID 71）</td><td>各自第 8 章 API 表</td><td>路径二的接口核对</td></tr>
+<tr><td>SWS ICU Driver（ID 23）、SPI Handler/Driver（ID 38）、OS（ID 34）、ECU State Manager（ID 78）</td><td>第 7、8 章</td><td>路径一的接口核对</td></tr>
+<tr><td>CYT2BL Datasheet 002-28876 Rev.*J；Registers TRM 002-29852；Architecture TRM 002-19314</td><td>经本站 chip 卷转引</td><td>外设实例、中断号与引脚</td></tr></tbody></table></div>
+<p>先修：<a href="../chip/c01.html">c01 芯片总览</a>（HB-1 引脚账本）、<a href="../chip/c06.html">c06 GPIO 与 HSIOM</a>、<a href="../chip/c07.html#hb1">c07 中断：SBC_INT_N 走完全程</a>、<a href="../chip/c08.html#hb1">c08 CAN FD：三路 CAN 三种接法</a>。分层说明 PDF 有 182 页，页脚印的是“N of 193”式编号，本章引用一律用页脚编号，与阅读器显示的页码可能不同。</p>
+
+<h2 id="layers">三、分层总图：四层加一列</h2>
+<p>分层说明把 BSW 分为服务层、ECU 抽象层、微控制器抽象层和复杂驱动四部分（页脚 23），再在每层里按功能分组（页脚 24）：系统、存储、通信、I/O、密码、板载器件等。下图把这套分层直接画到 HB-1 上：底部是芯片和板上器件，往上是 MCAL、ECU 抽象、服务、RTE 和应用；右侧一列是可从硬件直通 RTE 的复杂驱动。</p>
+<figure class="diagram inline-svg"><svg viewBox="0 0 780 470" role="img" aria-label="HB-1 上的 AUTOSAR 分层：应用、RTE、服务层、ECU 抽象层、MCAL、芯片和板上器件，右侧为复杂驱动列" style="width:100%;height:auto">
+<rect x="0" y="0" width="780" height="470" fill="#0d1726"/>
+<g font-size="13" fill="#dce7f2">
+<rect x="20" y="14" width="600" height="46" rx="8" fill="#1d3550" stroke="#70d5d0"/><text x="32" y="34" font-weight="700">应用层（SWC）</text><text x="32" y="52" font-size="12" fill="#a9bdd1">电源事件处理 SWC · 车身逻辑 SWC（假想）</text>
+<rect x="20" y="68" width="600" height="30" rx="8" fill="#22304a" stroke="#70d5d0"/><text x="32" y="88" font-weight="700">RTE（按 ECU 配置生成）· 含 BSW 调度器 SchM</text>
+<rect x="20" y="106" width="600" height="84" rx="8" fill="#1b2b42" stroke="#8fe3c5"/><text x="32" y="126" font-weight="700">服务层</text>
+<text x="32" y="148" font-size="12">系统：OS · EcuM · BswM · Det · Dem · WdgM</text><text x="32" y="166" font-size="12">通信：Com · PduR · ComM · CanSM · CanNm</text><text x="330" y="148" font-size="12">存储：NvM · MemIf</text><text x="330" y="166" font-size="12">密码：Csm</text><text x="32" y="184" font-size="11" fill="#a9bdd1">实现与 µC、ECU 硬件无关</text>
+<rect x="20" y="198" width="600" height="84" rx="8" fill="#1b2b42" stroke="#b9c8ff"/><text x="32" y="218" font-weight="700">ECU 抽象层</text>
+<text x="32" y="240" font-size="12">通信硬件抽象：CanIf · CanTrcv（SBC 内置 / 独立收发器）</text><text x="32" y="258" font-size="12">板载器件抽象：WdgIf · 外部看门狗驱动（SBC）</text><text x="360" y="258" font-size="12">I/O 抽象：IoHwAb</text><text x="32" y="276" font-size="11" fill="#a9bdd1">实现与 µC 无关、与板卡相关；外部器件驱动放在这里</text>
+<rect x="20" y="290" width="600" height="70" rx="8" fill="#1b2b42" stroke="#f2c18b"/><text x="32" y="310" font-weight="700">微控制器抽象层 MCAL</text>
+<text x="32" y="332" font-size="12">Mcu · Port · Dio · Icu · Gpt · Pwm · Adc · Spi · Can · Lin · Wdg · Fls · Crypto</text><text x="32" y="350" font-size="11" fill="#a9bdd1">实现依赖 µC，上接口标准化</text>
+<rect x="636" y="14" width="126" height="346" rx="8" fill="#2a2140" stroke="#ff9f9f"/><text x="699" y="40" text-anchor="middle" font-weight="700">复杂驱动 CDD</text><text x="699" y="64" text-anchor="middle" font-size="12">从硬件</text><text x="699" y="80" text-anchor="middle" font-size="12">直到 RTE</text><text x="699" y="120" text-anchor="middle" font-size="11" fill="#a9bdd1">例：协处理器</text><text x="699" y="136" text-anchor="middle" font-size="11" fill="#a9bdd1">私有协议链路</text><text x="699" y="152" text-anchor="middle" font-size="11" fill="#a9bdd1">（假想）</text>
+<rect x="20" y="372" width="390" height="84" rx="8" fill="#14202f" stroke="#70d5d0"/><text x="32" y="392" font-weight="700">CYT2BL 芯片</text><text x="32" y="412" font-size="12">SRSS 时钟/复位 · HSIOM/GPIO · TCPWM · SAR ADC</text><text x="32" y="430" font-size="12">SCB0/3/4/5 · M_TTCAN 组 0/1 · WDT/MCWDT</text><text x="32" y="448" font-size="12">Flash 控制器 · 加密模块 · CM0+/CM4 · IPC</text>
+<rect x="422" y="372" width="340" height="84" rx="8" fill="#14202f" stroke="#b9c8ff"/><text x="434" y="392" font-weight="700">HB-1 板上器件</text><text x="434" y="412" font-size="12">SBC（电源/复位/看门狗/CAN 收发）</text><text x="434" y="430" font-size="12">CANB 收发器 · 外部 SPI NOR · 安全元件</text><text x="434" y="448" font-size="12">射频协处理器 A · 无线协处理器 B</text>
+</g>
+<g stroke="#70d5d0" stroke-width="1.6" fill="none"><path d="M215 360 V372"/><path d="M590 360 V372"/></g>
+</svg><figcaption>图 1：课堂板 HB-1 上的 AUTOSAR 分层（简化图）。层次与模块组依据 Layered Software Architecture R22-11 页脚 23–45 重绘；模块是否存在取决于实际配置，器件名为通用名。<span class="ev board">假想板卡</span></figcaption></figure>
+<p>三条读图规则要记住。第一，<strong>箭头不等于调用次数</strong>：分层图描述的是“谁可以依赖谁”，不说明一次请求是同步还是异步、要不要排队、经过几个任务。第二，<strong>层不是越多越好</strong>：一个简单数字输入可以只经过 Dio 和 IoHwAb；一个 CAN 信号要经过五六个模块。第三，<strong>CDD 是有约束的例外</strong>：它被允许直接接触硬件并向 RTE 提供接口，是为了标准未覆盖、时序极严或迁移遗留代码的情况（页脚 27），不是绕过资源仲裁的捷径。</p>
+<p>分层说明对每层的定义很简洁。MCAL 是 BSW 的最底层，包含能直接访问 µC 及其片内外设的内部驱动，任务是让上层与具体 µC 无关，实现依赖 µC、上接口标准化（页脚 25）。ECU 抽象层对接 MCAL 的驱动，也包含外部器件的驱动，对上提供与外设位置（片内或片外）、连接方式（引脚、接口类型）无关的访问（页脚 26）。服务层是 BSW 的最高层，提供 OS、通信、存储、诊断、状态管理等基础服务（页脚 28）。RTE 是应用组件之间、组件与 BSW 之间的通信中介，使组件不依赖于映射到哪个 ECU（页脚 29）。</p>
+
+<h2 id="lab">四、动手：两条路径逐层前进</h2>
+<p>选择场景，点击“下一步”“上一步”查看每层要做的事。切换场景会从头开始。演示是为了学习重新构造的简化模型，不是任何 AUTOSAR 系统的强制调用链，也不会访问硬件。</p>
+<section id="layer-lab" class="layer-lab" aria-labelledby="layer-title"><h3 id="layer-title">分层路径演示</h3><div class="layer-controls"><label for="layer-mode">场景</label><select id="layer-mode"><option value="gpio">假想 GPIO 输出</option><option value="can">假想 CAN 发送</option></select><button type="button" id="layer-prev" disabled>上一步</button><button type="button" id="layer-next">下一步</button></div>
+<ol class="layer-steps" aria-label="分层演示步骤"><li id="layer-node-0" class="layer-step active">应用</li><li id="layer-node-1" class="layer-step">RTE</li><li id="layer-node-2" class="layer-step">I/O 抽象</li><li id="layer-node-3" class="layer-step">Dio / MCAL</li><li id="layer-node-4" class="layer-step">引脚 / 电路</li><li id="layer-node-5" class="layer-step" hidden></li></ol><p id="layer-status" class="layer-status" role="status" aria-live="polite" data-step="0">应用发出假想输出请求，未直接指定寄存器。</p><p>观察：GPIO 的 Port 配置与 Dio 写电平职责不同；CAN 控制器与外部收发器也不是同一器件。</p><noscript><p>浏览器未启用 JavaScript。纸面版：GPIO 场景依次为 应用 → RTE → I/O 抽象 → Dio（MCAL）→ 引脚与电路；CAN 场景依次为 应用 → RTE → 通信服务（Com、PduR）→ CanIf → Can（MCAL）→ 控制器与收发器、总线。</p></noscript></section>
+
+<h2 id="app-rte">五、应用层与 RTE：描述业务，而不是定义寄存器</h2>
+<p>应用软件组件（SWC）实现具体业务。组件通过端口提供或使用接口；组件内部可被触发执行的代码单元叫 runnable。runnable 何时执行、由哪个 OS 任务承载、数据多久更新一次，取决于组件描述和系统集成，不由组件名字决定。新手最该先分开的是“业务意义”和“电气动作”：业务说“请求进入正常通信”，电路上可能是把 P5.1 拉低，也可能是通过 SPI 写 SBC 的某个寄存器。把两者隔开，换板子时业务代码才不必改。</p>
+<p>组件间交互有两种基本形式：发送方/接收方（sender-receiver）和客户端/服务端（client-server）。在 RTE 规范里，前者生成形如 <code>Rte_Write_&lt;p&gt;_&lt;o&gt;</code>、<code>Rte_Read_&lt;p&gt;_&lt;o&gt;</code> 的接口，后者生成 <code>Rte_Call_&lt;p&gt;_&lt;o&gt;</code>，其中 p 是端口名、o 是数据元素或操作名，返回 Std_ReturnType。<span class="ev ds">AUTOSAR 规范</span> 具体函数名、参数类型和是否有排队语义，完全由组件描述和生成器决定；没有生成物，就不要猜签名。</p>
+<p>RTE 也不只是“组件之间的胶水”。分层说明把 BSW 调度器（SchM）的职责也交给 RTE 生成器：BSW 各模块的周期函数（MainFunction）由集成者统一配置、由 RTE 生成器一并生成调度代码（页脚 145）。这就是为什么“Com 的周期函数到底多久跑一次”要到 RTE/SchM 的任务映射里查，而不是到 Com 的源码里查。RTE 也不是 OS：OS 负责任务和中断的调度，RTE 把 runnable 和 BSW 周期函数安排进这些任务里。</p>
+<p>排查 RTE 相关问题时先问四个问题：组件是否映射到这颗 ECU、这个核？提供端和使用端的接口是否连上？runnable 的触发事件（定时、数据到达、模式切换）是否映射到了任务？数据是否到达预期接收端？“RTE 文件存在”不能当作运行证明。</p>
+
+<h2 id="bsw">六、BSW 的功能分组：不是一个大函数</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">功能组</th><th scope="col">典型模块</th><th scope="col">HB-1 上的用途（假想）</th><th scope="col">容易混淆的边界</th></tr></thead><tbody>
+<tr><td>系统服务</td><td>OS、EcuM、BswM、Det、Dem、WdgM</td><td>启动顺序、模式切换、SBC 事件引起的唤醒处理</td><td>EcuM 管启动/关机/休眠阶段，BswM 按规则执行动作；二者职责不同</td></tr>
+<tr><td>通信服务</td><td>Com、PduR、ComM、CanSM、CanNm、CanTp、Dcm</td><td>CANB 上的信号收发、网络状态、诊断</td><td>信号、I-PDU、L-PDU、硬件帧是四层不同的抽象</td></tr>
+<tr><td>存储服务</td><td>NvM、MemIf、Fee、Ea</td><td>保存假想的标定数据</td><td>逻辑块、仿真层和物理 Flash 不是一回事；写入多为异步</td></tr>
+<tr><td>通信硬件抽象</td><td>CanIf、CanTrcv、LinIf</td><td>CANA 收发器在 SBC 内、CANB 收发器独立</td><td>控制器归 Can，收发器归 CanTrcv；两者都要“醒”</td></tr>
+<tr><td>板载器件抽象</td><td>WdgIf、外部看门狗驱动</td><td>SBC 内的看门狗经 SPI 喂</td><td>片内 WDT 走 MCAL 的 Wdg，片外走 ECU 抽象层</td></tr>
+<tr><td>I/O 抽象</td><td>IoHwAb</td><td>把“电池电压”抽象成物理量</td><td>它抽象的是器件位置和板卡布局，不抽象传感器本身（页脚 41）</td></tr>
+<tr><td>密码</td><td>Csm、CryIf、Crypto Driver</td><td>片内加密能力与片外安全元件分工</td><td>标准服务、驱动、硬件和固件是不同层；见 a07</td></tr></tbody></table></div>
+<p>表里列的是学习入口，不是 HB-1 的模块清单。模块是否存在、实现了哪些可选 API、是否参与某项功能，取决于标准版本、供应商产品和系统配置。尤其是网络管理、存储和密码：架构图上画了一个框，不能推断目标系统真的生成、初始化并调用了它。</p>
+<p>分层说明还规定了一个很实用的约束：<strong>只有 BSW 调度器和 RTE 使用 OS 对象和 OS 服务</strong>，例外是 EcuM、复杂驱动以及 OS 的 GetCounterValue、GetElapsedValue 两个服务，MCAL 模块可以开关中断（页脚 145）。<span class="ev ds">AUTOSAR 规范</span> 这意味着一个普通 MCAL 驱动不应自己去 ActivateTask 或等待事件；它通过回调通知上层，由上层决定在哪个任务里继续。路径一会看到这条约束的具体影响。</p>
+
+<h2 id="mcal">七、MCAL 与 CYT2BL 外设对照</h2>
+<p>MCAL 按模块组分为微控制器驱动（如看门狗、通用定时器）、通信驱动（如 SPI、CAN）、存储驱动（片内 Flash、片内 EEPROM 以及内存映射的外部存储）、I/O 驱动（ADC、PWM、DIO 等）、密码驱动（片内 SHE、HSM 一类）和无线通信驱动（页脚 38）。下表把标准 MCAL 模块对到 CYT2BL 的外设，再对到本站 chip 卷的章节。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">标准模块</th><th scope="col">CYT2BL 外设</th><th scope="col">HB-1 上的实例</th><th scope="col">深入阅读</th></tr></thead><tbody>
+<tr><td>Mcu</td><td>SRSS：IMO/ECO/ILO、PLL/FLL、CLK_HF、外设分频、复位原因、电源模式</td><td>16 MHz ECO，WCO 未接</td><td><a href="../chip/c05.html">c05</a>、<a href="../chip/c14.html">c14</a>、<a href="a02.html">a02</a></td></tr>
+<tr><td>Port</td><td>HSIOM 复用、GPIO 驱动模式、输入缓冲</td><td>全部已用引脚</td><td><a href="../chip/c06.html">c06</a></td></tr>
+<tr><td>Dio</td><td>GPIO 输出/输入数据寄存器</td><td>P5.1 CANB_STB、P11.x/P12.1 复位线</td><td><a href="../chip/c06.html">c06</a></td></tr>
+<tr><td>Icu、Gpt、Pwm、Ocu</td><td>TCPWM 计数器组；部分实现也用 GPIO 端口中断做边沿检测 <span class="ev todo">待核实</span></td><td>P14.2 心跳、P2.1 中断</td><td><a href="../chip/c11.html">c11</a>、<a href="a04.html">a04</a></td></tr>
+<tr><td>Adc</td><td>SAR ADC 三个单元</td><td>P18.1 AI_VBAT</td><td><a href="../chip/c12.html">c12</a></td></tr>
+<tr><td>Spi</td><td>SCB 的 SPI 模式</td><td>SCB0（协处理器 A）、SCB4（三片选）、SCB3（装配选项）</td><td><a href="../chip/c09.html">c09</a>、<a href="a10.html">a10</a></td></tr>
+<tr><td>Can</td><td>M_TTCAN 组 0、组 1</td><td>CAN0_0（CANA）、CAN1_0（CANB）、CAN1_2（ICAN）</td><td><a href="../chip/c08.html">c08</a>、<a href="a03.html">a03</a></td></tr>
+<tr><td>Lin</td><td>LIN 通道</td><td>本板未用</td><td><a href="../chip/c10.html">c10</a></td></tr>
+<tr><td>Wdg</td><td>WDT、MCWDT</td><td>片内看门狗（片外由 SBC 承担）</td><td><a href="../chip/c15.html">c15</a></td></tr>
+<tr><td>Fls</td><td>Flash 控制器（Code/Work Flash）</td><td>片内存储</td><td><a href="../chip/c16.html">c16</a></td></tr>
+<tr><td>Crypto Driver</td><td>加密模块</td><td>与片外安全元件分工</td><td><a href="../chip/c17.html">c17</a></td></tr>
+<tr><td>（无标准模块）</td><td>DMA、IPC、Smart I/O、触发多路器</td><td>按供应商扩展或 CDD 处理</td><td><a href="../chip/c13.html">c13</a>、<a href="../chip/c02.html#autosar">c02</a></td></tr></tbody></table></div>
+<p>最后一行最值得注意：DMA、核间通信（IPC）这些芯片能力在 R22-11 CP 里没有对应的标准 MCAL 模块，用不用、怎么用都属于供应商扩展或集成设计。<span class="ev ds">AUTOSAR 规范</span> 另一个要点是，表里“CYT2BL 外设”一列描述的是芯片能力，不是供应商驱动一定支持的能力；例如 Icu 是否能把 GPIO 端口中断当作通道，取决于所用 MCAL。<span class="ev todo">待核实</span></p>
+<p>R22-11 的 Port 规范里 <code>Port_Init(ConfigPtr)</code> 的服务号是 0x00，同步、不可重入，返回 void；Dio 规范里 <code>Dio_WriteChannel</code> 服务号 0x01、<code>Dio_ReadChannel</code> 0x00，都是同步。Dio 没有初始化函数，它依赖 Port 已经把引脚配成 GPIO。<span class="ev ds">AUTOSAR 规范</span> 这一点常被忽略：调用 Dio 写一个还处于 SCB 复用的引脚，不会报错，也不会有任何电平变化。</p>
+
+<p>MCAL 模块之间也有隐含的先后关系，标准只给出原则，具体要按芯片推。以 HB-1 为例：SCB4 要工作，先要 Mcu 给出外设时钟、Port 把 P6.0–P6.5 切到 SCB4；CAN1_0 要离开初始化状态，先要 CAN 时钟稳定，而时钟又可能依赖 PLL 锁定；Icu 用到的端口中断要在 OS 启动之后才有人处理。Mcu 规范还特别说明 <code>Mcu_Init</code> 并不完成全部时钟设置，PLL 要通过 <code>Mcu_InitClock</code>（服务号 0x02）启动、用 <code>Mcu_GetPllStatus</code>（0x04）确认锁定，再由 <code>Mcu_DistributePllClock</code>（0x03）切换过去。<span class="ev ds">AUTOSAR 规范</span> 这些依赖怎样排进启动序列，见 <a href="a01.html">a01</a>。</p>
+<h2 id="ecuab">八、ECU 抽象、外部器件与 CDD</h2>
+<p>分层说明专门讨论了“外部驱动”：位于 µC 外、板上的器件，如外部 EEPROM、外部看门狗、外部 Flash，它们的驱动叫外部驱动，放在 ECU 抽象层，通过 MCAL 的驱动访问器件。原文举例：带 SPI 接口的外部 EEPROM 驱动经 SPI 驱动访问器件；并明确指出，SBC 中集成的收发器和看门狗也按这种方式支持。例外是内存映射的外部存储，其驱动可以直接访问 µC，因而放在 MCAL（页脚 32）。<span class="ev ds">AUTOSAR 规范</span></p>
+<p>这段话几乎是为 HB-1 写的。HB-1 上的 SBC 同时提供电源、复位、看门狗和 CANA 的收发器，全部经 SCB4 的 SPI（片选 0）访问。按标准的放法：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">HB-1 器件</th><th scope="col">连接</th><th scope="col">按标准放在哪一层</th><th scope="col">经过的 MCAL</th></tr></thead><tbody>
+<tr><td>SBC 内置 CAN 收发器（CANA）</td><td>SCB4 SPI 片选 0</td><td>ECU 抽象：CanTrcv（SPI 型）</td><td>Spi</td></tr>
+<tr><td>SBC 看门狗</td><td>同上</td><td>ECU 抽象：外部看门狗驱动，经 WdgIf 被 WdgM 使用</td><td>Spi</td></tr>
+<tr><td>独立 CAN 收发器（CANB）</td><td>P5.1 STB</td><td>ECU 抽象：CanTrcv（引脚型）</td><td>Dio</td></tr>
+<tr><td>外部 SPI NOR</td><td>SCB4 SPI 片选 1，P18.3 写保护</td><td>ECU 抽象：外部 Flash 驱动，经 MemIf 被 NvM/Fee 使用，或供更新组件直接使用</td><td>Spi、Dio</td></tr>
+<tr><td>安全元件</td><td>SCB4 SPI 片选 2，P11.0 复位</td><td>密码栈的驱动层，或 CDD（取决于供应商与架构）</td><td>Spi、Dio</td></tr>
+<tr><td>射频协处理器 A</td><td>SCB0 SPI、ICAN、握手线、P12.1 复位</td><td>多为 CDD；ICAN 部分可走标准 Can 栈</td><td>Spi、Can、Dio、Icu</td></tr>
+<tr><td>无线协处理器 B</td><td>SCB3（SPI 或 UART 装配选项）、握手线</td><td>多为 CDD</td><td>Spi 或供应商 UART 驱动</td></tr></tbody></table></div>
+<p>CANA 和 CANB 的对比很能说明问题：同样是“CAN 收发器”，一个要通过 SPI 写寄存器才能切换模式，一个只要拉一根引脚。CanTrcv 规范在依赖关系里写得很直白：DIO 用于访问经端口连接的收发器，SPI 用于访问经 SPI 连接的收发器。<span class="ev ds">AUTOSAR 规范</span> 于是，“让 CANA 进入正常模式”这件事依赖 Spi 已经初始化、SCB4 总线此刻空闲；“让 CANB 进入正常模式”只依赖 Port 和 Dio。两者在启动顺序和故障表现上都会不同，<a href="a11.html">a11</a> 会展开。</p>
+<p>复杂驱动适用于标准未覆盖的器件、时序极严的控制或迁移遗留代码。它可以跨越常规层次，向下直接访问硬件、向上直接对 RTE 提供接口；但必须自己说清中断与任务上下文、并发、资源所有权和恢复策略。最常见的坑是 CDD 和标准模块共用一个外设而没有仲裁：例如协处理器链路的 CDD 直接操作 SCB4，而 Spi 驱动正在同一条总线上读外部 Flash，片选和数据就会打架。共享 SCB4 时，正确做法是 CDD 也通过 Spi 驱动的序列（Sequence）和作业（Job）排队，而不是自己写 SCB 寄存器。</p>
+
+<h2 id="path-irq">九、路径一：SBC_INT_N 下降沿到应用</h2>
+<p>先看自下而上的一条路径。SBC 拉低 SBC_INT_N，意味着“SBC 有事件，请读我的状态寄存器”：可能是总线唤醒、欠压预警或看门狗将要超时。芯片侧的细节已在 <a href="../chip/c07.html#hb1">c07 第八节</a>走过：P2.1 是端口 2 的位 1，端口 2 的引脚中断汇总到系统中断 23，可以路由到 CM4 的某个 CPU 中断。本节只看软件分层。</p>
+<figure class="diagram inline-svg"><svg viewBox="0 0 780 400" role="img" aria-label="两条路径的分层时序：左侧 SBC_INT_N 中断自下而上经 Icu、外部器件驱动、Spi 到应用；右侧 CAN 发送自上而下经 Com、PduR、CanIf、Can 到收发器" style="width:100%;height:auto">
+<rect width="780" height="400" fill="#0d1726"/>
+<g font-size="12" fill="#dce7f2">
+<text x="190" y="22" text-anchor="middle" font-weight="700" font-size="13">路径一：中断上行</text><text x="590" y="22" text-anchor="middle" font-weight="700" font-size="13">路径二：发送下行</text>
+<g stroke="#3a5675"><line x1="20" y1="60" x2="760" y2="60"/><line x1="20" y1="120" x2="760" y2="120"/><line x1="20" y1="180" x2="760" y2="180"/><line x1="20" y1="250" x2="760" y2="250"/><line x1="20" y1="320" x2="760" y2="320"/></g>
+<g fill="#a9bdd1" font-size="11"><text x="24" y="54">应用 / RTE</text><text x="24" y="114">服务层</text><text x="24" y="174">ECU 抽象</text><text x="24" y="244">MCAL</text><text x="24" y="314">芯片</text><text x="24" y="390">板上</text></g>
+<rect x="100" y="330" width="170" height="40" rx="6" fill="#14202f" stroke="#b9c8ff"/><text x="185" y="355" text-anchor="middle">① SBC 拉低 P2.1</text>
+<rect x="100" y="262" width="170" height="44" rx="6" fill="#1b2b42" stroke="#f2c18b"/><text x="185" y="281" text-anchor="middle">② Icu 通道通知</text><text x="185" y="298" text-anchor="middle" font-size="11" fill="#a9bdd1">（ISR 上下文）</text>
+<rect x="100" y="190" width="170" height="50" rx="6" fill="#1b2b42" stroke="#b9c8ff"/><text x="185" y="210" text-anchor="middle">③ SBC 驱动记事件</text><text x="185" y="228" text-anchor="middle" font-size="11" fill="#a9bdd1">④ 任务中经 Spi 读状态</text>
+<rect x="100" y="128" width="170" height="44" rx="6" fill="#1b2b42" stroke="#8fe3c5"/><text x="185" y="148" text-anchor="middle">⑤ EcuM / BswM</text><text x="185" y="164" text-anchor="middle" font-size="11" fill="#a9bdd1">唤醒或模式请求</text>
+<rect x="100" y="68" width="170" height="44" rx="6" fill="#1d3550" stroke="#70d5d0"/><text x="185" y="94" text-anchor="middle">⑥ 应用收到事件</text>
+<g stroke="#70d5d0" stroke-width="1.6" marker-end="url(#ah)"><line x1="185" y1="330" x2="185" y2="308"/><line x1="185" y1="262" x2="185" y2="242"/><line x1="185" y1="190" x2="185" y2="174"/><line x1="185" y1="128" x2="185" y2="114"/></g>
+<rect x="500" y="68" width="180" height="44" rx="6" fill="#1d3550" stroke="#70d5d0"/><text x="590" y="94" text-anchor="middle">❶ Rte_Write → Com_SendSignal</text>
+<rect x="500" y="128" width="180" height="44" rx="6" fill="#1b2b42" stroke="#8fe3c5"/><text x="590" y="147" text-anchor="middle">❷ Com 打包 I-PDU</text><text x="590" y="163" text-anchor="middle" font-size="11" fill="#a9bdd1">PduR 路由</text>
+<rect x="500" y="190" width="180" height="50" rx="6" fill="#1b2b42" stroke="#b9c8ff"/><text x="590" y="210" text-anchor="middle">❸ CanIf_Transmit</text><text x="590" y="228" text-anchor="middle" font-size="11" fill="#a9bdd1">选 HTH、可选缓冲</text>
+<rect x="500" y="262" width="180" height="44" rx="6" fill="#1b2b42" stroke="#f2c18b"/><text x="590" y="289" text-anchor="middle">❹ Can_Write</text>
+<rect x="500" y="330" width="180" height="40" rx="6" fill="#14202f" stroke="#b9c8ff"/><text x="590" y="348" text-anchor="middle">❺ M_TTCAN 发送</text><text x="590" y="364" text-anchor="middle" font-size="11" fill="#a9bdd1">收发器 → 总线 B</text>
+<g stroke="#f2c18b" stroke-width="1.6" marker-end="url(#ah2)"><line x1="590" y1="112" x2="590" y2="126"/><line x1="590" y1="172" x2="590" y2="188"/><line x1="590" y1="240" x2="590" y2="260"/><line x1="590" y1="306" x2="590" y2="328"/></g>
+<path d="M680 350 C740 340 740 220 682 212" stroke="#8fe3c5" stroke-dasharray="5 4" fill="none" stroke-width="1.4" marker-end="url(#ah3)"/><text x="742" y="290" font-size="11" fill="#8fe3c5" text-anchor="end">❻ 确认上行</text>
+</g>
+<defs><marker id="ah" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" fill="#70d5d0"/></marker><marker id="ah2" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" fill="#f2c18b"/></marker><marker id="ah3" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" fill="#8fe3c5"/></marker></defs>
+</svg><figcaption>图 2：HB-1 上两条路径经过的层次（简化图）。左侧为假想的中断事件上行，右侧为假想的 CAN 发送下行与确认上行；实际模块链取决于配置。<span class="ev hyp">假想示例</span></figcaption></figure>
+<ol>
+<li><strong>引脚与复用（Port）。</strong>Port 配置把 P2.1 设为 GPIO 输入、打开输入缓冲；因为板上已有 47 kΩ 外部上拉，内部上拉可以不开。这一步发生在启动阶段，由 <code>Port_Init</code> 完成，运行时不再变化。</li>
+<li><strong>边沿检测与通知（Icu 或供应商的外部中断模块）。</strong>Icu 规范为这类需求提供了 <code>Icu_SetActivationCondition</code>（服务号 0x05，设置上升沿、下降沿或双沿）、<code>Icu_EnableNotification</code>（0x07）和 <code>Icu_EnableEdgeDetection</code>（0x16）等接口，都是同步的。<span class="ev ds">AUTOSAR 规范</span> 下降沿到来时，驱动在中断上下文里调用配置好的通知函数。至于这颗芯片的 Icu 是用 GPIO 端口中断还是借 TCPWM 捕获实现边沿检测，要看供应商 MCAL。<span class="ev todo">待核实</span></li>
+<li><strong>OS 中断对象。</strong>芯片侧的中断最终要成为 OS 的一个二类中断（Category 2）对象，OS 才能在其中允许激活任务、设置事件。中断源编号和硬件优先级在 R22-11 的 OsIsr 容器里没有标准参数，由 OS 供应商扩展提供（详见 <a href="../chip/c07.html#autosar">c07 第九节</a>和 <a href="a09.html">a09</a>）。</li>
+<li><strong>在 ISR 里只记事件。</strong>通知函数属于 SBC 驱动（ECU 抽象层的外部器件驱动）。它不应在中断上下文里直接发起 SPI 读：SCB4 上还挂着外部 Flash 和安全元件，Spi 驱动正在处理别的序列时插队，会破坏片选时序；而 SPI 本身可能也依赖 SCB4 的中断推进，在更高优先级的 ISR 里等待它完成会死锁。正确做法是置一个事件标志，然后返回。</li>
+<li><strong>在任务里经 Spi 读状态。</strong>SBC 驱动在自己的周期函数或被唤醒的任务里，用 Spi 的序列读取 SBC 状态。Spi 规范提供同步的 <code>Spi_SyncTransmit</code>（0x0A，返回 E_OK/E_NOT_OK）和异步的 <code>Spi_AsyncTransmit</code>（0x03），数据缓冲可用内部缓冲 <code>Spi_WriteIB</code>（0x02）或外部缓冲 <code>Spi_SetupEB</code>（0x05）。<span class="ev ds">AUTOSAR 规范</span> 选同步还是异步，要看这条总线上别的序列有多长、调用方能不能等。</li>
+<li><strong>交给系统服务。</strong>若状态显示是总线唤醒，SBC 驱动按 EcuM 的唤醒协议上报，例如调用 <code>EcuM_SetWakeupEvent</code>（服务号 0x0C，同步、不可重入且不可被中断）；随后由 EcuM 和 BswM 决定是否验证唤醒、是否请求通信。若是欠压预警，可能交给应用或 Dem。具体分工由系统设计决定。</li>
+<li><strong>到达应用。</strong>BswM 按规则请求模式切换，或者 RTE 把一个模式切换通知、一个数据元素送到电源事件处理 SWC 的 runnable。应用看到的是“电源事件：总线唤醒”，而不是“P2.1 下降沿”。</li></ol>
+<p>第 6 步还有一个容易被跳过的环节：<strong>唤醒验证</strong>。总线上的一个毛刺也可能让 SBC 报告“总线唤醒”，若直接据此启动全部通信，ECU 会被干扰反复叫醒，静态电流超标。EcuM 规范为此定义了验证协议：驱动先用 <code>EcuM_SetWakeupEvent</code> 报告“疑似唤醒”，EcuM 在验证超时时间内等待相关模块确认（对 CAN 来说，通常是收发器和控制器重新启动后确实收到了报文），确认后由 <code>EcuM_ValidateWakeupEvent</code>（服务号 0x14，同步、可重入）把它标为有效；超时未确认，则当作误唤醒丢弃，系统重新进入休眠。<span class="ev ds">AUTOSAR 规范</span> 验证超时取多长、哪些唤醒源需要验证，是集成者的配置；SBC 在验证期间保持什么模式，要对照 SBC 手册。<span class="ev todo">待核实</span></p>
+<p>这条路径展示了分层的一个核心收益：只要 SBC 换成另一款，或者中断线改到别的引脚，改动被限制在 Port/Icu 配置和 SBC 驱动里，应用不受影响。代价是延迟和复杂度：从下降沿到应用拿到事件，中间至少隔着一次任务调度和一次 SPI 传输。对 SBC 事件这类毫秒级的需求，这完全可以接受；对微秒级的实时控制，就要考虑 CDD。</p>
+
+<h2 id="path-can">十、路径二：应用发一帧到 CANB</h2>
+<p>再看自上而下的路径。假想某个车身 SWC 要把一个 8 位状态值发到总线 B。下表把每一步的 R22-11 接口、服务号和“成功”的真正含义列在一起，签名均逐项对照了各 SWS 第 8 章。<span class="ev ds">AUTOSAR 规范</span></p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">步骤</th><th scope="col">接口（服务号）</th><th scope="col">同步性</th><th scope="col">返回“成功”只表示</th></tr></thead><tbody>
+<tr><td>❶ 应用写数据</td><td><code>Rte_Write_&lt;p&gt;_&lt;o&gt;</code>，由 RTE 映射到 <code>Com_SendSignal(SignalId, SignalDataPtr)</code>（0x0A）</td><td>Com_SendSignal 为异步</td><td>E_OK：Com 接受了新值。若对应 I-PDU 组已停止，返回 COM_SERVICE_NOT_AVAILABLE</td></tr>
+<tr><td>❷ Com 打包并触发</td><td>按发送模式立即触发，或在 <code>Com_MainFunctionTx</code>（0x19）中周期触发</td><td>周期函数</td><td>I-PDU 被交给 PduR</td></tr>
+<tr><td>❸ 路由</td><td><code>PduR_ComTransmit</code>，即规范中的 <code>PduR_&lt;User:Up&gt;Transmit</code>（0x49）</td><td>同步</td><td>E_OK：下层接受了发送请求</td></tr>
+<tr><td>❹ 接口层</td><td><code>CanIf_Transmit(TxPduId, PduInfoPtr)</code>（0x49）</td><td>同步</td><td>E_OK：请求被接受，可能已写入硬件，也可能进了 CanIf 的发送缓冲</td></tr>
+<tr><td>❺ 驱动</td><td><code>Can_Write(Hth, PduInfo)</code>（0x06）</td><td>同步，可重入（线程安全）</td><td>E_OK：写命令被接受；CAN_BUSY：没有空闲的硬件发送缓冲</td></tr>
+<tr><td>❻ 确认上行</td><td><code>CanIf_TxConfirmation</code>（0x13）→ <code>PduR_CanIfTxConfirmation</code>（0x40）→ <code>Com_TxConfirmation</code>（0x40）</td><td>同步回调</td><td>这一帧确实在总线上发送成功（收到应答）</td></tr></tbody></table></div>
+<p>读这张表最重要的一点：<strong>只有第 ❻ 步才说明帧真的上了总线</strong>。前面每一步的 E_OK 都只表示“下一层接住了请求”。现场常见的误判是看到 <code>Com_SendSignal</code> 返回 E_OK，就认定“已经发出去了”；实际上 I-PDU 可能还在等周期、硬件缓冲可能被别的帧占着、控制器可能还在初始化状态。</p>
+<p>这张表还隐含了一组<strong>前提条件</strong>，任何一条不满足，发送都会停在中途：</p>
+<ul>
+<li><strong>控制器已启动。</strong>CanSM 通过 <code>CanIf_SetControllerMode</code>（0x03，异步）请求 Can 驱动执行 <code>Can_SetControllerMode(Controller, Transition)</code>（0x03，异步），把 CAN1_0 从停止状态带到启动状态。在芯片上，这对应 M_TTCAN 离开 INIT（见 <a href="../chip/c08.html">c08</a>）。</li>
+<li><strong>收发器已进入正常模式。</strong>CanIf 的 <code>CanIf_SetTrcvMode</code>（0x0D，异步）转到 <code>CanTrcv_SetOpMode(Transceiver, OpMode)</code>（0x01，异步），模式取 CANTRCV_TRCVMODE_NORMAL、STANDBY 或 SLEEP。对 CANB，这最终是一次 <code>Dio_WriteChannel</code> 改变 P5.1；STB 的有效极性以收发器手册为准。<span class="ev todo">待核实</span></li>
+<li><strong>通信已被允许。</strong>ComM 处于完全通信、Com 中相应 I-PDU 组已启动。否则 Com_SendSignal 会返回 COM_SERVICE_NOT_AVAILABLE。</li>
+<li><strong>时钟、引脚、中断已就绪。</strong>Mcu 已提供 CAN 外设时钟，Port 已把 P14.0/P14.1 切到 CAN1_0 功能，若驱动用中断方式确认发送，相关系统中断已路由并使能。</li></ul>
+<p>注意 CanIf 和 Can 的模式接口都是<strong>异步</strong>的：返回 E_OK 只说明请求被接受，真正切换完成要等驱动的指示回调（或周期函数里的状态轮询）。所以“上电后立刻发第一帧失败”往往不是谁写错了，而是请求发得比模式切换完成得早。这正是 CanSM、ComM 和 BswM 存在的原因：它们按状态机等待前提成立，再放行通信。</p>
+
+<h2 id="vendor">十一、标准规定什么，供应商和集成者决定什么</h2>
+<p>同一个“CAN 发送”，在不同项目里看起来可能完全不同，原因是它由三方共同决定。把三方的边界分清，读别人的配置和生成代码时才不会把供应商的习惯当成标准要求，也不会把标准没规定的东西当成“理所当然”。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">内容</th><th scope="col">标准规定</th><th scope="col">供应商实现决定</th><th scope="col">集成者配置决定</th></tr></thead><tbody>
+<tr><td>接口</td><td>函数名、参数、返回值、服务号、同步性、可重入性</td><td>是否实现某个可选接口；内部如何访问寄存器</td><td>是否启用可选接口（如版本信息、唤醒）</td></tr>
+<tr><td>错误处理</td><td>开发错误码、运行时错误和生产错误的种类</td><td>参数检查的深度、额外的私有诊断</td><td>是否打开开发错误检测</td></tr>
+<tr><td>中断</td><td>OS 的中断类别与可用服务</td><td>中断源编号、优先级编码、向量表组织</td><td>每个中断归哪个核、优先级多少</td></tr>
+<tr><td>调度</td><td>周期函数的命名与“不得等待”等约束</td><td>周期函数内部一次做多少工作</td><td>周期函数映射到哪个任务、周期多少、先后顺序</td></tr>
+<tr><td>硬件特性</td><td>不涉及</td><td>是否使用 DMA、IPC、硬件过滤等芯片特性</td><td>引脚、时钟、实例、缓冲数量等具体取值</td></tr></tbody></table></div>
+<p>本站其余各章都按这三列来写：标准接口逐字对照规范；供应商差异只说“常见有哪几类”，不写具体厂商的私有参数名；集成取值一律用假想示例。读者到了真实项目里，应先找到供应商的模块手册，确认第二列，再去看第三列的实际配置。</p>
+<h2 id="calc">十二、纸面算例：一帧最坏要等多久</h2>
+<p>设 CANB 跑 250 kbit/s 经典 CAN，标准帧、8 字节数据；该 I-PDU 为周期发送，Com_MainFunctionTx 所在任务周期 10 ms，任务启动抖动最多 0.4 ms；总线上比它优先级高的帧在最坏情况下有 2 帧排在前面。<span class="ev hyp">假想示例</span> 问：应用写入新值到帧在总线上发完，最坏要多久？</p>
+<div class="calc">① 一帧最长位数（标准帧，含最坏位填充与帧间隔）
+   8n + 47 + ⌊(34 + 8n − 1) / 4⌋，n = 8
+   = 64 + 47 + ⌊97 / 4⌋ = 111 + 24 = 135 bit
+② 一帧最长时间 = 135 bit ÷ 250 kbit/s = 0.54 ms
+③ 等待 Com 周期：刚错过一次触发，最多等 10 ms，加抖动 0.4 ms
+④ 总线阻塞：
+   一帧低优先级帧正在发送，不可打断   1 × 0.54 = 0.54 ms
+   两帧高优先级帧先赢得仲裁           2 × 0.54 = 1.08 ms
+⑤ 本帧自身发送                        1 × 0.54 = 0.54 ms
+最坏延迟 ≈ 10 + 0.4 + 0.54 + 1.08 + 0.54 = 12.56 ms</div>
+<p>这个算例说明两件事。第一，在周期发送下，延迟主要来自<strong>软件周期</strong>（10 ms），总线本身只占约 2.2 ms；想缩短延迟，先看 Com 的发送模式（周期、直接触发还是混合）和周期函数的任务映射，而不是先去调位时序。第二，算例里每一项都属于不同的层：周期属于 Com 配置和 RTE/SchM 映射，抖动属于 OS 调度，阻塞属于网络矩阵中各帧的优先级，帧长属于物理层和 Can 驱动。没有分层的视角，就无法把一个“偶尔晚到”的问题拆到具体模块。<a href="../chip/c08.html#timing">c08 的位时序一节</a>给出 250 kbit/s 下的位时间如何由时钟分频得到。</p>
+<p>反过来也可以估算路径一的延迟：假设 SBC 驱动的周期函数每 10 ms 运行一次，一次 SPI 读状态在 SCB4 空闲时耗时 0.1 ms，但若正赶上外部 Flash 的一次 256 字节读取（假设 SPI 时钟 8 MHz，约 0.26 ms 加片选间隔），则最坏延迟约为 10 + 0.26 + 0.1 ≈ 10.4 ms，再加任务抖动。<span class="ev hyp">假想示例</span> 如果需求要求 1 ms 内响应 SBC 欠压预警，这个架构就不满足，需要把读状态改到一个由通知直接激活的高优先级任务里，或缩短总线上其他序列的长度。</p>
+
+<h2 id="gpio">十三、入门案例：逻辑“打开”不等于电平 HIGH</h2>
+<p>最短的一条路径是数字输出。另设一个完全虚构的指示器：输入为<strong>低电平有效</strong>，芯片输出低电平时点亮。真实电路也可能是高有效，或需要额外驱动级；这里不指定封装脚，也不表示芯片引脚可以直接驱动负载。<span class="ev hyp">假想示例</span></p>
+<figure class="manual-figure"><div class="figure-scroll" tabindex="0" role="region" aria-label="可横向滚动的假想 GPIO 时序图"><img class="wide-diagram" src="diagrams/gpio-path.svg" alt="假想 GPIO 路径：启动阶段先经 Port 配置引脚；运行时应用经 RTE、I/O 抽象和 Dio 将请求传到引脚"></div><figcaption>图 3：假想 GPIO 时序——先做引脚初始化，再让逻辑请求向硬件传递。不是固定接口或真实工程调用关系。<a href="diagrams/gpio-path.svg">打开原图</a> · <a href="diagrams/gpio-path.puml">PlantUML 源文件</a></figcaption></figure>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">应用想要的状态</th><th scope="col">抽象层的转换</th><th scope="col">Dio 写入</th><th scope="col">现象</th></tr></thead><tbody>
+<tr><td>请求打开</td><td>按低有效约定取反</td><td>STD_LOW</td><td>点亮</td></tr><tr><td>请求关闭</td><td>按低有效约定取反</td><td>STD_HIGH</td><td>熄灭</td></tr></tbody></table></div>
+<p>如果应用直接把“打开 = TRUE”当成 HIGH 写下去，就会得到熄灭。这不是 Dio “写反了”，而是逻辑和电平之间缺少明确映射。分层说明对 I/O 硬件抽象的定位正是“抽象掉 µC 引脚连接和信号电平反相”（页脚 41）。HB-1 上同类的例子是复位线：P11.1 COPB_RST_N 和 P12.1 COPA_RST_N 是低有效、开漏，应用说“复位协处理器”，到 Dio 必须是写低；而它们的开漏属性又必须在 Port 里配对（见 <a href="../chip/c06.html">c06</a>）。逻辑层、驱动层、电气层各管一段，缺一不可。</p>
+
+<h2 id="build">十四、配置、生成、编译、运行：四件不同的事</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">阶段</th><th scope="col">输入与输出</th><th scope="col">常见误区</th></tr></thead><tbody>
+<tr><td>系统与 ECU 配置</td><td>组件、接口、硬件资源、任务和模块参数，形成工具可读的描述</td><td>把文件扩展名当作配置一致的证明</td></tr>
+<tr><td>代码生成</td><td>配置工具按版本生成配置数据、RTE、调度代码和头文件</td><td>生成成功就以为引脚、频率和外部线路正确</td></tr>
+<tr><td>编译与链接</td><td>源码、生成物和库组合成镜像，产出映射文件</td><td>编译通过就以为初始化完成、时序满足</td></tr>
+<tr><td>启动与验证</td><td>芯片在明确硬件环境中启动，按计划检查任务、服务和外设</td><td>进得了一个函数，就宣称所有功能正常</td></tr></tbody></table></div>
+<p>配置参数还分预编译、链接时和后构建三类，修改后需要重做的步骤不同。分层说明给过一个后构建例子：CAN 驱动只以目标代码交付，初始化时从多个配置集中选一个（页脚 131）。这些概念以及上电后谁按什么顺序初始化谁，是 <a href="a01.html">a01 配置与初始化</a>的主题；最小可运行的启动链在 <a href="../minimum/s05.html">s05</a> 有逐步演示。</p>
+
+<h2 id="debug">十五、排障：沿层次往下找证据</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">症状</th><th scope="col">先取什么证据</th><th scope="col">下一步</th></tr></thead><tbody>
+<tr><td>应用写了信号，总线上没有帧</td><td>Com_SendSignal 的返回值；是否收到 Com_TxConfirmation</td><td>返回 COM_SERVICE_NOT_AVAILABLE 查 I-PDU 组与 ComM；返回 E_OK 但无确认，往下查 CanIf/Can</td></tr>
+<tr><td>Can_Write 频繁返回 CAN_BUSY</td><td>硬件发送缓冲数量与占用；CanIf 是否配置发送缓冲</td><td>查是否有帧因仲裁失败长期占着缓冲，或控制器其实处于错误被动、总线关闭</td></tr>
+<tr><td>控制器启动了，CANB 仍无波形</td><td>P5.1 实测电平；CanTrcv 模式指示</td><td>STB 极性或 Dio 通道映射错误；Port 是否把 P5.1 配成输出</td></tr>
+<tr><td>CANA 偶发收发器模式切换失败</td><td>Spi 序列的结果；SCB4 上同时进行的其他序列</td><td>检查 CanTrcv 的 SPI 访问是否与外部 Flash、安全元件的序列冲突，是否在 ISR 里发起</td></tr>
+<tr><td>SBC 事件偶尔丢失</td><td>P2.1 上的下降沿次数与驱动记录的事件次数</td><td>查端口中断是否只清了读到的位、是否与 P2.0 共享系统中断 23（见 c07）、通知是否被关闭</td></tr>
+<tr><td>Dio 写了，引脚不动</td><td>HSIOM 选择、GPIO 驱动模式</td><td>Port 未把该脚配成 GPIO 输出，或被后续初始化覆盖；Dio 本身没有初始化函数</td></tr>
+<tr><td>只在负载高时出问题</td><td>任务执行时间、周期函数的实际间隔</td><td>量化最坏延迟，对照第十二节的分项；查资源锁与中断屏蔽时长</td></tr></tbody></table></div>
+<p>排障的总原则：<strong>找第一个缺少证据的层</strong>，而不是最后一个可见的模块。把每层的“输入是否到达”“输出是否发生”“成功的判据是什么”写成一行，第一行出现“未知”的地方，就是该花时间的地方。</p>
+
+<h2 id="quiz">十六、自测</h2>
+<div class="quiz">
+<details><summary>1. RTE 是不是 OS？BSW 的周期函数由谁安排进任务？</summary><p>不是。OS 负责任务和中断调度；RTE 连接组件与组件、组件与 BSW。分层说明把 BSW 调度器交给 RTE 生成器，周期函数由集成者配置、与 RTE 一起生成（页脚 145），所以要到 RTE/SchM 的任务映射里找周期函数的实际调用点。</p></details>
+<details><summary>2. HB-1 的 SBC 看门狗应放在哪一层？为什么不是 MCAL 的 Wdg？</summary><p>放在 ECU 抽象层，作为外部看门狗驱动经 WdgIf 被 WdgM 使用。MCAL 的 Wdg 驱动面向片内的 WDT/MCWDT；片外器件经 Spi 访问，按分层说明应由 ECU 抽象层的外部驱动负责（页脚 32、45）。</p></details>
+<details><summary>3. Com_SendSignal 返回 E_OK，能说明帧已经发出吗？</summary><p>不能。它是异步服务，E_OK 只表示 Com 接受了新值。帧真正在总线上发送成功的证据是 Com_TxConfirmation（由 CanIf_TxConfirmation 经 PduR 转来）。</p></details>
+<details><summary>4. 为什么不应在 SBC_INT_N 的通知函数里直接调用 Spi_SyncTransmit 读状态？</summary><p>通知在中断上下文中运行。SCB4 同时服务外部 Flash 和安全元件，在 ISR 里插入同步传输会和正在进行的序列冲突；若 SPI 自身依赖中断推进，还可能在高优先级 ISR 中等待而死锁。应只记事件，在任务里读。</p></details>
+<details><summary>5. CANA 和 CANB 的收发器模式切换，各依赖哪些 MCAL 模块？</summary><p>CANA 的收发器在 SBC 内，经 SPI 控制，依赖 Spi（以及 Port 和 Mcu）；CANB 是独立收发器，靠 P5.1 引脚控制，依赖 Dio 和 Port。CanTrcv 规范明确列出 DIO 与 SPI 两种访问方式。</p></details>
+<details><summary>6. 第十二节算例中，想把最坏延迟降到 3 ms 以内，最该先改哪一项？</summary><p>先改 Com 的发送方式或周期：10.4 ms 的软件等待占了绝大部分。可以改为数据变化时直接触发，或缩短周期函数周期；总线阻塞和帧长合计约 2.2 ms，即使提高波特率也只能小幅改善。</p></details>
+</div>
+
+<h2 id="sources">十七、来源与边界</h2>
+<p class="source">AUTOSAR CP R22-11（以下页码除分层说明外均为 PDF 页码）：<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_EXP_LayeredSoftwareArchitecture.pdf">Layered Software Architecture</a>（ID 53，页脚编号 23–29、32、38、41、42、45、131、145–146）；<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_PortDriver.pdf">Port Driver</a>（ID 40，第 26 页 Port_Init）；<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_DIODriver.pdf">DIO Driver</a>（ID 20，第 31–40 页）；<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_ICUDriver.pdf">ICU Driver</a>（ID 23，第 43、45、55 页）；<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_SPIHandlerDriver.pdf">SPI Handler/Driver</a>（ID 38，第 46、48、52、58 页）；<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_COM.pdf">COM</a>（ID 15，第 88、110、116 页）；<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_PDURouter.pdf">PDU Router</a>（ID 35，第 76、79 页）；<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_CANInterface.pdf">CAN Interface</a>（ID 12，第 81、84、93、109 页）；<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_CANDriver.pdf">CAN Driver</a>（ID 11，第 66、80 页）；<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_CANTransceiverDriver.pdf">CAN Transceiver Driver</a>（ID 71，第 33 页，依赖关系见第 1 章）；<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_ECUStateManager.pdf">ECU State Manager</a>（ID 78，第 130 页 EcuM_SetWakeupEvent）；<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_RTE.pdf">RTE</a>（ID 84，Rte_Write/Rte_Read 形式）。芯片事实经本站 chip 卷转引 CYT2BL Datasheet 002-28876 Rev.*J 与 Registers TRM 002-29852。</p>
+<p><strong>哪些是假想：</strong>HB-1 板卡（据真实原理图改写，去除了身份与型号信息）；两个 SWC；第十二节的波特率、周期、抖动、阻塞帧数与 SPI 时钟；第十三节的低有效指示器。<strong>哪些待核实：</strong>本芯片 MCAL 的 Icu 是否支持以 GPIO 端口中断作为通道；CANB 收发器 STB 的有效极性；SBC 的具体寄存器与默认模式；各模块在所用供应商版本中的可选 API 是否启用。帧长公式为经典 CAN 标准帧最坏位填充的常用估算，CAN FD 需另算。</p>
+<div class="pager"><a href="index.html">← AUTOSAR 专题目录</a><a class="nx" href="a01.html">配置与初始化 →</a></div>
+</main></div></body></html>

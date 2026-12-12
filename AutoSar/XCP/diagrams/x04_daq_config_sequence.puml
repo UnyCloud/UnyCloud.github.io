@@ -1,0 +1,32 @@
+@startuml
+!include _style.puml
+title 动态 DAQ 完整配置时序（VZC-1 变体A，2 列表 / 3 ODT / 6 信号）
+
+participant "Master\n0x7A0 →" as M
+participant "Slave VZC-1\n← 0x7A1" as S
+database "动态池\n6144 B" as P
+
+== ① 能力查询 ==
+M -> S : DA (PROCESSOR_INFO) / D9 (RESOLUTION_INFO)
+S --> M : FF 93 20 00 06 00 / FF 01 07 01 07 32 01 00
+
+== ② 分配骨架（顺序不可颠倒） ==
+M -> S : D6  FREE_DAQ
+S -> P : 池指针归零
+M -> S : D5 00 02 00 (ALLOC_DAQ ×2) + D4 (ALLOC_ODT: 2, 1)
+M -> S : D3 (ALLOC_ODT_ENTRY: 2, 2, 2)
+S -> P : 2×16 + 3×12 + 6×8 = 116 B 已用
+
+== ③ 填写条目 ==
+M -> S : E2 00 00 00 00 00 (DAQ0/ODT0/E0) + 2×E1 (Spd, Cur)
+M -> S : E2 00 00 00 01 00 (跨 ODT 必重设) + 2×E1 (Trq, Volt)
+M -> S : E2 00 01 00 00 00 (DAQ1/ODT0/E0) + 2×E1 (State, Temp)
+
+== ④ 模式与同步启动 ==
+M -> S : E0 10 00 00 00 00 01 FF (DAQ0→Ev0) + E0 ... (DAQ1→Ev1)
+M -> S : DE 02 00 00 (select DAQ0) / DE 02 01 00 (select DAQ1)
+S --> M : FF 00 (FIRST_PID=0x00) / FF 02 (FIRST_PID=0x02)
+M -> S : DD 01  START_STOP_SYNCH (Start Selected)
+S --> M : FF
+S -> M : 00 TS Spd Cur / 01 Trq Volt (5ms) & 02 TS State Temp (10ms)
+@enduml

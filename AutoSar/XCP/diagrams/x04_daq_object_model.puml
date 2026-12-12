@@ -1,0 +1,51 @@
+@startuml
+!include _style.puml
+title DAQ 对象模型：Event → DAQ list → ODT → ODT Entry
+top to bottom direction
+hide circle
+hide methods
+
+class "Event Channel（ECU 固化，只读）" as EV {
+  编号 0..MAX_EVENT_CHANNEL-1
+  TIME_CYCLE × TIME_UNIT（低半字节）
+  PRIORITY（0xFF 最高）
+  MAX_DAQ_LIST（0xFF 不限）
+  CONSISTENCY：ODT / DAQ / EVENT
+}
+
+class "DAQ List（Master 配置）" as DL {
+  DAQ_LIST_NUMBER（WORD）
+  DIRECTION：DAQ 或 STIM
+  TIMESTAMP / PID_OFF / DTO_CTR
+  PRESCALER ≥ 1，PRIORITY
+  FIRST_PID（启动时 Slave 返回）
+}
+
+class "ODT = 一个 DTO 报文" as ODT {
+  ODT_NUMBER（列表内相对，从 0 起）
+  绝对 PID = FIRST_PID + ODT_NUMBER
+  净荷 ≤ MAX_DTO − 头部
+}
+
+class "ODT Entry = 一段内存" as ENT {
+  ADDRESS（DWORD）+ ADDR_EXT
+  SIZE[AG] ≤ MAX_ODT_ENTRY_SIZE
+  BIT_OFFSET（0xFF = 整个元素）
+}
+
+EV "1" o-- "0..MAX_DAQ_LIST" DL : 触发采样 >
+DL "1" *-- "1..252" ODT : 包含 >
+ODT "1" *-- "1..255" ENT : 包含 >
+
+note right of DL
+  VZC-1 例：
+  DAQ0 → Event0 EV_5MS_CPU1
+  DAQ1 → Event1 EV_10MS_CPU1
+  动态池 6144 B，最多 32 个列表
+end note
+
+note right of ENT
+  例：0x70014820 / 2 B
+  = VzcMotorSpd（SWORD）
+end note
+@enduml

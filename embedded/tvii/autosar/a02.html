@@ -1,0 +1,477 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Mcu、Port、Dio 如何分别连接芯片时钟、复用和 GPIO？"><title>a02 时钟与引脚 | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="deep.css"><script src="a02.js" defer></script><link rel="stylesheet" href="../shared/v3-stage.css"><script src="../shared/v3-stage.js" defer></script><script src="wave3a-v3.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script></head>
+<body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录"><header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ AUTOSAR 专题</a><a class="home" href="../index.html">⌂ 全书总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell"><aside id="sidebar" aria-label="AUTOSAR 与芯片专题"><div class="vol-h">AUTOSAR 与芯片 · 16 章</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li><li><a href="a00.html"><span class="no">a00</span><span>AUTOSAR 是什么</span></a></li><li><a href="a01.html"><span class="no">a01</span><span>配置与初始化</span></a></li><li><a href="a02.html" class="active" aria-current="page"><span class="no">a02</span><span>时钟与引脚</span></a></li><li><a href="a03.html"><span class="no">a03</span><span>CAN 通信栈</span></a></li><li><a href="a04.html"><span class="no">a04</span><span>定时、PWM 和模拟输入</span></a></li><li><a href="a05.html"><span class="no">a05</span><span>非易失存储与看门狗</span></a></li><li><a href="a06.html"><span class="no">a06</span><span>诊断与通信</span></a></li><li><a href="a07.html"><span class="no">a07</span><span>密码与 HSM</span></a></li><li><a href="a08.html"><span class="no">a08</span><span>内存分段与 MemMap</span></a></li><li><a href="a09.html"><span class="no">a09</span><span>OS、中断与临界区</span></a></li><li><a href="a10.html"><span class="no">a10</span><span>SPI、串行外设与片选</span></a></li><li><a href="a11.html"><span class="no">a11</span><span>CAN 网络状态与收发器</span></a></li><li><a href="a12.html"><span class="no">a12</span><span>LIN 和其他通信</span></a></li><li><a href="a13.html"><span class="no">a13</span><span>诊断、错误与运行监测</span></a></li><li><a href="a14.html"><span class="no">a14</span><span>电源模式、唤醒和看门狗</span></a></li><li><a href="a15.html"><span class="no">a15</span><span>硬件相关扩展与测试</span></a></li></ol><div class="vol-nav"><a href="../index.html">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">AUTOSAR 与芯片 · a02</div>
+<h1>时钟与引脚：Mcu、Port、Dio 怎样落到 CYT2BL</h1>
+<p class="lede">三个最先被初始化的 MCAL 驱动，管的是芯片上最基础的三件事：时钟从哪里来，引脚接给谁，GPIO 现在是什么电平。本章逐条对照 AUTOSAR CP R22-11 的三份规范，把每个标准接口和配置参数落到 CYT2BL 的寄存器上，并用课堂板 HB-1 的复位线、装配选项和片选线走一遍完整的配置与调用。</p>
+<div class="notice"><strong>证据范围：</strong>接口签名、Service ID、同步/异步、可重入性、DET 错误码和 ECUC 参数名逐字取自 R22-11 的 SWS MCU Driver、SWS Port Driver、SWS DIO Driver 与 SWS ECU State Manager，章节与 PDF 页码在每处标出。芯片侧引用 Datasheet 002-28876 Rev.*J（D1）、Registers TRM 002-29852 Rev.*E（D2）、Architecture TRM 002-19314 Rev.*J（D3）以及本站芯片卷的结论。课堂板 HB-1 是据一份真实原理图改写的假想板卡，所有配置值都是假想示例；供应商实现的具体行为一律标为待核实。</div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#v3-a02-microscope">🔬 00 V3 显微镜：Mcu 三步切钟 + Port 零毛刺复用 + Dio 电平协同剧场</a></li>
+<li><a href="#problem">一个上电就误动作的复位线</a></li>
+<li><a href="#concept">一句话概念与规范入口</a></li>
+<li><a href="#layers">分层位置：谁调用、谁初始化什么寄存器</a></li>
+<li><a href="#mcu-api">Mcu 接口逐条核对</a></li>
+<li><a href="#clock-seq">时钟启动序列落到 CYT2BL</a></li>
+<li><a href="#reset">复位原因：标准枚举与芯片寄存器</a></li>
+<li><a href="#mode-ram">Mcu_SetMode 与 Mcu_InitRamSection</a></li>
+<li><a href="#port-api">Port 接口与运行期修改</a></li>
+<li><a href="#port-cfg">Port 配置结构</a></li>
+<li><a href="#dio-api">Dio 接口、通道组与原子性</a></li>
+<li><a href="#chipmap">标准参数到寄存器的对照表</a></li>
+<li><a href="#hb1">课堂板 HB-1：从原理图到配置</a></li>
+<li><a href="#vendor">标准与供应商实现的边界</a></li>
+<li><a href="#lab">动手：Port/Dio 配置核对器</a></li>
+<li><a href="#debug">排障：症状、证据、下一步</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#sources">来源与边界</a></li>
+</ol></nav>
+
+
+<h2 id="v3-a02-microscope">零、时钟与引脚显微镜：Mcu 切主频、Port 防毛刺与 Dio 边界剧场</h2>
+<div class="v3-hero-badges">
+  <span class="v3-pill">🔬 Mcu/Port/Dio 三模块协同显微镜</span>
+  <span class="v3-pill">⚡ 4 套标准切钟/漏Distribute/毛刺/锁死SWD剧本</span>
+  <span class="v3-pill">📐 UML 图解（可放大）</span>
+  <span class="v3-pill warn">🛡 时钟与端口逐行审计器</span>
+</div>
+<div class="v3-analogy-grid">
+  <div class="v3-card"><strong>1. Mcu 切钟必须走三步</strong><span>Mcu_InitClock 启动 PLL → 轮询 MCU_PLL_LOCKED → Mcu_DistributePllClock 切主频！漏最后一步就永远 8 MHz！</span></div>
+  <div class="v3-card"><strong>2. Port 管身份证与长相</strong><span>一次性定死全片引脚复用（HSIOM）、方向、上下拉与安全初始电平，严禁运行时乱改 SWD 引脚！</span></div>
+  <div class="v3-card"><strong>3. Dio 只管读 0 和写 1</strong><span>Dio 绝不修改方向和复用！把“怎么接线”留给 Port，把“输出高/低”留给 Dio，极简且原子安全！</span></div>
+  <div class="v3-card"><strong>4. 零毛刺写顺序铁律</strong><span>低有效控制脚（如外设复位/片选）须先预装安全初始电平再使能输出驱动，杜绝开机瞬间闪低误复位！</span></div>
+</div>
+
+<div id="a02-mcu-port-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ① · Mcu (SRSS/PLL) → Port (HSIOM) → Dio (GPIO) 协同显微镜</h3>
+    <span class="ev ds">AUTOSAR R22-11 Mcu / Port / Dio SWS · CYT2BL</span>
+  </div>
+  <div class="v3-controls">
+    <label for="a02-sc" style="color:#9cb8d4;font-size:.88rem">配置剧本：</label>
+    <select id="a02-sc">
+      <option value="ok">✅ 正常全通：InitClock → 等 PLL_LOCKED → DistributePll(160M) → Port 一次性定型 → Dio 翻转</option>
+      <option value="no_dist">💥 惨案 1：漏调 Mcu_DistributePllClock → PLL 锁了但系统仍跑 8 MHz IMO，CAN 全乱码！</option>
+      <option value="port_glitch">💥 惨案 2：低有效复位/片选脚先切输出后置高 → 上电瞬间闪低几微秒把外设误复位！</option>
+      <option value="swd_brick">💥 惨案 3：Port 配置表手滑把 SWDIO/SWCLK 改成了普通 GPIO → 一上电调试器当场失联！</option>
+    </select>
+    <button type="button" id="a02-auto" class="v3-btn primary">▶ 自动慢放配钟配脚</button>
+    <button type="button" id="a02-next" class="v3-btn">下一拍 →</button>
+    <button type="button" id="a02-reset" class="v3-btn">重置</button>
+  </div>
+  <div class="v3-svg-stage" aria-label="🔬 实验 ① · Mcu (SRSS/PLL) → Port (HSIOM) → Dio (GPIO) 协同显微镜">
+    <svg viewBox="0 -8 680 180" width="680" height="180" role="img" aria-label="🔬 实验 ① · Mcu (SRSS/PLL) → Port (HSIOM) → Dio (GPIO) 协同显微镜">
+      <defs><marker id="a02m-cy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#3DDBD9"/></marker></defs>
+      <path id="w-a2-1" d="M 186 86 L 246 86" fill="none" stroke="#60A5FA" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a02m-cy)"/>
+      <path id="w-a2-2" d="M 436 86 L 494 86" fill="none" stroke="#3DDBD9" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a02m-cy)"/>
+      <path id="w-a2-3" d="M 580 130 L 580 154 L 340 154 L 340 130" fill="none" stroke="#34D399" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a02m-cy)"/>
+      <g id="b-a2-mcu"><rect x="14" y="36" width="172" height="94" rx="10" fill="#13253A" stroke="#60A5FA" stroke-width="1.6"/><text x="100" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#93C5FD">Mcu (SRSS)</text><text x="100" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">InitClock + PLL 锁定</text><text x="100" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">16M ECO → 160M</text></g>
+      <g id="b-a2-dist"><rect x="248" y="36" width="188" height="94" rx="10" fill="#102C32" stroke="#3DDBD9" stroke-width="1.6"/><text x="342" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#3DDBD9">DistributePll</text><text x="342" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">切主时钟开关+WS</text><text x="342" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">不调永远 8MHz!</text></g>
+      <g id="b-a2-port"><rect x="496" y="36" width="170" height="94" rx="10" fill="#132F26" stroke="#34D399" stroke-width="1.6"/><text x="581" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#6EE7B7">Port + Dio</text><text x="581" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">HSIOM 复用 + 电平</text><text x="581" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">先初值再开驱动!</text></g>
+      <g id="a02-orb" class="v3-orb" style="opacity:0">
+        <rect x="-56" y="-13" width="112" height="26" rx="13" fill="#156B70" stroke="#8FE3C5" stroke-width="2"/>
+        <text id="a02-orb-txt" x="0" y="4" text-anchor="middle" font-size="10.5" font-weight="700" font-family="Consolas,monospace" fill="#FFFFFF">待命</text>
+      </g>
+    </svg>
+    <small id="a02-svg-cap" class="v3-svg-caption">待命</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="a02-m-clk"><small>当前主频</small><strong>—</strong></div>
+    <div class="v3-metric" id="a02-m-pll"><small>PLL 锁相环</small><strong>—</strong></div>
+    <div class="v3-metric" id="a02-m-port"><small>Port / HSIOM</small><strong>—</strong></div>
+    <div class="v3-metric" id="a02-m-dio"><small>Dio 电平</small><strong>—</strong></div>
+  </div>
+  <div id="a02-verdict" class="v3-verdict"></div>
+</div>
+
+<div id="a02-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🛡 实验 ② · Mcu 切钟与 Port/Dio 配置逐行审计器</h3>
+    <div style="display:flex;gap:.4rem;flex-wrap:wrap">
+      <button type="button" class="v3-btn primary" data-audit-mode="good">✅ 合规标杆配置</button>
+      <button type="button" class="v3-btn danger" data-audit-mode="bad">💥 高危排雷反例</button>
+    </div>
+  </div>
+  <div class="v3-audit-grid">
+    <div class="v3-audit-list" data-audit-list></div>
+    <div class="v3-verdict" data-audit-detail>点击左侧任一行配置/代码，查看逐行工程裁决。</div>
+  </div>
+</div>
+
+<div class="v3-diagram-grid">
+  <figure class="v3-diagram-card">
+    <img src="diagrams/v3-a02-mcu-port.svg" alt="CYT2BL 上 AUTOSAR Mcu / Port / Dio 职责切分与硬件映射图" loading="lazy">
+    <figcaption>
+      <span><strong>高清 PlantUML 图解：</strong>CYT2BL 上 AUTOSAR Mcu / Port / Dio 职责切分与硬件映射图</span>
+      <span class="v3-diagram-actions">
+        <button type="button" class="v3-btn primary" data-v3-zoom-src="diagrams/v3-a02-mcu-port.svg" data-v3-zoom-title="CYT2BL 上 AUTOSAR Mcu / Port / Dio 职责切分与硬件映射图">🔍 180% 放大查看</button>
+        <a class="v3-btn" href="diagrams/v3-a02-mcu-port.puml" download style="text-decoration:none">⬇ .puml 源码</a>
+      </span>
+    </figcaption>
+  </figure>
+</div>
+
+
+<h2 id="problem">一、本篇解决什么问题：一个上电就误动作的复位线</h2>
+<p>课堂板 HB-1 上，P11.1 引出一根 <code>COPB_RST_N</code>，低电平让无线协处理器 B 复位。原理图里这根线是开漏的：协处理器一侧有上拉，MCU 只负责“拉低”或“放手”。<span class="ev board">假想板卡</span> 设想新同事第一次把这根线配进工具：Port 里选了 GPIO 模式、方向输出，初始电平保持默认，Dio 里建了一个通道。上电后示波器上看到一个现象：MCU 复位释放后约几十微秒，这根线出现一个短暂的低脉冲，协处理器 B 被意外复位了一次。之后应用代码再调用 <code>Dio_WriteChannel</code> 把它拉高，一切又正常。</p>
+<p>这个毛刺牵涉三个问题，正好对应本章的三个驱动：</p>
+<ul>
+<li><strong>初始电平写在哪一步？</strong>SWS_Port_00055 要求 <code>Port_Init</code> 在把引脚设为输出<em>之前</em>先把输出锁存器设为配置的默认电平。如果 <code>PortPinLevelValue</code> 留在默认的低电平，Port_Init 本身就会把复位拉下去，与驱动实现得对不对无关，是配置错了。</li>
+<li><strong>开漏这种电气属性在标准里有没有参数？</strong>没有。R22-11 的 <code>PortPin</code> 容器只有方向、初始电平、模式、两个“是否可改”开关和分区引用；驱动方式（推挽、开漏、上拉）是供应商扩展参数。如果工具里漏设，CYT2BL 的 <code>GPIO_PRTx_CFG.DRIVE_MODE</code> 就会按供应商默认值写入，开漏线可能被推挽驱动。</li>
+<li><strong>Port_Init 之前引脚是什么状态？</strong>复位后 HSIOM 全为 0（GPIO），<code>DRIVE_MODE</code> 为 0（高阻），输入缓冲关闭（<code>IN_EN=0</code>）。这段时间引脚的电平只由外部电路决定。从 MCU 复位释放到 EcuM 调用 Port_Init 之间还有启动代码、C 运行环境初始化和 Mcu 时钟配置；这段“无人管”的时间要靠板上的上拉兜住。</li>
+</ul>
+<p>本章就从这三个问题出发，把 Mcu、Port、Dio 的标准接口、配置参数、调用顺序和芯片寄存器一一对上，最后给出一套可以拿去评审配置的核对规则。</p>
+
+<h2 id="concept">二、一句话概念与规范入口</h2>
+<p><strong>一句话：</strong>Mcu 驱动让芯片“有正确的时钟、知道为什么复位、能进出低功耗”；Port 驱动让每个引脚“接给正确的外设、处于正确的方向和初始电平”；Dio 驱动在 Port 把引脚配成 GPIO 之后，读写这些引脚的电平。三者都属于 MCAL（微控制器抽象层），都由 EcuM 在 OS 启动前初始化，都没有周期函数。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">资料</th><th scope="col">本章用到的部分</th><th scope="col">PDF 页</th></tr></thead><tbody>
+<tr><td>AUTOSAR_SWS_MCUDriver（R22-11，文档 ID 31，54 页）</td><td>§7.2 错误分类；§8.2 类型；§8.3 函数（Mcu_Init 至 Mcu_GetRamState）；§8.4/8.5 无回调、无周期函数；§10 配置</td><td>17–19、21–24、24–34、41–54</td></tr>
+<tr><td>AUTOSAR_SWS_PortDriver（文档 ID 40，44 页）</td><td>§7.2 错误码；§8.3 函数；§10.2 PortGeneral / PortContainer / PortPin</td><td>22、26–30、34–42</td></tr>
+<tr><td>AUTOSAR_SWS_DIODriver（文档 ID 20，62 页）</td><td>§8.1–8.5 行为要求；§7 错误码；§9.3 函数；§10 配置</td><td>20–26、31–41、46–58</td></tr>
+<tr><td>AUTOSAR_SWS_ECUStateManager</td><td>§7.3.2 StartPreOS 序列（表 7.1）；§7.3.5 驱动初始化建议顺序（表 7.3）</td><td>43–44、50–51</td></tr>
+<tr><td>芯片卷</td><td><a href="../chip/c05.html">c05 时钟树</a>、<a href="../chip/c06.html">c06 GPIO 与 HSIOM</a>、<a href="../chip/c14.html">c14 低功耗</a>、<a href="../chip/c15.html#rescause">c15 复位原因</a></td><td>—</td></tr>
+</tbody></table></div>
+<p>先修知识：读过 <a href="a00.html">a00</a> 的分层概念和 <a href="a01.html">a01</a> 的配置与初始化；知道 CYT2BL 的时钟路径（<a href="../minimum/s02.html">s02</a>）和引脚复用（<a href="../chip/c06.html#hsiom">c06 HSIOM</a>）。</p>
+
+<h2 id="layers">三、分层位置：谁调用、谁初始化什么寄存器</h2>
+<p>三个驱动的直接调用者主要是 EcuM。R22-11 EcuM 规范表 7.1（第 44 页）规定了 <code>EcuM_Init</code> 里的 StartPreOS 序列：先执行可选的 <code>EcuM_AL_SetProgrammableInterrupts</code> 设置可编程中断优先级，再执行 Init Block 0 的 <code>EcuM_AL_DriverInitZero</code>，然后取得后构建配置并做一致性检查，接着执行 Init Block I 的 <code>EcuM_AL_DriverInitOne</code>，再调用 <code>Mcu_GetResetReason</code> 把复位原因翻译成唤醒源，选择默认关断目标，最后启动 OS。表 7.3（第 50–51 页）给出的推荐顺序里，Init Block I 的前两个就是 MCU Driver 和 Port Driver，后面才是 GPT、内部看门狗、SPI、ADC、ICU、PWM 等。Dio 没有初始化函数（SWS_Dio_00001：硬件初始化由 Port 完成），所以不出现在初始化列表里。课堂板 HB-1 因为 SBC 看门狗的首次喂狗窗口很紧，会把 SPI 提前到 Block I，这是对推荐顺序的有意偏离，理由和时间账见 <a href="../bringup/b03.html">b03</a> 与 <a href="../minimum/s05.html#sbcwdg">s05</a>。</p>
+<figure class="diagram inline-svg" role="img" aria-label="Mcu、Port、Dio 在 EcuM 启动序列中的位置，以及它们各自写入的 CYT2BL 寄存器组">
+<svg viewBox="0 0 760 380" xmlns="http://www.w3.org/2000/svg" width="100%">
+<rect x="0" y="0" width="760" height="380" fill="#0d1726"/>
+<text x="20" y="28" fill="#cfe3f5" font-size="15">EcuM_Init → StartPreOS（R22-11 EcuM 表 7.1 / 7.3）</text>
+<rect x="20" y="44" width="150" height="40" rx="6" fill="#16283d" stroke="#5c7a99"/><text x="95" y="69" fill="#e6f0fa" font-size="13" text-anchor="middle">SetProgrammableInterrupts</text>
+<rect x="190" y="44" width="120" height="40" rx="6" fill="#16283d" stroke="#5c7a99"/><text x="250" y="62" fill="#e6f0fa" font-size="13" text-anchor="middle">Init Block 0</text><text x="250" y="78" fill="#9fb6cc" font-size="11" text-anchor="middle">Det、Dem 预初始化</text>
+<rect x="330" y="44" width="250" height="40" rx="6" fill="#1b3350" stroke="#70d5d0"/><text x="455" y="62" fill="#e6f0fa" font-size="13" text-anchor="middle">Init Block I：Mcu → Port → Gpt → …</text><text x="455" y="78" fill="#9fb6cc" font-size="11" text-anchor="middle">由 EcuM_AL_DriverInitOne 按配置顺序调用</text>
+<rect x="600" y="44" width="140" height="40" rx="6" fill="#16283d" stroke="#5c7a99"/><text x="670" y="62" fill="#e6f0fa" font-size="13" text-anchor="middle">GetResetReason</text><text x="670" y="78" fill="#9fb6cc" font-size="11" text-anchor="middle">→ StartOS</text>
+<line x1="170" y1="64" x2="190" y2="64" stroke="#5c7a99"/><line x1="310" y1="64" x2="330" y2="64" stroke="#5c7a99"/><line x1="580" y1="64" x2="600" y2="64" stroke="#5c7a99"/>
+<rect x="20" y="120" width="220" height="110" rx="8" fill="#12243a" stroke="#f2c18b"/>
+<text x="130" y="142" fill="#f2c18b" font-size="14" text-anchor="middle">Mcu</text>
+<text x="34" y="164" fill="#cfe3f5" font-size="12">Mcu_Init / InitClock / GetPllStatus</text>
+<text x="34" y="182" fill="#cfe3f5" font-size="12">DistributePllClock / SetMode</text>
+<text x="34" y="200" fill="#cfe3f5" font-size="12">GetResetReason / InitRamSection</text>
+<text x="34" y="220" fill="#9fb6cc" font-size="11">“非 I/O 的共享寄存器”归 Mcu</text>
+<rect x="270" y="120" width="220" height="110" rx="8" fill="#12243a" stroke="#b9c8ff"/>
+<text x="380" y="142" fill="#b9c8ff" font-size="14" text-anchor="middle">Port</text>
+<text x="284" y="164" fill="#cfe3f5" font-size="12">Port_Init / SetPinDirection</text>
+<text x="284" y="182" fill="#cfe3f5" font-size="12">RefreshPortDirection / SetPinMode</text>
+<text x="284" y="220" fill="#9fb6cc" font-size="11">“I/O 的共享寄存器”归 Port</text>
+<rect x="520" y="120" width="220" height="110" rx="8" fill="#12243a" stroke="#8fe3c5"/>
+<text x="630" y="142" fill="#8fe3c5" font-size="14" text-anchor="middle">Dio</text>
+<text x="534" y="164" fill="#cfe3f5" font-size="12">Read/WriteChannel、Read/WritePort</text>
+<text x="534" y="182" fill="#cfe3f5" font-size="12">ChannelGroup、FlipChannel</text>
+<text x="534" y="200" fill="#cfe3f5" font-size="12">MaskedWritePort</text>
+<text x="534" y="220" fill="#9fb6cc" font-size="11">无初始化，依赖 Port</text>
+<line x1="130" y1="84" x2="130" y2="120" stroke="#f2c18b" stroke-dasharray="4 3"/><line x1="380" y1="84" x2="380" y2="120" stroke="#b9c8ff" stroke-dasharray="4 3"/>
+<rect x="20" y="262" width="220" height="100" rx="8" fill="#0f1d2f" stroke="#5c7a99"/>
+<text x="34" y="284" fill="#e6f0fa" font-size="12">SRSS：CLK_PATH_SELECT、CLK_ROOT_SELECT</text>
+<text x="34" y="302" fill="#e6f0fa" font-size="12">CLK_PLL_CONFIG / STATUS、CLK_ECO_*</text>
+<text x="34" y="320" fill="#e6f0fa" font-size="12">CPUSS：CM4_CLOCK_CTL、FLASHC 等待</text>
+<text x="34" y="338" fill="#e6f0fa" font-size="12">RES_CAUSE / RES_CAUSE2、PWR_CTL</text>
+<rect x="270" y="262" width="220" height="100" rx="8" fill="#0f1d2f" stroke="#5c7a99"/>
+<text x="284" y="284" fill="#e6f0fa" font-size="12">HSIOM_PRTx_PORT_SEL0/1</text>
+<text x="284" y="302" fill="#e6f0fa" font-size="12">GPIO_PRTx_CFG / CFG_IN / CFG_OUT</text>
+<text x="284" y="320" fill="#e6f0fa" font-size="12">GPIO_PRTx_OUT（先写电平）</text>
+<rect x="520" y="262" width="220" height="100" rx="8" fill="#0f1d2f" stroke="#5c7a99"/>
+<text x="534" y="284" fill="#e6f0fa" font-size="12">GPIO_PRTx_OUT_SET / OUT_CLR</text>
+<text x="534" y="302" fill="#e6f0fa" font-size="12">GPIO_PRTx_OUT_INV</text>
+<text x="534" y="320" fill="#e6f0fa" font-size="12">GPIO_PRTx_IN（真实引脚电平）</text>
+<line x1="130" y1="230" x2="130" y2="262" stroke="#5c7a99"/><line x1="380" y1="230" x2="380" y2="262" stroke="#5c7a99"/><line x1="630" y1="230" x2="630" y2="262" stroke="#5c7a99"/>
+</svg>
+<figcaption>图 1：三个驱动在 EcuM 启动序列中的位置与各自写入的寄存器组（简化图）。依据 R22-11 EcuM 表 7.1/7.3、SWS_Mcu_00244–00247、SWS_Port_00214–00218；寄存器名取自 D2。</figcaption>
+</figure>
+<p>MCU 和 Port 两份规范都写了一段几乎对称的“寄存器归属规则”（SWS_Mcu_00116/00244–00247，第 25 页；SWS_Port_00113/00214–00218，第 26–27 页）：</p>
+<ol>
+<li>只服务于一个硬件模块的寄存器，由实现该功能的驱动负责初始化。例如 SCB 的控制寄存器归 Spi 驱动，CAN 的归 Can 驱动。</li>
+<li>影响多个硬件模块、且属于 I/O 的寄存器，由 Port 初始化。CYT2BL 上的 HSIOM 和 GPIO 配置寄存器正是这种：一个 <code>HSIOM_PRTx_PORT_SEL0</code> 同时决定 4 个引脚分别接给哪个外设。</li>
+<li>影响多个硬件模块、但不属于 I/O 的寄存器，由 Mcu 初始化。时钟路径、根时钟、外设时钟分频器、复位与电源控制都在这里。</li>
+<li>复位后必须立即初始化的一次性写寄存器，以及其他没有归属的寄存器，由启动代码初始化。</li>
+</ol>
+<p>第三条在 CYT2BL 上有一个值得注意的灰区：<strong>外设时钟分频器</strong>（<code>PERI_DIV_8/16/24_5_CTLx</code> 和 <code>PERI_CLOCK_CTLx</code>）同时服务很多外设，按规则应归 Mcu；但很多实现把“某个 SCB 用哪个分频器、除以多少”放在对应外设驱动的配置里，由 Spi 或 Can 驱动在自己的初始化里写。两种做法都有，关键是同一个分频器不能被两处配置。评审时要找到每个分频器的唯一写入者。<span class="ev todo">待核实</span>（以所用供应商的 Mcu 与外设驱动手册为准）</p>
+<p>运行期的调用者就多了：Dio 的读写来自 IoHwAb、CDD 或应用组件（经 RTE）；<code>Mcu_SetMode</code> 由 EcuM 在睡眠流程里调用；<code>Mcu_PerformReset</code> 一般经 EcuM 的关断目标或诊断复位服务间接调用；<code>Port_SetPinDirection</code> 和 <code>Port_SetPinMode</code> 只应由少数拥有该引脚的模块调用。</p>
+
+<h2 id="mcu-api">四、Mcu 接口逐条核对</h2>
+<p>SWS MCU Driver 第 8.3 节定义了 11 个函数。下表逐字照抄签名、Service ID、同步性和可重入性，右列写它在 CYT2BL 上实际触及的硬件。<span class="ev ds">原厂手册</span>指的是 AUTOSAR 规范原文；芯片列的结论来自 D1/D2/D3 与芯片卷。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">接口（签名）</th><th scope="col">ID / 同步 / 重入</th><th scope="col">规范要点</th><th scope="col">落到 CYT2BL</th></tr></thead><tbody>
+<tr><td><code>void Mcu_Init(const Mcu_ConfigType* ConfigPtr)</code></td><td>0x00 / 同步 / 不可重入</td><td>让电源、时钟、RAM 区段的配置在模块内“可见”（SWS_Mcu_00026，第 25 页）。它本身<em>不要求</em>切时钟。</td><td>多数实现在这里做不依赖锁定的设置，如 ECO 使能参数、外设分频器的初值；具体内容由供应商决定 <span class="ev todo">待核实</span></td></tr>
+<tr><td><code>Std_ReturnType Mcu_InitRamSection(Mcu_RamSectionType RamSection)</code></td><td>0x01 / 同步 / 不可重入</td><td>用 <code>McuRamDefaultValue</code> 填满从 <code>McuRamSectionBaseAddress</code> 起、长 <code>McuRamSectionSize</code> 的区间，每次写 <code>McuRamSectionWriteSize</code> 字节（SWS_Mcu_00011，第 26 页）</td><td>SRAM 带 SECDED ECC，D3 §10.3（第 160 页）要求先用 32 位写初始化，再读或做部分写</td></tr>
+<tr><td><code>Std_ReturnType Mcu_InitClock(Mcu_ClockType ClockSetting)</code></td><td>0x02 / 同步 / 不可重入</td><td>初始化 PLL 和其他时钟选项；若要用 PLL，启动锁定后<strong>不等待锁定就返回</strong>（SWS_Mcu_00137/00138，第 27 页）；<code>McuInitClock=FALSE</code> 时不提供（SWS_Mcu_00210）</td><td>ECO、PATH_MUX、PLL 的 Q/P/OUT 分频与使能、各级 CPU 与外设分频（见 <a href="../chip/c05.html#pll">c05</a>）</td></tr>
+<tr><td><code>Std_ReturnType Mcu_DistributePllClock(void)</code></td><td>0x03 / 同步 / 不可重入</td><td>把 PLL 时钟接入分发，移除原来的源（00140/00141）；锁定前调用立即返回 <code>E_NOT_OK</code>（00142）；PLL 已被硬件自动接入时不动硬件（00056）；<code>McuNoPll=TRUE</code> 时不提供（00205）</td><td><code>CLK_ROOT_SELECT0</code> 的 ROOT_MUX 切到 PLL 所在路径；切换前须已提高 Flash 等待周期</td></tr>
+<tr><td><code>Mcu_PllStatusType Mcu_GetPllStatus(void)</code></td><td>0x04 / 同步 / 可重入</td><td>返回 <code>MCU_PLL_LOCKED</code>、<code>MCU_PLL_UNLOCKED</code>；Mcu_Init 之前或 <code>McuNoPll=TRUE</code> 时返回 <code>MCU_PLL_STATUS_UNDEFINED</code>（00132/00206，第 29 页）</td><td><code>CLK_PLL_STATUS.LOCKED</code>；D1 SID340 锁定时间最长 35 µs</td></tr>
+<tr><td><code>Mcu_ResetType Mcu_GetResetReason(void)</code></td><td>0x05 / 同步 / 可重入</td><td>硬件支持时读出复位原因；不支持时总是返回 <code>MCU_POWER_ON_RESET</code>（00005）；Mcu_Init 前返回 <code>MCU_RESET_UNDEFINED</code>（00133）。多次调用应返回同一值</td><td><code>RES_CAUSE</code> / <code>RES_CAUSE2</code>（见下文第六节）</td></tr>
+<tr><td><code>Mcu_RawResetType Mcu_GetResetRawValue(void)</code></td><td>0x06 / 同步 / 可重入</td><td>返回复位状态寄存器原值；硬件没有该寄存器时返回 0x0（00006）；Mcu_Init 前返回一个非 0、且不对应任何合法寄存器值的实现定义值（00135）</td><td>原值的位宽和组合方式（单寄存器还是拼接 RES_CAUSE2）由实现决定 <span class="ev todo">待核实</span></td></tr>
+<tr><td><code>void Mcu_PerformReset(void)</code></td><td>0x07 / 同步 / 不可重入</td><td>用硬件功能执行复位，类型由配置决定（00143/00144）；仅当 <code>McuPerformResetApi=TRUE</code> 时提供（00146）</td><td>两种软件可触发的复位：<code>AIRCR.SYSRESETREQ</code>（记为 RESET_SOFT，低压类）和 <code>RES_PXRES_CTL.PXRES</code>（记为 RESET_PXRES，等同 XRES 的全范围复位，D2 第 1698、1703 页）</td></tr>
+<tr><td><code>void Mcu_SetMode(Mcu_ModeType McuMode)</code></td><td>0x08 / 同步 / 可重入</td><td>设置功耗模式；进入 CPU 掉电模式时，唤醒后才返回（00147）。注释：调用前调用者应已关中断，实现要防止唤醒事件丢失（第 33 页）</td><td>Sleep / DeepSleep / Hibernate 的进入序列（<a href="../chip/c14.html#modes">c14</a>）</td></tr>
+<tr><td><code>void Mcu_GetVersionInfo(Std_VersionInfoType* versioninfo)</code></td><td>0x09 / 同步 / 可重入</td><td>返回模块版本信息</td><td>与硬件无关</td></tr>
+<tr><td><code>Mcu_RamStateType Mcu_GetRamState(void)</code></td><td>0x0a / 同步 / 可重入</td><td>返回 RAM 内容是否有效（<code>MCU_RAMSTATE_INVALID</code> 0x00 / <code>MCU_RAMSTATE_VALID</code> 0x01）；仅当 <code>McuGetRamStateApi=TRUE</code> 时提供（00209）</td><td>CYT2BL 没有一个直接表示“RAM 内容有效”的硬件位；实现若提供，通常要结合复位原因判断 <span class="ev todo">待核实</span></td></tr>
+</tbody></table></div>
+<p>规范第 8.4、8.5 节写明：MCU 驱动<strong>没有回调通知，也没有周期函数</strong>（第 34 页）。时钟失效的通知不靠回调，而是通过 <code>McuClockSrcFailureNotification</code> 开关和生产错误 <code>MCU_E_CLOCK_FAILURE</code> 报给 Dem（SWS_Mcu_00053，第 18 页）。</p>
+<p>开发错误（报给 Det）有 8 个，值得记住编号，因为调试时 Det 的断点只给数字（SWS_Mcu_00012，第 17–18 页）：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">错误码</th><th scope="col">值</th><th scope="col">常见触发</th></tr></thead><tbody>
+<tr><td><code>MCU_E_PARAM_CONFIG</code></td><td>0x0A</td><td>Mcu_Init 的配置指针错误</td></tr>
+<tr><td><code>MCU_E_PARAM_CLOCK</code></td><td>0x0B</td><td>ClockSetting 超出已配置的时钟设置数量</td></tr>
+<tr><td><code>MCU_E_PARAM_MODE</code></td><td>0x0C</td><td>McuMode 不是已配置的模式</td></tr>
+<tr><td><code>MCU_E_PARAM_RAMSECTION</code></td><td>0x0D</td><td>RamSection 超出已配置的区段数</td></tr>
+<tr><td><code>MCU_E_PLL_NOT_LOCKED</code></td><td>0x0E</td><td>未锁定就调用 Mcu_DistributePllClock</td></tr>
+<tr><td><code>MCU_E_UNINIT</code></td><td>0x0F</td><td>未初始化就调用其他接口</td></tr>
+<tr><td><code>MCU_E_PARAM_POINTER</code></td><td>0x10</td><td>空指针，如 versioninfo</td></tr>
+<tr><td><code>MCU_E_INIT_FAILED</code></td><td>0x11</td><td>初始化失败</td></tr>
+</tbody></table></div>
+
+<h2 id="clock-seq">五、时钟启动序列落到 CYT2BL</h2>
+<p>标准把时钟启动拆成四步：<code>Mcu_Init</code> → <code>Mcu_InitClock</code> → 轮询 <code>Mcu_GetPllStatus</code> 直到锁定 → <code>Mcu_DistributePllClock</code>。拆开的原因写在 SWS_Mcu_00138：锁定可能要等一段时间，驱动不应该在里面死等，让调用者决定等多久、超时后做什么。规范第 9.1 节（第 37 页）有一张示例时序图，就是这个顺序。</p>
+<figure class="diagram inline-svg" role="img" aria-label="Mcu 时钟启动四步与 CYT2BL 硬件动作的对应时序">
+<svg viewBox="0 0 760 360" xmlns="http://www.w3.org/2000/svg" width="100%">
+<rect width="760" height="360" fill="#0d1726"/>
+<text x="90" y="26" fill="#f2c18b" font-size="14" text-anchor="middle">EcuM / 集成代码</text>
+<text x="330" y="26" fill="#8fe3c5" font-size="14" text-anchor="middle">Mcu 驱动</text>
+<text x="600" y="26" fill="#b9c8ff" font-size="14" text-anchor="middle">CYT2BL 硬件</text>
+<line x1="90" y1="36" x2="90" y2="350" stroke="#5c7a99" stroke-dasharray="3 3"/><line x1="330" y1="36" x2="330" y2="350" stroke="#5c7a99" stroke-dasharray="3 3"/><line x1="600" y1="36" x2="600" y2="350" stroke="#5c7a99" stroke-dasharray="3 3"/>
+<line x1="90" y1="58" x2="330" y2="58" stroke="#e6f0fa" marker-end="url(#ah)"/><text x="100" y="52" fill="#e6f0fa" font-size="12">Mcu_Init(&amp;cfg)</text>
+<line x1="330" y1="74" x2="600" y2="74" stroke="#9fb6cc" marker-end="url(#ah)"/><text x="340" y="68" fill="#9fb6cc" font-size="11">配置可见；可预设分频、使能 ECO 参数</text>
+<line x1="90" y1="104" x2="330" y2="104" stroke="#e6f0fa" marker-end="url(#ah)"/><text x="100" y="98" fill="#e6f0fa" font-size="12">Mcu_InitClock(id)</text>
+<line x1="330" y1="120" x2="600" y2="120" stroke="#9fb6cc" marker-end="url(#ah)"/><text x="340" y="114" fill="#9fb6cc" font-size="11">ECO 起振、PATH_MUX=ECO、写 Q/P/OUT</text>
+<line x1="330" y1="138" x2="600" y2="138" stroke="#9fb6cc" marker-end="url(#ah)"/><text x="340" y="132" fill="#9fb6cc" font-size="11">PLL ENABLE（分频须先写好）</text>
+<line x1="330" y1="154" x2="90" y2="154" stroke="#8fe3c5" marker-end="url(#ah)"/><text x="100" y="150" fill="#8fe3c5" font-size="11">E_OK，立即返回（00138）</text>
+<rect x="20" y="168" width="300" height="62" rx="6" fill="none" stroke="#f2c18b" stroke-dasharray="5 3"/><text x="28" y="184" fill="#f2c18b" font-size="11">loop 直到 LOCKED 或超时（调用者定）</text>
+<line x1="90" y1="200" x2="330" y2="200" stroke="#e6f0fa" marker-end="url(#ah)"/><text x="100" y="196" fill="#e6f0fa" font-size="12">Mcu_GetPllStatus()</text>
+<line x1="330" y1="214" x2="600" y2="214" stroke="#9fb6cc" marker-end="url(#ah)"/><text x="340" y="210" fill="#9fb6cc" font-size="11">读 CLK_PLL_STATUS.LOCKED</text>
+<line x1="90" y1="256" x2="330" y2="256" stroke="#e6f0fa" marker-end="url(#ah)"/><text x="100" y="250" fill="#e6f0fa" font-size="12">Mcu_DistributePllClock()</text>
+<line x1="330" y1="272" x2="600" y2="272" stroke="#9fb6cc" marker-end="url(#ah)"/><text x="340" y="268" fill="#9fb6cc" font-size="11">① 提高 Flash 等待周期</text>
+<line x1="330" y1="290" x2="600" y2="290" stroke="#9fb6cc" marker-end="url(#ah)"/><text x="340" y="286" fill="#9fb6cc" font-size="11">② ROOT_MUX 切到 PLL 路径</text>
+<line x1="330" y1="308" x2="600" y2="308" stroke="#9fb6cc" marker-end="url(#ah)"/><text x="340" y="304" fill="#9fb6cc" font-size="11">③ 原时钟源保持至少 4 个周期</text>
+<line x1="330" y1="330" x2="90" y2="330" stroke="#8fe3c5" marker-end="url(#ah)"/><text x="100" y="326" fill="#8fe3c5" font-size="11">E_OK；未锁定则 E_NOT_OK（00142）</text>
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#cfe3f5"/></marker></defs>
+</svg>
+<figcaption>图 2：标准的四步时钟启动与 CYT2BL 硬件动作（简化图）。左两列依据 SWS MCU Driver §8.3.1–8.3.5 与 §9.1；右列硬件顺序依据 D3 §18.3.1、D2 第 1673、1694–1695 页及 <a href="../chip/c05.html">c05</a>。各步在哪个函数内完成取决于实现。</figcaption>
+</figure>
+<p>放到 CYT2BL 上，有四个细节决定这四步能否顺利完成：</p>
+<ol>
+<li><strong>ECO 起振不在标准的四步里。</strong>标准只说“PLL 锁定”可以异步等，没有说外部晶体起振怎么办。HB-1 用 16 MHz 晶体作 PLL 参考，晶体起振需要时间，<code>CLK_ECO_STATUS</code> 指示就绪。实现可能在 <code>Mcu_InitClock</code> 里同步等待晶体就绪，也可能把它和 PLL 锁定合并到 <code>Mcu_GetPllStatus</code> 的判断里。读供应商手册时要找到“ECO 没起振时这个接口返回什么”。<span class="ev todo">待核实</span></li>
+<li><strong>先提高 Flash 等待周期，再升频。</strong>Flash 的读访问时间是固定的，CPU 时钟提高后，如果 <code>FLASHC_FLASH_CTL.MAIN_WS</code> 还停在低频时的值，取指就会出错。标准没有这个概念，它完全属于实现内部；但如果实现把它放在 <code>Mcu_Init</code> 里而你又调换了调用顺序，就会在切换瞬间 HardFault。另外，进入 <code>Mcu_Init</code> 时 CPU 实际跑在 Flash 引导交接的时钟上，它由 TOC2_FLAGS.CLOCK_CONFIG 决定，可能是 IMO 8 MHz、IMO+FLL 25/50 MHz 或沿用 ROM 引导配置（D3 表 34-8，第 733 页；见 <a href="../minimum/s02.html">s02</a>），等待周期的“当前值”要以它为准，不能默认是 8 MHz 对应的低频设置。</li>
+<li><strong>PLL 的“自动旁路”不等于“自动分发”。</strong>CYT2BL 的 PLL 输出默认 <code>BYPASS_SEL=AUTO</code>：未锁定时路径输出参考时钟，锁定后自动切到 PLL（<a href="../chip/c05.html#pll">c05</a>）。但这只改变 PATH1 的输出，<code>CLK_HF0</code> 用哪条路径仍由 <code>CLK_ROOT_SELECT0</code> 决定。所以 SWS_Mcu_00056 说的“硬件已自动接入 PLL 时直接返回”在 CYT2BL 上一般不成立：ROOT_MUX 仍然需要有人切。</li>
+<li><strong>超时由调用者决定。</strong>D1 SID340 给出的 PLL 锁定时间最长 35 µs，加上晶体起振，通常在 EcuM 的集成代码里设一个以毫秒计的上限。超时后的去向要在评审时写清：继续用内部 IMO 运行并报故障，还是复位重试。前者能让诊断通信活下来，后者可能陷入循环复位。</li>
+</ol>
+<div class="calc">纸面算例：一个时钟设置的三张“申报”是否自洽  <span class="ev hyp">假想示例</span>
+晶体 16 MHz；PLL：Q=2，P=30，OUT=2 → Fpfd = 8 MHz，Fvco = 240 MHz，Fpll = 120 MHz
+CLK_HF0 = 120 MHz（ROOT_DIV=1）；CLK_PERI = CLK_HF0 ÷ 2 = 60 MHz
+McuClockReferencePoint “外设参考点”：McuClockReferencePointFrequency = 60000000（单位 Hz）
+Can 驱动引用这个参考点计算位时序。若参考点被误填成 48000000：
+  工具按 48 MHz 求解 500 kbit/s：预分频 1、每位 96 个 tq → 48e6 ÷ (1 × 96) = 500 kbit/s，看起来完美
+  硬件实际输入 60 MHz：60e6 ÷ (1 × 96) = 625 kbit/s，偏差 +25%，节点无法与总线通信
+  编译、初始化、Det 全部静默；只有示波器或总线错误计数能发现</div>
+<p>这个算例说明了 <code>McuClockReferencePointFrequency</code> 的性质：它是<em>申报值</em>，供其他驱动引用（ECUC 定义在第 52–53 页，范围 [0 .. INF]，单位 Hz），不会被驱动拿去配置硬件，也不会被硬件验证。申报值和实际分频不一致时，编译和初始化都不会报错，错误只会在总线上出现。评审配置时要把每个参考点的申报值和根据分频链算出的值并排写，逐个核对。</p>
+
+<h2 id="reset">六、复位原因：标准枚举与芯片寄存器</h2>
+<p><code>Mcu_ResetType</code> 的标准枚举只有四个：<code>MCU_POWER_ON_RESET</code>、<code>MCU_WATCHDOG_RESET</code>、<code>MCU_SW_RESET</code>、<code>MCU_RESET_UNDEFINED</code>（SWS MCU Driver §8.2，第 22 页）。规范允许供应商扩展这个类型。配置侧的 <code>McuResetReasonConf</code> / <code>McuResetReason</code>（第 54 页）就是用来公布“这颗芯片支持哪些复位原因”的，EcuM 再用它们把复位原因映射成唤醒源（EcuM 表 7.1 的 “Get reset reason” 一行）。</p>
+<p>CYT2BL 的 <code>RES_CAUSE</code> 有二十多个原因位，<code>RES_CAUSE2</code> 还有时钟监测相关的位（完整列表见 <a href="../chip/c15.html#rescause">c15</a>）。标准四值和芯片位之间不是一一对应的，下面是一种合理的映射思路，以及每种映射丢掉的信息：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">RES_CAUSE 位</th><th scope="col">芯片含义</th><th scope="col">映射到标准四值时</th><th scope="col">丢掉的信息</th></tr></thead><tbody>
+<tr><td>30 RESET_PORVDDD</td><td>上电复位；置位时硬件清其他位</td><td><code>MCU_POWER_ON_RESET</code></td><td>—</td></tr>
+<tr><td>0 RESET_WDT；5/6 RESET_MCWDT0/1</td><td>基本 WDT（高压类）；多计数器 WDT（低压类）</td><td><code>MCU_WATCHDOG_RESET</code></td><td>是哪个看门狗、高压类还是低压类，决定故障结构数据是否还在</td></tr>
+<tr><td>4 RESET_SOFT；28 RESET_PXRES</td><td>AIRCR.SYSRESETREQ；可编程 XRES</td><td><code>MCU_SW_RESET</code></td><td>两种软件复位的影响范围不同</td></tr>
+<tr><td>16 RESET_XRES</td><td>外部复位脚被拉低</td><td>标准四值里没有对应项；只能用供应商扩展值</td><td>若硬塞成 UNDEFINED，就看不出“外部谁拉的复位”</td></tr>
+<tr><td>17–19 BOD；20–22 OVD；23–25 OCD</td><td>欠压、过压、稳压器过流</td><td>同上，需扩展值</td><td>电源问题被混进“未知”</td></tr>
+<tr><td>1 RESET_ACT_FAULT；RES_CAUSE2 的 CSV 位</td><td>故障结构请求复位；时钟监测请求复位</td><td>同上，需扩展值</td><td>真正的故障根因</td></tr>
+</tbody></table></div>
+<p>所以真实项目里，复位原因几乎都会用到供应商扩展值，或者直接读 <code>Mcu_GetResetRawValue</code> 的原值存进非易失日志。标准接口只够做粗分类，诊断用的复位记录要保存原值。</p>
+<div class="board-card"><h3>HB-1 的特殊情况：SBC 的看门狗复位长什么样</h3>
+<p>课堂板的 XRES（第 54 脚）由 SBC 的复位输出驱动。<span class="ev board">假想板卡</span> SBC 内部通常也有一个看门狗，喂狗超时后它会拉低复位输出。对 MCU 来说，这次复位从 XRES 脚进来，<code>RES_CAUSE</code> 记的是 <strong>RESET_XRES</strong>，而不是 RESET_WDT。如果 Mcu 把 XRES 映射成某个扩展值，应用也只能知道“外部复位”，不知道是 SBC 看门狗、SBC 欠压，还是有人按了调试口的复位键。</p>
+<p>要区分这几种情况，只能在启动早期经 SCB4 的 SPI（片选 0）读 SBC 自己的状态寄存器。另一个后果是：XRES 属于“低压电源初始化”的一类，会把之前积累的低压类原因位（MCWDT、FAULT、软件复位）一起清掉（D2 第 1698 页，见 <a href="../chip/c15.html#rescause">c15</a>）。如果 MCU 先因 MCWDT 复位、紧接着 SBC 又因为喂狗中断把 MCU 复位，第一次的原因就看不到了。</p>
+<p>评审建议：复位原因的判断不要只依赖 <code>Mcu_GetResetReason</code>；启动时把 <code>RES_CAUSE</code>、<code>RES_CAUSE2</code> 原值和 SBC 状态一起记录，再按 SWS 第 30 页的提示清除复位原因（芯片侧对应写 1 清除这两个寄存器），以便下次能捕获新的原因。清除这一步由谁做，标准没有规定，只说“用户应确保读后清除”，可能由 Mcu 实现、启动代码或应用完成，要在集成里明确唯一负责者。<span class="ev todo">待核实</span>（SBC 状态寄存器的具体内容以所用 SBC 手册为准）</p></div>
+
+<h2 id="mode-ram">七、Mcu_SetMode 与 Mcu_InitRamSection</h2>
+<h3>7.1 模式：标准只给编号，含义由配置决定</h3>
+<p><code>McuModeSettingConf</code> 容器里每个模式只有一个标准参数 <code>McuMode</code>（0..255，第 50 页），模式的数量由 <code>McuNumberOfMcuModes</code>（1..255，第 46 页）公布。“编号 2 是 DeepSleep”这类含义完全由供应商的扩展参数决定。EcuM 用 <code>EcuMSleepModeMcuModeRef</code> 指定每个睡眠模式对应哪个 Mcu 模式，用 <code>EcuMNormalMcuModeRef</code> 指定唤醒后恢复哪个模式（EcuM 表 7.6，第 62 页：WakeupRestart 的第一步就是“Restore MCU normal mode”）。</p>
+<p>放到 CYT2BL 上，一个<span class="ev hyp">假想示例</span>的模式表可以是：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">McuMode</th><th scope="col">含义</th><th scope="col">芯片动作</th><th scope="col">HB-1 上的注意点</th></tr></thead><tbody>
+<tr><td>0</td><td>RUN</td><td>Active；唤醒后恢复用</td><td>作为 EcuMNormalMcuModeRef</td></tr>
+<tr><td>1</td><td>SLEEP</td><td>CPU 进入 Sleep，外设与时钟保持</td><td>任何已启用中断都能唤醒</td></tr>
+<tr><td>2</td><td>DEEPSLEEP</td><td>SCR.SLEEPDEEP + WFI；高频时钟、PLL、ECO 停止</td><td>需两核都进 DeepSleep 芯片才睡；SBC_INT_N（P2.1）的端口中断可唤醒</td></tr>
+</tbody></table></div>
+<p>这里故意没有 Hibernate。<a href="../chip/c14.html">c14</a> 已经核实：64-LQFP 上唯一的 Hibernate 唤醒脚是 P23.7，而 HB-1 把它用作调试口 TDI，所以本板 Hibernate 只能靠 RTC 或 WDT 唤醒，SBC 事件叫不醒。把一个“进去就醒不来”的模式放进配置，等于给后来的人埋了一个坑。</p>
+<p>SWS 第 33 页有两条容易被忽略的注释。第一，<code>Mcu_SetMode</code> 假定调用者已经关闭中断；第二，实现必须保证唤醒中断不丢失，例如在真正进入掉电前检查是否已有挂起的唤醒中断。在 Cortex-M 上，这两条能同时成立靠的是一个架构特性：即使 PRIMASK 置位（中断被屏蔽），已挂起的中断仍然能让 WFI 返回。所以典型实现是“关中断 → 检查条件 → WFI → 开中断”，唤醒中断在开中断之后才执行处理函数。还有一点要核实：从 DeepSleep 回来后 PLL 已经停了，<code>Mcu_SetMode(RUN)</code> 会不会重新锁定 PLL 并切回，还是需要 EcuM 的重启序列再调一次 <code>Mcu_InitClock</code>。<span class="ev todo">待核实</span>（以所用 Mcu 实现手册为准）</p>
+<h3>7.2 RAM 区段初始化与 ECC</h3>
+<p><code>McuRamSectorSettingConf</code> 的四个参数是 <code>McuRamSectionBaseAddress</code>、<code>McuRamSectionSize</code>、<code>McuRamDefaultValue</code>（0..255，一个字节值）和 <code>McuRamSectionWriteSize</code>（第 50–52 页）。<code>Mcu_InitRamSection</code> 的行为很朴素：用这个字节值填满区间，每次写 WriteSize 个字节。</p>
+<p>CYT2BL 的 SRAM 带 SECDED ECC，校验码覆盖 32 位数据字和地址。D3 §10.2–10.3（第 159–160 页）写明两件事：上电后 SRAM 内容和校验码都是不确定的，应先用 32 位写初始化，再进行读或部分写；而 8 位、16 位这类部分写，在硬件里会变成“读出整个 32 位字 → 合并 → 写回”。如果这个字还没初始化过，读出那一步就可能报不可纠正的 ECC 错误。由此得到两条配置约束：</p>
+<ul>
+<li><code>McuRamSectionWriteSize</code> 取 4（或其倍数），区段的基址和长度按 4 字节对齐。若填 1，每次字节写都会触发对未初始化字的读，等于主动制造 ECC 故障。</li>
+<li>这个接口只在 <code>Mcu_Init</code> 之后才能调用（SWS_Mcu_00136），而 C 运行环境的 <code>.bss</code> 清零和 <code>.data</code> 复制发生得更早。所以“整片 SRAM 的 ECC 初始化”通常由启动代码完成，<code>Mcu_InitRamSection</code> 更适合在运行中重置某个特定区段。不要指望它替启动代码兜底。和 MemMap、链接布局的关系见 <a href="a08.html">a08</a>。</li>
+</ul>
+
+<h2 id="port-api">八、Port 接口与运行期修改</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">接口（签名）</th><th scope="col">ID / 同步 / 重入</th><th scope="col">规范要点（R22-11 SWS Port Driver）</th></tr></thead><tbody>
+<tr><td><code>void Port_Init(const Port_ConfigType* ConfigPtr)</code></td><td>0x00 / 同步 / 不可重入</td><td>初始化<strong>所有</strong>已配置的端口和引脚（SWS_Port_00041）；必须最先调用，否则不能对端口做任何操作（00078/00213）；避免引脚毛刺（00043）；<strong>先写输出锁存的默认电平，再把方向设为输出</strong>（00055）；预编译变体也必须传指针，此时传 NULL（00121）。第 26–28 页</td></tr>
+<tr><td><code>void Port_SetPinDirection(Port_PinType Pin, Port_PinDirectionType Direction)</code></td><td>0x01 / 同步 / 可重入</td><td>运行期设置方向（00063）；访问不同引脚时可重入（00054）；仅当 <code>PortSetPinDirectionApi=TRUE</code> 时提供（00086）。第 28 页</td></tr>
+<tr><td><code>void Port_RefreshPortDirection(void)</code></td><td>0x02 / 同步 / 不可重入</td><td>把所有端口的方向刷新回配置值（00060），但<strong>排除</strong>被配置为“运行期方向可改”的引脚（00061）。第 29 页</td></tr>
+<tr><td><code>void Port_GetVersionInfo(Std_VersionInfoType* versioninfo)</code></td><td>0x03 / 同步 / 可重入</td><td>空指针时报 <code>PORT_E_PARAM_POINTER</code>（00225）</td></tr>
+<tr><td><code>void Port_SetPinMode(Port_PinType Pin, Port_PinModeType Mode)</code></td><td>0x04 / 同步 / 可重入</td><td>运行期设置引脚模式（00125）；<code>PortPinModeChangeable=FALSE</code> 时报 <code>PORT_E_MODE_UNCHANGEABLE</code> 并直接返回（00223）。第 30 页</td></tr>
+</tbody></table></div>
+<p>Port 同样没有回调和周期函数（§8.4、8.5，第 30 页）。DET 错误码（SWS_Port_00051，第 22 页）为：<code>PORT_E_PARAM_PIN</code> 0x0A、<code>PORT_E_DIRECTION_UNCHANGEABLE</code> 0x0B、<code>PORT_E_INIT_FAILED</code> 0x0C、<code>PORT_E_PARAM_INVALID_MODE</code> 0x0D、<code>PORT_E_MODE_UNCHANGEABLE</code> 0x0E、<code>PORT_E_UNINIT</code> 0x0F、<code>PORT_E_PARAM_POINTER</code> 0x10。规范第 22 页明确写“没有运行时错误”。顺带一提，R22-11 原文里 0x0D 一行的说明文字和 0x0E 完全相同，看起来是规范的笔误；从名字看，0x0D 应指“模式参数无效”。</p>
+<p><strong>Port_RefreshPortDirection 有什么用？</strong>方向寄存器可能被干扰（EMC、软件越界写）改掉，这个接口让上层周期性地把方向“刷”回配置值。CYT2BL 没有单独的方向寄存器，方向由 <code>GPIO_PRTx_CFG.DRIVE_MODE</code> 和 <code>IN_EN</code> 共同体现，所以“刷新方向”在这颗芯片上等于重写驱动模式字段。它会排除可改方向的引脚，正是为了不打断这些引脚的运行期用法。</p>
+<div class="board-card"><h3>运行期改方向：用“输入 / 输出低”模拟开漏</h3>
+<p>第一节的 <code>COPB_RST_N</code> 需要开漏输出。在 CYT2BL 上，最直接的做法是供应商扩展参数把驱动模式设为 <code>OD_DRIVESLOW</code>（模式 4，只拉低、不驱动高电平，见 <a href="../chip/c06.html#drive">c06</a>），之后用 Dio 写 0 拉低、写 1 放手。</p>
+<p>如果所用工具没有暴露驱动方式参数，或者团队希望只用标准接口实现，还有一种“标准做法”：把引脚初始配置为<strong>输入</strong>（高阻，靠外部上拉保持高电平，即“放手”），并把输出锁存预置为低电平；需要复位对端时调用 <code>Port_SetPinDirection(pin, PORT_PIN_OUT)</code>，引脚立即输出低；释放时再调用 <code>Port_SetPinDirection(pin, PORT_PIN_IN)</code>。<span class="ev hyp">假想示例</span></p>
+<p>这样做需要三项配置配合：<code>PortSetPinDirectionApi=TRUE</code>；该引脚 <code>PortPinDirectionChangeable=TRUE</code>；<code>PortPinLevelValue=PORT_PIN_LEVEL_LOW</code>。因为 00061 的排除规则，周期性的 <code>Port_RefreshPortDirection</code> 不会把它刷回去。代价是：这根线不再能用 Dio 写，读它的状态要用 <code>Dio_ReadChannel</code>，前提是它仍被配置为 DIO 通道；另外 <code>Port_SetPinDirection</code> 只对同一端口的不同引脚可重入，调用者要保证只有一个模块控制这根线。</p></div>
+
+<h2 id="port-cfg">九、Port 配置结构</h2>
+<p>Port 的配置只有三层：<code>PortGeneral</code>（模块级开关）、<code>PortConfigSet</code> 下的若干 <code>PortContainer</code>（一组引脚）、每个容器里的 <code>PortPin</code>（单个引脚）。标准参数一览（§10.2，第 34–42 页）：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">容器 / 参数</th><th scope="col">类型与取值</th><th scope="col">含义</th><th scope="col">在 CYT2BL 上落到</th></tr></thead><tbody>
+<tr><td>PortGeneral / <code>PortDevErrorDetect</code></td><td>布尔</td><td>开发错误检测开关</td><td>—</td></tr>
+<tr><td>PortGeneral / <code>PortSetPinDirectionApi</code>、<code>PortSetPinModeApi</code>、<code>PortVersionInfoApi</code></td><td>布尔，预编译</td><td>是否编译进对应接口</td><td>—</td></tr>
+<tr><td>PortContainer / <code>PortNumberOfPortPins</code></td><td>整数 1..65535</td><td>本容器的引脚数</td><td>常按物理端口建容器，但标准不强制</td></tr>
+<tr><td>PortPin / <code>PortPinId</code></td><td>整数，生成符号名</td><td>引脚标识</td><td>数值编码由实现决定；只用生成的符号名</td></tr>
+<tr><td>PortPin / <code>PortPinDirection</code></td><td><code>PORT_PIN_IN</code> / <code>PORT_PIN_OUT</code></td><td>初始方向；不可改时即固定方向</td><td><code>GPIO_PRTx_CFG.DRIVE_MODEy</code> 与 <code>IN_ENy</code></td></tr>
+<tr><td>PortPin / <code>PortPinLevelValue</code></td><td><code>PORT_PIN_LEVEL_HIGH</code> / <code>_LOW</code></td><td>初始电平</td><td><code>GPIO_PRTx_OUT</code> 的对应位（先写）</td></tr>
+<tr><td>PortPin / <code>PortPinInitialMode</code>、<code>PortPinMode</code></td><td>枚举：<code>PORT_PIN_MODE_ADC</code>、<code>_CAN</code>、<code>_DIO</code>、<code>_DIO_GPT</code>、<code>_DIO_WDG</code>、<code>_FLEXRAY</code>、<code>_ICU</code>、<code>_LIN</code>、<code>_MEM</code>、<code>_PWM</code>、<code>_SPI</code></td><td>初始模式；运行期允许切换的模式列表</td><td><code>HSIOM_PRTx_PORT_SELy.IOy_SEL</code></td></tr>
+<tr><td>PortPin / <code>PortPinDirectionChangeable</code>、<code>PortPinModeChangeable</code></td><td>布尔</td><td>运行期能否改方向 / 模式</td><td>—（软件约束）</td></tr>
+<tr><td>PortGeneral / <code>PortEcucPartitionRef</code>；PortPin / <code>PortPinEcucPartitionRef</code></td><td>引用，0..*</td><td>把模块或引脚映射到 ECUC 分区</td><td>多核或多分区时决定谁能调用</td></tr>
+</tbody></table></div>
+<p>这张表最值得注意的是<strong>它缺了什么</strong>：</p>
+<ul>
+<li><strong>没有驱动方式。</strong>推挽、开漏（拉低或拉高）、上拉、下拉、高阻，都不在标准里。CYT2BL 的 8 种 <code>DRIVE_MODE</code>（<a href="../chip/c06.html#drive">c06</a>）只能靠供应商扩展参数配置。</li>
+<li><strong>没有输入阈值、斜率、驱动强度、Smart I/O。</strong>对应 <code>CFG_IN</code>、<code>CFG_OUT</code> 和 Smart I/O 寄存器，同样是扩展参数。</li>
+<li><strong>模式枚举不够细。</strong>标准模式只说“这是 SPI 脚”，不说是 SCB3 的时钟还是 SCB4 的片选 1；也没有 UART、I²C 的标准模式。CYT2BL 的 HSIOM 是按“外设实例 + 功能 + 引脚”选择的（如 P13.2 写 17 是 SCB3 的 RTS，写 19 是 SCB3 的时钟），所以实际工具几乎都用供应商自定义的模式字面量，按“外设实例 + 信号名”命名。标准的 11 个字面量更多是一种分类。</li>
+</ul>
+<p>因此读一份 Port 配置时，至少要同时看三样东西：标准参数（方向、电平、可改性）、供应商的模式字面量（决定 HSIOM 值）、供应商的电气扩展参数（决定 DRIVE_MODE 等）。只看其中一样，都可能漏掉问题。</p>
+
+<h2 id="dio-api">十、Dio 接口、通道组与原子性</h2>
+<p>Dio 有三种访问粒度：单个通道（channel，一个引脚）、端口（port，一组由硬件寄存器组织在一起的通道）、通道组（channel group，同一端口内<strong>相邻</strong>的若干通道，SWS_Dio_00056）。所有读写服务都是同步、可重入的（SWS_Dio_00060），且不能缓冲数据（00051）。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">接口（签名）</th><th scope="col">ID</th><th scope="col">要点（R22-11 SWS DIO Driver）</th><th scope="col">CYT2BL 上的自然实现</th></tr></thead><tbody>
+<tr><td><code>Dio_LevelType Dio_ReadChannel(Dio_ChannelType ChannelId)</code></td><td>0x00</td><td>返回通道电平 STD_HIGH/STD_LOW（00027）；输出通道能回读引脚时返回真实电平（00083），否则返回输出寄存器值（00084）</td><td>读 <code>GPIO_PRTx_IN</code> 的对应位；前提是 <code>IN_EN=1</code></td></tr>
+<tr><td><code>void Dio_WriteChannel(Dio_ChannelType ChannelId, Dio_LevelType Level)</code></td><td>0x01</td><td>输出通道：设置电平（00028）；输入通道：对物理输出和下一次读都无影响（00029/00079）</td><td>写 <code>OUT_SET</code> 或 <code>OUT_CLR</code>，单次写，无需读-改-写</td></tr>
+<tr><td><code>Dio_PortLevelType Dio_ReadPort(Dio_PortType PortId)</code></td><td>0x02</td><td>返回整个端口的电平；端口窄于类型时未定义位读 0（00104）</td><td>读 <code>GPIO_PRTx_IN</code> 低 8 位</td></tr>
+<tr><td><code>void Dio_WritePort(Dio_PortType PortId, Dio_PortLevelType Level)</code></td><td>0x03</td><td>同时设置所有输出通道；输入通道保持不变（00035/00108）</td><td>需屏蔽掉输入通道的位，不能直接整写 <code>OUT</code></td></tr>
+<tr><td><code>Dio_PortLevelType Dio_ReadChannelGroup(const Dio_ChannelGroupType* ChannelGroupIdPtr)</code></td><td>0x04</td><td>读通道组，做掩码并<strong>右移对齐到 LSB</strong>（00092/00093）</td><td>(IN &amp; mask) &gt;&gt; offset</td></tr>
+<tr><td><code>void Dio_WriteChannelGroup(const Dio_ChannelGroupType* ChannelGroupIdPtr, Dio_PortLevelType Level)</code></td><td>0x05</td><td>写通道组，不改端口其他通道和输入通道（00040），做掩码与移位（00090/00091）</td><td>算出置位掩码和清零掩码，分别写 <code>OUT_SET</code> / <code>OUT_CLR</code></td></tr>
+<tr><td><code>Dio_LevelType Dio_FlipChannel(Dio_ChannelType ChannelId)</code></td><td>0x11</td><td>输出通道：读电平、取反、写回，返回取反后的电平（00191）；输入通道：不影响输出，返回当前电平（00192）</td><td>写 <code>OUT_INV</code> 一次完成</td></tr>
+<tr><td><code>void Dio_MaskedWritePort(Dio_PortType PortId, Dio_PortLevelType Level, Dio_PortLevelType Mask)</code></td><td>0x13</td><td>只改 Mask 为 1 的输出通道（00200/00201）</td><td>同通道组写法</td></tr>
+<tr><td><code>void Dio_GetVersionInfo(Std_VersionInfoType* VersionInfo)</code></td><td>0x12</td><td>空指针报 <code>DIO_E_PARAM_POINTER</code>（00189）</td><td>—</td></tr>
+</tbody></table></div>
+<p>DET 错误码：<code>DIO_E_PARAM_INVALID_CHANNEL_ID</code> 0x0A、<code>DIO_E_PARAM_INVALID_PORT_ID</code> 0x14、<code>DIO_E_PARAM_INVALID_GROUP</code> 0x1F、<code>DIO_E_PARAM_POINTER</code> 0x20（第 26 页）。开发错误开启时一旦检测到错误，写函数<strong>不执行写操作</strong>（SWS_Dio_00119）。<code>Dio_FlipChannel</code> 和 <code>Dio_MaskedWritePort</code> 是否编译进来，由 <code>DioFlipChannelApi</code>、<code>DioMaskedWritePortApi</code> 两个开关决定（第 46 页）。</p>
+<h3>10.1 原子性：为什么 CYT2BL 写 Dio 不需要关中断</h3>
+<p>SWS_Dio_00005 要求所有读写服务保证数据一致，“不允许可被打断的读-改-写序列”。设想两个任务同时写 P18 的两根不同的线：任务 A 读出 <code>OUT</code>、改第 0 位，还没写回就被任务 B 抢占；B 读出同样的旧值、改第 3 位并写回；A 恢复后写回，B 的修改就丢了。没有专门硬件的芯片只能关中断或用锁来避免这种情况。</p>
+<p>CYT2BL 每个端口有 <code>OUT_CLR</code>、<code>OUT_SET</code>、<code>OUT_INV</code> 三个“写 1 生效”的寄存器（偏移 +0x04、+0x08、+0x0C，见 <a href="../chip/c06.html#regs">c06</a>），只影响写 1 的位，写 0 的位不变。单通道写、通道组写、翻转都可以用一次 32 位写完成，天然满足 00005。只有一种情况仍需要保护：<code>Dio_WritePort</code> 要同时把某些位置 1、另一些位清 0，用 SET 和 CLR 两次写实现时，两次写之间会有一个“部分更新”的瞬间。对端口上相互关联的信号（例如并行总线），这个瞬间可能就有影响。</p>
+<h3>10.2 通道组算例</h3>
+<div class="calc">P18 上的两根握手线 COPA_HS_OUT（P18.4）与另一根假想的相邻输出 P18.5 组成通道组  <span class="ev hyp">假想示例</span>
+DioPortMask = 0b0011_0000 = 0x30，DioPortOffset = 4
+写：Dio_WriteChannelGroup(&amp;grp, 0x2)   → 0x2 &lt;&lt; 4 = 0x20
+    置位掩码 = 0x20 &amp; 0x30 = 0x20 → 写 GPIO_PRT18_OUT_SET = 0x20
+    清零掩码 = ~0x20 &amp; 0x30 = 0x10 → 写 GPIO_PRT18_OUT_CLR = 0x10
+读：IN = 0b1010_0110 → (0xA6 &amp; 0x30) &gt;&gt; 4 = 0x20 &gt;&gt; 4 = 0x2
+注意：在 HB-1 上 P18.5 实际是 COPA_HS_IN（输入）。若把它也放进组里，
+      00040 要求写组时不改输入通道 —— 实现必须把输入位从掩码中剔除</div>
+<p>最后这条注释是真实项目里常见的坑：通道组按“相邻位”定义，但相邻的引脚不一定方向相同。HB-1 的 P18.4 是输出、P18.5 是输入，按物理顺序把它们放进同一个组很自然，读起来也没问题，写的时候却要靠实现正确处理输入位。最好的做法是：通道组只包含方向相同、语义相关的引脚。</p>
+
+<h2 id="chipmap">十一、标准参数到寄存器的对照表</h2>
+<p>把前面几节合在一起，就是一张“从标准到寄存器”的总表。它的用途是：拿到一份生成的配置后，知道该去哪个寄存器读回验证。寄存器地址公式取自 D2（GPIO 基址 0x4031_0000，每端口 0x80；HSIOM 基址 0x4030_0000，每端口 0x10，D2 第 980、1031 页）。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">标准对象</th><th scope="col">CYT2BL 寄存器 / 字段</th><th scope="col">读回验证要点</th></tr></thead><tbody>
+<tr><td>McuClockSettingConfig（供应商扩展细节）</td><td>CLK_PATH_SELECTx、CLK_PLL_CONFIG、CLK_ROOT_SELECT0、CPUSS_CM4_CLOCK_CTL、PERI_DIV_*_CTLx</td><td>编码各不相同：PLL 分频写除数本身，CPU 分频写“除数 − 1”（<a href="../chip/c05.html#pll">c05</a>）</td></tr>
+<tr><td>McuClockReferencePointFrequency</td><td>无寄存器</td><td>只能用分频链计算核对</td></tr>
+<tr><td>Mcu_GetPllStatus</td><td>CLK_PLL_STATUS.LOCKED；UNLOCK_OCCURRED（RW1C 粘滞位）</td><td>曾经失锁过可从粘滞位看出</td></tr>
+<tr><td>Mcu_GetResetReason / RawValue</td><td>RES_CAUSE、RES_CAUSE2（RW1C）</td><td>原值存档后再清除</td></tr>
+<tr><td>Mcu_PerformReset</td><td>AIRCR.SYSRESETREQ 或 RES_PXRES_CTL.PXRES</td><td>复位后 RES_CAUSE 分别出现 RESET_SOFT 或 RESET_PXRES</td></tr>
+<tr><td>PortPinInitialMode</td><td>HSIOM_PRTx_PORT_SEL0/1.IOy_SEL</td><td>0 = GPIO；其他值查 D1 表 16 的列</td></tr>
+<tr><td>PortPinDirection（+ 扩展驱动方式）</td><td>GPIO_PRTx_CFG.DRIVE_MODEy[2:0]、IN_ENy</td><td>输入脚 IN_EN 必须为 1，否则 IN 读不到真实电平</td></tr>
+<tr><td>PortPinLevelValue</td><td>GPIO_PRTx_OUT 第 y 位</td><td>应在 DRIVE_MODE 变为输出之前写好</td></tr>
+<tr><td>Dio_ReadChannel / ReadPort</td><td>GPIO_PRTx_IN</td><td>反映引脚真实电平（输出脚同样）</td></tr>
+<tr><td>Dio_WriteChannel / ChannelGroup / MaskedWritePort</td><td>GPIO_PRTx_OUT_SET、OUT_CLR</td><td>单次写，天然原子</td></tr>
+<tr><td>Dio_FlipChannel</td><td>GPIO_PRTx_OUT_INV</td><td>同上</td></tr>
+</tbody></table></div>
+<p>在 CYT2BL 上，一个“好”的 <code>Port_Init</code> 对每个端口的写入顺序应当是：先写 <code>OUT</code>（初始电平），再写 <code>HSIOM</code>（选外设），最后写 <code>CFG</code>（驱动模式与输入缓冲）。第一步满足 SWS_Port_00055；后两步的顺序来自 D2 第 1007、1037 页的提醒：接在正在工作的总线上的引脚（如 I²C），要先配好外设和 HSIOM，再打开驱动模式，避免在总线上产生毛刺。这个顺序是芯片手册的要求，标准只要求“避免毛刺”（00043），具体怎么做留给实现。<span class="ev todo">待核实</span>（以所用 Port 实现的初始化顺序说明为准）</p>
+
+<h2 id="hb1">十二、课堂板 HB-1：从原理图到配置</h2>
+<p>下表给出 HB-1 上 12 根有代表性的信号的 Port/Dio 配置。引脚、端口和连接关系取自原理图（<span class="ev board">假想板卡</span>），配置取值是为教学构造的<span class="ev hyp">假想示例</span>。“模式”一列先写标准分类，括号里写需要的芯片功能；实际工具里这一项通常是供应商的字面量。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">信号（脚）</th><th scope="col">模式</th><th scope="col">方向 / 初始电平</th><th scope="col">方向可改 / 模式可改</th><th scope="col">Dio 通道</th><th scope="col">理由</th></tr></thead><tbody>
+<tr><td>COPA_RST_N（P12.1，31）</td><td>DIO（GPIO，扩展：开漏拉低）</td><td>OUT / HIGH</td><td>否 / 否</td><td>有</td><td>开漏复位线；初始 HIGH 即“放手”，避免第一节的上电毛刺</td></tr>
+<tr><td>COPB_RST_N（P11.1，24）</td><td>DIO（GPIO，扩展：开漏拉低）</td><td>OUT / HIGH</td><td>否 / 否</td><td>有</td><td>同上</td></tr>
+<tr><td>SE_RST_N（P11.0，23）</td><td>DIO（GPIO，推挽）</td><td>OUT / LOW</td><td>否 / 否</td><td>有</td><td>上电先保持安全元件在复位，供电稳定后由软件释放（假想策略）</td></tr>
+<tr><td>SBC_INT_N（P2.1，6）</td><td>DIO（GPIO 输入，IN_EN=1）</td><td>IN / —</td><td>否 / 否</td><td>有（供轮询回读）</td><td>边沿检测由 Icu 或供应商外部中断模块负责，Dio 只用于读电平（<a href="../chip/c07.html#hb1">c07</a>）</td></tr>
+<tr><td>CANB_STB（P5.1，8）</td><td>DIO（GPIO，推挽）</td><td>OUT / 收发器手册定义的待机电平</td><td>否 / 否</td><td>有，但只给 CanTrcv 用</td><td>收发器模式由 CanTrcv 驱动经 Dio 控制，应用不应直接写（<a href="a11.html">a11</a>）</td></tr>
+<tr><td>PWR5V_EN（P18.0，41）</td><td>DIO（GPIO，推挽）</td><td>OUT / LOW</td><td>否 / 否</td><td>有</td><td>上电默认关 5 V，由电源管理逻辑经 IoHwAb 打开</td></tr>
+<tr><td>AI_VBAT（P18.1，42）</td><td>ADC（SAR2 通道 1）</td><td>IN / —</td><td>否 / 否</td><td>无</td><td>模拟脚：高阻、IN_EN=0；不要建 Dio 通道（<a href="../chip/c12.html">c12</a>）</td></tr>
+<tr><td>FLASH_WP_N（P18.3，43）</td><td>DIO（GPIO，推挽）</td><td>OUT / LOW</td><td>否 / 否</td><td>有</td><td>默认写保护有效，只有外部 Flash 驱动在写入前短暂释放</td></tr>
+<tr><td>COPA_HS_OUT / COPA_HS_IN（P18.4/18.5）</td><td>DIO</td><td>OUT / LOW；IN</td><td>否 / 否</td><td>各一个</td><td>方向相反，<strong>不要</strong>组成通道组</td></tr>
+<tr><td>COPB_LINK_0..3（P13.0–13.3）</td><td>SPI（SCB3）或 UART（扩展模式）</td><td>由外设决定</td><td>否 / <strong>否</strong></td><td>无</td><td>装配选项决定用途，作为配置变体固定，不允许运行期切换（<a href="../chip/c06.html#scb3">c06</a>）</td></tr>
+<tr><td>CANA_TXD / RXD（P8.0/8.1）</td><td>CAN（CAN0 通道 0）</td><td>TX OUT / HIGH（隐性）；RX IN</td><td>否 / 否</td><td>无</td><td>TX 初始电平取隐性，避免初始化期间干扰总线</td></tr>
+<tr><td>SPI4_CS0..2（P6.3–6.5）</td><td>SPI（SCB4 硬件片选）</td><td>OUT / HIGH</td><td>否 / 否</td><td>无</td><td>片选由 SCB4 硬件控制；初始 HIGH 保证三片外设都未被选中（<a href="a10.html">a10</a>）</td></tr>
+</tbody></table></div>
+<p>有三条规则贯穿这张表，值得单独写出来：</p>
+<ol>
+<li><strong>每个输出都要问“上电后、软件接管前，它应该是什么电平”。</strong>复位线、使能线、片选线、写保护线的初始电平决定了 Port_Init 那一刻对端器件看到什么。初始电平写错，Port_Init 本身就会制造一次误动作。</li>
+<li><strong>Dio 通道只建给确实需要软件读写的 GPIO。</strong>SWS_Dio_00127 说 DIO 通道的方向由 Port 配置。给模拟脚或外设脚建 Dio 通道，轻则浪费，重则让某段代码误写外设脚的 <code>OUT</code> 位。在 CYT2BL 上，HSIOM 不是 GPIO 时写 <code>OUT</code> 对引脚没有影响，但一旦哪天 HSIOM 被改回 GPIO，这个残留的 <code>OUT</code> 值就会立刻出现在引脚上。</li>
+<li><strong>“可改”开关默认关闭。</strong>只有确实需要运行期改方向或模式的引脚才打开，并在评审记录里写明是哪个模块、在什么条件下改。真实项目里常见的做法是所有引脚的两个开关都设为 FALSE，接口本身仍然编译进来，留给少数特殊引脚用。</li>
+</ol>
+<p>启动期的调用序列（假想集成）：</p>
+<div class="calc">EcuM_Init
+ ├─ EcuM_AL_DriverInitZero：Det_Init、Dem_PreInit
+ ├─ EcuM_AL_DriverInitOne：
+ │    Mcu_Init(&amp;McuCfg)
+ │    Mcu_InitClock(MCU_CLOCK_RUN)          → E_OK，PLL 开始锁定
+ │    while (Mcu_GetPllStatus() != MCU_PLL_LOCKED &amp;&amp; !timeout) {}
+ │    if locked: Mcu_DistributePllClock()  else: 记故障、保持 IMO 运行
+ │    Port_Init(&amp;PortCfg)                   → OUT → HSIOM → CFG，复位线保持 HIGH
+ │    Gpt_Init / Wdg_Init / Spi_Init / Adc_Init / Icu_Init …
+ ├─ Mcu_GetResetReason() → 映射唤醒源；原值另存
+ └─ StartOS
+运行期：SBC 事件任务读 SBC 状态（SPI）→ 若需要复位协处理器 B：
+    Dio_WriteChannel(COPB_RST_N, STD_LOW); 等待 ≥ 对端规定的最短复位脉宽; Dio_WriteChannel(COPB_RST_N, STD_HIGH);
+    Dio_ReadChannel(COPB_RST_N) == STD_HIGH ？否则对端仍在拉低或线路故障</div>
+<p>最后一行利用了 SWS_Dio_00083：输出通道在 MCU 支持回读时，读到的是真实引脚电平。CYT2BL 的 <code>GPIO_PRTx_IN</code> 反映引脚实际电平，只要 <code>IN_EN</code> 打开，开漏线被别人拉低时就能读出来。这是用 Dio 做“释放后确认”的基础。供应商实现读的到底是 <code>IN</code> 还是 <code>OUT</code>，要看实现说明，<a href="../chip/c06.html#autosar">c06</a> 已把它列为待核实项。</p>
+
+<h2 id="vendor">十三、标准与供应商实现的边界</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">话题</th><th scope="col">标准规定</th><th scope="col">依赖供应商（常见差异类型）</th></tr></thead><tbody>
+<tr><td>时钟树细节</td><td>McuClockSettingConfig 容器、参考点及其频率</td><td>ECO、PLL、根时钟、分频器参数的命名与结构；ECO 起振在哪个接口里等；是否“锁定后自动分发”</td></tr>
+<tr><td>复位原因</td><td>四个标准枚举值、原值接口、Mcu_Init 之前的返回值</td><td>扩展枚举的数量和名称；原值是否拼接多个寄存器；谁负责清除</td></tr>
+<tr><td>功耗模式</td><td>只有模式编号</td><td>每个编号对应的芯片动作；唤醒后是否恢复 PLL；多核时由哪颗核真正进入低功耗</td></tr>
+<tr><td>引脚电气属性</td><td>无</td><td>驱动模式、输入阈值、斜率、驱动强度、Smart I/O 的参数</td></tr>
+<tr><td>引脚模式</td><td>11 个分类字面量</td><td>按外设实例与信号命名的模式字面量；UART、I²C 等标准没有的模式</td></tr>
+<tr><td>Dio 回读</td><td>能回读引脚时返回真实电平</td><td>读 IN 还是 OUT；端口宽度与 Dio_PortLevelType 的位宽</td></tr>
+<tr><td>额外接口</td><td>—</td><td>部分实现提供标准之外的安全检查、寄存器回读比较、触发组等接口；它们不属于 R22-11，移植时要逐个替换</td></tr>
+</tbody></table></div>
+<p>判断一个参数或接口是否标准，最可靠的办法是去 SWS 第 10 章找它的 <code>ECUC_Xxx_nnnnn</code> 编号，或在第 8 章找 <code>SWS_Xxx_nnnnn</code> 编号。找不到的就是扩展。扩展本身没有问题，但它决定了这份配置能不能迁移到另一家实现，评审时应单独列出。</p>
+
+<h2 id="lab">十四、动手：Port/Dio 配置核对器</h2>
+<div class="lab" id="pd-lab">
+<p>下面是 HB-1 上 6 根信号的一份<span class="ev hyp">假想示例</span>配置，其中故意埋了几处错误。修改各列，点击“核对”，核对器会按本章引用的规范条款和芯片规则给出结论。规则只做纸面检查，不能代替原理图与器件手册评审。</p>
+<div class="table-wrap"><table class="regtbl" id="pd-table"><thead><tr><th scope="col">信号</th><th scope="col">模式</th><th scope="col">方向</th><th scope="col">初始电平</th><th scope="col">驱动方式（扩展）</th><th scope="col">方向可改</th><th scope="col">模式可改</th><th scope="col">Dio 通道</th></tr></thead><tbody></tbody></table></div>
+<div class="lab-row"><button type="button" id="pd-run">核对</button><button type="button" id="pd-reset">恢复初始配置</button><label>Port_SetPinDirection 接口 <select id="pd-api"><option value="1">PortSetPinDirectionApi = TRUE</option><option value="0">PortSetPinDirectionApi = FALSE</option></select></label></div>
+<output id="pd-out" class="lab-out" aria-live="polite">点击“核对”查看结果。</output>
+<h3>通道组计算</h3>
+<div class="lab-row"><label>起始位 offset <input id="cg-off" type="number" min="0" max="7" value="4" size="3"></label><label>宽度 <input id="cg-w" type="number" min="1" max="8" value="2" size="3"></label><label>写入值 Level（十六进制） <input id="cg-lv" type="text" value="2" size="4"></label><label>当前 IN（十六进制） <input id="cg-in" type="text" value="A6" size="4"></label><button type="button" id="cg-run">计算</button></div>
+<output id="cg-out" class="lab-out" aria-live="polite">输入 offset、宽度和值后点击“计算”。</output>
+<noscript><p>脚本已关闭。纸面版本：初始配置里的错误集中在 3 根信号上：① COPB_RST_N 初始电平为 LOW，Port_Init 会把对端复位一次（SWS_Port_00055），且驱动方式为推挽，与开漏网络冲突；② AI_VBAT 模式不是 ADC，还建了 Dio 通道（SWS_Dio_00127）；③ COPB_LINK_2 模式可改为 TRUE，违背装配选项应固定的原则。通道组 offset=4、宽度=2：mask=0x30；写 2 → OUT_SET=0x20、OUT_CLR=0x10；IN=0xA6 时读出 2。</p></noscript>
+</div>
+
+<h2 id="debug">十五、排障：症状、证据、下一步</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">症状</th><th scope="col">先看的证据</th><th scope="col">下一步</th></tr></thead><tbody>
+<tr><td>上电后对端器件被意外复位或使能一次</td><td>PortPinLevelValue；Port_Init 前引脚的外部上下拉；示波器上毛刺出现在 Port_Init 前还是 Port_Init 中</td><td>按 SWS_Port_00055 改初始电平；Port_Init 之前的毛刺只能靠外部电阻解决</td></tr>
+<tr><td>系统能跑，但所有通信波特率都偏</td><td>CLK_ROOT_SELECT0 是否仍选 IMO 路径；Mcu_DistributePllClock 的返回值；Det 是否记录 MCU_E_PLL_NOT_LOCKED（0x0E）</td><td>检查锁定等待循环与超时分支；读 CLK_PLL_STATUS</td></tr>
+<tr><td>只有某一路 CAN 或 SPI 的速率不对</td><td>该驱动引用的 McuClockReferencePoint 申报值；对应外设分频器寄存器</td><td>按分频链重算参考点频率，比较申报值与实际值</td></tr>
+<tr><td>切换到 PLL 的瞬间 HardFault</td><td>FLASHC_FLASH_CTL.MAIN_WS 在切换前的值；调用顺序是否被改动</td><td>确认“先加等待周期、再升频”在哪个接口内完成</td></tr>
+<tr><td>Mcu_GetResetReason 总是返回同一个值</td><td>RES_CAUSE 是否在读后被清除；是否在 Mcu_Init 之前调用（返回 UNDEFINED）</td><td>明确清除责任方；按 SWS 第 30 页的提示在读后清除</td></tr>
+<tr><td>看门狗复位后日志里只有“外部复位”</td><td>RES_CAUSE 中 RESET_XRES 是否置位；HB-1 上 SBC 是否拉了复位</td><td>启动早期读 SBC 状态并一起记录（第六节）</td></tr>
+<tr><td>Dio_WriteChannel 调用了但引脚不动</td><td>HSIOM 是否为 GPIO；DRIVE_MODE 是否为输出模式；Det 是否报 DIO_E_PARAM_INVALID_CHANNEL_ID（0x0A）</td><td>读回 HSIOM 与 CFG；输入通道上的写入按 00029 规定本来就无效</td></tr>
+<tr><td>Dio_ReadChannel 读输入总是 0</td><td>GPIO_PRTx_CFG.IN_EN 是否为 1</td><td>复位默认 IN_EN=0；检查扩展参数里是否开了输入缓冲</td></tr>
+<tr><td>Port_SetPinMode 调了没反应</td><td>Det 是否报 PORT_E_MODE_UNCHANGEABLE（0x0E）</td><td>按 00223，模式不可改时接口直接返回；确认是否真该允许运行期改模式</td></tr>
+<tr><td>周期性的方向刷新把某根线“刷坏”</td><td>该引脚的 PortPinDirectionChangeable</td><td>运行期改方向的引脚必须设为可改，才会被 00061 排除在刷新之外</td></tr>
+<tr><td>DeepSleep 唤醒后外设速率不对</td><td>唤醒后 ROOT_MUX 与 PLL 状态；EcuMNormalMcuModeRef 指向的模式</td><td>核实唤醒恢复流程是否重新锁定并分发 PLL</td></tr>
+<tr><td>读 SRAM 某区段时偶发 ECC 故障</td><td>McuRamSectionWriteSize 与对齐；该区段是否在上电后被 32 位写初始化过</td><td>按 D3 §10.3 先做 32 位初始化；见 <a href="a08.html">a08</a></td></tr>
+</tbody></table></div>
+
+<h2 id="quiz">十六、自测</h2>
+<div class="quiz">
+<details><summary>1. Mcu_InitClock 返回 E_OK，是否说明 PLL 已经可以用了？</summary><p>不是。SWS_Mcu_00138 规定它启动锁定后不等锁定就返回。要用 Mcu_GetPllStatus 确认 MCU_PLL_LOCKED，再调用 Mcu_DistributePllClock；后者在锁定前调用会立即返回 E_NOT_OK（00142）。</p></details>
+<details><summary>2. 为什么 HB-1 的开漏复位线初始电平要配成 HIGH？</summary><p>SWS_Port_00055 要求 Port_Init 先写输出锁存的默认电平再设为输出。对开漏线，HIGH 表示“不拉低”，即释放；配成 LOW，Port_Init 那一刻就会把对端复位一次。</p></details>
+<details><summary>3. 标准 Port 配置里能设置“开漏”吗？</summary><p>不能。R22-11 的 PortPin 只有方向、初始电平、模式、两个可改开关和分区引用。开漏属于供应商扩展参数；只用标准接口时，可以用“输入 / 输出低”切换方向的方法模拟，前提是该引脚方向可改且 PortSetPinDirectionApi 打开。</p></details>
+<details><summary>4. 在 CYT2BL 上实现 Dio_WriteChannel 为什么不需要关中断？</summary><p>SWS_Dio_00005 禁止可被打断的读-改-写。CYT2BL 每个端口有 OUT_SET/OUT_CLR/OUT_INV，只影响写 1 的位，一次 32 位写即可完成单通道写或翻转，没有读-改-写，天然原子。</p></details>
+<details><summary>5. SBC 看门狗超时后，Mcu_GetResetReason 会报看门狗复位吗？</summary><p>在 HB-1 上不会。SBC 通过 XRES 复位 MCU，RES_CAUSE 记录的是 RESET_XRES，并且 XRES 会清掉之前的低压类原因位。要区分 SBC 看门狗，只能读 SBC 自己的状态寄存器。</p></details>
+<details><summary>6. McuClockReferencePointFrequency 填错了，什么时候会发现？</summary><p>它是申报值，不写硬件也不被硬件验证，编译、初始化和 Det 都不会报错。只有引用它的驱动（如 Can）按错误频率计算分频后，在总线上表现为速率偏差。评审时要用分频链独立计算并比较。</p></details>
+</div>
+
+<h2 id="sources">十七、来源与边界</h2>
+<p class="source">AUTOSAR CP R22-11：<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_MCUDriver.pdf">SWS MCU Driver</a>（§7.2 第 17–19 页；§8.2 第 21–24 页；§8.3 第 24–34 页；§9.1 第 37 页；§10 第 41–54 页）；<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_PortDriver.pdf">SWS Port Driver</a>（§7.2 第 22 页；§8.3 第 26–30 页；§10.2 第 34–42 页）；<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_DIODriver.pdf">SWS DIO Driver</a>（§8.1–8.5 第 20–25 页；错误码第 26 页；§9.3 第 31–41 页；§10 第 46–58 页）；<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_ECUStateManager.pdf">SWS ECU State Manager</a>（表 7.1 第 44 页；表 7.3 第 50–51 页；表 7.6 第 62 页）。</p>
+<p class="source">Infineon：Datasheet 002-28876 Rev.*J（SID340 PLL 锁定时间，表 16 引脚复用）；Registers TRM 002-29852 Rev.*E（GPIO/HSIOM 第 980、1007、1031、1037 页；RES_CAUSE 第 1698–1699 页；RES_PXRES_CTL 第 1703 页；PLL 第 1673、1694–1695 页）；Architecture TRM 002-19314 Rev.*J（§10.2–10.3 SRAM 部分写与 ECC 第 159–160 页；§18.3.1 PLL）。芯片侧细节见 <a href="../chip/c05.html">c05</a>、<a href="../chip/c06.html">c06</a>、<a href="../chip/c14.html">c14</a>、<a href="../chip/c15.html">c15</a>。</p>
+<p class="source">假想与待核实：课堂板 HB-1 是据真实原理图改写的假想板卡；所有配置取值、模式编号、参考点频率和调用序列都是假想示例。待核实项：Mcu_Init 的具体内容；ECO 起振等待在哪个接口；原值接口的位组合；Mcu_GetRamState 的判断依据；外设分频器归 Mcu 还是外设驱动；唤醒后是否自动恢复 PLL；Port_Init 内部的写入顺序；Dio 读输出通道读的是 IN 还是 OUT；SBC 状态寄存器内容。实际工程请以所用供应商 MCAL 的用户手册和生成代码为准。</p>
+<p>相关阅读：配置推导流程见 <a href="../bringup/b04.html">b04 配置系统与外设时钟</a>、<a href="../bringup/b05.html">b05 配置 Port 并驱动 GPIO</a>；启动链见 <a href="../minimum/s05.html">s05 最小 AUTOSAR 初始化与调度</a>；核对方法见 <a href="../practice/p05.html">p05</a>。</p>
+
+<div class="pager"><a href="a01.html">← 配置与初始化</a><a class="nx" href="a03.html">CAN 通信栈 →</a></div></main></div></body></html>

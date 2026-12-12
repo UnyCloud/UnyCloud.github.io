@@ -1,0 +1,466 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="P-DMA、M-DMA、触发器、通道和 CPU 的分工"><title>c13 DMA 与触发 | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="deep.css"><link rel="stylesheet" href="../shared/v3-stage.css"><script src="../shared/v3-stage.js" defer></script><script src="wave2b-v3.js" defer></script><script src="c13.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script>  <script src="../shared/v4-wave-labs.js" defer></script>
+</head>
+<body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录"><header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ 芯片专题</a><a class="home" href="../index.html">⌂ 总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell"><aside id="sidebar" aria-label="芯片与模块原理"><div class="vol-h">芯片与模块原理 · 18 章</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li>
+<li><a href="c01.html"><span class="no">c01</span><span>芯片总览与框图</span></a></li>
+<li><a href="c02.html"><span class="no">c02</span><span>双核与核间通信</span></a></li>
+<li><a href="c03.html"><span class="no">c03</span><span>内存和地址空间</span></a></li>
+<li><a href="c04.html"><span class="no">c04</span><span>复位与启动</span></a></li>
+<li><a href="c05.html"><span class="no">c05</span><span>时钟树</span></a></li>
+<li><a href="c06.html"><span class="no">c06</span><span>GPIO 和 HSIOM</span></a></li>
+<li><a href="c07.html"><span class="no">c07</span><span>中断与异常</span></a></li>
+<li><a href="c08.html"><span class="no">c08</span><span>CAN FD</span></a></li>
+<li><a href="c09.html"><span class="no">c09</span><span>SCB：UART / SPI / I²C</span></a></li>
+<li><a href="c10.html"><span class="no">c10</span><span>LIN 与 CXPI</span></a></li>
+<li><a href="c11.html"><span class="no">c11</span><span>TCPWM</span></a></li>
+<li><a href="c12.html"><span class="no">c12</span><span>SAR ADC</span></a></li>
+<li><a href="c13.html" class="active" aria-current="page"><span class="no">c13</span><span>DMA 与触发</span></a></li>
+<li><a href="c14.html"><span class="no">c14</span><span>电源和低功耗</span></a></li>
+<li><a href="c15.html"><span class="no">c15</span><span>看门狗与故障</span></a></li>
+<li><a href="c16.html"><span class="no">c16</span><span>Flash 编程和 OTA 基础</span></a></li>
+<li><a href="c17.html"><span class="no">c17</span><span>安全与保护</span></a></li>
+<li><a href="c18.html"><span class="no">c18</span><span>RTC、Smart I/O、eFuse、其他资源</span></a></li>
+</ol><div class="vol-nav"><a href="../index.html">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">芯片与模块原理 · c13</div><h1>c13 · DMA 与触发：让外设自己搬数据</h1><p class="lede">P-DMA 与 M-DMA 的分工、触发多路器怎样把“谁通知谁”连起来、描述符的每一个位域在说什么。最后在课堂板上做两个搬运：SPI 从外部 Flash 读 256 字节，以及 ADC 结果自动进入双缓冲。</p>
+<div class="notice"><strong>证据范围：</strong>控制器结构、通道数量、触发连线和寄存器位域来自公开的原厂资料（版本见文末）。课堂板 HB-1 的引脚连接据一份真实原理图改写为假想板卡；描述符取值、缓冲大小、优先级等是为练习构造的假想示例，不代表任何产品配置，也不能直接写入硬件。</div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#v3-c13-microscope">🔬 00 V3 显微镜：TR_MUX 与 P-DMA 零 CPU 乒乓搬运剧场</a></li>
+<li><a href="#why">本篇解决什么问题</a></li>
+<li><a href="#concept">一句话概念与资料</a></li>
+<li><a href="#kinds">P-DMA 与 M-DMA</a></li>
+<li><a href="#trigger">触发多路器</a></li>
+<li><a href="#descr">描述符逐位读</a></li>
+<li><a href="#channel">通道状态、优先级与中断</a></li>
+<li><a href="#twod">2D 描述符算例</a></li>
+<li><a href="#regs">寄存器入口</a></li>
+<li><a href="#spi-dma">HB-1 例一：SPI 读外部 Flash</a></li>
+<li><a href="#adc-dma">HB-1 例二：ADC 结果双缓冲</a></li>
+<li><a href="#walk">逐事件走读：一次 SPI 读页</a></li>
+<li><a href="#lab">动手：描述符拼装器</a></li>
+<li><a href="#rules">使用 DMA 的几条硬规矩</a></li>
+<li><a href="#mdma">M-DMA、CRC 与通道链接</a></li>
+<li><a href="#budget">时间账：引擎占用</a></li>
+<li><a href="#checklist">DMA 配置核对清单</a></li>
+<li><a href="#autosar">AUTOSAR 关联</a></li>
+<li><a href="#debug">排障：症状与证据</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#source">来源与边界</a></li>
+</ol></nav>
+
+
+  <section id="v4-lab-c13-dma" class="v4-wave-lab lab" aria-label="c13 · P-DMA 描述符链表与 Ping-Pong 双缓冲搬运"></section>
+<h2 id="v3-c13-microscope">零、搬运显微镜：TR_MUX 触发矩阵与 P-DMA 零 CPU 乒乓搬运剧场</h2>
+<div class="v3-hero-badges">
+  <span class="v3-pill">🔬 外设事件 → TR_MUX → P-DMA 描述符链 → 乒乓 SRAM</span>
+  <span class="v3-pill">⚡ 3 套零 CPU 搬运 / 栈描述符踩爆 / 访问宽错配剧本</span>
+  <span class="v3-pill">📐 深色 PlantUML 触发搬运图 (180%放大)</span>
+  <span class="v3-pill warn">🛡 DMA 描述符与宽度逐行审计器</span>
+</div>
+
+<div id="c13-dma-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ① · SCB4 读 256B Flash &amp; ADC 双缓冲 P-DMA 零 CPU 显微镜</h3>
+    <span class="ev ds">Datasheet §3.3 · TRM §11 DMA / §13 Trigger Mux</span>
+  </div>
+  <div class="v3-controls">
+    <label for="c13-sc" style="color:#9cb8d4;font-size:.88rem">搬运剧本：</label>
+    <select id="c13-sc">
+      <option value="ok">✅ 正常全通：TR_MUX 硬件捅醒 P-DMA 链表 → 256B 自动进乒乓 SRAM，CPU 占用 0%！</option>
+      <option value="stack_desc">💥 惨案 1：把 DMA 描述符定义为函数局部变量（栈上）→ 返回后被覆盖，DMA 写飞全片！</option>
+      <option value="bus_width">💥 惨案 2：往 32 位外设 FIFO 写字节时错把总线访问宽设为 BYTE → 触发 BusFault！</option>
+    </select>
+    <button type="button" id="c13-auto" class="v3-btn primary">▶ 自动慢放 DMA</button>
+    <button type="button" id="c13-next" class="v3-btn">下一拍 →</button>
+    <button type="button" id="c13-reset" class="v3-btn">重置</button>
+  </div>
+  <div class="v3-svg-stage" aria-label="TR_MUX 与 P-DMA 搬运流动画">
+    <svg viewBox="0 -8 680 180" width="680" height="180" role="img" aria-label="CYT2BL 触发矩阵与 P-DMA 描述符链搬运显微镜">
+      <defs><marker id="c13m-cy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#3DDBD9"/></marker></defs>
+      <path id="w-c13-1" d="M 186 84 L 246 84" fill="none" stroke="#60A5FA" stroke-width="3" class="v3-wire idle" marker-end="url(#c13m-cy)"/>
+      <path id="w-c13-2" d="M 436 84 L 494 84" fill="none" stroke="#3DDBD9" stroke-width="3" class="v3-wire idle" marker-end="url(#c13m-cy)"/>
+      <path id="w-c13-3" d="M 580 130 L 580 154 L 340 154 L 340 130" fill="none" stroke="#34D399" stroke-width="2.4" class="v3-wire idle" marker-end="url(#c13m-cy)"/>
+      <rect x="14"  y="36" width="172" height="94" rx="10" fill="#13253A" stroke="#60A5FA" stroke-width="1.6"/>
+      <text x="100" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#93C5FD">外设 + TR_MUX</text>
+      <text x="100" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">SCB4 FIFO / SAR EOC</text>
+      <text x="100" y="110" text-anchor="middle" font-size="10" fill="#8FE3C5">纯硬件触发脉冲</text>
+      <rect x="248" y="36" width="188" height="94" rx="10" fill="#102C32" stroke="#3DDBD9" stroke-width="1.6"/>
+      <text x="342" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#3DDBD9">P-DMA 描述符链</text>
+      <text x="342" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">static 4B对齐 · 2D/链表</text>
+      <text x="342" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">数据宽 ≠ 总线访问宽</text>
+      <g id="b-c13-sram"><rect x="496" y="36" width="170" height="94" rx="10" fill="#132F26" stroke="#34D399" stroke-width="1.6"/>
+        <text x="581" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#6EE7B7">乒乓双缓冲 SRAM</text>
+        <text x="581" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">Buf A / B 零撕裂切换</text>
+        <text x="581" y="110" text-anchor="middle" font-size="10" fill="#8FE3C5">整页完再发 1 次 ISR</text></g>
+      <g id="c13-orb" class="v3-orb" style="opacity:0">
+        <rect x="-54" y="-13" width="108" height="26" rx="13" fill="#156B70" stroke="#8FE3C5" stroke-width="2"/>
+        <text id="c13-orb-txt" x="0" y="4" text-anchor="middle" font-size="10.5" font-weight="700" font-family="Consolas,monospace" fill="#FFFFFF">待命</text>
+      </g>
+    </svg>
+    <small id="c13-svg-cap" class="v3-svg-caption">待命</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="c13-m-trig"><small>硬件触发</small><strong>—</strong></div>
+    <div class="v3-metric" id="c13-m-desc"><small>描述符生命周期</small><strong>—</strong></div>
+    <div class="v3-metric" id="c13-m-width"><small>数据宽 / 总线宽</small><strong>—</strong></div>
+    <div class="v3-metric" id="c13-m-sram"><small>搬运结果</small><strong>—</strong></div>
+  </div>
+  <div id="c13-verdict" class="v3-verdict"></div>
+</div>
+
+<div id="c13-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ② · DMA 描述符作用域、总线宽度与 ECC 逐行审计器</h3>
+    <div class="v3-chip-row" style="margin:0">
+      <button type="button" class="v3-chip danger active" data-audit-mode="broken">❌ 问题代码原稿（3 大写飞坑）</button>
+      <button type="button" class="v3-chip" data-audit-mode="fixed">✅ 安全修复版</button>
+    </div>
+  </div>
+  <div data-audit-list class="v3-audit-list"></div>
+  <div data-audit-detail class="v3-verdict"></div>
+</div>
+
+<div class="v3-diagram-grid">
+  <article class="v3-diagram-card">
+    <header><strong>PlantUML 架构图 · TR_MUX 与 P-DMA/M-DMA 零 CPU 搬运</strong><small>点击 180% 高清放大</small></header>
+    <button type="button" class="v3-diagram-preview" data-v3-zoom-src="diagrams/c13-dma-trigger-arch.svg" data-v3-zoom-title="CYT2BL 触发多路器与 P-DMA/M-DMA 零 CPU 搬运架构图">
+      <img src="diagrams/c13-dma-trigger-arch.svg" width="940" height="280" alt="CYT2BL 触发多路器与 P-DMA/M-DMA 架构图">
+      <span class="v3-zoom-hint">🔍 点击 180% 放大预览</span>
+    </button>
+    <div class="v3-diagram-foot">牢记描述符禁放栈上、数据宽≠总线宽与 SRAM 先建 ECC。<a href="diagrams/c13-dma-trigger-arch.puml">下载 .puml 源码</a></div>
+  </article>
+</div>
+
+<h2 id="why">本篇解决什么问题</h2>
+<p>课堂板 HB-1 <span class="ev board">假想板卡</span> 上，SCB4 是一条 SPI 总线，挂了三个从设备：SBC、外部 SPI NOR Flash 和安全元件。假设软件需要从外部 Flash 读出一页 256 字节。用 CPU 逐字节搬运，每个字节都要等 SPI 移位完成，再从接收 FIFO 取出、往发送 FIFO 塞下一个，CPU 大部分时间在等。DMA 的意义就是让 SPI 的“FIFO 需要数据 / FIFO 有数据”这两个事件直接驱动搬运，CPU 只在整页完成时收到一次通知。</p>
+<p>要把这件事做对，至少要回答下面这些问题：</p>
+<ul>
+<li>SCB4 的发送、接收事件分别连到哪一个 DMA 控制器、哪一个通道？是固定连线还是可以选择？</li>
+<li>256 字节加上 4 字节命令头一共 260 字节，而一个 1D 描述符最多只能循环 256 次，怎么办？</li>
+<li>SPI 的数据寄存器是 32 位宽，而我们搬的是字节，描述符里的“数据宽度”和“总线访问宽度”为什么要分开写？</li>
+<li>FIFO 触发是“电平”型的，ADC 完成是“脉冲”型的，描述符里的 WAIT_FOR_DEACT 应该怎么设？</li>
+<li>DMA 正在搬的时候系统要进 DeepSleep，会发生什么？</li>
+</ul>
+
+<h2 id="concept">一句话概念与资料</h2>
+<p><strong>DMA</strong>（Direct Memory Access，直接存储器访问）是总线上的另一个主设备：CPU 事先把“从哪里、搬到哪里、搬多少、每次搬多宽、什么时候搬、搬完通知谁”写成一份<strong>描述符</strong>（descriptor）放在内存里，再把描述符地址交给一个<strong>通道</strong>；之后每当这个通道的<strong>触发</strong>到来，DMA 控制器就按描述符执行一段搬运。触发、描述符、通道，是理解 TRAVEO T2G DMA 的三个关键词。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">资料</th><th scope="col">本章用到的位置</th></tr></thead><tbody>
+<tr><td>CYT2BL Datasheet 002-28876 Rev. *J <span class="ev ds">原厂手册</span></td><td>特性 p.1；§3.1.2 p.12；Table 1 p.9；地址表 pp.23–24；第 17–20 章触发多路器与 Table 20/22 pp.84–96</td></tr>
+<tr><td>Body Entry Architecture TRM 002-19314 Rev. *J <span class="ev ds">原厂手册</span></td><td>第 7 章 DMA pp.71–118；第 29 章触发多路器 pp.580–585；第 17 章功耗模式 p.215；§4 CPU 缓存 p.38</td></tr>
+<tr><td>TVII-B-E-4M Registers TRM 002-29852 Rev. *E <span class="ev ds">原厂手册</span></td><td>§9.3 DW（P-DMA）寄存器 pp.860–891</td></tr>
+</tbody></table></div>
+<p>先修：<a href="c09.html">c09 SCB</a>（FIFO 和触发电平）、<a href="c12.html">c12 SAR ADC</a>（通道完成触发）、<a href="c03.html">c03 内存</a>（缓冲放在哪个 SRAM）。注意手册里 <strong>DW 和 P-DMA 是同一个东西，DMAC 和 M-DMA 是同一个东西</strong>，寄存器名用的是 DW、DMAC（Architecture TRM p.71）。</p>
+
+<h2 id="kinds">P-DMA 与 M-DMA</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">控制器</th><th scope="col">通道</th><th scope="col">设计目标</th><th scope="col">基地址</th></tr></thead><tbody>
+<tr><td>P-DMA0（DW0）</td><td>92：16 个通用 + 76 个专用</td><td>外设↔内存，大量通道、低延迟；所有通道共享一个传输引擎</td><td>控制器 0x4028_0000；通道结构 0x4028_8000 起，每通道 0x40</td></tr>
+<tr><td>P-DMA1（DW1）</td><td>44：8 个通用 + 36 个专用</td><td>同上</td><td>控制器 0x4029_0000；通道结构 0x4029_8000 起</td></tr>
+<tr><td>M-DMA0（DMAC）</td><td>4</td><td>内存↔内存，大带宽；每个通道独立引擎和 16 字节 FIFO；额外支持“Memory Copy”描述符</td><td>控制器 0x402A_0000；通道 0x402A_1000 起</td></tr>
+</tbody></table></div>
+<p>出处：Datasheet §3.1.2 p.12、地址表 pp.23–24；Architecture TRM §7.2 p.88 <span class="ev ds">原厂手册</span>。</p>
+<p>理解这张表的关键是“<strong>共享引擎</strong>”。P-DMA 一个控制器里同一时刻只有一个通道在搬（“active channel”），其他有触发的通道排队（pending）。所以 P-DMA 适合“每次搬一点、但来源很多”的外设流量；如果用 P-DMA 做大块内存拷贝，就会长时间占住引擎，让其他外设通道排队，延迟变大。反过来，M-DMA 每个通道有独立引擎，适合大块拷贝，但只有 4 个通道。</p>
+<p><strong>通用通道和专用通道</strong>的区别在于触发来源：专用通道只有一个固定的触发输入（例如某个 ADC 逻辑通道的完成信号），通用通道的触发输入则经过一个多路器，可以从很多事件里选一个，并支持 P-DMA 之间的交叉触发（Datasheet §3.1.2）。</p>
+<figure class="diagram inline-svg" role="img" aria-label="P-DMA 控制器结构：系统触发经触发多路器进入通道的待处理位，优先级译码选出一个通道交给共享传输引擎，引擎从内存读描述符并通过总线主接口搬运数据，完成后产生输出触发和中断">
+<svg viewBox="0 0 860 280" xmlns="http://www.w3.org/2000/svg"><defs><marker id="a13" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#70d5d0"/></marker></defs>
+<g font-size="13" fill="#e2eaf2">
+<rect x="10" y="60" width="140" height="110" rx="8" fill="none" stroke="#f2c18b"/><text x="22" y="84">系统触发</text><text x="22" y="106" fill="#aabbd0">SCB FIFO 电平</text><text x="22" y="126" fill="#aabbd0">ADC 通道完成</text><text x="22" y="146" fill="#aabbd0">TCPWM、引脚、软件</text>
+<rect x="180" y="60" width="120" height="110" rx="8" fill="none" stroke="#f2c18b"/><text x="194" y="90">触发多路器</text><text x="194" y="112" fill="#aabbd0">多路组 / 1:1 组</text><text x="194" y="132" fill="#aabbd0">反相、边沿检测</text>
+<rect x="330" y="40" width="130" height="60" rx="8" fill="none" stroke="#70d5d0"/><text x="345" y="66">待处理位</text><text x="345" y="86" fill="#aabbd0">每通道 1 位</text>
+<rect x="330" y="120" width="130" height="60" rx="8" fill="none" stroke="#70d5d0"/><text x="345" y="146">优先级译码</text><text x="345" y="166" fill="#aabbd0">PRIO 0–3 + 轮转</text>
+<rect x="490" y="70" width="150" height="90" rx="8" fill="none" stroke="#70d5d0"/><text x="505" y="96">共享传输引擎</text><text x="505" y="118" fill="#aabbd0">读描述符</text><text x="505" y="138" fill="#aabbd0">读源 → 写目的</text>
+<rect x="670" y="30" width="180" height="70" rx="8" fill="none" stroke="#8da0b7"/><text x="684" y="56">内存</text><text x="684" y="78" fill="#aabbd0">描述符链、数据缓冲</text>
+<rect x="670" y="130" width="180" height="90" rx="8" fill="none" stroke="#8da0b7"/><text x="684" y="156">输出</text><text x="684" y="178" fill="#aabbd0">TR_OUT → 再进多路器</text><text x="684" y="200" fill="#aabbd0">完成 / 错误中断</text>
+<path d="M150,115 H178" stroke="#f2c18b" marker-end="url(#a13)"/><path d="M300,100 L328,72" stroke="#70d5d0" marker-end="url(#a13)"/><path d="M395,100 V118" stroke="#70d5d0" marker-end="url(#a13)"/><path d="M460,150 L488,130" stroke="#70d5d0" marker-end="url(#a13)"/><path d="M640,100 L668,70" stroke="#70d5d0" marker-end="url(#a13)"/><path d="M640,135 L668,160" stroke="#70d5d0" marker-end="url(#a13)"/>
+<path d="M760,220 V258 H240 V172" stroke="#f2c18b" stroke-dasharray="5 4" marker-end="url(#a13)"/><text x="380" y="252" fill="#f2c18b">通道链接：上一通道完成可触发下一通道</text>
+</g></svg>
+<figcaption>图 1：P-DMA 控制器简化图（据 Architecture TRM 图 7-5、7-6 重画）。</figcaption></figure>
+
+<h2 id="trigger">触发多路器</h2>
+<p>触发（trigger）和中断都是“通知”，但对象不同：<strong>中断通知 CPU，触发通知另一个外设</strong>。ADC 采完一个点，用触发叫 DMA 去搬；定时器到期，用触发叫 ADC 去采；DMA 搬完，用触发叫下一个 DMA 通道接着搬——整个过程可以没有 CPU 参与（Architecture TRM §29.2 p.580）。</p>
+<h3>两种触发信号</h3>
+<ul>
+<li><strong>电平触发</strong>：反映一种状态，例如“发送 FIFO 不够满”。只要状态还在，信号就一直为 1；需要消费者做了事（写入数据）生产者才会撤销。</li>
+<li><strong>脉冲触发</strong>：反映一个事件，例如“ADC 转换完成”。在外设时钟上保持两个周期的高电平后自动回 0。消费者如果来不及处理，必须自己记住它发生过——这就是 P-DMA 里“待处理位”的作用（TRM p.78、p.581）。</li>
+</ul>
+<h3>两种连接组</h3>
+<ul>
+<li><strong>多路组（MUX group）</strong>：每个输出可以通过 PERI_TR_GRx_TR_CTLy.TR_SEL 从一组输入里选一个，还能设置反相（TR_INV）和边沿检测（TR_EDGE）。</li>
+<li><strong>一对一组（1:1 group）</strong>：输入和输出一一对应、固定连线，只能开或关（TR_SEL 只是一个“使能”）。</li>
+</ul>
+<p>软件也可以通过 PERI_TR_CMD 手动激活任意一个触发，常用于调试或者“用软件启动第一笔传输”；CPU 被调试器停住时，还可以通过 DBG_FREEZE_EN 冻结触发传播（TRM pp.582–584）。</p>
+<h3>本章用到的具体连线（Datasheet 第 18–20 章）<span class="ev ds">原厂手册</span></h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">事件</th><th scope="col">连到</th><th scope="col">组类型</th><th scope="col">页</th></tr></thead><tbody>
+<tr><td>SCBn_TX_TR_OUT、SCBn_RX_TR_OUT（n = 0…7）</td><td>PDMA1_TR_IN[8+2n]、[9+2n]：SCB0 → [8]/[9]，SCB4 → [16]/[17]</td><td>1:1（MUX Group 8）</td><td>p.95</td></tr>
+<tr><td>SAR0 逻辑通道 0–23 完成</td><td>PDMA0_TR_IN[28:51]</td><td>1:1（MUX Group 2）</td><td>p.91</td></tr>
+<tr><td>SAR1 逻辑通道 0–31 完成</td><td>PDMA0_TR_IN[52:83]</td><td>1:1</td><td>p.91</td></tr>
+<tr><td>SAR2 逻辑通道 0–7 完成</td><td>PDMA0_TR_IN[84:91]</td><td>1:1</td><td>p.91</td></tr>
+<tr><td>CAN0 各通道 FIFO0/FIFO1/调试</td><td>PDMA0_TR_IN[16:27]</td><td>1:1（MUX Group 4）</td><td>p.94</td></tr>
+<tr><td>CAN1 各通道</td><td>PDMA1_TR_IN[24:35]</td><td>1:1（MUX Group 5）</td><td>p.94</td></tr>
+<tr><td>P-DMA0 的 TR_OUT[0:15]、P-DMA1 的 TR_OUT[0:7]、M-DMA、EVTGEN、引脚输入</td><td>P-DMA0 通用通道的输入多路器（MUX Group 0）</td><td>多路</td><td>p.85</td></tr>
+</tbody></table></div>
+<p>从编号可以看出一个规律：专用通道的编号与它在 1:1 表里的触发输入编号相同。P-DMA1 的 0–7 号是通用通道，8–23 号对应 SCB0–SCB7 的发送和接收，24–35 号对应 CAN1，36–43 号对应 CXPI。所以“SCB4 的 SPI 收发用 P-DMA1 的 16、17 号通道”不是软件随便选的，而是硬件连线决定的。真实工程的 SPI 驱动配置里，每个使用 DMA 的 SPI 实例都要填发送和接收 DMA 通道号——拿到配置时，可以直接用这张表核对“填的通道号与 SCB 实例是否对得上”，这是一个零成本、却能发现很多集成错误的检查。</p>
+
+
+<h3>查表练习：从外设实例反查 DMA 通道</h3>
+<p>只用 Datasheet 第 18–20 章，回答下面三个问题，答案附在表后。练习的目的是熟悉“1:1 表的输入编号就是专用通道号”这条规律。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">问题</th><th scope="col">查哪张表</th><th scope="col">答案</th></tr></thead><tbody>
+<tr><td>HB-1 的调试串口用 SCB5，若要用 DMA 接收，用哪个控制器、哪个通道？</td><td>Table 22，MUX Group 8（p.95）</td><td>SCB5_RX_TR_OUT → PDMA1_TR_IN[19]，即 P-DMA1 通道 19（8 + 2×5 + 1）</td></tr>
+<tr><td>CAN0 通道 0 的接收 FIFO0 事件能直接触发哪个 DMA 通道？DMA 搬完怎样通知 CAN？</td><td>Table 22，MUX Group 4 与 6（p.94）</td><td>CAN0_FIFO0_TR_OUT[0] → PDMA0_TR_IN[17]；应答方向由 P-DMA0 的 TR_OUT 经 MUX Group 6 回到 CAN0（例如 PDMA0_TR_OUT[16] → CAN0_DBG_TR_ACK[0]）</td></tr>
+<tr><td>SAR0 逻辑通道 5 的完成事件对应哪个 P-DMA0 输入？</td><td>Table 22，MUX Group 2（p.91）</td><td>28 + 5 = PDMA0_TR_IN[33]</td></tr>
+</tbody></table></div>
+<p>如果算出来的通道号落在通用通道范围（P-DMA0 的 0–15、P-DMA1 的 0–7），说明查错了表：专用连线永远落在通用通道之后。</p>
+<h2 id="descr">描述符逐位读</h2>
+<p>P-DMA 描述符放在内存里，最多 6 个 32 位字，控制器只读不写（TRM §7.1.3、Table 7-6）：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">偏移</th><th scope="col">字段</th><th scope="col">何时存在</th></tr></thead><tbody>
+<tr><td>0x00</td><td>DESCR_CTL：控制字</td><td>总是</td></tr>
+<tr><td>0x04</td><td>DESCR_SRC：源地址</td><td>总是</td></tr>
+<tr><td>0x08</td><td>DESCR_DST：目的地址</td><td>总是</td></tr>
+<tr><td>0x0C</td><td>DESCR_X_CTL：X 循环</td><td>1D、2D、CRC；单次传输时这里是 NEXT_PTR</td></tr>
+<tr><td>0x10</td><td>DESCR_Y_CTL：Y 循环</td><td>仅 2D；1D 和 CRC 时这里是 NEXT_PTR</td></tr>
+<tr><td>0x14</td><td>DESCR_NEXT_PTR：下一个描述符</td><td>2D</td></tr>
+</tbody></table></div>
+<h3>DESCR_CTL（Architecture TRM Table 7-7，pp.84–86）</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">位</th><th scope="col">字段</th><th scope="col">取值与含义</th></tr></thead><tbody>
+<tr><td>1:0</td><td>WAIT_FOR_DEACT</td><td>完成后是否等触发撤销：0 不等（脉冲触发用）；1 最多 4 周期；2 最多 16 周期；3 无限等待（触发不撤销会卡死控制器）</td></tr>
+<tr><td>3:2</td><td>INTR_TYPE</td><td>完成中断时机：0 每次单传输；1 每个 X 循环；2 当前描述符完成；3 描述符链完成（要求 NEXT_PTR 为 0）</td></tr>
+<tr><td>5:4</td><td>TR_OUT_TYPE</td><td>输出触发时机，编码同上</td></tr>
+<tr><td>7:6</td><td>TR_IN_TYPE</td><td>一个输入触发执行多少：0 一次单传输；1 一个 X 循环；2 整个描述符；3 当前描述符并直接继续后续描述符</td></tr>
+<tr><td>24</td><td>CH_DISABLE</td><td>当前描述符完成后自动禁用通道</td></tr>
+<tr><td>26</td><td>SRC_TRANSFER_SIZE</td><td>源端总线访问宽度：0 同 DATA_SIZE；1 32 位</td></tr>
+<tr><td>27</td><td>DST_TRANSFER_SIZE</td><td>目的端总线访问宽度：0 同 DATA_SIZE；1 32 位</td></tr>
+<tr><td>29:28</td><td>DATA_SIZE</td><td>数据元素宽度：0 字节；1 半字；2 字</td></tr>
+<tr><td>31:30</td><td>DESCR_TYPE</td><td>0 单次；1 1D；2 2D；3 CRC</td></tr>
+</tbody></table></div>
+<p><strong>为什么数据宽度和访问宽度要分开？</strong>很多外设寄存器只支持 32 位访问，但有效数据只有 8 位或 16 位。例如 ADC 的 RESULT 寄存器是 32 位，低 16 位是结果、高位是状态镜像；SCB 的 FIFO 寄存器也是 32 位接口。设 DATA_SIZE = 半字、SRC_TRANSFER_SIZE = 32 位，控制器就会做一次 32 位读、丢掉高 16 位、再以 16 位写入内存。TRM 列出了九种合法组合（p.86）；“源 32 位、数据 8 位、目的 8 位”正是从 SPI 接收 FIFO 搬字节到缓冲区的组合。</p>
+<h3>DESCR_X_CTL / DESCR_Y_CTL（Table 7-10/7-11，p.87）</h3>
+<ul>
+<li>SRC_X_INCR [11:0]、DST_X_INCR [23:12]：每次 X 迭代源、目的地址的增量，以<strong>访问宽度</strong>为单位，有符号，范围 −2048…2047。增量为 0 表示地址不动，正好用于 FIFO。</li>
+<li>X_COUNT [31:24]：X 循环次数减 1，范围 0–255，即 1–256 次。</li>
+<li>Y 方向同理，2D 总次数为 (X_COUNT+1)×(Y_COUNT+1)。</li>
+</ul>
+<p>“一个 1D 描述符最多 256 次”是做 SPI 大块传输时最常遇到的限制。超过 256 个元素，要么改用 2D（例如 16×17），要么把多个描述符用 NEXT_PTR 链起来。</p>
+<h3>描述符链</h3>
+<p>当前描述符执行完，控制器把 NEXT_PTR 复制到通道的 CH_CURR_PTR，并把 X/Y 索引清零；NEXT_PTR 为 0 表示链尾。如果 NEXT_PTR 指回自己或链头，就形成环形链，通道会一直工作，直到出错或被软件禁用（TRM p.75）。双缓冲（ping-pong）就是两个描述符互相指向对方。</p>
+
+<h2 id="channel">通道状态、优先级与中断</h2>
+<p>每个 P-DMA 通道处于四种状态之一：<strong>禁用</strong>（触发被忽略）、<strong>阻塞</strong>（已使能、在等触发）、<strong>待处理</strong>（收到触发、在排队）、<strong>活动</strong>（正在搬）。同一时刻一个控制器只有一个活动通道（Table 7-1 p.72）。</p>
+<p>优先级 PRIO 取 0–3，0 最高。同优先级的通道组成一组，组内按“轮”轮转：一轮里每个待处理通道各服务一次，低编号先服务，但保证高编号不会被饿死。设为“可抢占”（PREEMPTABLE）的通道，可以在两次单传输之间被更高优先级的待处理通道打断。</p>
+<p>通道的描述符状态（当前描述符地址 CH_CURR_PTR、当前 X/Y 索引 CH_IDX）保存在通道寄存器里，不在描述符里——这就是为什么同一份描述符可以被多个通道复用，也是为什么软件在使能通道前<strong>必须</strong>先初始化 CH_IDX 和 CH_CURR_PTR（TRM p.71–72）。</p>
+<p>中断：完成（按 INTR_TYPE）以及七种错误——源总线错误、目的总线错误、源地址未对齐、目的地址未对齐、当前指针为空、活动通道被禁用、描述符读取总线错误。原因记录在 CH_STATUS.INTR_CAUSE（TRM §7.1.4 p.76）。每个通道有 INTR（写 1 清零）、INTR_SET、INTR_MASK、INTR_MASKED 四个寄存器。</p>
+<p>还有一个容易忽略的属性：通道的 P（特权/用户）、NS（安全/非安全）、PC（保护上下文）字段<strong>不是写进去的值，而是继承自写 CH_CTL 的那次总线访问</strong>（Registers TRM p.880）。也就是说，由哪个核、在什么特权级、哪个保护上下文里配置通道，决定了这个通道以后访问内存和外设时拿什么身份去过 SMPU/PPU。CM0+ 以特权态配置的通道，和 CM4 以用户态配置的通道，即使描述符完全一样，访问结果也可能不同。详见 <a href="c17.html">c17 安全与保护</a>。</p>
+
+
+<h2 id="twod">2D 描述符算例：把交织数据拆开</h2>
+<p>2D 描述符本质上是两层嵌套循环。下面用一个与 HB-1 无关的假想场景练习地址计算 <span class="ev hyp">假想示例</span>：某外设每次触发在 32 位 FIFO 中给出 4 个交织的 16 位样本（A、B、A、B…），我们只想把 A 收进缓冲，每次触发收 4 个，凑满 64 个后中断。</p>
+<div class="calc">数据：DATA_SIZE = 半字，SRC_TRANSFER_SIZE = 32 位（读 32 位只留低 16 位，即只取 A）
+内层 X：每个触发 4 次 → X_COUNT = 3；SRC_X_INCR = 0（FIFO），DST_X_INCR = 1
+外层 Y：64 / 4 = 16 行 → Y_COUNT = 15；SRC_Y_INCR = 0，DST_Y_INCR = 4（单位是目的访问宽度：半字）
+TR_IN_TYPE = 1：一个触发执行一个 X 循环（4 次）
+INTR_TYPE = 2：整个描述符（64 次）完成时中断
+第 k 行第 j 个元素的目的地址 = DST + 2 × (j × 1 + k × 4) 字节
+  例：k = 3, j = 2 → DST + 2 × 14 = DST + 28 字节</div>
+<p>三个常见失误：一是把 DST_Y_INCR 按“字节”填成 8，结果每行之间空出 4 个半字的洞；二是把 TR_IN_TYPE 设为 0，导致一个触发只搬一个元素，FIFO 里剩下的 3 个样本被下一次触发覆盖或溢出；三是忘记 X_COUNT、Y_COUNT 都是“次数减 1”，多搬或少搬一行。TRM 例 2（pp.82–83）的 8×16 双缓冲就是同一个模型，可以拿它的取值对照验证自己的理解。</p>
+<h2 id="regs">寄存器入口</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">寄存器</th><th scope="col">P-DMA0 通道 0 地址 / 偏移</th><th scope="col">要点</th></tr></thead><tbody>
+<tr><td>DWx_CTL</td><td>0x4028_0000（控制器）</td><td>控制器总使能</td></tr>
+<tr><td>DWx_STATUS</td><td>控制器</td><td>ACTIVE、CH_IDX、PRIO、STATE（空闲 / 取描述符 / 读数据 / 写数据 / 等撤销）——调试时最有用的一个寄存器</td></tr>
+<tr><td>DWx_CH_STRUCTy_CH_CTL</td><td>0x4028_8000，偏移 0x00</td><td>P/NS/PC（继承）、PRIO[9:8]、PREEMPTABLE[11]、ENABLED[31]</td></tr>
+<tr><td>DWx_CH_STRUCTy_CH_STATUS</td><td>偏移 0x04</td><td>PENDING、INTR_CAUSE</td></tr>
+<tr><td>DWx_CH_STRUCTy_CH_IDX</td><td>偏移 0x08</td><td>X_IDX、Y_IDX，使能前清零</td></tr>
+<tr><td>DWx_CH_STRUCTy_CH_CURR_PTR</td><td>偏移 0x0C</td><td>当前描述符地址，使能前写入</td></tr>
+<tr><td>DWx_CH_STRUCTy_INTR / _SET / _MASK / _MASKED</td><td>偏移 0x10 起</td><td>INTR 写 1 清零</td></tr>
+<tr><td>DWx_CH_STRUCTy_TR_CMD</td><td>偏移 0x28</td><td>软件直接触发本通道</td></tr>
+</tbody></table></div>
+<p>通道 y 的结构地址 = 通道结构基址 + 0x40 × y。例：P-DMA1 通道 16 = 0x4029_8000 + 0x400 = 0x4029_8400；P-DMA0 通道 85 = 0x4028_8000 + 0x1540 = 0x4028_9540 <span class="ev ds">原厂手册 p.24、Registers TRM pp.880–891</span>。</p>
+<p>低功耗相关：通道状态在 DeepSleep 中保留，但 INTR、INTR_SET 不保留（INTR_MASK 保留）（TRM p.72、p.76）。</p>
+
+<h2 id="spi-dma">HB-1 例一：SPI 读外部 Flash</h2>
+<div class="board-card">
+<h3>板上连接 <span class="ev board">假想板卡</span></h3>
+<p>SCB4 的 MISO/MOSI/CLK 在 P6.0/P6.1/P6.2（第 9–11 脚），三个片选分别是 SEL0 → SBC、SEL1 → 外部 SPI NOR Flash、SEL2 → 安全元件（P6.3/P6.4/P6.5，第 12–14 脚）。Flash 的写保护脚由 P18.3（第 43 脚）控制。三个从设备共享同一条总线，意味着任何一个 DMA 传输进行期间，另外两个设备都不能被访问。</p>
+</div>
+<h3>任务与约束 <span class="ev hyp">假想示例</span></h3>
+<p>读一页 256 字节：先发 4 字节（读命令 1 字节 + 3 字节地址），再发 256 个任意字节以产生时钟，同时收回 260 字节，其中前 4 个是无效的。SPI 是全双工的：每发一个字节就收一个字节，所以发送和接收两条 DMA 必须<strong>同时</strong>工作。</p>
+<h3>通道选择</h3>
+<p>按 1:1 表，SCB4_TX_TR_OUT → PDMA1_TR_IN[16]，SCB4_RX_TR_OUT → PDMA1_TR_IN[17]，所以发送用 P-DMA1 通道 16、接收用通道 17。SCB 的发送触发在“TX FIFO 条目数小于 TRIGGER_LEVEL”时有效，接收触发在“RX FIFO 条目数大于 TRIGGER_LEVEL”时有效（Architecture TRM p.409），两者都是电平触发。</p>
+<h3>描述符设计</h3>
+<p>260 个元素超过 256 的上限，因此每个方向用两个描述符链起来：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">描述符</th><th scope="col">源 → 目的</th><th scope="col">X_COUNT+1</th><th scope="col">增量（源 / 目的）</th><th scope="col">宽度（数据 / 源 / 目的）</th><th scope="col">NEXT</th></tr></thead><tbody>
+<tr><td>TX-A</td><td>命令缓冲 → SCB4 TX FIFO</td><td>4</td><td>1 / 0</td><td>8 / 8 / 32</td><td>TX-B</td></tr>
+<tr><td>TX-B</td><td>一个固定的 0xFF 字节 → TX FIFO</td><td>256</td><td>0 / 0</td><td>8 / 8 / 32</td><td>0</td></tr>
+<tr><td>RX-A</td><td>RX FIFO → 一个“垃圾”字节</td><td>4</td><td>0 / 0</td><td>8 / 32 / 8</td><td>RX-B</td></tr>
+<tr><td>RX-B</td><td>RX FIFO → 页缓冲</td><td>256</td><td>0 / 1</td><td>8 / 32 / 8</td><td>0</td></tr>
+</tbody></table></div>
+<p>其他字段：TR_IN_TYPE = 0（每个触发搬一个元素，由 FIFO 电平节拍控制）；WAIT_FOR_DEACT = 1（电平触发，给 SCB 几个周期撤销触发；具体需要几个周期取决于触发路径延迟，<span class="ev todo">待核实</span>）；RX-B 的 INTR_TYPE = 2 并打开中断屏蔽，作为“整页完成”的唯一通知；TX-B 和 RX-B 设 CH_DISABLE = 1，传输完自动停。</p>
+<div class="calc">RX-B：DESCR_CTL = 0x4500_0029
+  DESCR_TYPE=1(1D)  DATA_SIZE=0(字节)  DST_TRANSFER_SIZE=0  SRC_TRANSFER_SIZE=1(32位)
+  CH_DISABLE=1  TR_IN_TYPE=0  TR_OUT_TYPE=2  INTR_TYPE=2  WAIT_FOR_DEACT=1
+     DESCR_X_CTL = 0xFF00_1000   (X_COUNT=255 → 256 次，DST_X_INCR=1，SRC_X_INCR=0)
+TX-B：DESCR_CTL = 0x4900_0029    (区别：SRC_TRANSFER_SIZE=0，DST_TRANSFER_SIZE=1)
+     DESCR_X_CTL = 0xFF00_0000   (源、目的增量都为 0：反复发同一个 0xFF)</div>
+<p>这些十六进制值只是把位域拼起来的结果，用来练习读位域 <span class="ev hyp">假想示例</span>。真实驱动还要处理 SCB 的 FIFO 触发电平、片选保持方式、控制器使能顺序、Flash 的忙状态等，不能拿这几个数直接写硬件。</p>
+<h3>为什么接收优先级要不低于发送</h3>
+<p>发送通道只要 TX FIFO 有空位就会一直塞数据，SPI 每发一个字节就往 RX FIFO 放一个字节。如果接收通道排在后面、迟迟得不到服务，RX FIFO 就会溢出，丢的字节无法挽回；而发送晚一点只会让时钟停一下，不会出错。所以接收通道的 PRIO 数值应小于或等于发送通道，或者干脆把 TX FIFO 的触发电平设低一些，限制“领先量”。</p>
+<h3>一次读页的时间账</h3>
+<div class="calc">假设 SPI 时钟 10 MHz（假想值）：260 字节 × 8 位 / 10 MHz = 208 µs
+CPU 介入：配置 4 个描述符和 2 个通道 + 1 次完成中断
+若用 CPU 逐字节轮询：208 µs 全部占用 CPU；用中断逐字节：约 260 次中断</div>
+
+<h2 id="adc-dma">HB-1 例二：ADC 结果双缓冲</h2>
+<p>接 <a href="c12.html">c12</a> 的电池电压采样：SAR2 逻辑通道 1 每次完成，其 CH_DONE 脉冲触发 PDMA0_TR_IN[85]，即 P-DMA0 通道 85 <span class="ev ds">原厂手册 p.91</span>。目标是：每采 8 个点通知 CPU 一次，CPU 处理一半缓冲时，DMA 正在填另一半 <span class="ev hyp">假想示例</span>。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">字段</th><th scope="col">取值</th><th scope="col">理由</th></tr></thead><tbody>
+<tr><td>DESCR_TYPE</td><td>1（1D）</td><td>每个缓冲 8 个元素</td></tr>
+<tr><td>DATA_SIZE / SRC / DST</td><td>半字 / 32 位 / 同数据</td><td>RESULT 寄存器只支持 32 位读，低 16 位是结果；高位的 VALID_MIR 等镜像位被丢弃</td></tr>
+<tr><td>SRC_X_INCR / DST_X_INCR</td><td>0 / 1</td><td>源地址固定（RESULT 寄存器），目的地址递增</td></tr>
+<tr><td>X_COUNT</td><td>7</td><td>8 次</td></tr>
+<tr><td>TR_IN_TYPE</td><td>0</td><td>每次转换完成搬一个结果</td></tr>
+<tr><td>WAIT_FOR_DEACT</td><td>0</td><td>ADC 完成是脉冲触发，必须为 0（TRM p.76）</td></tr>
+<tr><td>INTR_TYPE</td><td>2</td><td>每填满一个缓冲中断一次</td></tr>
+<tr><td>CH_DISABLE</td><td>0</td><td>持续运行</td></tr>
+<tr><td>NEXT_PTR</td><td>描述符 A → B，B → A</td><td>环形双缓冲</td></tr>
+</tbody></table></div>
+<div class="calc">DESCR_CTL = 0x5400_0028   DESCR_X_CTL = 0x0700_1000</div>
+<p>这个结构与 Architecture TRM 的例 2（pp.82–83）同一思路：TRM 例子用 2D 描述符从交织 FIFO 中只取一个通道的数据，并用两个描述符交替填两个缓冲。</p>
+<div class="warnbox"><strong>竞争条件：</strong>中断里 CPU 应该处理“刚填满的那一半”。判断是哪一半，可以读通道的 CH_CURR_PTR（此时已指向下一半的描述符），而不是靠一个软件计数器去猜——如果某次中断被延迟到 DMA 又填满了下一半，计数器就会错位。另外，ADC 采样周期必须远大于 CPU 处理一半缓冲的时间，否则 DMA 会追上 CPU 正在读的那一半。</div>
+
+
+<h2 id="walk">逐事件走读：一次 SPI 读页</h2>
+<p>把例一按时间顺序走一遍，能帮助你在调试器里对照 DWx_STATUS 和通道寄存器判断卡在哪一步 <span class="ev hyp">假想示例</span>：</p>
+<ol>
+<li><strong>准备：</strong>CPU 在 SRAM 中写好 4 个描述符（TX-A/TX-B/RX-A/RX-B）和 4 字节命令；把通道 16 的 CH_CURR_PTR 指向 TX-A、通道 17 指向 RX-A，两通道 CH_IDX 清零；设置 PRIO（接收不低于发送）；先使能接收通道，再使能发送通道。</li>
+<li><strong>第一个触发：</strong>SCB4 的 TX FIFO 为空，低于触发电平，TX 触发变为有效；通道 16 进入待处理，再被调度为活动，引擎读 TX-A，把命令第 1 字节写入 TX FIFO。</li>
+<li><strong>节拍形成：</strong>只要 TX FIFO 仍低于触发电平，TX 触发持续有效，通道 16 每次搬一个字节；FIFO 填到电平以上后触发撤销，通道回到阻塞状态，等 SPI 移出数据后再次触发。</li>
+<li><strong>接收开始：</strong>SPI 每移出一个字节同时收回一个字节，RX FIFO 条目数超过触发电平，RX 触发有效，通道 17 把它搬到“垃圾字节”（RX-A）。</li>
+<li><strong>描述符切换：</strong>TX-A 搬完 4 个后，硬件把 TX-A 的 NEXT_PTR 复制到 CH_CURR_PTR、X 索引清零，下一个 TX 触发开始执行 TX-B；RX 同理在第 5 个字节切到 RX-B。</li>
+<li><strong>结束：</strong>TX-B 完成第 256 次后，因 CH_DISABLE = 1，通道 16 自动禁用；RX-B 完成第 256 次后，产生完成中断并禁用通道 17。</li>
+<li><strong>CPU 收尾：</strong>中断里检查 CH_STATUS.INTR_CAUSE 是否为完成而不是错误，清 INTR（写 1），确认 SPI 已空闲、片选已释放，再通知上层“页已就绪”。</li>
+</ol>
+<p>如果在调试器中看到 DWx_STATUS.ACTIVE = 0、通道 17 的 PENDING = 0、而 CH_IDX.X_IDX 停在 200 左右，说明接收触发不再到来：要么 SPI 已停止移位（例如 TX 先结束而 RX 计数多算了），要么 SCB 的触发电平配置让最后几个字节留在 FIFO 里没有触发。这类“差几个字节”的问题，基本都能从“两侧元素数是否严格相等”和“触发电平”两处找到原因。</p>
+
+<h2 id="lab">动手：描述符拼装器</h2>
+<p>选择字段，下方实时显示拼出的 DESCR_CTL、X/Y 控制字、描述符长度和每个触发执行多少次单传输。点预设按钮可以载入上面两个例子。结果仅用于对照手册练习位域，<strong>不可直接写入硬件</strong>。</p>
+<form id="dma-lab" class="lab" hidden onsubmit="return false">
+<div class="lab-row"><button type="button" data-preset="spirx">预设：SPI 接收 RX-B</button><button type="button" data-preset="spitx">预设：SPI 发送 TX-B</button><button type="button" data-preset="adc">预设：ADC 双缓冲</button></div>
+<div class="lab-row"><label>DESCR_TYPE <select id="dtype"><option value="0">0 单次</option><option value="1" selected>1 一维</option><option value="2">2 二维</option><option value="3">3 CRC</option></select></label>
+<label>DATA_SIZE <select id="dsize"><option value="0" selected>0 字节</option><option value="1">1 半字</option><option value="2">2 字</option></select></label>
+<label>源访问 <select id="srcw"><option value="0">同数据</option><option value="1" selected>32 位</option></select></label>
+<label>目的访问 <select id="dstw"><option value="0" selected>同数据</option><option value="1">32 位</option></select></label></div>
+<div class="lab-row"><label>TR_IN_TYPE <select id="trin"><option value="0" selected>0</option><option value="1">1</option><option value="2">2</option><option value="3">3</option></select></label>
+<label>TR_OUT_TYPE <select id="trout"><option value="0">0</option><option value="1">1</option><option value="2" selected>2</option><option value="3">3</option></select></label>
+<label>INTR_TYPE <select id="itype"><option value="0">0</option><option value="1">1</option><option value="2" selected>2</option><option value="3">3</option></select></label>
+<label>WAIT_FOR_DEACT <select id="wait"><option value="0">0</option><option value="1" selected>1</option><option value="2">2</option><option value="3">3</option></select></label>
+<label><input id="chdis" type="checkbox" checked> CH_DISABLE</label></div>
+<div class="lab-row"><label>X 次数（1–256）<input id="xcnt" type="number" value="256" min="1" max="256"></label><label>SRC_X_INCR <input id="sxi" type="number" value="0" min="-2048" max="2047"></label><label>DST_X_INCR <input id="dxi" type="number" value="1" min="-2048" max="2047"></label><label>Y 次数（2D）<input id="ycnt" type="number" value="1" min="1" max="256"></label></div>
+<output id="dma-out" aria-live="polite"></output>
+</form>
+<noscript><p>脚本已关闭。纸面版本：SPI 接收 RX-B 为 DESCR_CTL = 0x45000029、X_CTL = 0xFF001000；发送 TX-B 为 0x49000029、0xFF000000；ADC 双缓冲为 0x54000028、0x07001000。</p></noscript>
+
+<h2 id="rules">使用 DMA 的几条硬规矩</h2>
+<ol>
+<li><strong>使能前把通道状态初始化完整。</strong>CH_IDX 清零、CH_CURR_PTR 指向第一个描述符、描述符本身已写好，再置 ENABLED。顺序反了，通道可能在一个半成品描述符上开始工作。</li>
+<li><strong>运行中禁用通道，状态就不可信。</strong>TRM 明确：活动通道被软件禁用后，不应对传输位置做任何假设，重新使能前要重新准备描述符（Table 7-1）。</li>
+<li><strong>进入 DeepSleep 前确保没有活动传输。</strong>P-DMA 只在 Active/Sleep 工作，触发在 DeepSleep 与 Hibernate 下不可用；手册要求有通道正在传输时软件不应发起 DeepSleep，且无法保存“正在搬的那一个数据”（TRM p.72）。</li>
+<li><strong>描述符和缓冲要放在 DMA 能访问、且在需要时保持供电的内存里。</strong>CPU 的 8 KB 指令缓存只缓存 Flash（TRM p.38、p.126），SRAM 中的 DMA 缓冲没有缓存一致性问题；但如果描述符放在 DeepSleep 不保持的 SRAM 区域，醒来后链就断了。SRAM 保持粒度见 <a href="c14.html">c14</a>。</li>
+<li><strong>编译器视角：</strong>DMA 写入的缓冲区，CPU 读之前编译器并不知道它变了。完成标志和缓冲指针应按“被硬件修改的内存”处理（例如 volatile 访问配合适当的内存屏障），这一点与具体编译器有关。</li>
+<li><strong>共享总线外设的互斥：</strong>HB-1 的 SCB4 上有三个从设备，DMA 读 Flash 期间，任何访问 SBC 的请求都必须等待。这通常由 SPI 驱动的作业队列和优先级保证，而不是由 DMA 本身保证。</li>
+<li><strong>访问权限跟着配置者走：</strong>通道的 P/NS/PC 继承自配置它的那次写访问；在受保护系统中，用错核或错特权级配置通道，会表现为莫名的总线错误。</li>
+</ol>
+
+
+<h2 id="mdma">M-DMA、CRC 描述符与通道链接</h2>
+<h3>M-DMA 的不同之处</h3>
+<p>M-DMA（寄存器名 DMAC）每个通道都有独立的传输引擎和 16 字节 FIFO，因此能在源和目的之间“批量读、批量写”，内存带宽高得多，代价是每个通道占用大量硅面积，所以 CYT2BL 只有 4 个（TRM §7.2 p.88）。它与 P-DMA 的主要区别：</p>
+<ul>
+<li><strong>Memory Copy 描述符：</strong>一种特殊的 1D 传输，源、目的增量隐含为 1，不出现在描述符里，用于连续内存块拷贝，能达到更高带宽。</li>
+<li><strong>通道寄存器更多：</strong>DMAC_CHx_SRC / DST 给出当前地址，DESCR_CTL 等寄存器是当前活动描述符的副本，DESCR_STATUS 指出这些副本是否有效（TRM p.89）。调试时可以直接看到“正在搬哪里”。</li>
+<li><strong>访问属性：</strong>与 P-DMA 一样，P、NS、PC 三个属性继承自配置通道的那次写访问。</li>
+</ul>
+<p>何时选 M-DMA：例如从 Flash 把一段几 KB 的标定表一次性拷到 SRAM，或者在启动时清零一大块缓冲。把这种活交给 P-DMA，会在拷贝期间独占 P-DMA 的共享引擎，让同一控制器上的 SPI、ADC 通道排队。</p>
+<h3>CRC 描述符</h3>
+<p>P-DMA 的第 4 种描述符类型是 CRC：按 1D 循环读源数据，但不写到目的，而是送进 CRC 计算单元，最后把结果写到 DESCR_DST（TRM Table 7-2、p.87）。CRC 的多项式、初值、反射等配置由一组 DWx_CRC_* 寄存器提供，<strong>由该控制器所有通道共享</strong>，手册假定各通道在时间上互斥使用 CRC 功能；其配置方式与 Crypto 模块的 CRC 相同。写到 DESCR_DST 的值没有经过 CRC_REM_CTL 规定的后处理，后处理后的结果只能在 DWx_CRC_REM_RESULT 中读到。</p>
+<p>一个典型用途是：在 SPI 读完外部 Flash 一页之后，再挂一个 CRC 描述符对页缓冲做校验，整条链跑完才通知 CPU。这样 CPU 收到的是“已校验的一页”。但要注意 CRC 单元是共享资源：如果另一条链也在用 CRC，两者的计算会互相污染。</p>
+<h3>通道链接与 2D 节拍</h3>
+<p>每个 P-DMA 通道都有一个输出触发 TR_OUT，按 TR_OUT_TYPE 在单次传输、1D 循环、描述符或链完成时发出（TRM p.78）。经过触发多路器，它可以作为另一个通道的输入触发，这叫“通道链接”。Datasheet Table 20 的 MUX Group 0、1（p.85）说明了 P-DMA0 与 P-DMA1 的通用通道之间可以互相触发，也可以“自己触发自己”，用途之一是“对 2D 传输每一行触发一次”。</p>
+<p>举一个链接的用法 <span class="ev hyp">假想示例</span>：一个通道负责把 SPI 收到的数据搬进缓冲（专用通道），它的完成输出触发一个通用通道，后者执行一个单次传输，把一个“完成计数”写到另一块内存，或者去触发另一个外设。这样可以在没有 CPU 参与的情况下串起两个动作。代价是调试变复杂：一个环节没触发，后面全部静默。</p>
+<h2 id="budget">时间账：P-DMA 引擎被占用多久</h2>
+<p>P-DMA 的传输引擎是共享的，所以“某个通道会让其他通道等多久”是一个必须估算的量。手册没有给出每次单传输的精确周期数（取决于总线、等待状态、源和目的的位置），下面用一个假想的周期数说明估算方法 <span class="ev hyp">假想示例</span> <span class="ev todo">待核实</span>：</p>
+<div class="calc">假设 CLK 为 100 MHz，一次单传输（含读、写）平均 10 个周期 = 0.1 µs
+SPI 读页：260 次单传输 ≈ 26 µs 的引擎占用，但分散在 208 µs 的 SPI 时间里
+   （每个字节到达才触发一次，引擎大部分时间空闲）
+若用 P-DMA 拷贝 4 KB（1024 个 32 位字）且 TR_IN_TYPE = 2（一个触发跑完整个描述符）
+   ≈ 102 µs 连续占用，期间同控制器的 ADC 通道最长要等约 100 µs
+改为 M-DMA：不占 P-DMA 引擎；或将拷贝通道设为可抢占、优先级低于 ADC</div>
+<p>这里能看出两个配置项的配合：TR_IN_TYPE 决定“一个触发干多少活”，PREEMPTABLE 决定“干活中能不能被插队”。外设流量通道一般用 TR_IN_TYPE = 0（一次一个元素，天然不会长时间占用）；大块搬运如果必须走 P-DMA，就设为可抢占并放到低优先级。</p>
+<h2 id="checklist">拿到一份 DMA 配置时的核对清单</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">核对项</th><th scope="col">依据</th><th scope="col">常见错误</th></tr></thead><tbody>
+<tr><td>专用通道号与外设实例对应</td><td>Datasheet Table 22</td><td>SCB 编号与 DMA 通道号错位（例如 SCB4 配了 SCB2 的 12/13 号通道）</td></tr>
+<tr><td>同一通道没有被两个驱动同时使用</td><td>各驱动的 DMA 通道参数</td><td>Spi 和 CDD 都声明使用同一通道</td></tr>
+<tr><td>数据宽度与外设寄存器宽度匹配</td><td>TRM Table 7-7 九种合法组合</td><td>对只支持 32 位访问的 FIFO 用 8 位访问</td></tr>
+<tr><td>增量与 FIFO 匹配</td><td>X_CTL</td><td>FIFO 一侧的增量不是 0</td></tr>
+<tr><td>单个 1D 不超过 256 次</td><td>X_COUNT</td><td>长报文被截断</td></tr>
+<tr><td>电平触发用 WAIT_FOR_DEACT 1 或 2，脉冲触发用 0</td><td>TRM p.76、p.84</td><td>设成 3 导致卡死；电平触发设 0 导致重复搬运</td></tr>
+<tr><td>接收优先级不低于发送</td><td>CH_CTL.PRIO</td><td>RX FIFO 溢出</td></tr>
+<tr><td>描述符与缓冲的内存段、对齐、睡眠保持</td><td>MemMap / 链接脚本</td><td>描述符放在 DeepSleep 不保持的 SRAM 块</td></tr>
+<tr><td>完成中断由谁处理、是否进 OS</td><td>OS ISR 配置</td><td>中断向量存在但 OS 未登记，进入默认处理</td></tr>
+<tr><td>配置通道的核与特权级</td><td>CH_CTL.P/NS/PC 继承规则</td><td>受保护系统中出现总线错误</td></tr>
+</tbody></table></div>
+
+<h2 id="autosar">AUTOSAR 关联</h2>
+<p>在 AUTOSAR Classic R22-11 的分层架构说明中，MCAL 被分为微控制器驱动、存储驱动、密码驱动、通信驱动、无线通信驱动和 I/O 驱动几类，<strong>没有单独的标准 DMA 驱动</strong> <span class="ev ds">R22-11 Layered Software Architecture</span>。DMA 在 AUTOSAR 项目里通常以两种方式出现：</p>
+<ul>
+<li><strong>被标准驱动内部使用：</strong>例如 Spi 驱动、Adc 驱动的供应商实现提供“是否使用 DMA”“发送/接收 DMA 通道号”之类的扩展参数。上层仍然调用标准接口（如 Spi_AsyncTransmit、Adc_StartGroupConversion），完成时得到标准的作业结束或组完成通知，看不到 DMA。</li>
+<li><strong>作为供应商自带的独立模块：</strong>提供通道、描述符、通知的配置和 API，供复杂驱动（CDD）或其他供应商驱动调用。它的参数名、API 和错误处理都是供应商定义，不受标准约束。</li>
+</ul>
+<p>核对一份配置时，推荐按这样的顺序：先在 Spi/Adc 配置里找“是否用 DMA”的开关和通道号；再按 Datasheet Table 22 核对通道号与外设实例；然后看 DMA 模块里同一通道的优先级、数据宽度、循环次数是否与外设 FIFO 宽度一致；最后确认完成通知最终回到了标准驱动的回调。真实项目里常见的情况是：多个 SPI 实例里只有传输量大的那一两个启用 DMA，其余仍用中断或轮询——这是合理的取舍，不是遗漏。</p>
+<p>与 DMA 交互的标准模块还有：OS（DMA 完成中断属于二类 ISR 时，要在 OS 中配置，见 <a href="../minimum/s04.html">s04</a>）、MemMap（DMA 缓冲和描述符的内存段放置，见 <a href="../minimum/s03.html">s03</a>）、EcuM/Mcu（进入睡眠前要求外设与 DMA 已停止）。</p>
+
+<h2 id="debug">排障：症状与证据</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">症状</th><th scope="col">先查什么证据</th><th scope="col">下一步</th></tr></thead><tbody>
+<tr><td>通道使能后一次都不搬</td><td>控制器 DWx_CTL 是否使能；CH_STATUS.PENDING；触发多路器连线或 1:1 组是否打开</td><td>用 TR_CMD 软件触发一次：能搬说明触发没到，不能搬说明描述符或通道有问题</td></tr>
+<tr><td>立刻进错误中断，INTR_CAUSE = CURR_PTR_NULL</td><td>CH_CURR_PTR</td><td>使能前没写描述符地址，或链尾后又来了触发</td></tr>
+<tr><td>SRC/DST_MISAL 错误</td><td>源/目的地址是否按访问宽度对齐</td><td>32 位访问的外设寄存器地址必须 4 字节对齐；缓冲区按元素宽度对齐</td></tr>
+<tr><td>SRC/DST_BUS_ERROR</td><td>通道的 P/NS/PC 与 SMPU/PPU 规则</td><td>确认由哪个核、哪种特权级配置的通道</td></tr>
+<tr><td>SPI 接收少字节或数据错位</td><td>RX FIFO 溢出标志；接收通道优先级</td><td>提高接收优先级；降低 TX FIFO 触发电平</td></tr>
+<tr><td>控制器卡住，STATUS.STATE 停在“等待撤销”</td><td>WAIT_FOR_DEACT 是否为 3；触发是否一直为高</td><td>改为 0–2；检查触发源为何不撤销</td></tr>
+<tr><td>ADC 缓冲里偶尔漏点</td><td>同一控制器上是否有长时间占用引擎的通道</td><td>P-DMA 引擎共享；大块拷贝改用 M-DMA，或给 ADC 通道更高优先级、设为可抢占</td></tr>
+<tr><td>调试时正常，脱离调试器后睡眠唤醒出错</td><td>进入 DeepSleep 前通道是否空闲</td><td>连调试器时 DeepSleep 会退化为 Sleep（见 c14），掩盖问题</td></tr>
+<tr><td>环形链运行几小时后突然停止</td><td>CH_STATUS.INTR_CAUSE；描述符所在内存是否被别的代码覆盖</td><td>描述符是普通内存，栈溢出或越界写都会破坏 NEXT_PTR；把描述符放进受 MPU 保护或单独的内存段</td></tr>
+<tr><td>CRC 结果时对时错</td><td>是否有两个通道同时使用 CRC 描述符</td><td>DWx_CRC_* 配置由控制器内所有通道共享，需在软件上互斥</td></tr>
+<tr><td>使能通道瞬间就搬了一个“旧”数据</td><td>外设 FIFO 或结果寄存器里是否残留数据；电平触发在使能前是否已有效</td><td>使能前清空外设 FIFO、清除残留标志，或先配外设再使能触发</td></tr>
+</tbody></table></div>
+
+<h2 id="quiz">自测</h2>
+<div class="quiz">
+<details><summary>1. SCB4 的 SPI 收发用哪个 DMA 控制器的哪个通道？能不能换成别的通道？</summary><p>P-DMA1 通道 16（发送）和 17（接收），由 1:1 触发表固定连线。专用通道的触发不能换；如果非要用通用通道，需要经多路组把触发引过去，但 SCB 触发不在 P-DMA1 通用多路组的输入列表里（Table 20），所以实际上只能用这两个通道。</p></details>
+<details><summary>2. 一个 1D 描述符最多搬多少个元素？读 260 字节怎么办？</summary><p>256 个（X_COUNT 0–255）。可以链接两个描述符，或者用 2D 描述符。</p></details>
+<details><summary>3. 从 ADC RESULT 寄存器搬 16 位结果，DATA_SIZE 和 SRC_TRANSFER_SIZE 怎么设？</summary><p>DATA_SIZE = 半字，SRC_TRANSFER_SIZE = 32 位，DST_TRANSFER_SIZE = 同数据。读 32 位、丢弃高 16 位、写 16 位。</p></details>
+<details><summary>4. ADC 完成触发的 WAIT_FOR_DEACT 应该设几？为什么？</summary><p>0。ADC 完成是脉冲触发，会自己撤销；等待撤销只对电平触发有意义，设成 3 还可能卡死控制器。</p></details>
+<details><summary>5. 同样的描述符，由 CM4 用户态配置和 CM0+ 特权态配置，访问结果为何可能不同？</summary><p>通道的 P、NS、PC 属性继承自写 CH_CTL 的那次访问，决定 DMA 过 SMPU/PPU 时的身份。</p></details>
+<details><summary>6. AUTOSAR R22-11 有标准 DMA 驱动吗？</summary><p>分层架构说明里没有。DMA 通常作为 Spi、Adc 等驱动的供应商扩展，或供应商自带的独立模块出现。</p></details>
+<details><summary>7. 为什么说“用 P-DMA 做 4 KB 内存拷贝”可能让 ADC 漏点？</summary><p>P-DMA 一个控制器只有一个共享引擎。若拷贝通道用 TR_IN_TYPE = 2 且不可抢占，一次触发就会连续占用引擎直到拷贝完成，期间同控制器上 ADC 通道的脉冲触发只能挂在待处理位里；若同一通道在此期间又来第二个脉冲，前一个就丢了。改用 M-DMA，或让拷贝通道可抢占、优先级更低。</p></details>
+<details><summary>8. 2D 描述符中 DST_Y_INCR 的单位是什么？</summary><p>是目的访问宽度（DST_TRANSFER_SIZE 决定，等于 DATA_SIZE 时即元素宽度），不是字节。半字缓冲每行 4 个元素，DST_Y_INCR 填 4。</p></details>
+<details><summary>9. 描述符放在哪里会出问题？</summary><p>放在 DeepSleep 不保持的 SRAM 块，醒后链断；放在栈上的局部变量里，函数返回后被覆盖；放在 DMA 无访问权限的区域，读描述符时出总线错误。</p></details>
+<details><summary>10. 例一里为什么发送侧要用一个“固定 0xFF 字节”且源增量为 0，而不是准备 256 字节的发送缓冲？</summary><p>读 Flash 时主机发出的数据内容无关紧要，只是为了产生时钟。源增量为 0 时反复读同一个字节，省下 256 字节 SRAM，也避免缓冲内容被意外修改后发出错误命令。代价是这个字节必须一直有效，不能放在栈上或会被复用的区域。</p></details>
+<details><summary>11. DWx_STATUS.STATE 停在“读数据”而迟迟不前进，可能是什么原因？</summary><p>引擎在等待源端总线响应：源地址可能落在被时钟门控、未使能或受 PPU 保护而挂起/报错的外设上，或者源是一段等待状态很长的存储区。先核对源地址所属外设的时钟与使能，再看通道的 P/NS/PC 是否被保护规则允许。</p></details>
+</div>
+
+<h2 id="source">来源与边界</h2>
+<p class="source">Infineon CYT2BL Datasheet 002-28876 Rev. *J（2026-03-10）：p.1、p.9、§3.1.2 p.12、地址表 pp.23–24、第 17–20 章 pp.84–96（Table 20、Table 22）。TRAVEO T2G Body Entry Architecture TRM 002-19314 Rev. *J（2024-09-18）：第 7 章 pp.71–89，§4 p.38、§8 p.126，第 24 章 SCB FIFO 触发 p.409，第 29 章 pp.580–585。TVII-B-E-4M Registers TRM 002-29852 Rev. *E（2026-08-11）：§9.3 pp.860–891。AUTOSAR CP R22-11 Layered Software Architecture。</p>
+<p class="source">课堂板 HB-1 的连接据一份真实原理图改写，已去除所有身份信息。SPI 时钟、缓冲大小、优先级、描述符十六进制值均为假想示例，只用于练习位域。WAIT_FOR_DEACT 对 SCB 触发的最小取值、SCB FIFO 深度对优先级的具体影响 <span class="ev todo">待核实</span>。未进行任何编译、生成或实板验证。</p>
+<div class="pager"><a href="c12.html">← SAR ADC</a><a class="nx" href="c14.html">电源和低功耗 →</a></div>
+<section class="v4-reg-card" id="v4-reg-c13">
+  <h3><span class="v4-badge">工位速查卡</span> DMA（DW / DMAC）与触发矩阵高频寄存器 <span class="ev ds">原厂手册</span></h3>
+  <p class="v4-lead">上板排障时无需临时翻千页 Registers TRM：先按这张速查卡核对 4 个核心寄存器与第一取证动作。</p>
+  <div class="table-wrap"><table class="regtbl">
+    <thead><tr><th>寄存器</th><th>基址 / 偏移</th><th>关键位域</th><th>正常预期与含义</th><th>异常排障第一动作</th></tr></thead>
+    <tbody>
+<tr><td><code>DWx_CTL</code></td><td><code>0x4028_0000 / 0x4029_0000</code></td><td>ENABLED[31]</td><td>DataWire 控制器总开关</td><td>通道配完不搬数据先查控制器总 ENABLED</td></tr>
+<tr><td><code>DWx_CH_STRUCTy_CH_CTL</code></td><td><code>通道基址+0x00</code></td><td>P[0] / NS[1] / PC[7:4] / PRIO[9:8] / ENABLED[31]</td><td>通道使能、优先级与保护上下文（须匹配目标内存）</td><td>DMA 报总线错核对 PC/P 与 SMPU 权限是否一致</td></tr>
+<tr><td><code>DWx_CH_STRUCTy_CH_CURR_PTR</code></td><td><code>通道基址+0x10</code></td><td>ADDR[31:2]</td><td>指向当前 SRAM 描述符（须 4 字节对齐且位于非 Cache 越界区）</td><td>链表走飞检查描述符 NEXT_PTR 是否为 0 或野指针</td></tr>
+<tr><td><code>DWx_CH_STRUCTy_INTR</code></td><td><code>通道基址+0x20</code></td><td>CH[0]（含 COMPLETION / SRC_BUS_ERROR / DST_BUS_ERROR）</td><td>区分正常搬完还是源/目的地址总线报错</td><td>结合 CH_STATUS.INTR_CAUSE 定位精确错误码</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+</main></div></body></html>

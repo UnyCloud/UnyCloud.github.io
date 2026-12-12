@@ -1,0 +1,35 @@
+@startuml
+!include _style.puml
+title 图 6-3 · TC3xx OVC 上电初始化与单次数据访问匹配流程
+
+start
+partition "阶段 1：上电初始化 (Cal_OverlayInit)" {
+  :检查所有标定块 CalBlock_t\n① 块大小=2的幂(32B~128KB)\n② Flash/RAM 自然对齐\n③ 任意两块目标区间不重叠;
+  if (校验全部通过?) then (否)
+    :置故障码并拒绝使能 OVC;
+    stop
+  else (是)
+    :开启 EMEM 时钟并整块写零清 ECC\n(量产 PD 芯片跳过 EMEM，改用 LMU);
+    :从 0xA008_0000 (非缓存 Flash)\n拷贝 64KB 参考页到 0xB900_0000 (RAM);
+    :遍历 CPU0/CPU1/CPU2 写入私有\nOTAR / OMASK / RABR / OSEL;
+    :解锁 Safety Endinit -> 写 SCU_OVCENABLE=0x07\n-> 重锁 Safety Endinit (此时仍为 Page 0);
+  endif
+}
+
+partition "阶段 2：运行态 CPU 发出一次访问 Addr" {
+  if (属于 CPU 数据访问且为\n0x8.../0xA... PFlash/OLDA?) then (否: DMA/取指/普通RAM)
+    :OVC 自动旁路\n按原物理地址访问;
+  else (是)
+    if (访问 0x8... Cached 且\n本地 D-Cache 命中?) then (是: Cache Hit!)
+      :直接返回缓存行数据\n(若未失效则读到旧值!);
+    else (否: Cache Miss 或 0xA... NC)
+      if (该核 OVEN==1 且命中某块\nOTAR & OMASK 窗口?) then (是: Block k 命中)
+        :单周期替换为 RABR 指向的 RAM\n保留块内低位偏移 -> 读工作页;
+      else (否: 未命中/Page 0)
+        :访问原始 PFlash 参考页;
+      endif
+    endif
+  endif
+}
+stop
+@enduml

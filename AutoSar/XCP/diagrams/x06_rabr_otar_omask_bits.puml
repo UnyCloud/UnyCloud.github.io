@@ -1,0 +1,33 @@
+@startuml
+!include _style.puml
+top to bottom direction
+title 图 6-2 · OTAR / OMASK / RABR 32-bit 位域与地址重映射拼接原理
+
+package "1. 每核块寄存器 32-bit 位域（Block k, k = 0..31）" {
+  rectangle "OTAR (0xFB14+k*12)\n[31:28] 忽略 (0x8/0xA 等价)\n[27:5]  TBASE (23-bit Flash 基址)\n[4:0]   固定 0 (最小 32 B)\n例: 0x0008_0000" as OTAR
+
+  rectangle "OMASK (0xFB18+k*12)\n[31:17] 保留 0\n[16:5]  OMASK (12-bit: 1=比对)\n[4:0]   固定 0\n例: 64KB=0x800 -> 0x0001_0000" as OMASK
+
+  rectangle "RABR (0xFB10+k*12)\n[31] OVEN | [27:24] OMEM (8=LMU,9=EMEM)\n[21:5] OBASE (17-bit RAM 偏移) | [4:0] 0\n例: 0x0900_0000 (OMEM=9h, OBASE=0)" as RABR
+}
+
+package "2. 硬件单周期地址匹配与位拼接（VzcTorqueLim 实例）" {
+  rectangle "输入 CPU 数据地址 Addr\nCached: 0x8008_1020  |  NC: 0xA008_1020" as IN
+  rectangle "Step A · 窗口比较器 (OMASK=0x800 -> 掩码 0x0FFF_0000)\n(Addr & 0x0FFF_0000) == (OTAR & 0x0FFF_0000) => HIT!" as CMP #173a3a
+  rectangle "Step B · 物理地址位拼接\n[31:28] 保留缓存属性 0x8->0x9 / 0xA->0xB\n[27:24] 替换 OMEM=0x9 | [23:16] OBASE=0x00\n[15:0]  透传块内偏移 Addr & 0xFFFF = 0x1020" as MUX #3a2c12
+  rectangle "输出物理地址 Addr_out\n0x8008_1020 -> 0x9900_1020 (Cached EMEM)\n0xA008_1020 -> 0xB900_1020 (Non-Cached EMEM)" as OUT #2a3b1b
+}
+
+OTAR -[hidden]right-> OMASK
+OTAR -down-> RABR
+OMASK -down-> RABR
+RABR -down-> IN : OVEN=1 激活
+IN -down-> CMP
+CMP -down-> MUX : 命中 Block 0
+MUX -down-> OUT
+
+note bottom of OUT
+  依据 TC3xx KBA：高4位(0x8/0xA)不参与 OTAR 匹配，
+  但决定重定向后 RAM 缓存属性(0x9/0xB)；XCP 写 RAM 始终走 0xB900_xxxx。
+end note
+@enduml

@@ -1,0 +1,416 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Det、Dem、Dcm 与硬件故障及通信链如何联系？"><title>a13 诊断、错误与运行监测 | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="deep.css"><script src="a13.js" defer></script><link rel="stylesheet" href="../shared/v3-stage.css"><script src="../shared/v3-stage.js" defer></script><script src="wave3d-v3.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script></head>
+<body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录"><header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ AUTOSAR 专题</a><a class="home" href="../index.html">⌂ 全书总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell"><aside id="sidebar" aria-label="AUTOSAR 与芯片专题"><div class="vol-h">AUTOSAR 与芯片 · 16 章</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li><li><a href="a00.html"><span class="no">a00</span><span>AUTOSAR 是什么</span></a></li><li><a href="a01.html"><span class="no">a01</span><span>配置与初始化</span></a></li><li><a href="a02.html"><span class="no">a02</span><span>时钟与引脚</span></a></li><li><a href="a03.html"><span class="no">a03</span><span>CAN 通信栈</span></a></li><li><a href="a04.html"><span class="no">a04</span><span>定时、PWM 和模拟输入</span></a></li><li><a href="a05.html"><span class="no">a05</span><span>非易失存储与看门狗</span></a></li><li><a href="a06.html"><span class="no">a06</span><span>诊断与通信</span></a></li><li><a href="a07.html"><span class="no">a07</span><span>密码与 HSM</span></a></li><li><a href="a08.html"><span class="no">a08</span><span>内存分段与 MemMap</span></a></li><li><a href="a09.html"><span class="no">a09</span><span>OS、中断与临界区</span></a></li><li><a href="a10.html"><span class="no">a10</span><span>SPI、串行外设与片选</span></a></li><li><a href="a11.html"><span class="no">a11</span><span>CAN 网络状态与收发器</span></a></li><li><a href="a12.html"><span class="no">a12</span><span>LIN 和其他通信</span></a></li><li><a href="a13.html" class="active" aria-current="page"><span class="no">a13</span><span>诊断、错误与运行监测</span></a></li><li><a href="a14.html"><span class="no">a14</span><span>电源模式、唤醒和看门狗</span></a></li><li><a href="a15.html"><span class="no">a15</span><span>硬件相关扩展与测试</span></a></li></ol><div class="vol-nav"><a href="../index.html">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">AUTOSAR 与芯片 · a13</div><h1>错误与运行监测：从一个现象到一条诊断记录</h1>
+<p class="lede">芯片里一个 ECC 标志位、驱动里一次参数检查失败、总线上一次总线关闭、应用里一次心跳超时——它们都是“出错了”，却分别属于标准里五种不同的错误类型，走不同的模块，留下不同的证据。本篇把这条链逐层讲清：BSW 通用规范怎样给错误分类，Det 收什么、收到后会不会停下，Dem 怎样把监测器的一次次报告去抖成“确认的故障”，UDS 状态字节的每一位何时置位、何时清除，事件记录与 NvM 怎样配合，Dcm 又怎样把它们读给诊断仪。最后把 <a href="../chip/c15.html">c15</a> 讲过的芯片故障源接上来，用课堂板 HB-1 的三个假想事件走完全程。</p>
+<div class="notice"><strong>证据范围：</strong>标准内容以 AUTOSAR CP R22-11 为准：Diagnostic Event Manager（文档 ID 19，516 页）、Default Error Tracer（ID 17，49 页）、General Specification of Basic Software Modules（ID 578，85 页），以及 CAN State Manager、CAN Transceiver Driver、Diagnostic Communication Manager 中与错误上报相关的条目。API 签名与服务号照抄规范第 8 章，页码为规范 PDF 页。芯片故障源依据 <a href="../chip/c15.html">c15</a> 已整理的原厂资料。课堂板 HB-1 是据真实原理图改写的<span class="ev board">假想板卡</span>；文中事件、故障码、去抖参数、操作循环设计都是<span class="ev hyp">假想示例</span>，不代表任何产品的故障码定义。ISO 14229-1 原文本站未取得，凡只能出自该标准的细节标为<span class="ev todo">待核实</span>。</div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#v3-a13-microscope">🔬 00 V3 显微镜：Det / Dem (防抖+冻结帧) / WdgM (活·截·逻辑) 监测剧场</a></li>
+<li><a href="#why">本篇解决什么问题</a></li>
+<li><a href="#concept">一句话概念与资料</a></li>
+<li><a href="#classes">五种错误类型</a></li>
+<li><a href="#det">Det：开发错误、运行时错误、瞬态故障</a></li>
+<li><a href="#dem">Dem：事件与监测器</a></li>
+<li><a href="#debounce">去抖：计数、计时与监测器内部</a></li>
+<li><a href="#status">操作循环与 UDS 状态字节</a></li>
+<li><a href="#memory">事件存储、冻结帧与 NvM</a></li>
+<li><a href="#dcm">Dcm 怎样读、怎样清</a></li>
+<li><a href="#chip">芯片故障源怎样接到 Dem</a></li>
+<li><a href="#hb1">课堂板 HB-1：三个假想事件</a></li>
+<li><a href="#vendor">标准与供应商实现的边界</a></li>
+<li><a href="#lab">交互实验：计数去抖步进器</a></li>
+<li><a href="#calc">纸面算例</a></li>
+<li><a href="#debug">排障：症状 → 证据 → 下一步</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#sources">来源与边界</a></li>
+</ol></nav>
+
+
+<h2 id="v3-a13-microscope">零、错误与运行监测显微镜：Det/Dem 分家、防抖滤毛刺与 WdgM 真喂狗剧场</h2>
+<div class="v3-hero-badges">
+  <span class="v3-pill">🔬 Det/Dem/WdgM 三维监测显微镜</span>
+  <span class="v3-pill">⚡ 4 套真健康喂狗/ISR盲喂/Det死循环/磨穿Flash剧本</span>
+  <span class="v3-pill">📐 UML 图解（可放大）</span>
+  <span class="v3-pill warn">🛡 故障监测与看门狗审计器</span>
+</div>
+<div class="v3-analogy-grid">
+  <div class="v3-card"><strong>1. Det 抓代码虫 · Dem 抓硬件病</strong><span>Det 专抓非法参数/空指针（开发期开）；Dem 专管实车运行硬件/通信故障、DTC 状态位与 UDS $19 读取！</span></div>
+  <div class="v3-card"><strong>2. 防抖计数器 FDC 抗毛刺</strong><span>接触不良抖 1 下不立刻亮故障灯！经 PREFAILED 步进到 +127 才拍板确认 DTC，并抓车速/电压冻结帧存 NvM！</span></div>
+  <div class="v3-card"><strong>3. WdgM 三维健康体检</strong><span>Alive 查频率对不对、Deadline 查耗时超没超、Logical 查执行路线偏没偏——全部绿灯才批准 WdgIf 喂狗！</span></div>
+  <div class="v3-card"><strong>4. 严禁在定时中断里无脑喂狗</strong><span>如果 1ms ISR 自己盲喂狗，哪怕主任务彻底死锁 10 小时照样不断续命，看门狗瞬间变废铁！</span></div>
+</div>
+
+<div id="a13-dem-wdgm-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ① · Det 开发排查 + Dem FDC 防抖存冻结帧 + WdgM 活/截/逻辑喂狗显微镜</h3>
+    <span class="ev ds">AUTOSAR R22-11 Det / Dem / WdgM SWS</span>
+  </div>
+  <div class="v3-controls">
+    <label for="a13-sc" style="color:#9cb8d4;font-size:.88rem">监测与看门狗剧本：</label>
+    <select id="a13-sc">
+      <option value="ok">✅ 标准联防：Dem 防抖达 +127 抓冻结帧存 NvM + WdgM 三维体检全绿才准许 WdgIf 真喂狗</option>
+      <option value="blind_feed">💥 惨案 1：在 1ms 硬件定时器 ISR 里无脑喂狗 → 主控制任务彻底死锁仍不断续命不复位！</option>
+      <option value="det_loop">💥 惨案 2：开发期留在 Det_ReportError 里的 while(1) 忘删发量产 → 偶发边界参数整车卡死！</option>
+      <option value="nvm_flood">💥 惨案 3：Dem 事件没配防抖+每次抖动立即写 NvM → 接触不良一秒狂刷磨穿 Work Flash 寿命！</option>
+    </select>
+    <button type="button" id="a13-auto" class="v3-btn primary">▶ 自动慢放监测链</button>
+    <button type="button" id="a13-next" class="v3-btn">下一拍 →</button>
+    <button type="button" id="a13-reset" class="v3-btn">重置</button>
+  </div>
+  <div class="v3-svg-stage" aria-label="🔬 实验 ① · Det 开发排查 + Dem FDC 防抖存冻结帧 + WdgM 活/截/逻辑喂狗显微镜">
+    <svg viewBox="0 -8 680 180" width="680" height="180" role="img" aria-label="🔬 实验 ① · Det 开发排查 + Dem FDC 防抖存冻结帧 + WdgM 活/截/逻辑喂狗显微镜">
+      <defs><marker id="a13m-cy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#3DDBD9"/></marker></defs>
+      <path id="w-a13-1" d="M 186 86 L 246 86" fill="none" stroke="#60A5FA" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a13m-cy)"/>
+      <path id="w-a13-2" d="M 436 86 L 494 86" fill="none" stroke="#3DDBD9" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a13m-cy)"/>
+      <path id="w-a13-3" d="M 580 130 L 580 154 L 340 154 L 340 130" fill="none" stroke="#34D399" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a13m-cy)"/>
+      <g id="b-a13-det"><rect x="14" y="36" width="172" height="94" rx="10" fill="#13253A" stroke="#60A5FA" stroke-width="1.6"/><text x="100" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#93C5FD">Det + 事件上报</text><text x="100" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">开发断言 vs PREFAILED</text><text x="100" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">量产禁 while(1)!</text></g>
+      <g id="b-a13-dem"><rect x="248" y="36" width="188" height="94" rx="10" fill="#102C32" stroke="#3DDBD9" stroke-width="1.6"/><text x="342" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#3DDBD9">Dem 故障大管家</text><text x="342" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">FDC 防抖(-128..+127)</text><text x="342" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">冻结帧 → NvM / $19</text></g>
+      <g id="b-a13-wdgm"><rect x="496" y="36" width="170" height="94" rx="10" fill="#132F26" stroke="#34D399" stroke-width="1.6"/><text x="581" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#6EE7B7">WdgM → WdgIf</text><text x="581" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">Alive·Deadline·Logical</text><text x="581" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">全绿才准真喂狗!</text></g>
+      <g id="a13-orb" class="v3-orb" style="opacity:0">
+        <rect x="-56" y="-13" width="112" height="26" rx="13" fill="#156B70" stroke="#8FE3C5" stroke-width="2"/>
+        <text id="a13-orb-txt" x="0" y="4" text-anchor="middle" font-size="10.5" font-weight="700" font-family="Consolas,monospace" fill="#FFFFFF">待命</text>
+      </g>
+    </svg>
+    <small id="a13-svg-cap" class="v3-svg-caption">待命</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="a13-m-det"><small>Det 开发监测</small><strong>—</strong></div>
+    <div class="v3-metric" id="a13-m-fdc"><small>Dem 防抖 FDC</small><strong>—</strong></div>
+    <div class="v3-metric" id="a13-m-dtc"><small>DTC / NvM</small><strong>—</strong></div>
+    <div class="v3-metric" id="a13-m-wdgm"><small>WdgM 喂狗</small><strong>—</strong></div>
+  </div>
+  <div id="a13-verdict" class="v3-verdict"></div>
+</div>
+
+<div id="a13-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🛡 实验 ② · Det、Dem 防抖写盘与 WdgM 检查点逐行审计器</h3>
+    <div style="display:flex;gap:.4rem;flex-wrap:wrap">
+      <button type="button" class="v3-btn primary" data-audit-mode="good">✅ 合规标杆配置</button>
+      <button type="button" class="v3-btn danger" data-audit-mode="bad">💥 高危排雷反例</button>
+    </div>
+  </div>
+  <div class="v3-audit-grid">
+    <div class="v3-audit-list" data-audit-list></div>
+    <div class="v3-verdict" data-audit-detail>点击左侧任一行配置/代码，查看逐行工程裁决。</div>
+  </div>
+</div>
+
+<div class="v3-diagram-grid">
+  <figure class="v3-diagram-card">
+    <img src="diagrams/v3-a13-dem-wdgm.svg" alt="AUTOSAR Det / Dem 防抖冻结帧与 WdgM 三维监督喂狗架构图" loading="lazy">
+    <figcaption>
+      <span><strong>高清 PlantUML 图解：</strong>AUTOSAR Det / Dem 防抖冻结帧与 WdgM 三维监督喂狗架构图</span>
+      <span class="v3-diagram-actions">
+        <button type="button" class="v3-btn primary" data-v3-zoom-src="diagrams/v3-a13-dem-wdgm.svg" data-v3-zoom-title="AUTOSAR Det / Dem 防抖冻结帧与 WdgM 三维监督喂狗架构图">🔍 180% 放大查看</button>
+        <a class="v3-btn" href="diagrams/v3-a13-dem-wdgm.puml" download style="text-decoration:none">⬇ .puml 源码</a>
+      </span>
+    </figcaption>
+  </figure>
+</div>
+
+
+<h2 id="why">一、本篇解决什么问题</h2>
+<p>课堂板 HB-1 已经能通信（<a href="a03.html">a03</a>、<a href="a11.html">a11</a>）、能测协处理器 A 的心跳和电池电压（<a href="a04.html">a04</a>）、能响应诊断仪（<a href="a06.html">a06</a>）。现在要回答售后与开发两类人提出的问题：<span class="ev hyp">假想示例</span></p>
+<ul>
+<li>售后人员问：“总线 B 断过没有？协处理器 A 掉过心跳没有？电池电压越过限没有？是偶发还是持续？什么时候第一次出现？”——这需要<strong>诊断事件</strong>：经过去抖、按操作循环确认、带冻结帧、能跨下电保存、能被诊断仪读出和清除。</li>
+<li>开发人员问：“为什么 Spi 驱动在初始化前就被调用了？为什么某条路由引用了不存在的 PDU？为什么 CAN 控制器的控制寄存器莫名其妙变了？”——这需要<strong>开发错误、运行时错误和瞬态故障</strong>：发生即报告，帮助定位软件缺陷或硬件扰动，通常不进入售后记录。</li>
+</ul>
+<p>两类需求如果混在一起，常见的后果有三种：</p>
+<ol>
+<li>把芯片的每一个故障标志都直接映射成一个故障码，结果偶发的可纠正 ECC 错误让售后记录里塞满“故障”，真正的持续问题反而被淹没；</li>
+<li>把软件缺陷做成诊断事件，量产后它们永远不会出现，却占用事件存储与测试工作量；</li>
+<li>监测器和 Dem 各做一遍去抖，确认时间比需求长一倍，验收时才发现“明明断线了 2 秒还没报”。</li>
+</ol>
+<p>本篇的目标，是让读者对任何一个“出错了”的现象，先能判断它属于哪一类、该报给谁，再能用 Dem 的去抖与状态位规则算出它何时被确认、何时被清除，并知道这些结果存在哪里、何时写入非易失存储。</p>
+
+<h2 id="concept">二、一句话概念与资料</h2>
+<p><strong>一句话：</strong>Det 收集“软件用错了”和“运行中出了不该出的事”，用于开发与集成，不负责售后；Dem 收集监测器对“某个被监测对象是否正常”的判断，经去抖、按操作循环确认后形成带状态字节的事件记录，并通过 NvM 保存；Dcm 只是把 Dem 的记录按诊断服务读出或清除，它从不自己发现故障。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>资料</th><th>版本 / 文档 ID</th><th>本篇用到的章节（PDF 页）</th></tr></thead><tbody>
+<tr><td>General Specification of Basic Software Modules</td><td>R22-11 / ID 578，85 页</td><td>§7.2 错误处理：分类（第 48 页）、开发错误（第 48–50 页）、运行时错误（第 50–52 页）、瞬态故障（第 52–53 页）、扩展生产错误与生产错误（第 53 页起）</td></tr>
+<tr><td>Specification of Default Error Tracer</td><td>R22-11 / ID 17，49 页</td><td>§7 功能（第 19–21 页）；§8 API（第 24–27 页）；§10 配置</td></tr>
+<tr><td>Specification of Diagnostic Event Manager</td><td>R22-11 / ID 19，516 页</td><td>§7.1 启动（第 39–41 页）；§7.6 操作循环（第 64–67 页）；UDS 状态位（第 77–78 页）；§7.7.3 去抖（第 94–104 页）；§7.7.8 老化（第 132–134 页）；事件上报缓冲（第 141–142 页）；§7.11.5 与 NvM 交互（第 196–197 页）；§8.3 API（第 217–261 页）</td></tr>
+<tr><td>CAN State Manager、CAN Transceiver Driver</td><td>R22-11 / ID 253、ID 71</td><td>总线关闭事件 <code>CANSM_E_BUS_OFF</code>（CanSM 第 55、66 页）；收发器总线错误 <code>CANTRCV_E_BUS_ERROR</code>（CanTrcv 第 26 页）</td></tr>
+<tr><td>CYT2BL 资料</td><td>c15 已整理</td><td>故障结构、故障源编号、复位原因寄存器、CSV（见 <a href="../chip/c15.html#fault">c15</a>）</td></tr>
+</tbody></table></div>
+
+<h2 id="classes">三、五种错误类型</h2>
+<p>BSW 通用规范 SWS_BSW_00144 规定：BSW 模块可能检测或上报的一切错误，都归入五种类型之一（§7.2.1，第 48 页）。每个模块规范的第 7 章再按这五类列出自己的错误。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>类型</th><th>典型原因</th><th>报给谁 / 接口</th><th>能否关掉</th><th>出现后控制流</th></tr></thead><tbody>
+<tr><td>开发错误</td><td>软件缺陷：未初始化就调用、空指针、非法句柄</td><td>Det / <code>Det_ReportError</code></td><td>能：<code>&lt;Ma&gt;DevErrorDetect</code>，默认关闭（SWS_BSW_00042，第 49 页）</td><td>像断言一样中止正常执行（第 48 页）</td></tr>
+<tr><td>运行时错误</td><td>系统性问题但不必然影响整体：错误的后构建配置、错配的 PDU 标识</td><td>Det / <code>Det_ReportRuntimeError</code></td><td>不能（第 51 页）</td><td>继续执行；可由 Det 的回调处理</td></tr>
+<tr><td>瞬态故障</td><td>硬件受热噪声、粒子辐射扰动，可能自行恢复：例如 CAN 控制器寄存器被翻转一位而离线</td><td>Det / <code>Det_ReportTransientFault</code></td><td>原则上不能，除非模块规范另有条件（SWS_BSW_00224，第 52 页）</td><td>继续执行；回调可返回处理结果</td></tr>
+<tr><td>生产错误</td><td>硬件问题：老化、劣化、失效、装配不良等，且满足法规或客户可感知等条件</td><td>Dem / <code>Dem_SetEventStatus</code></td><td>由 Dem 配置决定是否存储</td><td>继续执行；进入事件存储</td></tr>
+<tr><td>扩展生产错误</td><td>同样指示硬件或环境问题，但不满足生产错误的准则，或与已定义的生产错误同根因</td><td>Dem / <code>Dem_SetEventStatus</code>（事件引用可选配置）</td><td>不配置事件引用即不上报</td><td>继续执行</td></tr>
+</tbody></table></div>
+<p>表中最后两类的区别值得多看一眼。生产错误是“一等公民”，要求避免同根因的重复定义（第 53 页）；扩展生产错误则是模块“可以报、由集成者决定要不要接”的事件。例如 CanSM 的总线关闭事件 <code>CANSM_E_BUS_OFF</code>、CanTrcv 的 <code>CANTRCV_E_BUS_ERROR</code> 都是扩展生产错误（CanSM 第 66 页、CanTrcv 第 26 页）：模块的配置里有一个可选的 Dem 事件引用，引用了才上报，不引用就不上报。所以“这个 ECU 有没有总线关闭故障码”是系统设计决定的，不是 CanSM 自带的。</p>
+<figure class="diagram inline-svg" role="img" aria-label="错误分类与去向图：左侧四个来源——BSW 模块参数检查、BSW 运行期检查、硬件扰动、监测器（BSW、CDD 或应用）；开发错误、运行时错误、瞬态故障进入 Det，Det 调用配置的钩子和回调，可转发到日志；生产错误与扩展生产错误经 Dem_SetEventStatus 进入 Dem，Dem 去抖、更新 UDS 状态字节、写事件存储并通过 NvM 保存；Dcm 通过客户端接口读取和清除 Dem 记录并回答诊断仪；芯片故障结构和复位原因寄存器由供应商硬件错误处理或 CDD 读取后作为监测器上报">
+<svg viewBox="0 0 900 430" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="e3a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#70d5d0"/></marker><marker id="e3b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#f2c18b"/></marker></defs>
+<rect width="900" height="430" fill="#0d1726"/>
+<g font-size="13" fill="#dfe8f1">
+<rect x="20" y="30" width="210" height="50" rx="7" fill="#1a2f4a" stroke="#b9c8ff"/><text x="32" y="52">BSW 参数检查</text><text x="32" y="70" font-size="11" fill="#9fb3c8">未初始化、空指针、非法句柄</text>
+<rect x="20" y="95" width="210" height="50" rx="7" fill="#1a2f4a" stroke="#b9c8ff"/><text x="32" y="117">BSW 运行期检查</text><text x="32" y="135" font-size="11" fill="#9fb3c8">错配配置、协议超时</text>
+<rect x="20" y="160" width="210" height="50" rx="7" fill="#1a2f4a" stroke="#b9c8ff"/><text x="32" y="182">硬件扰动</text><text x="32" y="200" font-size="11" fill="#9fb3c8">寄存器翻转等可恢复异常</text>
+<rect x="20" y="250" width="210" height="70" rx="7" fill="#1a2f4a" stroke="#b9c8ff"/><text x="32" y="272">监测器</text><text x="32" y="290" font-size="11" fill="#9fb3c8">BSW（CanSM、CanTrcv…）</text><text x="32" y="306" font-size="11" fill="#9fb3c8">CDD、应用 SW-C</text>
+<rect x="20" y="345" width="210" height="62" rx="7" fill="#1a2f4a" stroke="#8fe3c5"/><text x="32" y="367">CYT2BL 硬件证据</text><text x="32" y="385" font-size="11" fill="#9fb3c8">故障结构、RES_CAUSE、CSV</text><text x="32" y="400" font-size="11" fill="#9fb3c8">（经供应商模块或 CDD 读取）</text>
+<line x1="125" y1="345" x2="125" y2="322" stroke="#8fe3c5" marker-end="url(#e3a)"/>
+<rect x="320" y="60" width="220" height="130" rx="8" fill="#14243a" stroke="#70d5d0"/><text x="334" y="84" fill="#70d5d0">Det</text>
+<text x="334" y="106" font-size="12">Det_ReportError → 停止执行</text><text x="334" y="126" font-size="12">Det_ReportRuntimeError → E_OK</text><text x="334" y="146" font-size="12">Det_ReportTransientFault</text><text x="334" y="166" font-size="12">→ 调用钩子 / 回调，可转发日志</text>
+<line x1="230" y1="55" x2="318" y2="95" stroke="#70d5d0" marker-end="url(#e3a)"/><line x1="230" y1="120" x2="318" y2="125" stroke="#70d5d0" marker-end="url(#e3a)"/><line x1="230" y1="185" x2="318" y2="158" stroke="#70d5d0" marker-end="url(#e3a)"/>
+<rect x="320" y="230" width="220" height="150" rx="8" fill="#14243a" stroke="#f2c18b"/><text x="334" y="254" fill="#f2c18b">Dem</text>
+<text x="334" y="276" font-size="12">去抖（计数 / 计时 / 监测器内部）</text><text x="334" y="296" font-size="12">UDS 状态字节、确认、老化</text><text x="334" y="316" font-size="12">事件存储、冻结帧、扩展数据</text><text x="334" y="336" font-size="12">使能条件、存储条件</text><text x="334" y="356" font-size="12">操作循环</text>
+<line x1="230" y1="285" x2="318" y2="295" stroke="#f2c18b" marker-end="url(#e3b)"/><text x="236" y="276" font-size="11" fill="#f2c18b">Dem_SetEventStatus</text>
+<rect x="620" y="230" width="140" height="60" rx="8" fill="#14243a" stroke="#b9c8ff"/><text x="634" y="254">NvM</text><text x="634" y="274" font-size="11" fill="#9fb3c8">ReadAll / WriteAll</text>
+<line x1="540" y1="262" x2="618" y2="262" stroke="#f2c18b" marker-end="url(#e3b)"/>
+<rect x="620" y="320" width="140" height="60" rx="8" fill="#14243a" stroke="#b9c8ff"/><text x="634" y="344">Dcm</text><text x="634" y="364" font-size="11" fill="#9fb3c8">读 / 清故障信息</text>
+<line x1="618" y1="350" x2="542" y2="350" stroke="#b9c8ff" marker-end="url(#e3a)"/>
+<line x1="760" y1="350" x2="868" y2="350" stroke="#b9c8ff" marker-end="url(#e3a)"/><text x="772" y="340" font-size="12">诊断仪</text>
+<rect x="620" y="60" width="240" height="70" rx="8" fill="#14243a" stroke="#4a5d78" stroke-dasharray="4 3"/><text x="634" y="84" font-size="12">开发阶段：断点、RAM 日志</text><text x="634" y="104" font-size="12">量产：开发错误检测通常关闭</text><text x="634" y="122" font-size="11" fill="#9fb3c8">运行时 / 瞬态检查仍保留</text>
+<line x1="540" y1="100" x2="618" y2="100" stroke="#70d5d0" marker-end="url(#e3a)"/>
+</g></svg>
+<figcaption>图 1：五种错误的去向。简化图；依据 BSW 通用规范 §7.2（第 48–53 页）、Det 规范 §7（第 19–21 页）、Dem 规范 §7.11.5（第 196–197 页）。芯片证据怎样变成监测器报告见第十节。</figcaption></figure>
+
+<h2 id="det">四、Det：开发错误、运行时错误、瞬态故障</h2>
+<p>Det 规范很薄（49 页），因为它刻意不规定“收到错误后做什么”：规范第 7 页列举的可能做法是在报告函数里设断点、计数、对运行时错误使用默认值、在 RAM 里记录调用与参数、经通信接口发给外部记录器，具体由开发者和集成者选择。规范规定的只有接口与几条行为约束：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>接口</th><th>服务号</th><th>同步 / 可重入</th><th>返回</th><th>规范要点</th></tr></thead><tbody>
+<tr><td><code>void Det_Init(const Det_ConfigType* ConfigPtr)</code></td><td>0x00</td><td>同步 / 不可重入</td><td>无</td><td>每次调用都把 Det 置于确定的初始状态（SWS_Det_00020，第 19 页）</td></tr>
+<tr><td><code>Std_ReturnType Det_ReportError(uint16 ModuleId, uint8 InstanceId, uint8 ApiId, uint8 ErrorId)</code></td><td>0x01</td><td>同步 / 可重入</td><td>“从不返回值，返回类型只为兼容”</td><td>Det 未初始化时调用即停止执行（SWS_Det_00208）；调用全部 <code>DetErrorHook</code> 后停止执行（SWS_Det_00026，第 21 页）</td></tr>
+<tr><td><code>void Det_Start(void)</code></td><td>0x02</td><td>同步 / 不可重入</td><td>无</td><td>例如 NvM 初始化完成后启动持久化记录；不需要时可为空函数（第 19 页）</td></tr>
+<tr><td><code>Std_ReturnType Det_ReportRuntimeError(uint16 ModuleId, uint8 InstanceId, uint8 ApiId, uint8 ErrorId)</code></td><td>0x04</td><td>同步 / 可重入</td><td>总是 <code>E_OK</code></td><td>Det 未初始化时立即返回、不做任何事（SWS_Det_00024，第 20 页）；调用 <code>DetReportRuntimeErrorCallout</code></td></tr>
+<tr><td><code>Std_ReturnType Det_ReportTransientFault(uint16 ModuleId, uint8 InstanceId, uint8 ApiId, uint8 FaultId)</code></td><td>0x05</td><td>同步 / 可重入</td><td>无回调时 <code>E_OK</code>，否则为回调返回值（多个回调取逻辑或）</td><td>调用 <code>DetReportTransientFaultCallout</code>；未初始化时同运行时错误</td></tr>
+</tbody></table></div>
+<p>（Det 规范 §8.1.3，第 24–27 页。）</p>
+<p>四点在集成中常被忽视：</p>
+<ol>
+<li><strong>开发错误会“停”。</strong>BSW 通用规范说开发错误“像断言”，出现即中止正常控制流，可以停机或复位整个 ECU（第 48 页）；Det 规范进一步要求 <code>Det_ReportError</code> 停止执行（SWS_Det_00026）。开发版本里打开 <code>DevErrorDetect</code> 后，任何一处调用顺序错误都会让系统停在 Det 里——这正是它的价值，但也意味着不能拿开发版本去做“长时间稳定性测试”的结论。</li>
+<li><strong>开发错误检查的唯一顺序要求。</strong>没有规定检查顺序，唯一例外是“未初始化”检查必须最先做（SWS_BSW_00255，第 48 页）。所以同一次错误调用，可能先报 <code>_E_UNINIT</code> 而不是你预期的参数错误。</li>
+<li><strong>运行时错误与瞬态故障在量产代码里还在。</strong>它们不能像开发错误那样整体关掉（第 51–52 页）。量产时 Det 的回调可以只计数，或把少数关键运行时错误转成 Dem 事件——但这是集成者写的回调，不是 Det 的标准行为。</li>
+<li><strong>钩子不能再调 Det。</strong>SWS_Det_00026 的说明提醒：在钩子里调用一个未初始化的模块会再次报错，导致递归和栈溢出（第 21 页）。</li>
+</ol>
+<p>一个开发错误报告的四个参数各有来源：<code>ModuleId</code> 是 BSW 模块列表里分配的模块号，<code>InstanceId</code> 区分同一模块的多个实例（比如两个 Wdg 实例），<code>ApiId</code> 通常就是该 API 的服务号，<code>ErrorId</code> 是模块规范第 7 章错误表里的值。例如 CanTp 收到一个不存在的发送 PDU 句柄，会以 CanTp 的模块号、<code>CanTp_Transmit</code> 的服务号 0x49、错误 <code>CANTP_E_INVALID_TX_ID</code>（0x30）报告（见 <a href="a06.html#timers">a06 第五节</a>）。拿到一条 Det 记录，按这四个数就能直接定位到规范里的那一条需求。</p>
+
+<h2 id="dem">五、Dem：事件与监测器</h2>
+<p>Dem 的基本单位是“事件”（event）：一个监测器对一个被监测对象给出的判断。事件有一个 <code>EventId</code>，可选地映射到一个诊断故障码（DTC）；多个事件可以映射到同一个故障码。监测器通过一个接口报告结果（Dem 规范第 235 页）：</p>
+<div class="calc">Std_ReturnType Dem_SetEventStatus(Dem_EventIdType EventId, Dem_EventStatusType EventStatus)
+服务号 0x04；同步；不同 EventId 可重入，同一 EventId 不可重入
+E_OK：设置成功；E_NOT_OK：设置或处理失败、或未被接受</div>
+<p><code>Dem_EventStatusType</code> 的取值（第 299 页）：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>值</th><th>名称</th><th>含义</th></tr></thead><tbody>
+<tr><td>0x00</td><td><code>DEM_EVENT_STATUS_PASSED</code></td><td>监测器报告“已确定的通过”</td></tr>
+<tr><td>0x01</td><td><code>DEM_EVENT_STATUS_FAILED</code></td><td>监测器报告“已确定的失败”</td></tr>
+<tr><td>0x02</td><td><code>DEM_EVENT_STATUS_PREPASSED</code></td><td>未确定的“倾向通过”，交给 Dem 内部去抖</td></tr>
+<tr><td>0x03</td><td><code>DEM_EVENT_STATUS_PREFAILED</code></td><td>未确定的“倾向失败”，交给 Dem 内部去抖</td></tr>
+<tr><td>0x04</td><td><code>DEM_EVENT_STATUS_FDC_THRESHOLD_REACHED</code></td><td>触发按故障检测计数阈值存储冻结帧与扩展数据</td></tr>
+</tbody></table></div>
+<p>监测器分两类：BSW 模块（如 CanSM、CanTrcv、Fls 驱动或供应商的硬件错误处理模块）直接调用 C 接口；应用 SW-C 经 RTE 端口调用。两者的可用时间不同。Dem 规范 §7.1 规定了两段式初始化（第 39–41 页）：</p>
+<ul>
+<li><code>Dem_PreInit()</code>（0x01）由 EcuM 在 NvM 初始化<b>之前</b>调用，之后 BSW 模块即可用 <code>Dem_SetEventStatus</code> 报告事件（SWS_Dem_00180）；</li>
+<li><code>Dem_Init(const Dem_ConfigType* ConfigPtr)</code>（0x02）在 NvM 恢复数据<b>之后</b>调用，完成后 Dem 才完全可用（SWS_Dem_00340）；</li>
+<li>两者之间报告的事件进入一个队列（SWS_Dem_00167），队列大小按 <code>DemReportBehavior</code> 为 <code>REPORT_BEFORE_INIT</code>（或未配置）的事件数计算，也可用 <code>DemBswErrorBufferSize</code> 直接指定（SWS_Dem_00207/01079，第 142 页）。这段时间内的报告不触发监测状态变化回调（SWS_Dem_01289）。</li>
+</ul>
+<p>这条两段式规则直接决定了“启动时发现的硬件故障能不能记下来”。例如启动早期读到上次复位是看门狗引起的，若由 BSW 层在 <code>Dem_PreInit</code> 之后上报，就进入队列，待 <code>Dem_Init</code> 时处理；若在 <code>Dem_PreInit</code> 之前就想报，则只能先存在变量里，等可以报时再报。应用 SW-C 则要等 RTE 启动之后才可能报告。</p>
+<p>事件还可以有“使能条件”：<code>Dem_SetEnableCondition(uint8 EnableConditionID, boolean ConditionFulfilled)</code>（0x39，第 233 页）把某个条件置为满足或不满足，条件不满足时引用它的事件的报告不被处理。典型用法是“电源电压在工作范围内”“通信已启动超过若干时间”——避免在上电、起动或休眠过渡期间产生误报。与之类似的“存储条件”（<code>Dem_SetStorageCondition</code>，0x38）不阻止事件状态变化，只阻止写入事件存储。</p>
+
+<h2 id="debounce">六、去抖：计数、计时与监测器内部</h2>
+<p>去抖回答的是：“监测器说了几次‘倾向失败’，才算真的失败？”Dem 规范给每个事件三种选择，由 <code>DemDebounceAlgorithmClass</code> 这个选择容器决定（§7.7.3，第 94–104 页）：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>算法</th><th>监测器报告什么</th><th>Dem 内部维护</th><th>典型适用</th></tr></thead><tbody>
+<tr><td>计数式 <code>DemDebounceCounterBased</code></td><td>PREFAILED / PREPASSED，也可直接 FAILED / PASSED</td><td>一个带符号计数器（规范说明其最大范围按 sint16 定义，不要求具体实现）</td><td>离散事件：一次总线关闭、一次校验失败</td></tr>
+<tr><td>计时式 <code>DemDebounceTimeBased</code></td><td>同上</td><td>一个计时器</td><td>持续状态：电压越限持续多久、信号丢失持续多久</td></tr>
+<tr><td>监测器内部 <code>DemDebounceMonitorInternal</code></td><td>只能报 FAILED / PASSED，不得报 PRE（第 103 页注）</td><td>无；故障检测计数可经 <code>DemCallbackGetFDC</code> 回调从监测器取</td><td>监测器自己已有成熟的确认逻辑（如 a04 的心跳计数）</td></tr>
+</tbody></table></div>
+<p><strong>计数式规则</strong>（第 94–97 页），设失败阈值为 F（正数）、通过阈值为 P（负数）：</p>
+<ul>
+<li>报 PREFAILED：计数加 <code>DemDebounceCounterIncrementStepSize</code>，超过 F 则截到 F（SWS_Dem_00418）；</li>
+<li>报 PREPASSED：计数减 <code>DemDebounceCounterDecrementStepSize</code>，低于 P 则截到 P（SWS_Dem_00419）；</li>
+<li>报 FAILED / PASSED：计数直接置为 F / P（SWS_Dem_00420/00421）；</li>
+<li>计数到达 F 时事件判定为失败，到达 P 时判定为通过（图 7.28/7.29）；</li>
+<li>可选“跳变”：启用 <code>DemDebounceCounterJumpUp</code> 后，计数小于 <code>DemDebounceCounterJumpUpValue</code> 时来了 PREFAILED，先跳到该值再加步长；<code>DemDebounceCounterJumpDown</code> 同理（SWS_Dem_00422–00425）。规范注明，跳变只在计数方向反转时发生。</li>
+</ul>
+<p>外部看到的是“故障检测计数”（FDC），按 UDS 定义取值 −128…+127。Dem 把内部计数<b>线性</b>映射到这个范围（SWS_Dem_00415，第 94 页）：计数到 F 时 FDC = +127，到 P 时 FDC = −128。映射的取整方式规范未规定<span class="ev todo">待核实</span>。读取接口为 <code>Dem_GetFaultDetectionCounter(Dem_EventIdType EventId, sint8* FaultDetectionCounter)</code>（0x3e，第 225 页）；监测器内部去抖且未配置回调时，该接口返回 <code>DEM_E_NO_FDC_AVAILABLE</code>（SWS_Dem_00671，第 104 页）。</p>
+<p><strong>计时式规则</strong>（第 98–101 页）：报 PREFAILED 时启动“趋向失败”计时，持续时间 <code>DemDebounceTimeFailedThreshold</code> 后判定失败；若计时已在运行或事件已判失败，再报 PREFAILED 不重新启动计时（SWS_Dem_00428/00429）；PREPASSED 与 <code>DemDebounceTimePassedThreshold</code> 对称（SWS_Dem_00432–00434）。监测器因此可以“每个周期都报一次当前倾向”，计时由 Dem 完成，不必自己维护时间。计时的分辨率是 Dem 主函数周期——阈值设成比主函数周期还小没有意义。</p>
+<p><strong>何时清零。</strong>Dem 内部去抖在以下时刻复位（§7.7.3.4，第 103 页）：<code>Dem_PreInit</code> 之后（SWS_Dem_00438）；清除事件存储之后（SWS_Dem_00343）；<b>新操作循环开始时</b>（SWS_Dem_00344，复位后 FDC 为 0）；调用 <code>Dem_ResetEventDebounceStatus</code> 且参数为 <code>DEM_DEBOUNCE_STATUS_RESET</code> 时（SWS_Dem_00684）。另外，当事件的使能条件变为不满足、或 DTC 设置被诊断关闭时，行为由 <code>DemDebounceBehavior</code> 决定：配置为 <code>DEM_DEBOUNCE_FREEZE</code> 时冻结当前值，为 <code>DEM_DEBOUNCE_RESET</code> 时复位（ECUC_Dem_00786，第 467 页；SWS_Dem_00654/00655）。规范正文在这里混用了 <code>DEM_DEBOUNCE_STATUS_FREEZE</code> 与 <code>DEM_DEBOUNCE_FREEZE</code> 两种写法，配置参数的枚举字面量以第 10 章为准。</p>
+<p><strong>去抖计数能否跨下电。</strong><code>DemDebounceCounterStorage</code> 为真时，计数式去抖的内部计数非易失保存，并在每次启动（最迟在 <code>Dem_Init</code>）恢复（SWS_Dem_00674/00675，第 97 页）。代价是这类事件不能在 <code>Dem_Init</code> 之前报告，否则开发错误检查会报 <code>DEM_E_WRONG_CONDITION</code>（SWS_Dem_00676）。计时式去抖不支持这一选项。</p>
+<p><strong>去抖只做一次。</strong>BSW 模块规范常会注明“去抖由整车厂在 Dem 中定义”。例如 CanSM 每次总线关闭都以 PREFAILED 报 <code>CANSM_E_BUS_OFF</code>（在错误中断上下文中立即上报），恢复后成功发出一帧时以 PASSED 报告（SWS_CanSM_00522/00498、SWS_CanSM_00666，第 55、66 页）。这意味着：总线关闭计数式去抖中间只要有一次成功发送，计数就被 PASSED 直接打回通过阈值——只有“连续多次总线关闭、中间从未恢复成功”才会被确认。若 CanSM 自己再加一层恢复次数判断，再让 Dem 计数，就是重复去抖。（CanSM 规范此处把状态写成 <code>DEM_EVENT_STATUS_PRE_FAILED</code>，与 Dem 规范的 <code>DEM_EVENT_STATUS_PREFAILED</code> 拼写不一致，以 Dem 规范为准。）</p>
+<figure class="diagram inline-svg" role="img" aria-label="计数式去抖示意：横轴为报告序列，纵轴为内部计数与故障检测计数；三次预失败使计数从 0 升到失败阈值 96，故障检测计数到达 +127，事件判定失败，状态位测试失败、本循环测试失败、待定置 1；随后一次通过报告使计数直接跳到通过阈值 −32；新操作循环开始时计数复位为 0，本循环测试失败清零">
+<svg viewBox="0 0 900 340" xmlns="http://www.w3.org/2000/svg">
+<rect width="900" height="340" fill="#0d1726"/>
+<g font-size="12" fill="#dfe8f1">
+<line x1="80" y1="40" x2="80" y2="250" stroke="#4a5d78"/><line x1="80" y1="170" x2="860" y2="170" stroke="#4a5d78"/>
+<line x1="80" y1="60" x2="860" y2="60" stroke="#ff9f9f" stroke-dasharray="5 4"/><text x="8" y="64" fill="#ff9f9f">F = 96</text>
+<line x1="80" y1="207" x2="860" y2="207" stroke="#8fe3c5" stroke-dasharray="5 4"/><text x="8" y="211" fill="#8fe3c5">P = −32</text>
+<text x="40" y="174">0</text>
+<polyline fill="none" stroke="#70d5d0" stroke-width="2.5" points="80,170 160,170 160,133 280,133 280,97 400,97 400,60 520,60 520,207 640,207 640,170 860,170"/>
+<g fill="#f2c18b"><text x="128" y="290">预失败</text><text x="248" y="290">预失败</text><text x="368" y="290">预失败</text><text x="500" y="290">通过</text><text x="600" y="290">新操作循环</text></g>
+<line x1="160" y1="250" x2="160" y2="275" stroke="#f2c18b"/><line x1="280" y1="250" x2="280" y2="275" stroke="#f2c18b"/><line x1="400" y1="250" x2="400" y2="275" stroke="#f2c18b"/><line x1="520" y1="250" x2="520" y2="275" stroke="#f2c18b"/><line x1="640" y1="250" x2="640" y2="275" stroke="#f2c18b"/>
+<text x="166" y="126">32 / FDC≈42</text><text x="286" y="90">64 / FDC≈85</text><text x="406" y="52" fill="#ff9f9f">96 / FDC=+127 → 判定失败</text><text x="526" y="225" fill="#8fe3c5">−32 / FDC=−128 → 判定通过</text><text x="646" y="160">复位为 0</text>
+<text x="80" y="320" fill="#9fb3c8">UDS 状态：失败时 TF、TFTOC、PDTC、TFSLC 置 1；通过时 TF 清 0；新循环时 TFTOC 清 0、TNCTOC 置 1（第七节）</text>
+</g></svg>
+<figcaption>图 2：计数式去抖（步长 +32 / −8，阈值 +96 / −32，均为<span class="ev hyp">假想示例</span>）。依据 Dem 规范图 7.28、7.29 与 SWS_Dem_00418–00421、00344（第 94–103 页）。FDC 取整方式依实现。</figcaption></figure>
+
+<h2 id="status">七、操作循环与 UDS 状态字节</h2>
+<p>“操作循环”是 Dem 计算一切“周期相关”信息的时间单位（§7.6，第 64–65 页）。规范举的例子有：点火开关循环、上下电循环、OBD 驾驶循环、发动机暖机循环、工作激活/休眠循环、累计工作时间。每个事件通过 <code>DemOperationCycleRef</code> 引用一个操作循环；循环的重启或切换由 <code>Dem_RestartOperationCycle(uint8 OperationCycleId)</code>（0x08，异步，第 230 页）触发。R22-11 里没有单独的“开始/结束循环”接口，一次重启同时意味着上一循环结束、下一循环开始。</p>
+<p>每个事件（及其故障码）有一个 8 位的 UDS 状态字节，位定义见第 305 页：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>位</th><th>掩码</th><th>名称</th><th>置 1</th><th>清 0</th><th>非易失</th></tr></thead><tbody>
+<tr><td>0</td><td>0x01</td><td>TF 测试失败</td><td>报 FAILED（或去抖判失败）</td><td>报 PASSED（或去抖判通过）；清除</td><td>依实现</td></tr>
+<tr><td>1</td><td>0x02</td><td>TFTOC 本循环测试失败</td><td>本循环内判失败</td><td>操作循环重启；清除</td><td>是（第 77 页注）</td></tr>
+<tr><td>2</td><td>0x04</td><td>PDTC 待定</td><td>判失败</td><td>循环重启时，若上一循环“测试完成且未失败”（TFTOC = 0 且 TNCTOC = 0）；清除</td><td>是（SWS_Dem_01183）</td></tr>
+<tr><td>3</td><td>0x08</td><td>CDTC 已确认</td><td>判失败且“失败循环计数 + 1 ≥ <code>DemEventConfirmationThreshold</code>”</td><td>老化达阈值；记录被覆盖；清除</td><td>是</td></tr>
+<tr><td>4</td><td>0x10</td><td>TNCSLC 自上次清除未完成测试</td><td>清除后</td><td>任一次判定（通过或失败）</td><td>是</td></tr>
+<tr><td>5</td><td>0x20</td><td>TFSLC 自上次清除曾失败</td><td>判失败</td><td>清除；可选：老化或记录被覆盖时（由 <code>DemStatusBitHandlingTestFailedSinceLastClear</code> 决定）</td><td>是（第 79 页注）</td></tr>
+<tr><td>6</td><td>0x40</td><td>TNCTOC 本循环未完成测试</td><td>操作循环重启；清除</td><td>本循环内任一次判定</td><td>是（第 80 页注）</td></tr>
+<tr><td>7</td><td>0x80</td><td>WIR 请求警告指示</td><td>判失败且配置了警告指示器</td><td>清除，或满足熄灭条件（愈合）</td><td>可为易失（按指示器状态计算）</td></tr>
+</tbody></table></div>
+<p>（各位转换依据 Dem 规范图 7.16–7.23，第 76–80 页；位 0 是否非易失规范未要求，依实现。）</p>
+<p>“已确认”这一位最值得细看。图 7.19（第 77 页）用一个“失败循环计数”实现它：判失败时，若计数 + 1 ≥ 阈值则置 CDTC 并清计数；循环重启时，若上一循环失败过（TFTOC = 1）且计数 + 1 仍小于阈值，计数加 1；若上一循环完成测试且未失败，计数清零。规范表 7.1 给出阈值的常见取值（第 78 页）：<b>1</b> 表示第一次失败就确认（常用于非 OBD 的 UDS 故障码），<b>2</b> 表示首次失败后的下一个循环再失败才确认（美国 OBD 法规的用法），<b>3</b> 对应欧洲 OBD 法规的用法。规范还注明，这个阈值比 ISO 14229-1:2020 图 D.4 中的“行程计数”大 1。</p>
+<p><strong>老化</strong>（§7.7.8，第 132–134 页）：已确认的事件在连续若干个“老化循环”中未再失败，计数达到 <code>DemAgingCycleCounterThreshold</code> 后，事件记录被删除、CDTC 清零，其他状态位不受老化影响（SWS_Dem_00493/00498）。老化从“愈合”完成（警告指示请求位清零）之后才开始计数（SWS_Dem_00698）。被老化删除的事件再次出现时，按新事件处理（SWS_Dem_00161）。</p>
+
+<h2 id="memory">八、事件存储、冻结帧与 NvM</h2>
+<p>事件判定失败后，Dem 可以在“事件存储”（主存储、用户定义存储等，由 <code>DemEventMemorySet</code> 组织）里分配一条记录，并附带：</p>
+<ul>
+<li><strong>冻结帧</strong>：在触发时刻采集的一组数据（如电源电压、工作模式、时间戳），由 <code>DemFreezeFrameClassRef</code> 指定内容、<code>DemFreezeFrameRecordTrigger</code> 指定触发时机（判失败、确认、故障检测计数阈值等）；</li>
+<li><strong>扩展数据</strong>：如出现次数、老化计数、最大故障检测计数等统计量；</li>
+<li><strong>存储触发</strong>：<code>DemEventMemoryEntryStorageTrigger</code> 决定何时占用一条记录。</li>
+</ul>
+<p>记录数有限（例如 <code>DemMaxNumberEventEntryPrimary</code>），存满后按 <code>DemEventDisplacementStrategy</code> 决定是否挤掉旧记录；溢出状态可用 <code>Dem_GetEventMemoryOverflow</code>（0x32，第 227 页）查询。</p>
+<p>与 NvM 的关系在 §7.11.5 里写得很具体（第 196–197 页）：</p>
+<ol>
+<li>Dem 使用哪些、多少、什么结构的 NvM 块不作规定，属于实现；每个块要在 <code>DemNvRamBlockId</code> 里引用。也可以不配置任何块，Dem 只在 RAM 里工作。</li>
+<li>启动时 EcuM 调 <code>NvM_ReadAll</code> 恢复这些块，Dem 在 <code>Dem_Init</code> 里用 <code>NvM_GetErrorStatus</code> 检查有效性与完整性（SWS_Dem_00339）；任一块读取失败，Dem 把<b>全部</b>非易失数据初始化为初值（SWS_Dem_00578），以免可读块与损坏块之间不一致。规范建议为 Dem 的块配置 CRC。</li>
+<li>默认在关机时保存：<code>Dem_Shutdown</code> 完成所有挂起操作并锁住事件存储（SWS_Dem_00102），触发保存（SWS_Dem_00341），由 EcuM 调 <code>NvM_WriteAll</code> 真正写入。存储策略为 <code>DURING_SHUTDOWN</code> 或未配置时都按此处理（SWS_Dem_01238）。</li>
+<li>可选“首次出现立即保存”：<code>DemNvStorageStrategy</code> = <code>IMMEDIATE_AT_FIRST_OCCURRENCE</code> 时，首次满足存储触发即写 NvM（SWS_Dem_01237）；之后的变化仍在关机时保存。</li>
+<li>在 <code>Dem_Init</code> 与 <code>Dem_Shutdown</code> 之间需要存取时，Dem 使用 <code>NvM_WriteBlock</code>、<code>NvM_ReadBlock</code>（SWS_Dem_00164），重试由 NvM 负责，Dem 不自己重试。</li>
+</ol>
+<p>规范在这里直接写出了风险：若 NvM 写完之前 ECU 掉电，数据会不完整或丢失，下次启动时上一循环的事件就找不到了（第 197 页）。在课堂板 HB-1 上，“掉电”可能来自 SBC 关断 VCC1，也可能来自外部看门狗复位——后者不掉电但会中断 <code>NvM_WriteAll</code>。如何用 NvM 的冗余块和 LVD 早期预警（<a href="../chip/c14.html#lvd">c14</a>）保护这一步，见 <a href="a05.html#nvmblock">a05 第五节</a>。</p>
+
+<h2 id="dcm">九、Dcm 怎样读、怎样清</h2>
+<p>诊断仪读故障信息、清故障信息，走的是 Dcm 的服务处理（DSP），DSP 再以“客户端”身份调用 Dem。几个关键接口都带 <code>ClientId</code> 参数，区分不同的诊断客户端（Dem 规范第 218–255 页）：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>接口</th><th>服务号</th><th>同步性</th><th>用途</th></tr></thead><tbody>
+<tr><td><code>Dem_SelectDTC(uint8 ClientId, uint32 DTC, Dem_DTCFormatType DTCFormat, Dem_DTCOriginType DTCOrigin)</code></td><td>0xb7</td><td>同步</td><td>选中一个故障码或故障码组，为后续操作做准备；同一客户端有选择相关操作未完成时返回 <code>DEM_BUSY</code></td></tr>
+<tr><td><code>Dem_ClearDTC(uint8 ClientId)</code></td><td>0x23</td><td>异步</td><td>清除已选中的故障码；可能返回 <code>DEM_WRONG_DTC</code>（不存在，或配置限制只允许清全部）</td></tr>
+<tr><td><code>Dem_SetDTCFilter</code> / <code>Dem_GetNextFilteredDTC</code></td><td>0x13 / 0x18</td><td>同步 / 异步</td><td>按状态掩码等条件逐个取故障码</td></tr>
+<tr><td><code>Dem_GetStatusOfDTC</code></td><td>0x15</td><td>异步</td><td>读选中故障码的状态字节</td></tr>
+<tr><td><code>Dem_DisableDTCSetting(uint8 ClientId)</code> / <code>Dem_EnableDTCSetting</code></td><td>0x24 / 0x25</td><td>异步</td><td>暂停 / 恢复事件存储与状态更新（例如整个网络刷写期间）</td></tr>
+</tbody></table></div>
+<p>三个容易误解的点：</p>
+<ul>
+<li><strong>清除是异步的。</strong><code>Dem_ClearDTC</code> 可能先返回“处理中”，清除过程还涉及 NvM。诊断仪得到肯定响应的时刻，和非易失存储真正写完的时刻可以不同。</li>
+<li><strong>暂停 DTC 设置的影响范围由客户端决定。</strong><code>Dem_DisableDTCSetting</code> 只影响该客户端所引用的 <code>DemEventMemorySet</code> 中的事件（SWS_Dem_01290，第 195 页），并且按 <code>DemDebounceBehavior</code> 冻结或复位去抖。刷写结束后忘了恢复，故障就“永远不报”——会话超时退回默认会话时，DTC 设置是否自动恢复取决于 Dcm 与模式管理配置<span class="ev todo">待核实</span>。</li>
+<li><strong>故障码状态变化可以反过来通知 Dcm。</strong><code>Dcm_DemTriggerOnDTCStatus</code>（Dcm 规范第 234 页）供 Dem 在故障码状态变化时调用，用于“事件触发响应”类服务。</li>
+</ul>
+<p>Dcm 一侧的会话与访问条件同样作用于这些服务：在某些会话下不允许清除故障码，是 Dcm 服务表的配置，而不是 Dem 的限制（见 <a href="a06.html#dcm">a06 第八节</a>）。</p>
+
+<h2 id="chip">十、芯片故障源怎样接到 Dem</h2>
+<p><a href="../chip/c15.html">c15</a> 已经讲清 CYT2BL 怎样“发现”故障：集中式故障结构把最多 96 个故障源的瞬间定格成数据，复位原因寄存器记录上一次复位来自哪里，CSV 用一个时钟监督另一个时钟。本节只回答一个问题：<strong>这些硬件证据怎样变成 Dem 能理解的事件</strong>。答案的第一句是：标准 AUTOSAR 里没有一个模块直接读故障结构。读它的是供应商的硬件错误处理模块或项目自己的复杂驱动（CDD），它们在这里扮演“监测器”。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>硬件证据（c15）</th><th>谁读、何时读</th><th>报给谁、报什么</th><th>要注意</th></tr></thead><tbody>
+<tr><td>故障表 80–83：CAN 报文 RAM 的可纠正 / 不可纠正 ECC</td><td>故障结构中断里由硬件错误处理模块读 STATUS.IDX 与 DATA</td><td>可纠正：计数，或以瞬态故障报 Det；累计超限才作为扩展生产错误报 Dem（计数式去抖）。不可纠正：报 Dem FAILED，并按安全概念决定是否停用该 CAN 通道</td><td>可纠正 ECC 一次一个故障码会淹没事件存储；去抖放在 Dem 还是监测器只能选一处</td></tr>
+<tr><td>故障表 51–53：Work Flash 总线错误、可纠正、不可纠正 ECC</td><td>同上；也可能由 Fls/Fee 在读失败时发现</td><td>Fee/NvM 的读失败有自己的错误通道（见 <a href="a05.html">a05</a>）；硬件错误处理模块的事件用于区分“介质坏了”与“块从未写过”</td><td>Dem 自己的数据也存在 Work Flash：介质故障时 Dem 可能记不下这个事件本身</td></tr>
+<tr><td>故障表 58–61：SRAM ECC</td><td>同上</td><td>不可纠正时通常直接请求复位（故障结构的复位请求），事件只能在下次启动时补报</td><td>故障结构的 STATUS 与 DATA 只被冷复位清除，热复位后仍可读（c15）</td></tr>
+<tr><td>故障表 90：CSV；91：电源监测；92–93：MCWDT</td><td>中断或下次启动时读</td><td>时钟与看门狗类事件通常与 WdgM 的监督结果关联（<a href="a05.html#wdgm">a05</a>）</td><td>CLK_HF0 的 CSV 必须配置为复位（c15），故障中断来不及执行</td></tr>
+<tr><td>复位原因 RES_CAUSE / RES_CAUSE2</td><td>启动早期，由 Mcu 驱动提供 <code>Mcu_GetResetReason</code> / <code>Mcu_GetResetRawValue</code>（<a href="a02.html">a02</a>）；EcuM 或 CDD 读取</td><td>在 <code>Dem_PreInit</code> 之后以 BSW 事件上报，进入队列，<code>Dem_Init</code> 时处理</td><td>读取后要清除寄存器才能捕获下一次原因；外部复位（XRES）会清掉之前的低压类原因位（c15）</td></tr>
+</tbody></table></div>
+<p>这张表里的“要注意”一列，归结为三条设计原则：</p>
+<ol>
+<li><strong>先定类型再定去处。</strong>一次可纠正 ECC 是“硬件被扰动但已恢复”，正是 BSW 通用规范对瞬态故障的描述（第 52 页）；持续出现才说明硬件劣化，才是生产错误或扩展生产错误。两者可以同时存在：每次报 Det 用于开发统计，累计到阈值再报 Dem。</li>
+<li><strong>跨复位的证据要在复位前“定格”、复位后“补报”。</strong>故障结构的数据保留到冷复位为止，MCWDT、FAULT、CSV 这些低压类复位不清除它；但基本 WDT 是高压类复位，会清掉故障数据（<a href="../chip/c15.html#rescause">c15 复位原因一节</a>）。如果希望“看门狗复位后还能知道最后一个故障”，要么用 MCWDT，要么在故障中断里先把数据转存到只在上电时清零的 RAM 段（<a href="a08.html#policy">a08</a> 的 <code>POWER_ON_CLEARED</code> 初始化策略；注意 a08 讲过的“高压类复位后 SRAM 不保持”）。</li>
+<li><strong>上报时机受 Dem 两段式初始化限制。</strong>启动时读到的证据，BSW 监测器在 <code>Dem_PreInit</code> 之后才能报；配置了去抖计数非易失保存的事件则要等 <code>Dem_Init</code> 之后。故障中断里直接调用 <code>Dem_SetEventStatus</code> 是允许的用法——CanSM 的总线关闭就是在错误中断上下文里报 PREFAILED 的（第 66 页）——但中断里只报状态，不做冻结帧采集之类的耗时工作。</li>
+</ol>
+
+<h2 id="hb1">十一、课堂板 HB-1：三个假想事件</h2>
+<div class="board-card">
+<h3>事件设计一览 <span class="ev board">假想板卡</span><span class="ev hyp">假想示例</span></h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>项</th><th>E1：总线 B 连续总线关闭</th><th>E2：协处理器 A 心跳丢失</th><th>E3：电池电压越限</th></tr></thead><tbody>
+<tr><td>硬件</td><td>CAN1_0（P14.0/P14.1）→ 独立收发器 → 总线 B</td><td>P14.2 COPA_ALIVE，经 TCPWM 捕获（<a href="../chip/c11.html">c11</a>）</td><td>P18.1 AI_VBAT，经分压与 1 nF 滤波进 SAR2（<a href="../chip/c12.html">c12</a>）</td></tr>
+<tr><td>监测器</td><td>CanSM（扩展生产错误 <code>CANSM_E_BUS_OFF</code>，网络 B）</td><td>应用 SW-C，基于 Icu 测量（<a href="a04.html#hb1">a04</a>：连续 3 次读到 0 判丢失）</td><td>应用 SW-C，每 20 ms 读一次 Adc 结果</td></tr>
+<tr><td>报告</td><td>每次总线关闭报 PREFAILED，恢复后首次成功发送报 PASSED</td><td>已在监测器内确认，只报 FAILED / PASSED</td><td>每周期报 PREFAILED（越限）或 PREPASSED（正常）</td></tr>
+<tr><td>去抖</td><td>计数式：+32 / −8，失败阈值 96，通过阈值 −32，跳升启用、跳升值 16</td><td>监测器内部；配置 <code>DemCallbackGetFDC</code> 供读 FDC</td><td>计时式：失败 0.4 s，通过 1.0 s；<code>DEM_DEBOUNCE_FREEZE</code></td></tr>
+<tr><td>使能条件</td><td>“供电正常”（E3 未判失败）</td><td>“协处理器 A 已释放复位且运行超过 0.5 s”</td><td>“非上电过渡期”（RUN 后 0.2 s）</td></tr>
+<tr><td>操作循环 / 确认阈值</td><td colspan="3">一个“上下电循环”，进入 RUN 时由模式管理调用 <code>Dem_RestartOperationCycle</code>；<code>DemEventConfirmationThreshold</code> = 2；<code>DemAgingCycleCounterThreshold</code> = 25</td></tr>
+<tr><td>故障码（3 字节）</td><td>0xC9F001</td><td>0x99F002</td><td>0x99F003</td></tr>
+<tr><td>冻结帧</td><td colspan="3">一个公共冻结帧类：电池电压（0.1 V）、HB-1 工作模式、上电后运行时间；判失败时采集</td></tr>
+<tr><td>存储</td><td colspan="3">关机时保存；E2 另设首次出现立即保存（协处理器故障可能伴随异常掉电）</td></tr>
+</tbody></table></div>
+<p>故障码数值只为教学，不对应任何标准定义或产品定义。</p>
+</div>
+<p><strong>为什么 E1 用计数式、E3 用计时式。</strong>总线关闭是离散事件，“发生了几次”比“持续了多久”更有意义；而且 CanSM 的恢复节奏（<a href="a11.html#bor">a11 第六节</a>）本身就决定了两次总线关闭之间的间隔，再用时间去抖会把恢复策略与诊断确认绑在一起。电压越限是持续状态，“低于阈值持续 0.4 秒”是需求语言，用计时式最直接，监测器每周期报一次倾向即可。</p>
+<p><strong>为什么 E2 用监测器内部去抖。</strong>a04 的心跳监测已经用“连续 3 次读到 0”完成了确认，最坏 260 ms 内发现。如果再让 Dem 计数，确认时间会叠加；所以监测器只报已确定的结果，Dem 不再去抖。代价是 FDC 要由监测器经回调提供，否则诊断仪读不到“接近故障”的中间状态。</p>
+<p><strong>使能条件之间的依赖。</strong>E1 以“E3 未判失败”作为使能条件：电池电压过低时收发器与 SBC 都可能工作异常，此时的总线关闭不应记成通信故障。这是“避免同根因重复记录”（BSW 通用规范第 53 页）的一种做法。实现上，由一个模式管理规则在 E3 状态变化时调用 <code>Dem_SetEnableCondition</code>；E1 的 <code>DemDebounceBehavior</code> 决定低压期间它的计数是冻结还是清零。</p>
+<p><strong>独立收发器没有总线错误事件。</strong>CanTrcv 规范定义了扩展生产错误 <code>CANTRCV_E_BUS_ERROR</code>：收发器的总线故障标志置位时报 FAILED（第 26 页）。HB-1 的独立收发器只有一根 STB 控制线，没有可读的状态（<a href="a11.html#trcv">a11 第七节</a>），所以 CANB 上这个事件无从实现；总线 A 的 SBC 内置收发器若通过 SPI 提供总线故障标志，则可以实现<span class="ev todo">待核实</span>。这正是“事件清单要从硬件能力倒推”的例子。</p>
+<p><strong>复位证据。</strong>HB-1 的 XRES 由 SBC 驱动（<a href="../chip/c04.html#hb1">c04</a>）。SBC 看门狗复位在 MCU 侧只记为外部复位，并会清掉之前的低压类原因位（<a href="a02.html">a02</a>、c15）。因此“上次是不是看门狗复位”这件事，MCU 自己的寄存器给不出可靠答案，需要启动后经 SPI 读 SBC 的复位状态<span class="ev todo">待核实</span>，再作为 BSW 事件上报。</p>
+
+<h2 id="vendor">十二、标准与供应商实现的边界</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>问题</th><th>标准规定了什么</th><th>依实现而定（逐项核实）</th></tr></thead><tbody>
+<tr><td>故障结构与 ECC 的读取</td><td>没有标准模块；BSW 通用规范只定义错误类型</td><td>供应商硬件错误处理模块的配置方式、回调名、是否直接调用 Dem</td></tr>
+<tr><td>Det 的行为</td><td>接口、钩子调用顺序、开发错误后停止执行</td><td>“停止”是死循环、断点还是复位；记录格式；是否转发到日志模块</td></tr>
+<tr><td>Dem 的 NvM 块</td><td>数量、类型、内容不作规定（第 196 页）</td><td>块划分、是否冗余、CRC 配置、写入时机细节</td></tr>
+<tr><td>FDC 线性映射的取整</td><td>线性映射到 −128…+127</td><td>四舍五入或截断</td></tr>
+<tr><td>操作循环由谁重启</td><td><code>Dem_RestartOperationCycle</code> 接口</td><td>模式管理规则、EcuM 回调还是应用；多核下的调用核</td></tr>
+<tr><td>CanSM 与 Dem 的拼写差异</td><td>两份规范写法不同</td><td>生成代码使用哪一个常量名</td></tr>
+</tbody></table></div>
+
+<h2 id="lab">十三、交互实验：计数去抖步进器</h2>
+<div class="lab" id="db-lab">
+<p>按 Dem 规范 §7.7.3.1 的计数式去抖规则和图 7.16–7.22 的状态位逻辑，一步步“报告”事件，观察内部计数、故障检测计数（FDC，取整按四舍五入示意）和 UDS 状态字节怎样变化。默认参数是本篇 E1 的<span class="ev hyp">假想示例</span>。警告指示位（位 7）未建模。</p>
+<div class="lab-row"><label>加步长 <input id="db-inc" type="number" min="1" max="32767" value="32"></label><label>减步长 <input id="db-dec" type="number" min="1" max="32767" value="8"></label><label>失败阈值 F <input id="db-f" type="number" min="1" max="32767" value="96"></label><label>通过阈值 P <input id="db-p" type="number" min="-32768" max="-1" value="-32"></label></div>
+<div class="lab-row"><label><input id="db-ju" type="checkbox" checked> 跳升，值 <input id="db-juv" type="number" value="16"></label><label><input id="db-jd" type="checkbox"> 跳降，值 <input id="db-jdv" type="number" value="0"></label><label>确认阈值 <input id="db-conf" type="number" min="1" max="255" value="2"></label><button id="db-reset" type="button">按参数重置</button></div>
+<div class="lab-row"><button type="button" data-ev="PREFAILED">报 PREFAILED</button><button type="button" data-ev="PREPASSED">报 PREPASSED</button><button type="button" data-ev="FAILED">报 FAILED</button><button type="button" data-ev="PASSED">报 PASSED</button><button type="button" data-ev="CYCLE">重启操作循环</button><button type="button" data-ev="CLEAR">清除故障码</button></div>
+<output id="db-out" aria-live="polite">（启用脚本后显示结果）</output>
+<noscript><p>纸面版：PREFAILED 时若启用跳升、上一次报告是降方向（PREPASSED 或 PASSED）且计数小于跳升值，先置为跳升值，再加步长并截到 F；PREPASSED 对称。计数到 F 判失败：TF、TFTOC、PDTC、TFSLC 置 1，TNCTOC、TNCSLC 清 0，若“失败循环计数 + 1 ≥ 确认阈值”则置 CDTC。计数到 P 判通过：TF、TNCTOC、TNCSLC 清 0。重启操作循环：若上一循环失败过且计数未达阈值，失败循环计数加 1；若上一循环完成测试且未失败，PDTC 与失败循环计数清 0；然后 TFTOC 清 0、TNCTOC 置 1，去抖计数复位为 0。清除：状态字节变为 0x50，计数全部清零。</p></noscript>
+</div>
+
+<h2 id="calc">十四、纸面算例</h2>
+<p><strong>算例 1：E1 需要几次总线关闭才判失败。</strong><span class="ev hyp">假想示例</span>参数：+32 / −8，F = 96，P = −32，跳升值 16。</p>
+<div class="calc">从 0 开始：PREFAILED → 32（FDC = 32×127/96 ≈ 42）→ 64（≈ 85）→ 96 = F（+127）→ 第 3 次判失败
+中途若有一次恢复成功：CanSM 报 PASSED → 计数直接置为 P = −32（FDC = −128），判通过
+之后再总线关闭：计数方向由降转升且 −32 &lt; 跳升值 16 → 先跳到 16，再 +32 → 48 → 80 → 112 截到 96 → 仍是第 3 次判失败
+若不启用跳升：−32 → 0 → 32 → 64 → 96，需要第 4 次</div>
+<p>规范注明跳变只在计数方向反转时发生（第 95 页），所以从 0 开始的第一轮不跳。跳升的意义在于“刚恢复过一次，不应让下一轮确认变慢”。这里 −8 的减步长只在 PREPASSED 时用到；CanSM 不报 PREPASSED，所以对 E1 它不起作用——配置里的每个参数都要对照监测器实际会报什么。</p>
+<p><strong>算例 2：E3 电压跌落多久才判失败。</strong><span class="ev hyp">假想示例</span>监测器每 20 ms 报一次，Dem 主函数周期 5 ms，计时式阈值 0.4 s / 1.0 s。</p>
+<div class="calc">电压在 t = 0 跌破阈值；最坏情况下监测器在 t = 20 ms 才第一次报 PREFAILED，计时从此开始
+判失败时刻 ≈ 20 + 400 + 5（主函数分辨率）= 425 ms；需求若写“持续 0.4 s 内报告”，这个设计不满足
+若电压在 t = 300 ms 恢复：之后报 PREPASSED，启动 1.0 s 的通过计时；在此期间 TF 仍为 0（从未判失败）
+若需求是“0.4 s 内”：把失败阈值改为 0.4 − 0.02 − 0.005 = 0.375 s，或在监测器里按采样时刻报告</div>
+<p>这个算例说明：需求里的时间要扣掉监测器周期和 Dem 主函数周期两段延迟，才能得到 <code>DemDebounceTimeFailedThreshold</code>。</p>
+<p><strong>算例 3：确认阈值为 2 时状态字节怎样变化。</strong><span class="ev hyp">假想示例</span>按图 7.16–7.22 逐步计算（位 7 不计）：</p>
+<div class="calc">清除后                         TNCSLC + TNCTOC                         = 0x50
+循环 1 判失败（计数+1 = 1 &lt; 2）   TF+TFTOC+PDTC+TFSLC                     = 0x27
+重启循环（上一循环失败 → 计数 = 1） TF+PDTC+TFSLC+TNCTOC                    = 0x65
+循环 2 判失败（计数+1 = 2 ≥ 2）   TF+TFTOC+PDTC+CDTC+TFSLC                = 0x2F
+重启循环                         TF+PDTC+CDTC+TFSLC+TNCTOC               = 0x6D
+循环 3 判通过                    PDTC+CDTC+TFSLC                         = 0x2C
+重启循环（上一循环完成且未失败）   PDTC 清 0 → CDTC+TFSLC+TNCTOC            = 0x68
+此后连续 25 个循环不再失败 → 老化，CDTC 清 0 → TFSLC+TNCTOC = 0x60（TFSLC 是否随老化清除由配置决定）</div>
+<p>可以在上面的步进器里复现前七行：先点“清除故障码”，再按“PREFAILED×3 → 重启 → PREFAILED×3 → 重启 → PASSED → 重启”的顺序操作。</p>
+<p><strong>算例 4：关机保存的时间窗。</strong><span class="ev hyp">假想示例</span>设 Dem 有 4 个 NvM 块需要在关机时写入，每块写入（含擦除）最坏 30 ms，则 <code>NvM_WriteAll</code> 至少需要约 120 ms。若 SBC 在 MCU 请求关断后 100 ms 就切断 VCC1，最后一块必然丢失；Dem 下次启动读到这个块无效，会按 SWS_Dem_00578 把<b>全部</b>非易失数据初始化——丢的不只是最后一个事件，而是所有记录。对策是让关断等待 NvM 完成，或给关键事件用“首次出现立即保存”，并给 Dem 的块配置冗余与 CRC。</p>
+
+<h2 id="debug">十五、排障：症状 → 证据 → 下一步</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>症状</th><th>先拿的证据</th><th>下一步</th></tr></thead><tbody>
+<tr><td>开发版本里系统突然“卡死”在某个函数</td><td>调用栈是否在 Det 的报告函数里；四个参数</td><td>按模块号 / 服务号 / 错误号查对应 SWS 第 7 章；常见是初始化顺序错（<code>_E_UNINIT</code>）</td></tr>
+<tr><td>量产版本里 Det 什么也没记录</td><td>各模块 <code>DevErrorDetect</code> 设置；运行时错误回调是否配置</td><td>开发错误检测默认关闭属正常；运行时错误和瞬态故障需配置回调才有记录</td></tr>
+<tr><td>监测器确实报了 FAILED，但诊断仪读不到故障码</td><td><code>Dem_GetEventUdsStatus</code> 的结果；使能条件状态；DTC 设置是否被关闭</td><td>TF 已置位但 CDTC 未置位：确认阈值 &gt; 1；TF 未置位：使能条件不满足或 <code>Dem_DisableDTCSetting</code> 未恢复</td></tr>
+<tr><td>故障出现后迟迟不报</td><td>去抖类型与参数；监测器报告周期；FDC 变化曲线</td><td>检查是否监测器和 Dem 各去抖一次；计时阈值是否扣除了两段周期延迟</td></tr>
+<tr><td>同一硬件问题出现多个故障码</td><td>各事件的监测器与根因</td><td>用使能条件或事件依赖（DemComponent）抑制次生事件；避免一处故障多处定义</td></tr>
+<tr><td>下电再上电后故障记录全部消失</td><td><code>NvM_GetErrorStatus</code> 结果；关机流程是否等到 <code>NvM_WriteAll</code> 完成</td><td>任一 Dem 块读失败会初始化全部数据（SWS_Dem_00578）；查关断时序与块冗余</td></tr>
+<tr><td>上一次复位原因总显示“外部复位”</td><td>RES_CAUSE 原值；SBC 复位状态</td><td>外部复位会清掉之前的低压类原因位；从 SBC 侧取真实原因（c15、a02）</td></tr>
+<tr><td>启动早期报告的事件丢失</td><td>事件的 <code>DemReportBehavior</code>；队列大小 <code>DemBswErrorBufferSize</code></td><td>报告早于 <code>Dem_PreInit</code> 会丢；队列满也会丢；设置了计数非易失保存的事件只能在 <code>Dem_Init</code> 之后报</td></tr>
+<tr><td>可纠正 ECC 事件把事件存储塞满</td><td>事件存储占用；该事件的去抖</td><td>把单次可纠正错误降为 Det 瞬态故障或计数去抖，只有频率超限才报 Dem</td></tr>
+<tr><td>清除故障码后诊断仪立即重读，旧码还在</td><td><code>Dem_ClearDTC</code> 返回值序列</td><td>清除是异步的；等待最终结果后再读，并检查监测器是否立刻再次报失败</td></tr>
+</tbody></table></div>
+
+<h2 id="quiz">十六、自测</h2>
+<div class="quiz">
+<details><summary>1. 驱动收到一个超出配置范围的通道号，应该报 Det 还是 Dem？</summary><p>Det，开发错误。这是调用者的软件缺陷；BSW 通用规范把未初始化调用、非法参数归为开发错误，用 <code>Det_ReportError</code> 报告，可配置关闭（SWS_BSW_00042）。</p></details>
+<details><summary>2. 计数式去抖：步长 +20 / −10，F = 60，P = −40，无跳变。依次报 PREFAILED、PREFAILED、PREPASSED、PREFAILED、PREFAILED，什么时候判失败？</summary><p>0 → 20 → 40 → 30 → 50 → 70 截到 60，第 5 次报告时判失败。</p></details>
+<details><summary>3. 确认阈值为 1 时，第一次判失败后状态字节是多少（位 7 不计）？</summary><p>TF + TFTOC + PDTC + CDTC + TFSLC = 0x01 + 0x02 + 0x04 + 0x08 + 0x20 = 0x2F。阈值为 1 即“立即确认”（规范表 7.1）。</p></details>
+<details><summary>4. 新操作循环开始时，Dem 内部去抖计数会怎样？</summary><p>复位，FDC 变为 0（SWS_Dem_00344）。所以“上一循环已经数到一半”的计数不会带到下一循环——除非该事件的确认靠的是失败循环计数（CDTC 逻辑），那是另一套计数。</p></details>
+<details><summary>5. 为什么 HB-1 的 E2（心跳丢失）不用 Dem 计数去抖？</summary><p>监测器已经用“连续 3 次读到 0”完成确认，再让 Dem 去抖会叠加确认时间。监测器内部去抖时只能报 FAILED / PASSED，FDC 需经 <code>DemCallbackGetFDC</code> 回调提供，否则读 FDC 返回 <code>DEM_E_NO_FDC_AVAILABLE</code>。</p></details>
+<details><summary>6. 芯片故障结构捕获到 SRAM 不可纠正 ECC 并请求了复位，事件还能记进 Dem 吗？</summary><p>能，但要在下次启动时补报：故障结构的 STATUS 与 DATA 只被冷复位清除（c15），由硬件错误处理模块在启动时读取，在 <code>Dem_PreInit</code> 之后以 BSW 事件上报。复位前来不及调用 Dem。</p></details>
+</div>
+
+<h2 id="sources">十七、来源与边界</h2>
+<p class="source">AUTOSAR CP R22-11：<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_BSWGeneral.pdf">General Specification of Basic Software Modules</a>（§7.2 错误处理：SWS_BSW_00144/00255 第 48 页，SWS_BSW_00042 第 49 页，运行时错误第 50–52 页，瞬态故障与 SWS_BSW_00224 第 52 页，生产错误第 53 页）、<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_DefaultErrorTracer.pdf">Default Error Tracer</a>（功能概述第 7 页；§7 第 19–21 页，SWS_Det_00024/00208 第 20 页，SWS_Det_00026 第 21 页；API 第 24–27 页）、<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_DiagnosticEventManager.pdf">Diagnostic Event Manager</a>（§7.1 启动第 39–41 页；§7.6 操作循环第 64–65 页；状态位图 7.16–7.23 第 76–80 页，表 7.1 第 78 页；计数式去抖第 94–98 页；计时式去抖第 98–101 页；监测器内部与复位条件第 103–104 页；老化第 132–134 页；事件上报缓冲第 141–142 页；DTC 设置控制第 195 页；与 NvM 交互第 196–197 页；API 第 217–261 页；状态类型第 299、305 页；<code>DemDebounceBehavior</code> 第 467 页）、<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_CANStateManager.pdf">CAN State Manager</a>（SWS_CanSM_00522 第 55 页、SWS_CanSM_00666 第 66 页）、<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_CANTransceiverDriver.pdf">CAN Transceiver Driver</a>（SWS_CanTrcv_00228 第 26 页）、<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_DiagnosticCommunicationManager.pdf">Diagnostic Communication Manager</a>（<code>Dcm_DemTriggerOnDTCStatus</code> 第 234 页）。</p>
+<p class="source">芯片侧：故障结构、故障源编号、复位原因与 CSV 见 <a href="../chip/c15.html#sources">c15 来源</a>；相关 AUTOSAR 篇：<a href="a02.html">a02 复位原因接口</a>、<a href="a05.html">a05 存储与看门狗</a>、<a href="a06.html">a06 诊断与通信</a>、<a href="a11.html">a11 网络状态与收发器</a>。</p>
+<p class="source"><strong>边界：</strong>ISO 14229-1 原文本站未取得。课堂板 HB-1 是据真实原理图改写的假想板卡；事件、故障码、去抖参数、使能条件、操作循环与存储策略都是假想示例。FDC 取整、Det“停止”的具体形式、Dem 的 NvM 块划分、硬件错误处理模块的接口、SBC 复位状态的读取方式依实现而定或待核实。本篇没有做实板验证。</p>
+<div class="pager"><a href="a12.html">← LIN 和其他通信</a><a class="nx" href="a14.html">电源模式、唤醒和看门狗 →</a></div></main></div></body></html>

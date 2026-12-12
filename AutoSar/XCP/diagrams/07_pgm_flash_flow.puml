@@ -1,0 +1,46 @@
+@startuml
+!include _style.puml
+title XCP Flash 编程流程（PGM 服务组 0xD2..0xC8）
+
+actor "Master" as M
+participant "XCP Slave\n(Boot/PGM)" as S
+database "RAM\n(Flash Drv)" as RAM
+database "PFlash" as FL
+
+M -> S : CONNECT + GET_SEED/UNLOCK (PGM 0x10)
+S --> M : 0xFF RES (解锁成功)
+
+opt 动态注入 Flash 擦写驱动
+  M -> S : SET_MTA(RAM) + PROGRAM_PREPARE(0xCC) + DOWNLOAD(0xF0)
+  S -> RAM : 加载擦写驱动到 RAM
+end
+
+M -> S : PROGRAM_START (0xD2)
+S --> M : 0xFF RES [MAX_CTO_PGM, MAX_BS_PGM, MIN_ST_PGM]
+M -> S : GET_SECTOR_INFO (0xCD) 查询 ClearSeq / ProgSeq
+
+loop 按 ClearSeq 顺序擦除扇区
+  M -> S : SET_MTA(Sector) + PROGRAM_CLEAR (0xD1, len)
+  S --> M : 0xFD 0x05 EV_CMD_PENDING (保活)
+  S -> FL : 擦除物理扇区
+  S --> M : 0xFF RES
+end
+
+opt 压缩 / 加密 / 功能模式
+  M -> S : PROGRAM_FORMAT (0xCB)
+end
+
+loop 烧写数据块 (支持 Block Mode)
+  M -> S : SET_MTA + PROGRAM (0xD0) + PROGRAM_NEXT (0xCA)
+  S -> FL : 按页烧写 Flash
+  S --> M : 0xFF RES
+end
+M -> S : PROGRAM (0xD0, n=0)  «冲刷尾部不足一页缓存»
+S --> M : 0xFF RES
+
+M -> S : PROGRAM_VERIFY (0xC8, CRC32)
+S --> M : 0xFF RES (校验通过)
+
+M -> S : PROGRAM_RESET (0xCF)
+S --> M : 0xFF RES (可选) -> 硬件复位进 DISCONNECTED
+@enduml

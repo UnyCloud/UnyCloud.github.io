@@ -1,0 +1,184 @@
+<!doctype html><html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PC 与指令寄存器 · 卷 01 | i.MX6ULL 学习手册</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/viz.css">
+<link rel="stylesheet" href="../assets/iviz.css">
+<link rel="stylesheet" href="../assets/anim2.css">
+<link rel="stylesheet" href="../assets/anim.css">
+<link rel="stylesheet" href="../assets/cpu3.css">
+<link rel="stylesheet" href="../assets/ikit.css">
+<link rel="stylesheet" href="../assets/doc-compat.css">
+<link rel="stylesheet" href="../assets/mobile.css">
+<script src="../assets/readmode.js"></script>
+<script src="../assets/ikit.js" defer></script>
+<script src="../assets/anime.iife.min.js" defer></script>
+<script src="../assets/viz.js" defer></script>
+<script src="../assets/iviz.js" defer></script>
+<script src="../assets/anim2.js" defer></script>
+<script src="../assets/cpu3.js" defer></script>
+<script src="../assets/cpu-cycle.js" defer></script>
+<script src="../assets/catalog.js" defer></script>
+<script src="../assets/sidebar.js" defer></script>
+</head><body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+    <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+    <div class="spacer"></div>
+    <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home hide-sm" href="../juan/j01.html">☰ 本卷目录</a>
+  <a class="home" href="../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+<aside id="sidebar" data-root="../" data-page="docs/course-10.html"></aside>
+<main class="doc">
+  <div class="doc-kicker">卷 01<span>·</span>机器与指令<span>·</span>01.11</div>
+  <h1>PC 与指令寄存器</h1>
+  <p class="lede">CPU 里最忙的两个小寄存器：一个叫 PC，永远指着「下一条要执行的指令」；一个叫 IR，装着「正在被解释的那条指令」。这一课讲清它们怎么配合，以及 ARM 里一个让无数新手困惑的现象——读 PC 得到的不是当前指令地址，而是「当前 + 8」。</p>
+  <div class="doc-chips">
+    <span class="hot">★ 一读</span>
+    <span>纯读约 1 小时</span>
+    <span>左侧是本卷目录</span>
+    <span>理论为主 · 实作可跳</span>
+  </div>
+
+
+
+    
+    
+
+    <div class="anim2" data-json='{"title":"PC 与指令寄存器：程序为什么会「往前走」","hint":"逐帧看数据怎么走，可暂停单步","kind":"flow","nodes":[{"k":"PC = 0x8000_1000"},{"k":"取指"},{"k":"IR = E3A00001"},{"k":"译码"},{"k":"PC += 4"}],"frames":[{"i":0,"d":"指着当前指令"},{"i":1,"d":"从该地址读 32 位进 IR"},{"i":2,"d":"mov r0, #1"},{"i":3,"d":"拆位段：opcode/rd/imm"},{"i":4,"d":"指向下一条"}]}'></div>
+
+    <div class="viz" data-kind="flow" data-title="一个节拍里发生的事" data-sub="PC 指向 → 取指 → IR → 译码 → 执行 → PC 自增" data-json='{"steps":[{"n":"PC = 0x8000_1000","d":"指着当前指令"},{"n":"取指","d":"从该地址读 32 位进 IR"},{"n":"IR = E3A00001","d":"mov r0, #1"},{"n":"译码","d":"拆位段：opcode/rd/imm"},{"n":"PC += 4","d":"指向下一条"}],"note":"注意顺序：PC 在「取指之后」就自增了，而不是「执行之后」。所以当指令真正执行时，PC 已经指向了下一条——这就是 ARM 那个 +8 现象的来源（在三级流水下还要再多一条）。"}'></div>
+
+    <div class="card">
+      <h4>这一课要回答的问题</h4>
+      <p>① PC 到底是什么，为什么它决定了「执行顺序」？② IR 和译码器怎么把 32 位变成控制信号？③ 为什么「改 PC」就等于跳转？④ ARM 的 <code>b</code> 指令偏移量怎么算？⑤ 为什么读 PC 得到的是 PC+8？</p>
+    </div>
+
+    <h2 id="s1">1. 直觉：书页上的手指</h2>
+
+    <p>把内存想成一本书，指令是一行一行。PC 就是你手指按住的那一行。<b>执行一行，手指往下挪一行</b>；想跳读，就直接把手指按到别处。整台机器的「顺序执行」和「跳转」，都是这一根手指的动作。</p>
+
+    <p><b>失效处</b>：书是线性的，但手指可以随便按。所以顺序执行是最省事的默认，而跳转要额外付出代价——<b>流水线里已经预取进来的指令要作废</b>，这就是第 13 课分支惩罚的根源。</p>
+
+    <h2 id="s2">2. 硬件上：PC、IR 与译码器</h2>
+
+    <table>
+      <thead><tr><th>寄存器</th><th>位宽</th><th>作用</th><th>ARM 里</th></tr></thead>
+      <tbody>
+        <tr><td>PC</td><td>32</td><td>下一条指令地址</td><td><b>R15</b>（可被读写，但读到的值特殊）</td></tr>
+        <tr><td>IR</td><td>32</td><td>当前指令的机器码</td><td>无编号，软件不可见</td></tr>
+        <tr><td>CPSR</td><td>32</td><td>标志位 + 模式位</td><td>软件可见（第 29 课）</td></tr>
+        <tr><td>LR</td><td>32</td><td>函数返回地址</td><td><b>R14</b>，<code>bl</code> 自动写入</td></tr>
+      </tbody>
+    </table>
+
+    <p>译码器做的事，就是把 IR 里的 32 位按固定位段切开：哪些位是操作码、哪个是目标寄存器、哪些是立即数/偏移。第 14 课会把 A32 的位段逐位拆开。</p>
+
+    <h2 id="s3">3. 跳转的本质：给 PC 赋值</h2>
+
+    <pre><code>; ARM 汇编
+    b   label        ; 无条件跳转
+    bl  func         ; 跳转并把返回地址存到 LR (r14)
+    bx  lr           ; 跳回 LR 指向的地址（函数返回）
+    mov pc, r0       ; 直接把 PC 赋成 r0 —— 这也是跳转
+    ldr pc, [sp], #4 ; 从栈里弹出返回地址 —— 函数返回的经典写法</code></pre>
+
+    <p>所有跳转指令，最终都落到一件事：<b>修改 PC</b>。ARM 的 <code>b</code> 指令编码里没有绝对地址，只有一个 24 位有符号偏移（单位是指令，即 4 字节）：</p>
+
+    <pre><code>目标地址 = 当前指令地址 + 8 + (偏移 × 4)</code></pre>
+
+    <p>那个 <code>+8</code> 就是本课标题里的怪现象：因为译码/执行时 PC 已经前进了两条指令的距离（三级流水）。所以汇编器算偏移时，减的是「当前 + 8」。</p>
+
+    <div class="viz" data-kind="bits" data-title="一条 b 指令的 32 位：24 位偏移在最低段" data-sub="0xEA000000 | offset —— offset 是以指令为单位的相对距离" data-json='{"w":32,"fields":[{"n":"cond 31:28","lo":28,"hi":31,"c":"or","t":"条件码，1110 = 无条件"},{"n":"1010 27:24","lo":24,"hi":27,"c":"gray","t":"分支指令标识"},{"n":"offset 23:0","lo":0,"hi":23,"c":"cy","t":"有符号偏移，单位 4 字节，范围 ±32MB"}],"note":"所以「跳转」不需要 32 位绝对地址，只要 24 位相对偏移就够了——这让每条指令都能塞进固定 32 位宽度，是 RISC 设计的关键取舍。"}'></div>
+
+    <h2 id="s4">4. 为什么读 PC 得到 PC+8</h2>
+
+    <p>经典 ARM（ARM7/9）三级流水：取指、译码、执行。当一条指令处于「执行」阶段时，流水线里已经有两条更年轻的指令处于「译码」和「取指」——它们的地址分别是 PC+4 和 PC+8。为了让「读 PC」在流水线里有一致的语义，ARM 规定：<b>读 PC 得到的是「当前指令地址 + 8」</b>。</p>
+
+    <div class="viz" data-kind="timeline" data-title="三级流水：同一时刻，三条指令各在不同阶段" data-sub="PC 指向正在「取指」的那条" data-json='{"items":[{"t":"T1","n":"i 取指","d":"i 进入流水线","c":"cy"},{"t":"T2","n":"i 译码 / i+1 取指","d":"PC 已指向 i+1","c":"vi"},{"t":"T3","n":"i 执行 / i+1 译码 / i+2 取指","d":"此时读 PC 得 i+2 地址 = i+8","c":"rd"},{"t":"T4","n":"i 写回","d":"i 完成","c":"gr"}],"note":"现代 Cortex-A7 是 8~10 级流水，读 PC 的语义由实现定义（通常仍是 +8 或 +4 以兼容软件）。写汇编时不要依赖这个值，除非你在写上下文切换代码——那里必须精确。"}'></div>
+
+    <p>这个设计的实际后果：<b>位置无关代码（PIC）可以用 <code>adr</code> 指令基于 PC 取地址</b>，这样同一段代码加载到任何地址都能跑。Linux 内核与库大量依赖这个特性。</p>
+
+    <h2 id="s5">5. 实验：从机器码里读出跳转偏移</h2>
+
+    <pre><code>// 示例 C
+int f(int x) { if (x > 0) return 1; return -1; }
+
+// gcc -O2 -S 会生成类似：
+//   cmp r0, #0
+//   ble .L2
+//   mov r0, #1
+//   bx  lr
+// .L2:
+//   mvn r0, #0
+//   bx  lr
+
+objdump -d a.out | grep -A6 "&lt;f&gt;:"</code></pre>
+
+    <p>然后手工验证：把 <code>ble</code> 那行的机器码取出来，低 24 位是偏移，按「当前 + 8 + 偏移×4」算一遍，看是否正好等于 <code>.L2</code> 的地址。<b>算对一次，你对「跳转」的理解就永久固化了。</b></p>
+
+    <pre><code># 快速验证（Bash / Ubuntu）
+objdump -d a.out | sed -n '/&lt;f&gt;:/,/^$/p'</code></pre>
+
+    <h2 id="s6">6. 三条常见误解</h2>
+
+    <div class="viz" data-kind="compare" data-title="关于 PC 的误解" data-sub="左边是想当然，右边是实际" data-json='{"bad":{"t":"想当然","items":["PC 里存的是「正在执行的那条指令」的地址","跳转是一条特殊指令，硬件专门有个「跳转电路」","函数调用就是跳到函数开头，返回靠查表"]},"good":{"t":"实际","items":["PC 指向「正在取指」的那条，比正在执行的超前 1~2 条","跳转就是给 PC 赋值，没有单独电路","bl 把返回地址写进 LR，返回就是 bx lr（给 PC 赋 LR 的值）"]},"note":"「跳转 = 改 PC」这个统一视角，让你能理解为什么函数指针、中断返回、异常向量表，本质上是同一件事：把某个值装进 PC。"}'></div>
+
+    <h2 id="s7">7. 自测与动手</h2>
+
+    <div class="q"><span class="n">1</span><p>PC 自增发生在取指后还是执行后？为什么重要？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>取指后（每条指令取完就 +4）。这决定了「执行阶段读 PC」得到的是超前值，也是 +8 现象的由来。</p>
+    </div></details>
+
+    <div class="q"><span class="n">2</span><p>ARM 的 <code>b</code> 指令偏移为何以 4 字节为单位？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>指令 4 字节对齐，地址低 2 位永远为 0，省掉这两位可以把 24 位偏移撑到 ±32MB 范围。</p>
+    </div></details>
+
+    <div class="q"><span class="n">3</span><p><code>bl</code> 与 <code>b</code> 的区别？返回怎么实现？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p><code>bl</code> 额外把「下一条指令地址」写入 LR（r14）；返回用 <code>bx lr</code> 或 <code>mov pc, lr</code>。</p>
+    </div></details>
+
+    <div class="q"><span class="n">4</span><p>为什么位置无关代码能加载到任意地址？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>因为它用 PC 相对寻址（<code>adr</code>、PC-relative ldr）而不是绝对地址，代码与数据的相对距离不变，整体平移不影响。</p>
+    </div></details>
+
+    <div class="q"><span class="n">5</span><p>中断发生时，硬件保存的「返回地址」是什么？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>被中断指令之后的那条（有些架构是当前指令，ARM 需要在处理里 <code>sub lr, lr, #4</code> 修正）——这是第 30 课的重点细节。</p>
+    </div></details>
+
+    <div class="steps">
+      <ol>
+        <li>写一个带 if 的小函数，<code>gcc -O2 -S</code> 看生成的跳转。</li>
+        <li><code>objdump -d</code> 取一条 <code>b</code> 的机器码，手工算偏移并验证。</li>
+        <li>写汇编用 <code>adr r0, label</code> 取地址，打印出来，确认它是 PC 相对。</li>
+        <li>故意在函数里 <code>mov pc, lr</code> 返回，观察与 <code>bx lr</code> 的区别（Thumb 模式下会出错）。</li>
+      </ol>
+    </div>
+
+    <div class="note">
+      <b>下一课预告</b>
+      PC 找到指令，IR 装指令，译码器发信号——「执行」这一步由谁做？第 11 课讲 ALU：它怎么用一组 opcode 位切换功能，怎么产出五个标志位，以及 ARM 的条件执行怎么靠标志位省掉分支。
+    </div>
+
+  
+    <div class="iviz" data-kind="slider" data-iviz="1" data-json='{"title":"PC 就是一根会加 4 的指针","hint":"拖动地址看变化","label":"当前 PC","unit":"","min":0,"max":65532,"step":4,"value":1000,"presets":[{"t":"函数入口 0x8000","v":32768},{"t":"页边界","v":4096}],"note":"PC 不加 1 而加 4，因为一条 ARM 指令占 4 个字节。所谓「跳转」，本质就是把一个新的数字塞进 PC。","out":[{"k":"下一条指令","expr":"v + 4"},{"k":"页内偏移","expr":"v % 4096"},{"k":"所在页号","expr":"Math.floor(v / 4096)"}]}'></div>
+  
+
+<nav class="pager">
+  <a href="course-09.html"><span>← 上一篇</span><b>冯诺依曼五件事</b></a>
+  <a class="nx" href="course-11.html"><span>下一篇 →</span><b>ALU 与标志位</b></a>
+</nav>
+<footer class="doc-foot">本篇属于《i.MX6ULL · 从比特到产品》十四卷主线，共 113 篇。左侧是本卷篇目；「动手 / 实作」段落默认折叠，右下角可一键展开。</footer>
+</main>
+</div>
+</body></html>

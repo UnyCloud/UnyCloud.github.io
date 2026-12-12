@@ -1,0 +1,486 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="通道、信号、帧和外部物理层的作用"><title>c10 LIN 与 CXPI | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="deep.css"><link rel="stylesheet" href="../shared/v3-stage.css"><script src="../shared/v3-stage.js" defer></script><script src="wave2-v3.js" defer></script><script src="c10.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script></head>
+<body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录"><header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ 芯片专题</a><a class="home" href="../index.html">⌂ 总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell"><aside id="sidebar" aria-label="芯片与模块原理"><div class="vol-h">芯片与模块原理 · 18 章</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li>
+<li><a href="c01.html"><span class="no">c01</span><span>芯片总览与框图</span></a></li>
+<li><a href="c02.html"><span class="no">c02</span><span>双核与核间通信</span></a></li>
+<li><a href="c03.html"><span class="no">c03</span><span>内存和地址空间</span></a></li>
+<li><a href="c04.html"><span class="no">c04</span><span>复位与启动</span></a></li>
+<li><a href="c05.html"><span class="no">c05</span><span>时钟树</span></a></li>
+<li><a href="c06.html"><span class="no">c06</span><span>GPIO 和 HSIOM</span></a></li>
+<li><a href="c07.html"><span class="no">c07</span><span>中断与异常</span></a></li>
+<li><a href="c08.html"><span class="no">c08</span><span>CAN FD</span></a></li>
+<li><a href="c09.html"><span class="no">c09</span><span>SCB：UART / SPI / I²C</span></a></li>
+<li><a href="c10.html" class="active" aria-current="page"><span class="no">c10</span><span>LIN 与 CXPI</span></a></li>
+<li><a href="c11.html"><span class="no">c11</span><span>TCPWM</span></a></li>
+<li><a href="c12.html"><span class="no">c12</span><span>SAR ADC</span></a></li>
+<li><a href="c13.html"><span class="no">c13</span><span>DMA 与触发</span></a></li>
+<li><a href="c14.html"><span class="no">c14</span><span>电源和低功耗</span></a></li>
+<li><a href="c15.html"><span class="no">c15</span><span>看门狗与故障</span></a></li>
+<li><a href="c16.html"><span class="no">c16</span><span>Flash 编程和 OTA 基础</span></a></li>
+<li><a href="c17.html"><span class="no">c17</span><span>安全与保护</span></a></li>
+<li><a href="c18.html"><span class="no">c18</span><span>RTC、Smart I/O、eFuse、其他资源</span></a></li>
+</ol><div class="vol-nav"><a href="../index.html">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">芯片与模块原理 · c10</div><h1>c10 · LIN 与 CXPI：芯片有、本板没用时，怎样判断、怎样预留</h1><p class="lede">先讲清 LIN 和 CXPI 控制器在硬件里做了什么，再用一块不带 LIN 的课堂板练习：从封装、引脚占用、收发器、配置残留四个角度判断“到底能不能用”，以及将来要加时该怎样留后路。</p>
+<div class="notice"><strong>证据范围：</strong>芯片事实来自 Infineon 公开的 CYT2BL Datasheet、Body Entry 架构 TRM 和 TVII-B-E-4M 寄存器 TRM，均注明章节和 PDF 页码。课堂板 HB-1 是据一份真实原理图改写的<span class="ev board">假想板卡</span>。所有波特率、分频和改板方案都是<span class="ev hyp">假想示例</span>。ISO 17987 和 JASO D015 / ISO 20794 规范正文未取得，涉及规范数值的地方标为<span class="ev todo">待核实</span>。</div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#v3-c10-microscope">🔬 00 V3 显微镜：LIN 帧流水线与四层可用性审计剧场</a></li>
+<li><a href="#q">本篇解决什么问题</a></li>
+<li><a href="#concept">一句话概念与资料</a></li>
+<li><a href="#lin-hw">LIN 控制器硬件原理</a></li>
+<li><a href="#cxpi-hw">CXPI 控制器硬件原理</a></li>
+<li><a href="#params">关键参数与封装限制</a></li>
+<li><a href="#regs">寄存器入口</a></li>
+<li><a href="#board">课堂板 HB-1：为什么没有 LIN</a></li>
+<li><a href="#judge">“芯片有、本板没用”的判断方法</a></li>
+<li><a href="#reserve">将来要加 LIN：怎样预留</a></li>
+<li><a href="#lab">纸面算例与交互计算</a></li>
+<li><a href="#autosar">AUTOSAR 关联</a></li>
+<li><a href="#debug">排障：症状、证据、下一步</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#src">来源与边界</a></li>
+</ol></nav>
+
+<h2 id="v3-c10-microscope">零、总线显微镜：ISO 17987 LIN 帧脉冲与“芯片有、本板没用”审计剧场</h2>
+<div class="v3-hero-badges">
+  <span class="v3-pill">🔬 Break → Sync 0x55 → PID → Data 显微镜</span>
+  <span class="v3-pill">⚡ 3 套标准帧 / 漏 1kΩ 上拉 / 残留踩脚剧本</span>
+  <span class="v3-pill">📐 深色 PlantUML 帧图 (180%放大)</span>
+  <span class="v3-pill warn">🛡 LIN 校验和与配置清理审计器</span>
+</div>
+
+<div id="c10-lin-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ① · LIN 帧流水线 &amp; 板级四层可用性判定显微镜</h3>
+    <span class="ev ds">ISO 17987 · TRM §28 LIN / §29 CXPI</span>
+  </div>
+  <div class="v3-controls">
+    <label for="c10-sc" style="color:#9cb8d4;font-size:.88rem">总线剧本：</label>
+    <select id="c10-sc">
+      <option value="ok">✅ 标准 LIN 2.x 帧：Break(≥13b) → Sync(0x55 自动校速) → PID(P0/P1) → Data+校验</option>
+      <option value="no_pullup">💥 惨案 1：TX 有脉冲但 12V 总线死寂 → 忘拉收发器 EN 或主节点漏焊 1kΩ+二极管上拉！</option>
+      <option value="hb1_unused">🛡 审查 2：芯片标 12 路 LIN 但 HB-1 未贴收发器 → 四层排除并清理 MCAL 残留配置！</option>
+    </select>
+    <button type="button" id="c10-auto" class="v3-btn primary">▶ 自动慢放 LIN 帧</button>
+    <button type="button" id="c10-next" class="v3-btn">下一段 →</button>
+    <button type="button" id="c10-reset" class="v3-btn">重置</button>
+  </div>
+  <div class="v3-svg-stage" aria-label="LIN 帧发送与物理层显微镜动画">
+    <svg viewBox="0 -6 680 178" width="680" height="178" role="img" aria-label="ISO 17987 LIN Break、Sync 0x55、PID 与收发器 12V 总线动画">
+      <defs><marker id="c10m-cy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#3DDBD9"/></marker></defs>
+      <path id="w-c10-1" d="M 156 84 L 190 84" fill="none" stroke="#FF8585" stroke-width="3" class="v3-wire idle" marker-end="url(#c10m-cy)"/>
+      <path id="w-c10-2" d="M 330 84 L 364 84" fill="none" stroke="#60A5FA" stroke-width="3" class="v3-wire idle" marker-end="url(#c10m-cy)"/>
+      <path id="w-c10-3" d="M 502 84 L 536 84" fill="none" stroke="#34D399" stroke-width="3" class="v3-wire idle" marker-end="url(#c10m-cy)"/>
+
+      <rect x="14"  y="38" width="142" height="90" rx="9" fill="#321721" stroke="#FF8585" stroke-width="1.6"/>
+      <text x="85"  y="66" text-anchor="middle" font-size="12.5" font-weight="700" fill="#FFB8B8">① Break</text>
+      <text x="85"  y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">≥ 13 位显性低</text>
+      <text x="85"  y="108" text-anchor="middle" font-size="10" fill="#F5D0D0">强制对齐帧起点</text>
+
+      <rect x="192" y="38" width="138" height="90" rx="9" fill="#13253A" stroke="#60A5FA" stroke-width="1.6"/>
+      <text x="261" y="66" text-anchor="middle" font-size="12.5" font-weight="700" fill="#93C5FD">② Sync 0x55</text>
+      <text x="261" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">5 个下降沿测速</text>
+      <text x="261" y="108" text-anchor="middle" font-size="10" fill="#8FE3C5">从机免晶振同步</text>
+
+      <g id="b-c10-phy"><rect x="366" y="38" width="136" height="90" rx="9" fill="#251E15" stroke="#F2C18B" stroke-width="1.6"/>
+        <text x="434" y="66" text-anchor="middle" font-size="12.5" font-weight="700" fill="#F2C18B">③ PID + 12V层</text>
+        <text x="434" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">ID+P0/P1 · EN=1</text>
+        <text x="434" y="108" text-anchor="middle" font-size="10" fill="#E3D0B8">主 1kΩ+二极管</text></g>
+
+      <rect x="538" y="38" width="128" height="90" rx="9" fill="#132F26" stroke="#34D399" stroke-width="1.6"/>
+      <text x="602" y="66" text-anchor="middle" font-size="12.5" font-weight="700" fill="#6EE7B7">④ Data+校验</text>
+      <text x="602" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">1~8B 增强校验</text>
+      <text x="602" y="108" text-anchor="middle" font-size="10" fill="#8FE3C5">0x3C/3D 用经典</text>
+
+      <g id="c10-orb" class="v3-orb" style="opacity:0">
+        <rect x="-50" y="-13" width="100" height="26" rx="13" fill="#156B70" stroke="#8FE3C5" stroke-width="2"/>
+        <text id="c10-orb-txt" x="0" y="4" text-anchor="middle" font-size="10.5" font-weight="700" font-family="Consolas,monospace" fill="#FFFFFF">待命</text>
+      </g>
+    </svg>
+    <small id="c10-svg-cap" class="v3-svg-caption">待命</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="c10-m-field"><small>帧段 / 控制器</small><strong>—</strong></div>
+    <div class="v3-metric" id="c10-m-sync"><small>时钟同步 / 封装</small><strong>—</strong></div>
+    <div class="v3-metric" id="c10-m-phy"><small>12V 收发器 / 上拉</small><strong>—</strong></div>
+    <div class="v3-metric" id="c10-m-board"><small>板级审查结论</small><strong>—</strong></div>
+  </div>
+  <div id="c10-verdict" class="v3-verdict"></div>
+</div>
+
+<div id="c10-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ② · LIN 工程配置与板级证据逐行审计器</h3>
+    <div class="v3-chip-row" style="margin:0">
+      <button type="button" class="v3-chip danger active" data-audit-mode="broken">❌ 问题配置原稿（3 大坑）</button>
+      <button type="button" class="v3-chip" data-audit-mode="fixed">✅ 合规版</button>
+    </div>
+  </div>
+  <div data-audit-list class="v3-audit-list"></div>
+  <div data-audit-detail class="v3-verdict"></div>
+</div>
+
+<div class="v3-diagram-grid">
+  <article class="v3-diagram-card">
+    <header><strong>PlantUML 帧结构图 · ISO 17987 LIN 与四层排除法</strong><small>点击 180% 高清放大</small></header>
+    <button type="button" class="v3-diagram-preview" data-v3-zoom-src="diagrams/c10-lin-frame-seq.svg" data-v3-zoom-title="ISO 17987 LIN 帧结构与板级四层排除法">
+      <img src="diagrams/c10-lin-frame-seq.svg" width="940" height="290" alt="LIN 帧结构与四层板级可用性判定图">
+      <span class="v3-zoom-hint">🔍 点击 180% 放大预览</span>
+    </button>
+    <div class="v3-diagram-foot">完整拆解 Break/Sync/PID/校验和及“芯片有≠板子能用”。<a href="diagrams/c10-lin-frame-seq.puml">下载 .puml 源码</a></div>
+  </article>
+</div>
+
+<h2 id="q">本篇解决什么问题</h2>
+<p>CYT2BL 的宣传资料写着“最多 12 路 LIN、4 路 CXPI”。课堂板 HB-1 是一块车身控制类的小板，用了两路外部 CAN、一路板内私有 CAN、三组 SPI 和一个调试串口，却没有一路 LIN。新人常问这几个问题：</p>
+<ul>
+<li>“芯片有 LIN，为什么不用？是不是漏了？”</li>
+<li>“软件配置里看到了 LIN 通道，是不是板上其实接了？”</li>
+<li>“下一版要加一个 LIN 从节点，现在的板子能不能飞线试一下？用哪一路？”</li>
+<li>“CXPI 和 LIN 看起来都是单线车身总线，二者有什么区别？”</li>
+</ul>
+<p>这些问题的共同点是：<strong>芯片“有某个能力”和板子“用了某个能力”之间隔着好几层证据</strong>——封装有没有引出、引脚有没有被别的功能占用、板上有没有收发器和连接器、软件有没有把引脚复用过去。本章先把 LIN 和 CXPI 控制器讲清楚，再把这几层证据逐层摆出来。</p>
+
+<h2 id="concept">一句话概念与资料</h2>
+<p><strong>LIN（Local Interconnect Network）</strong>是单主多从、单线、最高约 20 kbps 的低成本车身总线，用于车窗、座椅、灯光开关这类对速率要求不高的节点。CYT2BL 的 LIN 控制器符合 ISO 17987，能自动完成帧头收发、同步、校验和计算和错误检测，每个通道通过 TX、RX、EN 三根线连接外部 LIN 收发器。<span class="ev ds">原厂手册</span></p>
+<p><strong>CXPI（Clock Extension Peripheral Interface）</strong>是另一种 12 V 单线车身总线，主节点在总线上通过脉宽调制“附带”时钟，让所有从节点与主节点同步。CYT2BL 的 CXPI 控制器符合 JASO D015 和 ISO 20794，支持主从、轮询和事件触发两种访问方式、NRZ 和 PWM 两种信号编码。<span class="ev ds">原厂手册</span></p>
+<h3>先修知识</h3>
+<ul>
+<li><a href="c06.html">c06 GPIO 和 HSIOM</a>：引脚复用表的读法。</li>
+<li><a href="c09.html">c09 SCB</a>：UART 的过采样和分频，SCB 也能做 LIN 从机。</li>
+<li><a href="c14.html">c14 电源和低功耗</a>：DeepSleep 下哪些外设还能工作。</li>
+</ul>
+<h3>本章用到的资料</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">资料</th><th scope="col">章节 / 表</th><th scope="col">PDF 页</th><th scope="col">用来查什么</th></tr></thead><tbody>
+<tr><td>CYT2BL Datasheet 002-28876 Rev. *J</td><td>Table 1、Table 2</td><td>8、10</td><td>各封装 LIN、CXPI 通道数和实例号</td></tr>
+<tr><td>同上</td><td>§3.3.5（SCB 的 LIN 从机）、§3.3.7 LIN、§3.3.8 CXPI</td><td>17–18</td><td>控制器能力</td></tr>
+<tr><td>同上</td><td>Figure 13 64-LQFP 引脚复用；Table 16</td><td>36、54 起</td><td>LIN/CXPI 信号在哪些引脚</td></tr>
+<tr><td>同上</td><td>中断表；Table 23 外设时钟</td><td>72–73；97</td><td>LIN/CXPI 中断号与时钟输出编号</td></tr>
+<tr><td>同上</td><td>§27.8.1 Table 39 LIN；§27.8.3 Table 41 CXPI</td><td>174–175</td><td>LIN/CXPI 电气与时序规格</td></tr>
+<tr><td>Body Entry Architecture TRM 002-19314 Rev. *J</td><td>§26 LIN；§30 CXPI</td><td>532–585；586–620</td><td>结构、时钟、帧格式、收发器控制、唤醒</td></tr>
+<tr><td>TVII-B-E-4M Registers TRM 002-29852 Rev. *E</td><td>内存映射；§18 LIN；CXPI 章</td><td>7；1054–1070 前后</td><td>基地址、通道寄存器、位域</td></tr>
+</tbody></table></div>
+
+<h2 id="lin-hw">LIN 控制器硬件原理</h2>
+<h3>一个 LIN 单元、多个通道</h3>
+<p>CYT2BL 的所有 LIN 通道属于同一个 LIN 单元（LIN0），每个通道有独立的控制、状态寄存器和中断线，共享一套测试寄存器（用于错误注入和回环测试）。每个通道对外只有三根信号：LINx_TX、LINx_RX 和 LINx_EN。物理层的 12 V 单线总线、显性/隐性电平转换、斜率控制都由外部收发器完成，MCU 引脚上只有 3.3 V 或 5 V 的逻辑电平（TRM §26.2，第 533 页）。<span class="ev ds">原厂手册</span></p>
+<h3>时钟、16 倍过采样和采样点</h3>
+<p>每个通道有自己的时钟 PCLK_LIN0_CLOCK_CH_ENy，由 CLK_PERI 经外设时钟分频器得到（Datasheet Table 23 中 LIN0 通道 0–11 的时钟输出编号为 14–25，第 97 页）。<strong>LIN 通道的过采样倍数固定为 16</strong>：一位等于 16 个通道时钟周期。接收端在检测到起始位下降沿后开始计数，在计数器从 7 变到 8 的时刻取样，也就是大约位中间（TRM §26.3.1，第 533 页）。</p>
+<p>所以分频比的计算很直接：</p>
+<div class="calc">CLK_DIV = f_CLK_PERI ÷ (16 × f_bit)</div>
+<p>TRM 自己给了一个例子：CLK_PERI = 100 MHz、20 kbps，理想分频 312.5；用整数分频器取 312，实际 20.032 kbps，偏差 +0.16%，在主节点允许的 0.5%（FTOL_RES_MASTER）以内（第 534–535 页）。<span class="ev ds">原厂手册</span> 从节点如果没有精确时钟，可以用接收到的同步场 0x55 测出实际位宽（TX_RX_STATUS.SYNC_COUNTER），再按 TRM 式 26.2 调整分频。</p>
+<p>RX 输入可以经过 3 点多数表决滤波（CTL0.FILTER_EN，复位值 1）：对最近三个同步后的采样值取多数，把孤立的 0 或 1 滤掉，代价是接收路径多一个通道时钟的延迟（TRM §26.10，第 547 页）。滤波打开时，接收器还会检查噪声：在位中间采样时三个值应当一致，任何位置都不应出现“101”或“010”这样的孤立值，不满足时置位 INTR.RX_NOISE_DETECT，但不中止当前帧。这个标志很适合用来做总线质量的长期统计。<span class="ev ds">原厂手册</span>（寄存器说明中 FILTER_EN 旁边有一句“仅用于 UART 模式”，从版面看应属于相邻的 PARITY_EN 字段；以 TRM §26.10 正文为准。）</p>
+<h3>帧结构与硬件自动完成的部分</h3>
+<figure class="diagram inline-svg" role="img" aria-label="LIN 帧结构简化图：帧头由主节点发送，包含至少 13 位的间隔场、间隔界定符、同步场 0x55 和受保护标识符；响应由主节点或从节点发送，包含最多 8 个数据场和一个校验和场">
+<svg viewBox="0 0 900 220" xmlns="http://www.w3.org/2000/svg">
+<g font-size="12" fill="#e2eaf2">
+<rect x="20" y="60" width="170" height="50" fill="#13253a" stroke="#f2c18b"/><text x="105" y="82" text-anchor="middle">间隔场 Break</text><text x="105" y="100" text-anchor="middle" fill="#aabbd0" font-size="11">主 ≥13 位 / 从检测 11 位</text>
+<rect x="190" y="60" width="50" height="50" fill="#13253a" stroke="#f2c18b"/><text x="215" y="90" text-anchor="middle" font-size="11">界定符</text>
+<rect x="240" y="60" width="110" height="50" fill="#13253a" stroke="#f2c18b"/><text x="295" y="82" text-anchor="middle">同步 Sync</text><text x="295" y="100" text-anchor="middle" fill="#aabbd0" font-size="11">0x55</text>
+<rect x="350" y="60" width="110" height="50" fill="#13253a" stroke="#f2c18b"/><text x="405" y="82" text-anchor="middle">PID</text><text x="405" y="100" text-anchor="middle" fill="#aabbd0" font-size="11">6 位 ID + 2 位校验</text>
+<rect x="460" y="60" width="40" height="50" fill="#0f1d2f" stroke="#aabbd0" stroke-dasharray="3 3"/><text x="480" y="90" text-anchor="middle" font-size="10">间隔</text>
+<rect x="500" y="60" width="90" height="50" fill="#13253a" stroke="#70d5d0"/><text x="545" y="90" text-anchor="middle">数据 1</text>
+<rect x="590" y="60" width="90" height="50" fill="#13253a" stroke="#70d5d0"/><text x="635" y="90" text-anchor="middle">…</text>
+<rect x="680" y="60" width="90" height="50" fill="#13253a" stroke="#70d5d0"/><text x="725" y="90" text-anchor="middle">数据 N≤8</text>
+<rect x="770" y="60" width="110" height="50" fill="#13253a" stroke="#70d5d0"/><text x="825" y="82" text-anchor="middle">校验和</text><text x="825" y="100" text-anchor="middle" fill="#aabbd0" font-size="11">经典 / 增强</text>
+<line x1="20" y1="135" x2="460" y2="135" stroke="#f2c18b"/><text x="240" y="155" text-anchor="middle" fill="#f2c18b">帧头：只由主节点发送</text>
+<line x1="500" y1="135" x2="880" y2="135" stroke="#70d5d0"/><text x="690" y="155" text-anchor="middle" fill="#70d5d0">响应：主节点或某个从节点发送</text>
+<text x="20" y="35" fill="#aabbd0">除间隔场外，每个字节场都是“起始位 + 8 位 + 停止位”的 UART 字节</text>
+<text x="20" y="200" fill="#aabbd0" font-size="11">简化图，依据 Architecture TRM 图 26-3（第 535 页）重画</text>
+</g></svg>
+<figcaption>图 1：LIN 帧结构。来源 002-19314 Rev. *J §26.4。</figcaption></figure>
+<p>CYT2BL 的 LIN 通道把帧处理做进了硬件（TRM §26.1.1、§26.4，第 532–537 页）：</p>
+<ul>
+<li><strong>作为主节点</strong>：软件写 CMD.TX_HEADER，硬件自动发出间隔场、界定符、同步场和 PID；之后按 CMD.TX_RESPONSE 或 CMD.RX_RESPONSE 自动发送或接收响应。</li>
+<li><strong>作为从节点</strong>：软件写 CMD.RX_HEADER，硬件自动检测间隔场、用同步场测速、接收 PID；软件根据 PID 决定是发响应还是收响应。</li>
+<li>帧头、最多 8 个数据和校验和都有专用缓冲寄存器（PID_CHECKSUM、DATA0、DATA1），不需要逐字节中断。</li>
+<li>经典校验和与增强校验和都由硬件计算；超时检测、位错误、帧错误、校验和错误都会置位状态和中断。</li>
+</ul>
+<p>“主”还是“从”没有专门的控制位，而是由软件发出的命令组合隐含决定：TX_HEADER = 1、RX_HEADER = 0 就是主节点（TRM 第 535 页）。间隔场长度在 CTL0.BREAK_WAKEUP_LENGTH 中设定，单位是“位数减 1”：主节点发送用 12（13 位），从节点接收检测用 10（11 位）。<span class="ev ds">原厂手册</span></p>
+<h3>PID 与校验和：两个能手算的例子</h3>
+<p>PID 字节由 6 位帧标识符（<code>ID0–ID5</code>）和 2 位奇偶校验（<code>P0</code>、<code>P1</code>）组成。发送时软件把 PID 写进 PID_CHECKSUM，接收时硬件校验奇偶位，出错置位 RX_HEADER_PARITY_ERROR（TRM §26.4.2，第 536 页）。<span class="ev ds">原厂手册</span> 按 <strong>ISO 17987 / LIN 2.2A</strong>，两位奇偶校验公式为：<code>P0 = ID0 ⊕ ID1 ⊕ ID2 ⊕ ID4</code>，<code>P1 = ¬(ID1 ⊕ ID3 ⊕ ID4 ⊕ ID5)</code><span class="ev ds">公开标准</span>。</p>
+<div class="calc">P0 = ID0 ⊕ ID1 ⊕ ID2 ⊕ ID4
+P1 = ¬(ID1 ⊕ ID3 ⊕ ID4 ⊕ ID5)
+PID = P1·2⁷ + P0·2⁶ + ID</div>
+<p>例：帧标识符 0x10（二进制 01 0000，只有 ID4 = 1）。P0 = 0 ⊕ 0 ⊕ 0 ⊕ 1 = 1；P1 = ¬(0 ⊕ 0 ⊕ 1 ⊕ 0) = 0；PID = 0x40 + 0x10 = 0x50。<span class="ev hyp">假想示例</span></p>
+<p>校验和是把参与计算的字节按 8 位相加、每次产生进位就把进位加回低位，最后取反。经典校验和只算数据字节；增强校验和把 PID 也算进去。CTL1.CHECKSUM_ENHANCED 选择用哪一种；诊断帧（标识符 0x3C、0x3D）规定只用经典校验和。</p>
+<p>例：数据 0x01、0x02、0x03。经典：0x01 + 0x02 + 0x03 = 0x06，取反 0xF9。增强（PID = 0x50）：0x50 + 0x06 = 0x56，取反 0xA9。主从双方选的校验和类型不一致时，对方会报校验和错误，而波形上一切正常——这是 LIN 联调时最常见的“看起来什么都对”的故障之一。<span class="ev hyp">假想示例</span></p>
+<h3>从节点怎样跟上主节点的速率</h3>
+<p>从节点接收同步场 0x55 时，用 128 个通道时钟周期为基准测量 8 个位的长度：从同步场起始位的下降沿开始，到第 7 个数据位的下降沿结束。理想情况下计数正好是 128；计数大于 128 说明主节点比从节点慢，应增大分频比；小于 128 则相反（TRM §26.4.1 Table 26-1，第 536 页）。新分频比 = 原分频比 × SYNC_COUNTER ÷ 128。<span class="ev ds">原厂手册</span></p>
+<p>例：从节点按 19.2 kbps 设定，读到 SYNC_COUNTER = 131，说明主节点实际慢了约 2.3%；原分频比 260 应调整为 260 × 131 ÷ 128 ≈ 266.1。<span class="ev hyp">假想示例</span></p>
+<h3>响应接收要“提前布置”</h3>
+<p>TRM 强烈建议在每一帧开始之前就发出 RX_RESPONSE 命令，否则别的节点已经开始发响应，本节点才使能接收，数据就会丢失；数据长度 DATA_NR 和校验和类型最迟要在第一个数据字节的停止位之前设好（§26.4.4.2，第 537 页）。从节点在收到 PID 之前不知道响应有多长，所以 TRM 建议先按最大长度布置接收，收到 PID 后再改。<span class="ev ds">原厂手册</span> 这对中断响应时间提出了明确要求：从 RX_HEADER_DONE 中断到改写 DATA_NR，必须在一个字节时间（19.2 kbps 下约 520 µs）之内完成。</p>
+<h3>帧时间预算与超时</h3>
+<p><strong>ISO 17987 / LIN 2.2A</strong> 给出的帧标称时间是 <code>T_Frame_Nominal = (34 + 10 × (N + 1)) × T_bit</code>，允许的最大帧时间 <code>T_Frame_Maximum = 1.4 × T_Frame_Nominal</code>（其中 34 位是帧头，N 是数据字节数，+1 是校验和，1.4 倍预留了字节间/响应间隙及从机时钟容差）<span class="ev ds">公开标准</span>。以 19.2 kbps、8 字节数据为例：标称 124 位 ≈ 6.46 ms，最大约 9.04 ms，所以调度表的时隙至少要留 10 ms。<span class="ev hyp">假想示例</span></p>
+<p>CYT2BL 的通道提供以位为单位的超时检测：CTL1.FRAME_TIMEOUT_SEL 选择是对整帧、只对帧头还是只对响应计时，CTL1.FRAME_TIMEOUT 给出位数，超时后置位 INTR.TIMEOUT（TRM §26.5，第 538 页）。TRM 把它描述为“开发用途”，产品软件通常还会在接口层用调度时隙做超时判断。<span class="ev ds">原厂手册</span></p>
+<h3>错误标志：每一种对应哪一段</h3>
+<p>LIN 通道的错误按帧的阶段划分，读中断标志时先判断“是帧头出错还是响应出错、是发送方向还是接收方向”，就能快速缩小范围（TRM §26.11，第 550–563 页）：<span class="ev ds">原厂手册</span></p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">标志</th><th scope="col">含义</th><th scope="col">典型原因</th></tr></thead><tbody>
+<tr><td>TX_HEADER_BIT_ERROR</td><td>发送帧头时回读的总线电平与发出的不同</td><td>总线短路、收发器未使能、另一个主节点冲突</td></tr>
+<tr><td>TX_RESPONSE_BIT_ERROR</td><td>发送响应（含校验和）时回读不一致</td><td>响应冲突（两个从节点同时应答）、总线干扰</td></tr>
+<tr><td>RX_HEADER_FRAME_ERROR</td><td>帧头某字节的停止位不是 1</td><td>速率偏差过大、间隔场判断错误</td></tr>
+<tr><td>RX_HEADER_SYNC_ERROR</td><td>同步场图案不是 0x55</td><td>速率偏差、噪声</td></tr>
+<tr><td>RX_HEADER_PARITY_ERROR</td><td>PID 奇偶位不对</td><td>主节点 PID 计算错误、噪声</td></tr>
+<tr><td>RX_RESPONSE_FRAME_ERROR</td><td>响应中某字节停止位错误</td><td>从节点速率偏差、响应被截断</td></tr>
+<tr><td>RX_RESPONSE_CHECKSUM_ERROR</td><td>校验和不符</td><td>经典 / 增强类型不一致、DATA_NR 设错</td></tr>
+<tr><td>RX_NOISE_DETECT</td><td>采样窗口内出现不一致</td><td>EMC 干扰、地电位差，需打开滤波</td></tr>
+<tr><td>TIMEOUT</td><td>帧头、响应或整帧超过设定位数</td><td>从节点不应答、总线被持续占用</td></tr>
+</tbody></table></div>
+<p>TRM 还给了一个实用的检查：发送唤醒信号之前，总线必须处于隐性电平（TX_RX_STATUS.RX_IN = 1）；如果读到 0，模块会一直等到总线变回隐性。在发起新报文之前先读一下 RX_IN，可以提前发现 LIN 总线或 RX 通路对地短路（§26.4.1 注释，第 536 页）。<span class="ev ds">原厂手册</span></p>
+<h3>主节点一帧的事件顺序 <span class="ev hyp">假想示例</span></h3>
+<ol>
+<li>软件写 PID_CHECKSUM.PID、CTL1.DATA_NR 和校验和类型；如果本帧由主节点自己发响应，同时写 DATA0/DATA1。</li>
+<li>软件写 CMD：TX_HEADER = 1，同时置 TX_RESPONSE 或 RX_RESPONSE。AUTO_EN = 1 时，硬件先拉高 EN 使能收发器。</li>
+<li>硬件发出间隔场、界定符、同步场、PID，完成后置位 INTR.TX_HEADER_DONE。</li>
+<li>硬件发送或接收响应，完成后置位 TX_RESPONSE_DONE 或 RX_RESPONSE_DONE；接收时自动校验校验和。</li>
+<li>传输结束后，硬件在约 4 个位时间后撤销 EN（STATUS 说明中提到“包含 4 位外部收发器禁止时间”）。</li>
+<li>软件在中断里读 STATUS 和数据，清除中断标志（写 1 清除），准备下一个时隙。</li>
+</ol>
+<h3>收发器使能与唤醒</h3>
+<p>分立的 LIN 收发器工作时耗电较大，通常有一个 EN 引脚控制它进入睡眠。每个 LIN 通道的 EN 输出可以由软件控制（TX_RX_STATUS.EN_OUT），也可以由硬件在报文传输前后自动控制（CTL0.AUTO_EN = 1）（TRM §26.7，第 539 页）。寄存器说明中 AUTO_EN 的复位值为 0，但同一段说明写着“LIN 模式下应设为 1”，初始化时不能依赖复位值。<span class="ev ds">原厂手册</span></p>
+<p>唤醒有一个容易踩的坑：<strong>LIN 单元在 DeepSleep 和 Hibernate 下无法检测唤醒</strong>。要在睡眠中被 LIN 总线唤醒，需要利用 LINx_RX 所在引脚的 GPIO 下降沿中断（TRM §26.6.3，第 539 页）。这意味着设计时要确认这个引脚的端口支持 DeepSleep 下的 GPIO 中断，并且收发器在睡眠时仍能把总线上的唤醒脉冲传到 RX 引脚。<span class="ev ds">原厂手册</span></p>
+<h3>SCB 也能做 LIN 从节点</h3>
+<p>SCB 的 UART 支持 LIN 从机功能（标准 LIN 1.3、2.1/2.2），但只能做从机，而且间隔检测、同步、校验和更多依赖软件，CPU 负担明显更重（Datasheet §3.3.5，第 17 页；TRM §24.1，第 396 页）。当专用 LIN 通道的引脚已被占用时，这是一条退路，但要评估 CPU 负载和响应时间。<span class="ev ds">原厂手册</span></p>
+
+<h2 id="cxpi-hw">CXPI 控制器硬件原理</h2>
+<p>CXPI 和 LIN 都是 12 V 单线车身总线，但思路不同。LIN 的从节点靠同步场校准自己的时钟；CXPI 的主节点在每一位里用脉宽调制把时钟“编码”进总线，从节点直接跟着这个时钟走，所以对从节点时钟精度要求更低，响应也更快。CXPI 还支持事件触发方式：从节点有事件时可以主动发起，冲突用 CSMA/CR（载波侦听多路访问 / 冲突解决）按 PID 仲裁（TRM §30.1，第 586 页）。<span class="ev ds">原厂手册</span></p>
+<figure class="diagram inline-svg" role="img" aria-label="CXPI 两种连接方式：NRZ 模式下收发器负责脉宽调制，主节点还需要另一个模块如 TCPWM 提供时钟；PWM 模式下控制器自己完成脉宽编解码，收发器只做电平转换">
+<svg viewBox="0 0 900 250" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="c10a" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#70d5d0"/></marker></defs>
+<g font-size="12" fill="#e2eaf2">
+<text x="20" y="25" fill="#f2c18b">NRZ 模式（CTL0.MODE = 0）</text>
+<rect x="20" y="40" width="160" height="70" rx="8" fill="#13253a" stroke="#70d5d0"/><text x="100" y="70" text-anchor="middle">CXPI 控制器</text><text x="100" y="90" text-anchor="middle" fill="#aabbd0" font-size="11">只产生 NRZ 位流</text>
+<rect x="20" y="120" width="160" height="40" rx="8" fill="#13253a" stroke="#b5c5ea"/><text x="100" y="145" text-anchor="middle">TCPWM 等产生时钟</text>
+<rect x="260" y="40" width="170" height="120" rx="8" fill="#13253a" stroke="#f2c18b"/><text x="345" y="80" text-anchor="middle">收发器</text><text x="345" y="100" text-anchor="middle" fill="#aabbd0" font-size="11">负责 PWM 编解码</text><text x="345" y="120" text-anchor="middle" fill="#aabbd0" font-size="11">en / tx / rx / clk</text>
+<line x1="180" y1="75" x2="258" y2="75" stroke="#70d5d0" marker-end="url(#c10a)"/><line x1="180" y1="140" x2="258" y2="140" stroke="#70d5d0" marker-end="url(#c10a)"/>
+<line x1="430" y1="100" x2="470" y2="100" stroke="#f2c18b"/><text x="450" y="90" fill="#f2c18b" font-size="11">12 V</text>
+<text x="490" y="25" fill="#f2c18b">PWM 模式（CTL0.MODE = 1）</text>
+<rect x="490" y="40" width="170" height="70" rx="8" fill="#13253a" stroke="#70d5d0"/><text x="575" y="70" text-anchor="middle">CXPI 控制器</text><text x="575" y="90" text-anchor="middle" fill="#aabbd0" font-size="11">自己完成 PWM 编解码</text>
+<rect x="720" y="40" width="160" height="70" rx="8" fill="#13253a" stroke="#f2c18b"/><text x="800" y="70" text-anchor="middle">收发器</text><text x="800" y="90" text-anchor="middle" fill="#aabbd0" font-size="11">只做电平转换</text>
+<line x1="660" y1="75" x2="718" y2="75" stroke="#70d5d0" marker-end="url(#c10a)"/>
+<text x="490" y="150" fill="#aabbd0" font-size="11">逻辑 1 / 逻辑 0 的低电平宽度：CTL1.T_LOW1 / T_LOW0</text>
+<text x="490" y="170" fill="#aabbd0" font-size="11">采样点：CTL1.T_OFFSET；一位 = 400 个通道时钟</text>
+<text x="20" y="220" fill="#aabbd0" font-size="11">简化图，依据 Architecture TRM 图 30-3、30-4（第 589 页）重画</text>
+</g></svg>
+<figcaption>图 2：CXPI 的两种连接方式。来源 002-19314 Rev. *J §30.3。</figcaption></figure>
+<ul>
+<li><strong>过采样 400 倍</strong>：一位等于 400 个 PCLK_CXPI 周期，采样点由 CTL1.T_OFFSET 设定（TRM §30.4.1，第 590 页）。20 kbps 时通道时钟要 8 MHz。</li>
+<li><strong>缓冲</strong>：PID、帧信息（FI）、CRC 有专用寄存器，数据有 16 字节 TX FIFO 和 16 字节 RX FIFO；普通帧用 CRC8，长帧用 CRC16。</li>
+<li><strong>触发</strong>：每个通道有来自 TCPWM 的触发输入（例如在 NRZ 主节点模式下由 TCPWM 产生时钟，或定时发起轮询），以及送往 P-DMA 的 TX/RX 触发输出。</li>
+<li><strong>收发器</strong>：同样有 EN 输出控制收发器电源模式。</li>
+</ul>
+<h3>CXPI 帧格式</h3>
+<p>CXPI 的每个字节场同样是“起始位 + 8 位（低位先发）+ 停止位”，字节间空隙称为 IBS，帧间至少 20 个位时间的隐性电平称为 IFS（TRM §30.5，第 592–594 页）。一帧依次是：</p>
+<ul>
+<li><strong>PType</strong>（仅轮询方式）：标识符 0x00 加奇偶位即 0x80，由主节点发送，表示“这个时隙允许任何从节点发起请求”。</li>
+<li><strong>PID</strong>：7 位帧标识符 + 1 位奇校验，奇偶位由硬件生成和检查。注意这和 LIN 的 6 位 ID + 2 位校验不同。</li>
+<li><strong>FI</strong>（帧信息）：DLC[7:4]、唤醒指示[3]、睡眠指示[2]、计数器 CT[1:0]。普通帧 DLC 为 0–12，DLC = 13、14 被硬件当作 12 处理；DLC = 15 表示长帧。CT 硬件不支持，必须写成 0b11。</li>
+<li><strong>DLCEXT</strong>（仅长帧）：长帧数据最多 255 字节。</li>
+<li><strong>数据</strong>：经 16 字节 TX/RX FIFO 收发。</li>
+<li><strong>CRC</strong>：普通帧 CRC8，覆盖 PID、FI、数据；长帧 CRC16，再加上 DLCEXT。PType 不参与计算。</li>
+</ul>
+<p>FI 里的睡眠指示有一个协议约束：主节点在发送睡眠帧之前，必须确认所有节点都已允许睡眠。这和 LIN 的“主节点发 0x3C 睡眠命令”是两种不同的网络管理思路，上层软件不能直接照搬。<span class="ev ds">原厂手册</span></p>
+<p>Datasheet 只给出 PWM 模式下的 CXPI 规格：通道时钟最高 100 MHz，总线位速率最高 20 kbps，TXD 输出位宽偏差 ±0.5% 等（Table 41，第 175 页）。<span class="ev ds">原厂手册</span></p>
+
+<h2 id="params">关键参数与封装限制</h2>
+<h3>系列最大值和 64-LQFP 实际值</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">项目</th><th scope="col">64-LQFP</th><th scope="col">80-LQFP</th><th scope="col">100 / 144 / 176-LQFP</th><th scope="col">出处</th></tr></thead><tbody>
+<tr><td>LIN0 通道数</td><td>7</td><td>9</td><td>9 / 12 / 12</td><td>Table 1，第 8 页</td></tr>
+<tr><td>LIN0 可用实例（TX、RX 均引出）</td><td>0/1/2/3/4/7/9</td><td>0/1/2/3/4/6/7/8/9</td><td>100 脚：0/1/2/3/4/6/7/8/9；144、176 脚：0–11</td><td>Table 2，第 10 页</td></tr>
+<tr><td>CXPI 通道数</td><td>2</td><td>3</td><td>4</td><td>Table 1</td></tr>
+<tr><td>CXPI 可用实例</td><td>0/1</td><td>0/1/2</td><td>0/1/2/3</td><td>Table 2</td></tr>
+</tbody></table></div>
+<p>Table 2 的判断标准只是“TX 和 RX 都引出了”，并不保证 EN 也引出。例如 64-LQFP 的 LIN9 的 TX/RX/EN 全部落在调试口引脚上，LIN6 只有 RX 和 EN 而没有 TX（所以不在可用列表里）。下文 HB-1 的分析会用到这一点。</p>
+<h3>电气与时序</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">参数（Spec ID）</th><th scope="col">数值</th><th scope="col">说明</th></tr></thead><tbody>
+<tr><td>fLIN，LIN 通道时钟（SID249）</td><td>最大 100 MHz</td><td></td></tr>
+<tr><td>BR_NOM，LIN 总线位速率（SID250）</td><td>1–20 kbps</td><td>设计保证</td></tr>
+<tr><td>BR_REF，从节点重刷写位速率（SID250A）</td><td>1–115.2 kbps</td><td>不属于标准 LIN 规范，仅用于从节点模式下的重刷写</td></tr>
+<tr><td>fCXPI，CXPI 通道时钟（SID400）</td><td>最大 100 MHz</td><td>设计保证</td></tr>
+<tr><td>fBRC，CXPI 位速率（SID401）</td><td>最大 20 kbps</td><td>PWM 模式</td></tr>
+<tr><td>dtBIT_CONT，TXD 位宽偏差（SID402）</td><td>−0.5% 至 +0.5%</td><td>相对参考通信速率</td></tr>
+</tbody></table></div>
+<p class="source">来源：Datasheet Table 39、Table 41（第 174–175 页）。</p>
+<h3>中断与时钟编号</h3>
+<p>LIN0 通道 0–11 的中断号是 73–84，CXPI0 通道 0–3 是 85–88（Datasheet 中断表，第 72–73 页）。外设时钟输出编号：LIN0 通道 0–11 为 14–25，CXPI0 通道 0–3 为 26–29（Table 23，第 97 页）。中断表在 PDF 文本中有错行，编号与名称以原表为准。<span class="ev todo">待核实</span></p>
+
+<h2 id="regs">寄存器入口</h2>
+<p>LIN 单元基地址 0x4050_0000，前面是单元级的 ERROR_CTL（0x0000）和 TEST_CTL（0x0004）；通道寄存器从 0x4050_8000 开始，每个通道占 0x100（Registers TRM §18，第 1054 页起）。CXPI 单元基地址 0x4051_0000，CXPI0 通道 0 的 CTL0 在 0x4051_8000。<span class="ev ds">原厂手册</span></p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">LIN 通道寄存器</th><th scope="col">通道内偏移</th><th scope="col">关键字段</th><th scope="col">注意</th></tr></thead><tbody>
+<tr><td>CTL0</td><td>0x00</td><td>STOP_BITS[1:0]、AUTO_EN[4]、BREAK_DELIMITER_LENGTH[9:8]、BREAK_WAKEUP_LENGTH[20:16]、MODE[24]（0 = LIN，1 = UART）、BIT_ERROR_IGNORE[27]、PARITY[28]、PARITY_EN[29]、FILTER_EN[30]、ENABLED[31]</td><td>复位值 0x400C_0101；关闭通道会清空非保持寄存器</td></tr>
+<tr><td>CTL1</td><td>0x04</td><td>DATA_NR（数据场个数）、CHECKSUM_ENHANCED[8]、FRAME_TIMEOUT[23:16]、FRAME_TIMEOUT_SEL[25:24]</td><td>从节点要先看到 PID 才能决定校验和模式和数据个数</td></tr>
+<tr><td>STATUS</td><td>0x08</td><td>TX_BUSY、RX_BUSY、TX_DONE、RX_DONE 及各类错误</td><td>非保持</td></tr>
+<tr><td>CMD</td><td>0x10</td><td>TX_HEADER[0]、TX_RESPONSE[1]、TX_WAKEUP[2]、RX_HEADER[8]、RX_RESPONSE[9]</td><td>软件写 1 发起，硬件完成后清零</td></tr>
+<tr><td>TX_RX_STATUS</td><td>0x60</td><td>SYNC_COUNTER[7:0]、TX_IN、RX_IN、EN_OUT 等</td><td>可直接读到引脚电平，用于唤醒检测</td></tr>
+<tr><td>PID_CHECKSUM</td><td>0x80</td><td>PID[7:0]、CHECKSUM</td><td></td></tr>
+<tr><td>DATA0 / DATA1</td><td>0x84 / 0x88</td><td>8 个数据字节</td><td></td></tr>
+<tr><td>INTR / _SET / _MASK / _MASKED</td><td>0xC0 / 0xC4 / 0xC8 / 0xCC</td><td>TX_HEADER_DONE[0]、TX_RESPONSE_DONE[1]、TX_WAKEUP_DONE[2]、RX_HEADER_DONE[8]、RX_RESPONSE_DONE[9]、RX_BREAK_WAKEUP_DONE[10] 及错误位</td><td>写 1 清除</td></tr>
+</tbody></table></div>
+<p class="source">来源：Registers TRM LIN_CH_CTL0 至 LIN_CH_INTR（第 1062–1070 页前后）。CTL1 字段的精确位置在文本提取中有错位，使用前对照原页。<span class="ev todo">待核实</span></p>
+<div class="warnbox"><strong>只读讲解。</strong>本页不给可执行的 LIN 初始化代码。真实初始化还涉及外设时钟分频器的分配、HSIOM 和驱动模式、收发器的上电时序，以及与 Port、Mcu 模块的先后关系，必须对照所用驱动和板级资料。</div>
+
+<h2 id="board">课堂板 HB-1：为什么没有 LIN</h2>
+<div class="board-card">
+<h3>64-LQFP 上所有 LIN/CXPI 候选引脚，被谁占用了 <span class="ev board">假想板卡</span></h3>
+<p>下表把 Datasheet 64-LQFP 引脚复用表（第 36 页）里所有带 LIN 或 CXPI 功能的引脚列出来，再对照 HB-1 原理图看它们现在接了什么。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">LIN / CXPI 通道</th><th scope="col">TX</th><th scope="col">RX</th><th scope="col">EN</th><th scope="col">HB-1 上的占用情况</th></tr></thead><tbody>
+<tr><td>LIN0</td><td>P2.1（6 脚）</td><td>P2.0（5 脚）</td><td>—</td><td>P2.0 是调试口 TRST；P2.1 是 SBC 中断输入</td></tr>
+<tr><td>LIN1</td><td>P0.1（2 脚）</td><td>P0.0（1 脚）</td><td>P0.2（3 脚）</td><td>全部被 SCB0 SPI（协处理器 A）占用</td></tr>
+<tr><td>LIN2</td><td>P8.1（22 脚）</td><td>P8.0（21 脚）</td><td>—</td><td>被 CAN0_0（总线 A）占用</td></tr>
+<tr><td>LIN3（第一组）</td><td>P6.1（10 脚）</td><td>P6.0（9 脚）</td><td>P6.2（11 脚）</td><td>被 SCB4 SPI 占用</td></tr>
+<tr><td>LIN3（第二组）/ CXPI1</td><td>P13.1（35 脚）</td><td>P13.0（34 脚）</td><td>P13.2（36 脚）</td><td>被 SCB3（协处理器 B）占用</td></tr>
+<tr><td>LIN4（第一组）</td><td>P6.4（13 脚）</td><td>P6.3（12 脚）</td><td>P6.5（14 脚）</td><td>被 SCB4 的三个片选占用</td></tr>
+<tr><td>LIN4（第二组）/ CXPI0</td><td>P7.1（19 脚）</td><td>P7.0（18 脚）</td><td>P7.2（20 脚）</td><td>P7.0/P7.1 是调试串口；P7.2 只接测试点</td></tr>
+<tr><td>LIN6（不完整）</td><td>—（P14.3 未在 64 脚引出）</td><td>P14.2（40 脚）</td><td>P12.1（31 脚）</td><td>P14.2 是协处理器 A 心跳输入；P12.1 是协处理器 A 复位</td></tr>
+<tr><td>LIN7</td><td>P5.1（8 脚）</td><td>P5.0（7 脚）</td><td>—</td><td>P5.1 是 CAN 收发器 B 的待机控制；P5.0 只接测试点</td></tr>
+<tr><td>LIN9</td><td>P23.6（63 脚）</td><td>P23.5（62 脚）</td><td>P23.7（64 脚）</td><td>全部是 JTAG/SWD 调试口</td></tr>
+</tbody></table></div>
+</div>
+<p>这张表本身就回答了“为什么不用 LIN”：在这块板的功能组合下，<strong>每一路 LIN 至少有一个必需引脚已被更重要的功能占用</strong>。此外，原理图上没有 LIN 收发器，也没有 LIN 总线的连接器引脚，所以即使软件把某个引脚复用成 LIN，也不会有任何东西出现在车身总线上。</p>
+<p>这不是“漏了”，而是在 64 脚封装里做的取舍：两路外部 CAN、一路板内 CAN、三组 SPI 已经用掉了大部分复用组合。产品需求里如果没有 LIN 节点，这是合理的设计。</p>
+
+<h2 id="judge">“芯片有、本板没用”的判断方法</h2>
+<p>判断一个片上外设在某块板上“是否真的在用”，要按证据强弱逐层往下走，任何一层断了，就不能说“在用”。</p>
+<figure class="diagram inline-svg" role="img" aria-label="判断外设是否在用的五层证据阶梯：器件和封装能力、原理图连接、引脚复用配置、模块配置和构建、运行时观测；每一层都不能由上一层推出">
+<svg viewBox="0 0 900 300" xmlns="http://www.w3.org/2000/svg">
+<g font-size="13" fill="#e2eaf2">
+<rect x="20" y="20" width="560" height="44" rx="6" fill="#13253a" stroke="#8fe3c5"/><text x="36" y="47">① 器件与封装：Table 1/2 有这个实例，所需引脚在本封装引出</text>
+<rect x="60" y="74" width="560" height="44" rx="6" fill="#13253a" stroke="#b9c8ff"/><text x="76" y="101">② 原理图：引脚接到收发器 / 连接器，供电和保护齐全</text>
+<rect x="100" y="128" width="560" height="44" rx="6" fill="#13253a" stroke="#f2c18b"/><text x="116" y="155">③ 引脚复用：Port 配置把这些引脚设成对应 ACT 列</text>
+<rect x="140" y="182" width="560" height="44" rx="6" fill="#13253a" stroke="#f2c18b"/><text x="156" y="209">④ 模块配置与构建：驱动被初始化、通道被调度、代码被链接</text>
+<rect x="180" y="236" width="560" height="44" rx="6" fill="#13253a" stroke="#ff9f9f"/><text x="196" y="263">⑤ 运行观测：总线上看到帧，寄存器状态与预期一致</text>
+<text x="760" y="47" fill="#8fe3c5" font-size="12">HB-1：满足</text>
+<text x="760" y="101" fill="#ff9f9f" font-size="12">HB-1：断在这里</text>
+<text x="760" y="155" fill="#aabbd0" font-size="12">不必再查</text>
+</g></svg>
+<figcaption>图 3：外设是否“在用”的证据阶梯。简化图。</figcaption></figure>
+<ol>
+<li><strong>器件与封装</strong>：查 Datasheet Table 1 和 Table 2。64-LQFP 有 7 路 LIN 可用，这一层满足。</li>
+<li><strong>原理图</strong>：找收发器、连接器、电源（LIN 收发器一般直接接电池电压）、ESD 保护和总线终端电阻。HB-1 没有这些，证据链在这里就断了。</li>
+<li><strong>引脚复用</strong>：查 Port 配置里这些引脚是不是设成了 LIN 的 ACT 列（ACT#8）。在 HB-1 上，它们都被设成了 SPI、CAN、UART 或 GPIO。</li>
+<li><strong>模块配置与构建</strong>：查 LIN 驱动是否被初始化、通道是否被调度、相关代码是否进了最终镜像。<strong>这一层最容易误判</strong>。</li>
+<li><strong>运行观测</strong>：在引脚或总线上看到帧，读到通道寄存器 ENABLED = 1、STATUS 有收发记录。</li>
+</ol>
+<p>第 4 层为什么容易误判：真实项目经常从“平台工程”派生，平台配置为了覆盖多个产品，会保留一些通道或模块，即使某块板子没有对应的硬件。一个常见的现象就是：模块配置里能看到若干 LIN 通道，但 Port 配置里没有任何引脚设成 LIN，原理图上也没有收发器。此时这些通道“存在于配置中”，但不会出现在总线上。判断时要以第 2、3 层的证据为准，不能因为配置里“有”就认定板子“用了”。<span class="ev hyp">假想示例</span>（此处为常见情形的一般描述。）</p>
+<p>反过来，这种残留配置也有风险：如果驱动初始化时打开了某个 LIN 通道并开启了 EN 自动控制，而这个通道的 EN 引脚恰好被复用为别的功能，那么 Port 配置会胜出（HSIOM 只能选一列），通常不会冲突；但如果 Port 后来被改动，残留配置就可能突然“活过来”。评审时建议把“配置中存在但硬件未使用”的通道列成清单，并说明为什么保留。</p>
+
+<h3>评审时可以用的一张清单 <span class="ev hyp">假想示例</span></h3>
+<p>把“配置中存在、硬件上不用”的外设逐项登记，评审时一眼就能看出哪些是有意保留、哪些是遗漏：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">外设 / 通道</th><th scope="col">原理图</th><th scope="col">Port 复用</th><th scope="col">上层引用</th><th scope="col">结论</th><th scope="col">处置</th></tr></thead><tbody>
+<tr><td>LIN 通道 0–n</td><td>无收发器、无连接器</td><td>无 ACT#8 引脚</td><td>无调度表引用</td><td>平台残留，不工作</td><td>保留但不初始化，或从配置删除并记录原因</td></tr>
+<tr><td>CXPI 0/1</td><td>无</td><td>无 ACT#10 引脚</td><td>无</td><td>未使用</td><td>不配置</td></tr>
+<tr><td>收发器使能用的 Dio 通道</td><td>引脚只接测试点</td><td>GPIO 输出</td><td>仅被 LIN 收发器驱动引用</td><td>随 LIN 一起残留</td><td>改为输入或删除，避免在测试点上输出电平</td></tr>
+</tbody></table></div>
+<p>清单里的每一行都要能回答“证据在哪一层断开”。处置原则是“要么删除，要么写明为什么保留”。保留的配置至少不应该在启动时被初始化，更不能驱动任何引脚；否则一旦 Port 配置变化，就可能产生意料之外的输出。</p>
+<h2 id="reserve">将来要加 LIN：怎样预留</h2>
+<p>假设下一版需求增加一个 LIN 从节点（MCU 作主节点），在不换封装的前提下有哪些路线？下面逐个评估。<span class="ev hyp">假想示例</span></p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">方案</th><th scope="col">需要让出的功能</th><th scope="col">EN 怎么办</th><th scope="col">评价</th></tr></thead><tbody>
+<tr><td>A：LIN7（P5.0 RX，P5.1 TX）</td><td>CAN 收发器 B 的待机控制（P5.1）要换到别的空闲 GPIO</td><td>LIN7 在 64 脚没有 EN，用一个空闲 GPIO 软件控制</td><td>改动最小：P5.0 现在只接测试点；只需给 CANB_STB 另找一个 GPIO</td></tr>
+<tr><td>B：LIN4（P7.0 RX，P7.1 TX，P7.2 EN）</td><td>调试串口</td><td>P7.2 自带 LIN4_EN，现在只接测试点</td><td>硬件最完整，但会失去调试串口；可以考虑把调试输出改走调试口的 SWO/跟踪</td></tr>
+<tr><td>C：LIN9（P23.5–P23.7）</td><td>JTAG/SWD 调试口</td><td>自带</td><td>开发阶段不可接受；量产后锁调试口也不建议这样复用</td></tr>
+<tr><td>D：LIN3 第二组（P13.0–P13.2）</td><td>协处理器 B 链路</td><td>自带</td><td>除非协处理器 B 被取消，否则不可行</td></tr>
+<tr><td>E：SCB UART 做 LIN（例如 SCB5 的 P7.0/P7.1）</td><td>调试串口</td><td>GPIO</td><td>SCB 只支持 LIN 从机，不能做主节点，此需求下不可用</td></tr>
+</tbody></table></div>
+<p>方案 A 看起来最好，但还要继续核对：</p>
+<ul>
+<li><strong>唤醒</strong>：如果 MCU 睡眠时需要被 LIN 唤醒，P5.0 所在端口要支持 DeepSleep 下的 GPIO 中断（查 c14 和 Datasheet 端口表）。</li>
+<li><strong>电源和保护</strong>：LIN 收发器通常接电池电压，需要反接、过压和 ESD 保护；按 <strong>ISO 17987-4 / LIN 2.2A</strong>，主节点端接规定为 <strong>1 kΩ（±1%）上拉电阻串联防反灌二极管</strong>接 VBAT，从节点端接通常为 30 kΩ（20–47 kΩ），单主节点对地电容约 1 nF<span class="ev ds">公开标准</span>。</li>
+<li><strong>布线</strong>：P5.0/P5.1 在封装的哪一侧、离连接器多远、是否需要跨越其他敏感信号。</li>
+<li><strong>软件</strong>：驱动、接口层和调度表的配置要新增；CANB_STB 迁移后，CAN 收发器 B 的驱动也要更新。</li>
+</ul>
+<h3>给新增的 LIN 从节点做一张调度表草案 <span class="ev hyp">假想示例</span></h3>
+<p>假设新增的从节点是一个开关面板：MCU 每 20 ms 读一次 2 字节的按键状态，每 100 ms 写一次 4 字节的背光亮度，速率 19.2 kbps。先按帧时间预算估算每个时隙需要多长：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">帧</th><th scope="col">方向</th><th scope="col">数据字节</th><th scope="col">标称位数 34 + 10(N+1)</th><th scope="col">标称时间</th><th scope="col">× 1.4 上限</th><th scope="col">时隙</th></tr></thead><tbody>
+<tr><td>按键状态</td><td>从 → 主</td><td>2</td><td>64</td><td>3.33 ms</td><td>4.67 ms</td><td>10 ms</td></tr>
+<tr><td>背光亮度</td><td>主 → 从</td><td>4</td><td>84</td><td>4.38 ms</td><td>6.13 ms</td><td>10 ms</td></tr>
+</tbody></table></div>
+<p>一种排法是 10 ms 时基、10 个时隙为一轮（100 ms）：第 1、3、5、7、9 个时隙发“按键状态”，第 2 个时隙发“背光亮度”，其余留空或给诊断帧。这样按键每 20 ms 读一次，背光每 100 ms 写一次，时隙利用率不到一半，留有余量。</p>
+<p>草案写出来之后，再反查硬件和软件的约束：10 ms 的时基由谁提供（接口层的周期主函数还是专用定时器）；从节点响应的中断处理时间是否在一个字节时间以内；按键帧丢失几次算故障。这些问题在改板之前就应当回答。</p>
+<h3>从原理图上快速识别 LIN 电路</h3>
+<p>评审别的板子时，可以按下面的特征判断它有没有 LIN：连接器上标注 LIN 的单根信号线；一颗 8 脚左右的收发器，带有接电池电压的电源脚、使能或睡眠控制脚、唤醒输入脚和一个控制外部稳压器的 INH 输出；主节点在总线上按 ISO 17987-4 配有 <strong>1 kΩ 上拉电阻串联防反灌二极管</strong>及约 1 nF 对地电容<span class="ev ds">公开标准</span>。HB-1 上一样都没有，这也是判断“本板没用 LIN”的直接证据。</p>
+<h3>改板之前，先在现有板上验证控制器</h3>
+<p>HB-1 没有 LIN 收发器，但这不妨碍先把 LIN 控制器和软件跑起来。LIN 单元带有回环测试电路（TRM §26.8.2，第 539–541 页）：置位 TEST_CTL.ENABLED 后，可以把通道 i（由 TEST_CTL.CH_IDX 指定，范围 0 到 CH_NR−2）与最后一个通道 CH_NR−1 连在一起，一个配置成主节点、一个配置成从节点。</p>
+<ul>
+<li><strong>部分断开模式</strong>（TEST_CTL.MODE = 0）：回环经过端口引脚，需要打开通道 i 的 TX 引脚的 GPIO 输入功能。</li>
+<li><strong>完全断开模式</strong>（TEST_CTL.MODE = 1）：两个通道在 LIN 单元内部直接相连，不经过任何引脚，对外部总线没有影响。</li>
+</ul>
+<p>完全断开模式意味着：即使 64 脚封装上没有空闲的 LIN 引脚，也可以在 HB-1 上验证分频计算、帧收发流程、校验和设置和中断处理，等硬件改版后再接上收发器做物理层测试。<span class="ev ds">原厂手册</span> 需要核实的一点是：在 64 脚封装上，未引出引脚的通道（例如作为回环对端的最后一个通道）在芯片内部是否仍然可以使能和使用；Datasheet 的通道数按封装给出，没有明确说明内部通道的可用性。<span class="ev todo">待核实</span></p>
+<p>这种“先在板上验证控制器、再改板加物理层”的做法，把软件风险和硬件风险分开，是评估“芯片有、本板没用”的功能时很实用的一步。</p>
+<p>如果在当前版本就想为将来留后路，常见的低成本做法有：把候选引脚（这里是 P5.0、P7.2）引到测试点并保持空闲；在 PCB 上预留收发器的封装位置但不贴片；在设计文档里写下“哪一路 LIN 是首选、需要迁移哪个信号”。这些都比在量产板上飞线可靠得多。</p>
+
+<h2 id="lab">纸面算例与交互计算</h2>
+<div class="worked-example">
+<h3>算例：用 80 MHz 的 CLK_PERI 产生 19.2 kbps <span class="ev hyp">假想示例</span></h3>
+<ol>
+<li>理想分频比 = 80 000 000 ÷ (16 × 19 200) = 260.4167。</li>
+<li>只用整数分频器：取 260，实际 19 230.8 bps，偏差 +0.160%，在主节点 0.5% 以内。分频器整数字段写 259（除以 INT + 1）。</li>
+<li>用小数分频器：260 + 13/32 = 260.406 25，实际 19 200.8 bps，偏差 +0.004%。整数字段写 259，小数字段写 13。</li>
+<li>换成 20 kbps：80 000 000 ÷ 320 000 = 250，整除，整数分频器就够了。</li>
+<li>同一个通道时钟下，间隔场 13 位约 677 µs（19.2 kbps）；从节点检测阈值 11 位约 573 µs。</li>
+</ol>
+<p>对比 CXPI：一位 400 个通道时钟，20 kbps 需要 8 MHz，80 MHz ÷ 10，整数分频即可；如果 CLK_PERI 是 100 MHz，就需要 ÷ 12.5，只能用小数分频器，此时要评估一个 CLK_PERI 周期的抖动对 PWM 编码脉宽的影响。</p>
+</div>
+<div class="lab" id="lin-lab">
+<h3>交互计算：LIN / CXPI 通道分频</h3>
+<p>输入假想的 CLK_PERI 和位速率，比较整数分频和小数分频的偏差。只做纸面推导。</p>
+<div class="lab-row"><label for="l-peri">CLK_PERI（MHz）</label><input id="l-peri" type="number" value="80" min="1" max="100" step="any"><label for="l-baud">位速率（bps）</label><input id="l-baud" type="number" value="19200" min="1000" max="115200" step="1"><label for="l-kind">协议</label><select id="l-kind"><option value="16">LIN（16 倍）</option><option value="400">CXPI（400 倍）</option></select><button type="button" id="l-run">计算</button></div>
+<output id="l-out" aria-live="polite">等待计算。</output>
+<noscript><p>脚本已关闭。纸面方法：分频比 = CLK_PERI ÷ (倍数 × 位速率)，LIN 倍数 16、CXPI 倍数 400；整数分频取最接近的整数，小数分频再加上最接近的 n/32；偏差 = 实际 ÷ 目标 − 1，LIN 主节点要求不超过 ±0.5%。</p></noscript>
+</div>
+
+<h2 id="autosar">AUTOSAR 关联</h2>
+<h3>LIN：驱动、接口层、状态管理和收发器</h3>
+<p>AUTOSAR Classic 为 LIN 定义了分层的一组模块：<strong>Lin</strong>（LIN 驱动，直接操作 LIN 控制器）、<strong>LinIf</strong>（LIN 接口，执行调度表、处理帧类型）、<strong>LinSM</strong>（LIN 状态管理，与 ComM 交互）、<strong>LinTrcv</strong>（收发器驱动，控制收发器模式），以及 LinTp（传输协议）。<span class="ev ds">已对照 R22-11 Lin、LinIf、LinSM、LinTrcv SWS 原文</span>：Lin 驱动的服务名与规范一致，逐条签名见 <a href="../autosar/a12.html">a12 LIN</a>；LinTp 的规范本站未取得，<span class="ev todo">待核实</span>；它通常只在需要通过 LIN 做诊断传输时才启用，不做 LIN 诊断的系统可以不配置它。</p>
+<ul>
+<li>Lin 驱动的典型服务：Lin_Init、Lin_SendFrame、Lin_GetStatus、Lin_GoToSleep、Lin_GoToSleepInternal、Lin_Wakeup、Lin_WakeupInternal、Lin_CheckWakeup。</li>
+<li>LinIf 用调度表决定每个时隙发哪个帧头，由周期主函数推进；早期版本只面向主节点，较新版本加入了从节点支持。</li>
+<li>收发器 EN 的控制可能落在 LinTrcv、Lin 驱动的硬件自动控制或 IoHwAb/Dio 中，取决于收发器类型和供应商实现。</li>
+</ul>
+<p>本章的硬件特性和这些模块的对应关系是：Lin 驱动负责设置 CTL0/CTL1、发出 CMD、读回 STATUS 和数据；分频器和引脚由 Mcu 和 Port 准备；唤醒检测在睡眠时需要 Icu 或 GPIO 中断配合（因为 LIN 单元在 DeepSleep 中检测不到唤醒）。更详细的分层见 <a href="../autosar/a12.html">a12 LIN 和其他通信</a>。</p>
+<h3>CXPI</h3>
+<p>较新版本的 AUTOSAR Classic 引入了 CXPI 相关模块（驱动、接口和状态管理等），但是否存在、名称和接口都依版本而定；在 CYT2BL 上是否有供应商实现，需要查所用 MCAL 包。<span class="ev todo">待核实</span></p>
+<h3>“配置里有”和“板子在用”</h3>
+<p>在 AUTOSAR 工程里，一个 LIN 通道要真正工作，需要 Lin、LinIf、LinSM、ComM 的配置都引用它，Port 要把引脚复用过去，EcuM/BswM 要在启动流程里初始化它。前文说的“配置残留”通常表现为：驱动层配置里有通道，但上层没有引用，或者 Port 没有对应引脚。审查时沿着这条引用链走一遍，就能判断它是不是“死配置”。</p>
+
+<h2 id="debug">排障：症状、证据、下一步</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">现象</th><th scope="col">先看的证据</th><th scope="col">下一步</th></tr></thead><tbody>
+<tr><td>TX 引脚上看不到间隔场</td><td>HSIOM 是否选 ACT#8；CTL0.ENABLED、MODE；通道时钟是否分配并使能</td><td>先在 MCU 引脚测，再在收发器后测，区分 MCU 和物理层</td></tr>
+<tr><td>MCU 引脚有波形，总线上没有</td><td>收发器 EN；收发器供电；总线上拉</td><td>检查 AUTO_EN 或软件 EN_OUT；测收发器电源</td></tr>
+<tr><td>从节点不响应</td><td>间隔场长度、位速率偏差、PID 校验位</td><td>用示波器量同步场 0x55 的位宽，算实际速率</td></tr>
+<tr><td>校验和错误</td><td>经典 / 增强校验和是否与从节点一致</td><td>诊断帧 0x3C/0x3D 固定用经典校验和</td></tr>
+<tr><td>睡眠中无法被 LIN 唤醒</td><td>是否依赖 LIN 单元检测唤醒</td><td>LIN 单元在 DeepSleep 下不检测唤醒，改用 RX 引脚的 GPIO 中断</td></tr>
+<tr><td>配置里有 LIN 通道，但查不到硬件</td><td>原理图、Port 配置、上层引用</td><td>按证据阶梯判断是否为配置残留，列入评审清单</td></tr>
+<tr><td>CXPI 从节点时钟跟不上</td><td>NRZ / PWM 模式与收发器是否匹配；T_LOW0/T_LOW1/T_OFFSET</td><td>对照 TRM 图 30-3/30-4 确认连接方式</td></tr>
+</tbody></table></div>
+
+<h2 id="quiz">自测</h2>
+<div class="quiz">
+<details><summary>1. 64-LQFP 有 7 路 LIN，为什么 LIN6 不在可用列表里？</summary><p>LIN6 的 TX 在 P14.3，而 P14.3 没有在 64 脚封装引出，只有 RX（P14.2）和 EN（P12.1）。Table 2 要求 TX、RX 都引出才算可用。</p></details>
+<details><summary>2. LIN 通道的过采样倍数能改吗？</summary><p>不能，固定为 16。位速率只能通过外设时钟分频器调整：分频比 = CLK_PERI ÷ (16 × 位速率)。</p></details>
+<details><summary>3. 为什么睡眠中的 LIN 唤醒要靠 GPIO 中断？</summary><p>TRM §26.6.3 说明 LIN 单元在 DeepSleep 和 Hibernate 下无法检测唤醒条件，所以要用 LINx_RX 所在引脚的下降沿中断唤醒 CPU，唤醒后再由 LIN 驱动接管。</p></details>
+<details><summary>4. 软件配置里有好几路 LIN 通道，能说明板子用了 LIN 吗？</summary><p>不能。还要看原理图有没有收发器和连接器、Port 有没有把引脚复用成 LIN、上层模块有没有引用这些通道。配置存在只是第 4 层证据，而且可能是平台配置的残留。</p></details>
+<details><summary>5. SCB 的 UART 能替代 LIN 控制器做主节点吗？</summary><p>不能。SCB UART 只支持 LIN 从机功能，而且需要更多软件参与。</p></details>
+<details><summary>6. CXPI 和 LIN 最根本的区别是什么？</summary><p>CXPI 由主节点在每一位里通过脉宽调制传递时钟，从节点直接跟随，不依赖自身时钟精度；还支持事件触发和 CSMA/CR 冲突解决。LIN 的从节点靠同步场校准自己的时钟，只支持主节点调度。</p></details>
+</div>
+
+<h2 id="src">来源与边界</h2>
+<p class="source"><strong>原厂资料：</strong>Infineon CYT2BL Datasheet 002-28876 Rev. *J：Table 1（第 8 页）、Table 2（第 10 页）、§3.3.5、§3.3.7、§3.3.8（第 17–18 页）、Figure 13（第 36 页）、中断表（第 72–73 页）、Table 23（第 97 页）、Table 39、Table 41（第 174–175 页）。Body Entry Architecture TRM 002-19314 Rev. *J：§24.1（第 396 页）、§26（第 532–585 页）、§30（第 586–620 页）。TVII-B-E-4M Registers TRM 002-29852 Rev. *E：内存映射（第 7 页）、§18 LIN（第 1054–1070 页前后）、CXPI 通道寄存器。</p>
+<p class="source"><strong>假想内容：</strong>课堂板 HB-1 的引脚占用据一份真实原理图改写；加 LIN 的改板方案、所有频率和偏差数字都是为教学构造的。<strong>待核实：</strong>ISO 17987 和 CXPI 规范中的容差与总线元件数值、CTL1 字段位置、中断表编号、CXPI 相关模块（R22-11 已核对的 Lin、LinIf、LinSM、LinTrcv 见 a12）。本章没有在实板上做任何 LIN 或 CXPI 通信。</p>
+<p>相关阅读：<a href="c09.html">c09 SCB</a> · <a href="c11.html">c11 TCPWM</a> · <a href="c14.html">c14 电源和低功耗</a> · <a href="../autosar/a12.html">a12 LIN 和其他通信</a></p>
+<div class="pager"><a href="c09.html">← SCB：UART / SPI / I²C</a><a class="nx" href="c11.html">TCPWM →</a></div>
+<section class="v4-reg-card" id="v4-reg-c10">
+  <h3><span class="v4-badge">工位速查卡</span> LIN 控制器高频寄存器 <span class="ev ds">原厂手册</span></h3>
+  <p class="v4-lead">上板排障时无需临时翻千页 Registers TRM：先按这张速查卡核对 4 个核心寄存器与第一取证动作。</p>
+  <div class="table-wrap"><table class="regtbl">
+    <thead><tr><th>寄存器</th><th>基址 / 偏移</th><th>关键位域</th><th>正常预期与含义</th><th>异常排障第一动作</th></tr></thead>
+    <tbody>
+<tr><td><code>LINx_CHy_CTL0</code></td><td><code>LIN 通道基址+0x00</code></td><td>MODE[24] / BREAK_DELIMITER_LENGTH / ENABLED[31]</td><td>选 Master/Slave 模式与同步间隔场长度（≥13 bit）</td><td>从机收不到帧头先查 Break 长度与波特率</td></tr>
+<tr><td><code>LINx_CHy_CMD</code></td><td><code>LIN 通道基址+0x20</code></td><td>TX_HEADER[0] / TX_RESPONSE[1] / RX_RESPONSE[3]</td><td>触发发帧头、发应答或收应答动作</td><td>写错顺序或重复触发会导致帧状态机卡死</td></tr>
+<tr><td><code>LINx_CHy_PID_CHECKSUM</code></td><td><code>LIN 通道基址+0x30</code></td><td>PID[7:0] / CHECKSUM[15:8]</td><td>低 6 位为帧 ID，高 2 位 P0/P1 奇偶校验</td><td>核对 Classic（诊断帧 0x3C/3D）vs Enhanced 校验</td></tr>
+<tr><td><code>LINx_CHy_INTR</code></td><td><code>LIN 通道基址+0xC0</code></td><td>TX_HEADER_DONE / RX_RESPONSE_DONE / BIT_ERROR</td><td>标志帧完成与同步/奇偶/校验和错误</td><td>通讯无应答先看 INTR 中的错误位分布</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+</main></div></body></html>

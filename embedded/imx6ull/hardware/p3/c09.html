@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>3.9 核心板第 8 页：60pin 连接器与整板信号 | 第三篇 | i.MX6ULL 学习手册</title>
+<meta name="description" content="CORE p8：J1/J2 两个 60pin 板对板连接器，120 个触点如何分配电源、LCD、CSI、SD、ENET、USB、UART、I2C、CAN、JTAG；地弹与串联电感估算。">
+<link rel="stylesheet" href="../../assets/style.css">
+<link rel="stylesheet" href="../../assets/book.css">
+<link rel="stylesheet" href="../../assets/mobile.css">
+</head><body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+  <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+  <div class="spacer"></div>
+  <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home" href="../../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+
+<div class="shell">
+  <aside id="sidebar"><div class="vol-h">第三篇 · 逐页读真实原理图</div><ol id="sideList"></ol><div class="vol-nav" id="volNav"></div></aside>
+  <main class="doc book">
+    <div class="ch-meta"><span class="lv">第三篇 · 读图</span><span class="sep">/</span>第 9 章<span class="sep">/</span>约 50 分钟</div>
+    <h1>核心板第 8 页：60pin 连接器与整板信号</h1>
+    <p class="lede">这是核心板最后一页（IMX6ULL_CORE_PIN.SchDoc），也是「核心板与底板的合同」：<b>J1、J2 两个 60 pin 连接器，共 120 个触点</b>，把 SoC 几乎所有可用信号引出去。读这一页的方法和前面不同——不要逐根看，而要<b>按组归类，再算连接器本身的代价</b>。</p>
+
+    <figure class="fig sch"><div class="scroller"><img loading="lazy" src="../../assets/img/sch/core_p8_pin.png" alt="CORE p8：J1 与 J2 两个 60pin 连接器的引脚与网络名"><a class="zoom" href="../../assets/img/sch/core_p8_pin.png" target="_blank" rel="noopener">新窗口打开</a></div><figcaption>J1/J2 全图（300dpi 裁切）：两个连接器型号均为 <b>3710M060046G3FT01</b>，各 1–60 脚。左列是 J1（多为 LCD/CSI/SD 侧），右列是 J2（多为 GPIO/UART/CAN/ENET/JTAG 侧）。顶部还有 <b>TP1/TP2</b> 两个测试点接 CLK1_P/CLK1_N。</figcaption></figure>
+
+    <div class="goals">
+      <h4>读完这一章，你应该能</h4>
+      <ol>
+        <li>把 120 个触点按功能分成七组，并说出每组的代表信号</li>
+        <li>解释为什么电源与地要占十几个触点，而不是各一个</li>
+        <li>估算连接器 1nH 串联电感在 24 根数据同时翻转时的地弹电压</li>
+        <li>说出热插拔时「地先接触」的物理原因</li>
+        <li>由核心板定义反推底板网络名（IMX1/IMX2 的来历）</li>
+      </ol>
+    </div>
+
+    <h2><span class="n">3.9.1</span>120 个触点怎么分组</h2>
+    <table>
+      <thead><tr><th>组</th><th>代表信号</th><th>大约触点数</th></tr>
+      </thead><tbody>
+        <tr><td class="nm">电源/地</td><td>DC5V、GND、VDD_COIN_3V、USB_OTG1_VBUS、USB_OTG2_VBUS</td><td>15–20</td></tr>
+        <tr><td class="nm">显示</td><td>LCD_DATA0–23、LCD_DE/PCLK/HSYNC/VSYNC、LCD_DISP</td><td>约 28</td></tr>
+        <tr><td class="nm">摄像头</td><td>CSI_DATA0–7、CSI_MCLK/PIXCLK/VSYNC/HSYNC、CSI_RESET/PWDN</td><td>约 12</td></tr>
+        <tr><td class="nm">存储/卡</td><td>SD1_CLK/CMD/DATA0–3、SD1_VSELECT、SD1_nRST、USDHC1_CD_B</td><td>约 8</td></tr>
+        <tr><td class="nm">网络</td><td>ENET1/2 的 TXD/RXD/TXEN/CRS_DV/TX_CLK、ENET_MDIO/MDC、ENET1/2_INT</td><td>约 16</td></tr>
+        <tr><td class="nm">串行总线</td><td>UART1–5 的 TX/RX/CTS/RTS、I2C1/2、CAN1/2、ECSPI3/4</td><td>约 20</td></tr>
+        <tr><td class="nm">控制/调试</td><td>RESET、ONOFF、BOOT_MODE0/1、JTAG_TCK/TMS/TDI/TDO/nTRST/MOD、SNVS_TAMPER0–9、GPIO_0–9</td><td>约 25</td></tr>
+      </tbody>
+    </table>
+    <p>分组的意义：<b>底板设计时按组规划走线</b>。例如 LCD 组要等长、ENET 组要差分、JTAG 组要短而直，这些约束在连接器上就已经「埋好」——同一组的脚通常排在一起（J1 集中 LCD/CSI/SD，J2 集中 GPIO/UART/CAN/ENET/JTAG）。</p>
+
+    <h2><span class="n">3.9.2</span>电源与地为什么占十几个脚</h2>
+    <p>DC5V 与 GND 在连接器上各有多个触点并联，原因有三：</p>
+    <ul>
+      <li><b>电流</b>：一个 0.5mm 间距连接器触点额定约 0.5A，底板总电流可能 1–2A，必须并联 4–6 个；</li>
+      <li><b>接触电阻</b>：单触点约 20–30mΩ，并联后降到 5mΩ，压降与发热都下降；</li>
+      <li><b>回流路径</b>：每根高速信号都需要「最近的地」作为回流，地脚分散布置才能让回流路径短。</li>
+    </ul>
+    <p>算一下接触电阻的代价：若 5V 供电 1A 只用一个触点（25mΩ），压降 25mV、功耗 25mW；看起来不大，但连接器多次插拔后接触电阻可能升到 100mΩ，压降 100mV、发热 100mW，且压降会让底板 5V 掉到 4.9V，影响 DCDC 输入裕量。<b>这就是「电源脚要并联」的实际理由</b>。</p>
+
+    <h2><span class="n">3.9.3</span>连接器的隐形代价：1nH 串联电感</h2>
+    <p>每个触点在电气上近似一个 <b>1nH 的电感</b>（引脚长度约 1mm，约 1nH/mm）。它对低速信号无所谓，但对「多根同时翻转」是灾难：</p>
+    <p style="text-align:center">V<sub>地弹</sub> = L × N × (dI/dt)</p>
+    <p>代入本板 LCD 的最坏情况：24 根数据同时从 0→1，每根驱动电流约 8mA，边沿 1ns：</p>
+    <p style="text-align:center">dI/dt = 24 × 8mA / 1ns = 0.192 A/ns<br>V = 1nH × 0.192 A/ns = <b>0.19V</b></p>
+    <p>0.19V 的地弹意味着「地」瞬间抬高 0.19V，接收端的判决阈值随之偏移——在 3.3V 系统里占 6%，足以让眼图闭合。解决办法不是「换更好的连接器」，而是：</p>
+    <ul>
+      <li><b>多放地脚</b>，让返回电流分摊到多个 1nH 并联（N 个并联 → L/N）；</li>
+      <li><b>数据线交错排列</b>（signal-ground-signal），每根信号旁边都有地；</li>
+      <li><b>降低边沿速率</b>：SoC 的 LCD 接口可配置驱动强度（DSE），从 8mA 档降到 4mA 档，地弹减半。</li>
+    </ul>
+
+    <h2><span class="n">3.9.4</span>热插拔：为什么地要「先接触」</h2>
+    <p>板对板连接器一般不是为热插拔设计的，但很多人调试时会带电插拔。风险在于：</p>
+    <ol>
+      <li>若电源脚先接触、地脚后接触，电流会从信号脚「找地」，把 IO 的 ESD 二极管当回流路径烧掉；</li>
+      <li>若地先接触、电源后接触，电流走正常路径，芯片安全。</li>
+    </ol>
+    <p>所以高质量连接器会把「地脚做得更长」，实现「地先通、后断」。本板是普通板对板连接器，<b>结论就是：不要带电插拔</b>。这也是维修时最常见的「核心板好好的，底板 IO 全烧」的原因。</p>
+
+    <h2><span class="n">3.9.5</span>由这页反推底板</h2>
+    <p>核心板把信号命名为「原始名」（LCD_DATA0、CSI_MCLK…），底板则把它们重新组织成 IMX1（A1–A60）与 IMX2（B1–B60）两个符号。于是同一根线有三个名字：</p>
+    <table>
+      <thead><tr><th>核心板</th><th>底板连接器</th><th>底板功能网络</th></tr></thead>
+      <tbody>
+        <tr><td class="nm">LCD_DATA0</td><td>IMX1 某脚</td><td>接 40pin LCD 排座的 LCD_R0</td></tr>
+        <tr><td class="nm">CSI_MCLK</td><td>IMX1 某脚</td><td>经 R32 22Ω 接摄像头 P1 的 CSI_MCLK</td></tr>
+        <tr><td class="nm">USDHC1_CLK</td><td>IMX1 某脚</td><td>接 TF 卡的 CLK/SCK</td></tr>
+      </tbody>
+    </table>
+    <p>调试时「按名字搜」比「按脚号搜」可靠：在底板上找 <b>LCD_DATA0</b> 一定能追到核心板，而 A1/B1 这种脚号只在连接器符号里出现。</p>
+
+    <h2><span class="n">3.9.6</span>这一页的读图陷阱</h2>
+    <ul>
+      <li><b>同一功能出现两次</b>：ENET1_TXD0 与 ENET2_TXD0 都在 J2 上——不是重复，是两路独立 MAC。</li>
+      <li><b>USB_OTG1_VBUS 与 USB_OTG2_VBUS 是「检测输入」</b>，不是供电输出；底板上它们接分压电阻。</li>
+      <li><b>VDD_COIN_3V</b> 只出现在 J1 的一个脚上，是纽扣电池的正极，不要误接 3.3V。</li>
+      <li><b>TP1/TP2</b> 是 CLK1_P/N 的测试点，不是信号源；它们引出来是为了测 SoC 的参考时钟。</li>
+    </ul>
+
+    <div class="demo">
+      <div class="dh"><b>连接器地弹/压降估算</b><span>改同时翻转线数、单线电流、边沿、触点电感，看地弹与电源压降</span></div>
+      <div class="db">
+        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px">
+          <div><div class="lbl">同时翻转 N <b id="nn">24</b></div><input id="n" type="range" min="1" max="48" step="1" value="24" style="width:100%;accent-color:#5ff1ef"></div>
+          <div><div class="lbl">单线电流 <b id="in">8</b> mA</div><input id="i" type="range" min="2" max="24" step="1" value="8" style="width:100%;accent-color:#5ff1ef"></div>
+          <div><div class="lbl">边沿 <b id="tn">1.0</b> ns</div><input id="t" type="range" min="0.2" max="5" step="0.1" value="1" style="width:100%;accent-color:#5ff1ef"></div>
+          <div><div class="lbl">触点电感 <b id="ln">1.0</b> nH</div><input id="l" type="range" min="0.3" max="3" step="0.1" value="1" style="width:100%;accent-color:#5ff1ef"></div>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px">
+          <div><div class="lbl">供电电流 <b id="an">1.0</b> A</div><input id="a" type="range" min="0.2" max="3" step="0.1" value="1" style="width:100%;accent-color:#5ff1ef"></div>
+          <div><div class="lbl">并联电源脚 <b id="pn">4</b> 个</div><input id="p" type="range" min="1" max="8" step="1" value="4" style="width:100%;accent-color:#5ff1ef"></div>
+        </div>
+        <div id="gOut" style="margin-top:12px;padding:14px 16px;border-radius:12px;border:1px solid rgba(95,241,239,.3);background:rgba(95,241,239,.06);font-size:13.5px;line-height:2;color:#cfdcf7"></div>
+      </div>
+    </div>
+
+    <h3>练习（答案在折叠里）</h3>
+    <details class="quiz"><summary>1. J1/J2 各多少脚？</summary><div class="ans">各 60 脚，共 120 个触点。</div></details>
+    <details class="quiz"><summary>2. 24 线 ×8mA / 1ns 的地弹？</summary><div class="ans">0.192A/ns ×1nH=0.19V。</div></details>
+    <details class="quiz"><summary>3. 电源脚为什么要并联 4–6 个？</summary><div class="ans">分摊电流与接触电阻、降低压降与发热、提供回流。</div></details>
+    <details class="quiz"><summary>4. 为什么不建议带电插拔？</summary><div class="ans">普通连接器无「地先接触」设计，电流会经信号脚 ESD 二极管回流而烧 IO。</div></details>
+    <details class="quiz"><summary>5. USB_OTG1_VBUS 是输出还是输入？</summary><div class="ans">输入，用于检测 VBUS 是否存在，不是给外设供电。</div></details>
+    <details class="quiz"><summary>6. 底板 IMX1 与核心板 J1 是什么关系？</summary><div class="ans">同一物理连接器的两端符号，A1–A60 对应 J1 的 1–60。</div></details>
+
+    <div class="ch-nav">
+      <a href="c08.html"><span>上一章</span><b>← 3.8 BOOT 配置的 47K 阵列</b></a>
+      <a class="nx" id="chNavNext" href="c10.html"><span>下一章</span><b>3.10 MINI 第 1 页：连接器、拨码、I2C 与 JTAG →</b></a>
+    </div>
+  </main>
+</div>
+
+<script src="../../assets/parts.js"></script>
+<script src="../../assets/part.js"></script>
+<script>
+renderPart('p3','c09.html');
+(function(){
+  function calc(){
+    var n=+document.getElementById('n').value, i=+document.getElementById('i').value, t=+document.getElementById('t').value, l=+document.getElementById('l').value;
+    var a=+document.getElementById('a').value, p=+document.getElementById('p').value;
+    document.getElementById('nn').textContent=n; document.getElementById('in').textContent=i;
+    document.getElementById('tn').textContent=t.toFixed(1); document.getElementById('ln').textContent=l.toFixed(1);
+    document.getElementById('an').textContent=a.toFixed(1); document.getElementById('pn').textContent=p;
+    var didt=n*i*1e-3/(t*1e-9); // A/s
+    var vg=l*1e-9*didt; // V
+    var rdrop=a*0.025/p;
+    document.getElementById('gOut').innerHTML=
+      'dI/dt = '+n+'×'+i+'mA/'+t.toFixed(1)+'ns = <b style="color:#5ff1ef">'+(didt/1e9).toFixed(3)+' A/ns</b><br>'+
+      '地弹 V = L×dI/dt = '+l.toFixed(1)+'nH × '+(didt/1e9).toFixed(3)+'A/ns = <b style="color:#5ff1ef">'+(vg*1000).toFixed(0)+' mV</b>（占 3.3V 的 '+(vg/3.3*100).toFixed(1)+'%）<br>'+
+      '电源压降 = I×R<sub>contact</sub>/并联数 = '+a.toFixed(1)+'A×25mΩ/'+p+' = <b style="color:#5ff1ef">'+(rdrop*1000).toFixed(0)+' mV</b>，功耗 '+(a*a*0.025/p*1000).toFixed(0)+' mW<br>'+
+      (vg*1000>100?'<span style="color:#ffb4a8">地弹 >100mV，需增加地脚、交错排列或降低驱动强度</span>':'<span style="color:#9ff5c0">地弹可控</span>');
+  }
+  ['n','i','t','l','a','p'].forEach(function(id){document.getElementById(id).addEventListener('input',calc)});
+  calc();
+})();
+</script>
+<style>
+.demo .lbl{font-size:12px;color:#9fb0c7}
+</style>
+</body>
+</html>
+

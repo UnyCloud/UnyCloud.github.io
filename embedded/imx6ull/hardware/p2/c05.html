@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>2.5 三极管与 MOS：参数背后的测试条件 | 第二篇 · 元器件深度解剖 | i.MX6ULL 学习手册</title>
+<meta name="description" content="hFE 分档、Vce(sat) 的测试条件、Vgs(th) 与 Rds(on)@Vgs、SOA 与热阻；3.3V 驱动下 MOS 为什么可能只开到一半。">
+<link rel="stylesheet" href="../../assets/style.css">
+<link rel="stylesheet" href="../../assets/book.css">
+<link rel="stylesheet" href="../../assets/mobile.css">
+</head><body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+  <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+  <div class="spacer"></div>
+  <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home" href="../../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+
+<div class="shell">
+  <aside id="sidebar"><div class="vol-h">第二篇 · 元器件深度解剖</div><ol id="sideList"></ol><div class="vol-nav" id="volNav"></div></aside>
+  <main class="doc book">
+    <div class="ch-meta"><span class="lv">第二篇 · 元器件</span><span class="sep">/</span>第 5 章<span class="sep">/</span>约 50 分钟</div>
+    <h1>三极管与 MOS：参数背后的测试条件</h1>
+    <p class="lede">规格书里最危险的不是数字，是数字<b>后面那行小字</b>。「R<sub>ds(on)</sub>=30mΩ」如果标的是 V<sub>gs</sub>=10V，你在 3.3V 驱动下拿到的可能是 200mΩ——差 6 倍。「h<sub>FE</sub>=200」如果标的是典型值，你按 200 设计就会在批量生产里遇到一半的板子不饱和。<b>读条件，比读数字重要</b>。</p>
+
+    <figure class="fig">
+      <img src="../../assets/img/parts/mosfet_sot23.jpg" alt="SOT-23 封装 MOS 管，丝印 03N10" loading="lazy">
+      <figcaption><b>实拍 · SOT-23</b>　三引脚小封装：<b>单独一只脚的那侧是 Pin1</b>（MOS 的 G / 三极管的 B），对面两脚是 D/S（或 C/E）。丝印只有 4–5 位代码，如「03N10」= 3A/100V N 沟道——<b>它不是型号，是厂家的短代码，必须查料号表</b>。板上 Q1（SS8550，PNP 驱动蜂鸣器）、Q4（SS8050，NPN 驱动 RS485）、Q2/Q6/Q7（小 NMOS）都是这个封装，外观完全一样。</figcaption>
+    </figure>
+
+    <div class="goals">
+      <h4>读完这一章，你应该能</h4>
+      <ol>
+        <li>看懂 h<sub>FE</sub> 分档（O/Y/G）并坚持用同档最小值设计</li>
+        <li>识别 V<sub>ce(sat)</sub> 标注的 I<sub>c</sub>/I<sub>b</sub> 条件，判断自己的电路是否「深度饱和」</li>
+        <li>判断 3.3V 驱动能不能让一颗 MOS「完全开通」，以及不能时的替代方案</li>
+        <li>用 R<sub>ds(on)</sub>@V<sub>gs</sub> 与 R<sub>θJA</sub> 算温升，判断 SOT-23 能不能扛</li>
+        <li>理解 SOA、二次击穿与栅极 ESD 三种失效</li>
+      </ol>
+    </div>
+
+    <h2><span class="n">2.5.1</span>三极管：三个数 + 两个条件</h2>
+    <table>
+      <thead><tr><th>参数</th><th>常见标注条件</th><th>设计口径</th></tr></thead>
+      <tbody>
+        <tr><td class="nm">h<sub>FE</sub></td><td>@V<sub>CE</sub>=1V、I<sub>C</sub>=100mA、25°C；常分 O(85–160)/Y(120–200)/G(200–300)/L(300–400)</td><td>用<b>同档最小值</b>，且按 2–5 倍过驱动</td></tr>
+        <tr><td class="nm">V<sub>CE(sat)</sub></td><td>@I<sub>C</sub>/I<sub>b</sub>=10（即强制 β=10）、25°C</td><td>你的 I<sub>b</sub> 小于标注值 → 实际 V<sub>CE</sub> 更高、发热更大</td></tr>
+        <tr><td class="nm">V<sub>BE(on)</sub></td><td>@I<sub>C</sub>=100mA，约 0.7V（大电流可到 0.9V）</td><td>算基极电阻时用最坏值</td></tr>
+        <tr><td class="nm">P<sub>tot</sub> / R<sub>θJA</sub></td><td>25°C、标准焊盘；SOT-23 常见 0.2–0.35W、200–300°C/W</td><td>85°C 环境按降额曲线打折</td></tr>
+      </tbody>
+    </table>
+    <p><b>h<sub>FE</sub> 是「分档」而不是「一个数」</b>：同一型号可能分 O/Y/G 三档，价格一样但增益范围不同。设计时若按典型 200 算基极电流，遇到 O 档（最小 85）就会饱和不足，V<sub>CE</sub> 抬高、发热翻倍——这是批量生产中「有的板子烫、有的不烫」的常见原因。</p>
+    <p>本板算例：<b>Q1（SS8550，PNP）驱动蜂鸣器</b>，R21=1K，3.3V 驱动：I<sub>b</sub>≈(3.3−0.7)/1k=<b>2.6mA</b>。蜂鸣器 20–30mA，若 h<sub>FE</sub> 最小 85，可驱动 221mA——过驱动 7–11 倍，V<sub>CE(sat)</sub> 约 0.1V，管耗 3mW。这就是「用 1K 而不是 10K」的理由：<b>10K 只给 0.26mA，×85=22mA，刚好卡在蜂鸣器电流上，批量里必然有一部分不响或声音弱</b>。</p>
+
+    <h2><span class="n">2.5.2</span>MOS 的三个门限：V<sub>gs(th)</sub>、R<sub>ds(on)</sub>@V<sub>gs</sub>、Q<sub>g</sub></h2>
+    <p>MOS 是电压驱动，但「电压够不够」要看三个层次：</p>
+    <ol>
+      <li><b>V<sub>gs(th)</sub></b>：刚开始有电流的阈值，通常 0.5–2.5V，且是<b>范围</b>（如 0.6–1.5V）。它只说明「开始导通」，<b>不代表完全开通</b>。</li>
+      <li><b>R<sub>ds(on)</sub>@V<sub>gs</sub></b>：规格书会给 4.5V、10V 两行，少数给 2.5V。你要看的是「你的实际 V<sub>gs</sub> 那一行」。</li>
+      <li><b>Q<sub>g</sub>（栅极电荷）</b>：决定开关速度与驱动损耗。高频时它比 R<sub>ds(on)</sub> 更重要。</li>
+    </ol>
+    <table>
+      <thead><tr><th>驱动电压</th><th>典型 R<sub>ds(on)</sub>（SOT-23 小 NMOS）</th><th>能否当开关用</th></tr></thead>
+      <tbody>
+        <tr><td class="nm">V<sub>gs</sub>=10V</td><td>20–50mΩ</td><td>完全开通</td></tr>
+        <tr><td class="nm">V<sub>gs</sub>=4.5V</td><td>30–80mΩ</td><td>基本开通（逻辑电平 MOS 的设计点）</td></tr>
+        <tr><td class="nm">V<sub>gs</sub>=3.3V</td><td>60–200mΩ</td><td>要看器件是否标「3.3V 驱动」；普通 MOS 会进入线性区</td></tr>
+        <tr><td class="nm">V<sub>gs</sub>=2.5V</td><td>150–500mΩ</td><td>多数器件已不适合大电流</td></tr>
+      </tbody>
+    </table>
+    <p><b>关键判据</b>：选型时先看规格书有没有「R<sub>ds(on)</sub> @V<sub>gs</sub>=2.5V 或 3V」这一行（俗称 logic-level / sub-logic-level）。没有这一行，就说明厂家没保证 3.3V 下能开通，你不能靠「V<sub>gs(th)</sub>=1V 所以 3.3V 够了」来推断。</p>
+    <p>为什么重要：MOS 在「半开」状态工作在线性区，R<sub>ds(on)</sub> 随 V<sub>gs</sub> 急剧上升。3.3V 驱动一颗 10V 器件，可能拿到 200mΩ；2A 电流下 P=0.8W，SOT-23 的 R<sub>θJA</sub>≈250°C/W → 温升 200°C，<b>几秒就冒烟</b>。</p>
+
+    <h2><span class="n">2.5.3</span>SOA 与热：SOT-23 到底能扛多少</h2>
+    <p>规格书的「P<sub>D</sub>=0.35W」是在 25°C、无限大散热条件下的数字，实际由热阻决定：</p>
+    <p style="text-align:center">T<sub>j</sub> = T<sub>a</sub> + P × R<sub>θJA</sub>　，要求 T<sub>j</sub> ≤ 150°C</p>
+    <p>算例：SOT-23、R<sub>θJA</sub>=250°C/W、环境 60°C、允许 T<sub>j</sub>=125°C（留 25°C 余量）：</p>
+    <p style="text-align:center">P<sub>max</sub> = (125−60)/250 = <b>0.26W</b></p>
+    <p>也就是说：<b>2A 电流下 R<sub>ds(on)</sub> 必须 ≤65mΩ</b> 才不超温。若实际是 200mΩ，只能跑 1.1A。这个换算比背「0.35W」有用得多。</p>
+    <p><b>SOA（安全工作区）</b>是另一个维度：它给的是「V<sub>DS</sub> 与 I<sub>D</sub> 同时取某组值时能持续多久」，用于判断开关瞬态、短路、浪涌时会不会二次击穿。MOS 没有二次击穿（那是 BJT 的），但<b>寄生 BJT 开通</b>（体二极管反向恢复时）会导致失效，所以 datasheet 会标「body diode dv/dt 限制」。</p>
+
+    <h2><span class="n">2.5.4</span>栅极 ESD：最容易「摸坏」的地方</h2>
+    <p>MOS 的栅极是一层几十纳米厚的氧化层，等效电容几 nF、绝缘电阻 10<sup>12</sup>Ω 以上。人体一摸（几百 V 静电）就可能击穿。表现不是「立即坏」，而是<b>漏电变大、V<sub>gs(th)</sub> 漂移</b>，几周后彻底失效。</p>
+    <ul>
+      <li>规格书 V<sub>GS</sub> 绝对最大常见 <b>±20V</b>（小信号 MOS 可能只有 ±8V）；</li>
+      <li>焊接/调试时先短接 G-S 或戴防静电手环；</li>
+      <li>栅极串 10–100Ω 电阻可抑制振铃，但不能防 ESD；真正的防护靠板级 TVS/齐纳。</li>
+    </ul>
+    <p>本板用 MOS 做「电平转换/放电」时，栅极直接接 SoC 的 3.3V IO，中间没有串阻——因为距离近、速率低。若走线长，就该加 22–100Ω 串阻，同时抑制振铃与尖峰。</p>
+
+    <div class="demo">
+      <div class="dh"><b>MOS 温升与驱动能力检查</b><span>给 R<sub>ds(on)</sub>、电流、热阻、环境温度，算 T<sub>j</sub> 与最大允许电流</span></div>
+      <div class="db">
+        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px">
+          <div><div style="font-size:12px;color:#9fb0c7">R<sub>ds(on)</sub> <b id="rv" style="color:#5ff1ef">80</b> mΩ</div><input id="r" type="range" min="10" max="400" step="5" value="80" style="width:100%;accent-color:#5ff1ef"></div>
+          <div><div style="font-size:12px;color:#9fb0c7">电流 <b id="iv" style="color:#5ff1ef">1.0</b> A</div><input id="i" type="range" min="0.05" max="5" step="0.05" value="1" style="width:100%;accent-color:#5ff1ef"></div>
+          <div><div style="font-size:12px;color:#9fb0c7">R<sub>θJA</sub> <b id="tv" style="color:#5ff1ef">250</b> °C/W</div><input id="t" type="range" min="50" max="500" step="10" value="250" style="width:100%;accent-color:#5ff1ef"></div>
+          <div><div style="font-size:12px;color:#9fb0c7">环境温度 <b id="av" style="color:#5ff1ef">60</b> °C</div><input id="a" type="range" min="10" max="100" step="5" value="60" style="width:100%;accent-color:#5ff1ef"></div>
+        </div>
+        <div id="mOut" style="margin-top:14px;padding:14px 16px;border-radius:12px;border:1px solid rgba(95,241,239,.3);background:rgba(95,241,239,.06);font-size:13.5px;line-height:2;color:#cfdcf7"></div>
+      </div>
+    </div>
+
+    <h2><span class="n">2.5.5</span>在路实测：三个读数分清 BJT 与 MOS</h2>
+    <ol class="steps">
+      <li><b>二极管档测三个方向</b>：MOS 的 D-S 之间有体二极管，一个方向 0.5–0.7V、反向 OL；BJT 的 B-E、B-C 各是一个 PN 结，两个方向都测会看到「两个 0.6V」。</li>
+      <li><b>判断 N/P</b>：NMOS 体二极管阳极在 S（源），所以黑表笔接 D、红接 S 时导通；PMOS 相反。</li>
+      <li><b>h<sub>FE</sub> 档</b>：万用表的 h<sub>FE</sub> 插座只对 BJT 有效，插 MOS 会读到乱数。别用它判 MOS。</li>
+    </ol>
+    <p>在路测量时，G 脚常被前级电阻拉低，读数会偏；判据仍是「与同型号对比」+「拆下复测」。</p>
+
+    <div class="box pit">
+      <h5>五个坑</h5>
+      <p>① 按 h<sub>FE</sub> 典型值算基极电流：批量里一半不饱和。</p>
+      <p>② 用 10V 器件的 R<sub>ds(on)</sub> 估 3.3V 驱动：实际可能高 4–6 倍，直接烧。</p>
+      <p>③ 把「P<sub>D</sub>=0.35W」当可用功率：85°C 环境下只能 0.1–0.15W。</p>
+      <p>④ 手摸 MOS 栅极：ESD 击穿氧化层，隐患几周后才暴露。</p>
+      <p>⑤ 驱动感性负载不接续流二极管：关断瞬间 V<sub>CE</sub>/V<sub>DS</sub> 尖峰打穿。</p>
+    </div>
+
+    <h3>练习（答案在折叠里）</h3>
+    <details class="quiz"><summary>1. SS8550、h<sub>FE</sub> 最小 85、I<sub>b</sub>=2.6mA，最大可驱动多少 I<sub>C</sub>？</summary><div class="ans">221mA（饱和临界）；实际取 1/2–1/3，约 70–110mA 才保证深度饱和。</div></details>
+    <details class="quiz"><summary>2. SOT-23、R<sub>θJA</sub>=250°C/W、环境 60°C、T<sub>j</sub> 上限 125°C，最大耗散？</summary><div class="ans">(125−60)/250=0.26W。</div></details>
+    <details class="quiz"><summary>3. 2A、R<sub>ds(on)</sub>=80mΩ，管耗与温升？</summary><div class="ans">P=0.32W；ΔT=80°C，环境 60°C 时 T<sub>j</sub>=140°C，已接近极限。</div></details>
+    <details class="quiz"><summary>4. 规格书只给 R<sub>ds(on)</sub>@10V，能用于 3.3V 驱动吗？</summary><div class="ans">不能保证。要选标注 2.5V/3V 驱动的 logic-level 器件，否则会工作在线性区。</div></details>
+    <details class="quiz"><summary>5. 为什么 MOS 栅极要防静电，BJT 基极不用？</summary><div class="ans">栅极是极薄氧化层绝缘结构，几 nF 电容、极高阻抗，静电电荷无处泄放会击穿；BJT 基极是 PN 结，有钳位。</div></details>
+    <details class="quiz"><summary>6. 驱动继电器/蜂鸣器，为什么必须加续流二极管？</summary><div class="ans">感性负载关断时 di/dt 产生高压尖峰（可达数十伏），会超过 V<sub>CE</sub>/V<sub>DS</sub> 最大额定，击穿管子。</div></details>
+
+    <div class="ch-nav">
+      <a href="c04.html"><span>上一章</span><b>← 2.4 二极管与 TVS</b></a>
+      <a class="nx" id="chNavNext" href="c06.html"><span>下一章</span><b>2.6 光耦与继电器 →</b></a>
+    </div>
+  </main>
+</div>
+
+<script src="../../assets/parts.js"></script>
+<script src="../../assets/part.js"></script>
+<script>
+renderPart('p2','c05.html');
+(function(){
+  function calc(){
+    var R=+document.getElementById('r').value/1000, I=+document.getElementById('i').value;
+    var th=+document.getElementById('t').value, Ta=+document.getElementById('a').value;
+    document.getElementById('rv').textContent=(R*1000).toFixed(0);
+    document.getElementById('iv').textContent=I.toFixed(2);
+    document.getElementById('tv').textContent=th;
+    document.getElementById('av').textContent=Ta;
+    var P=I*I*R, Tj=Ta+P*th;
+    var Pmax=(125-Ta)/th, Imax=Math.sqrt(Math.max(Pmax,0)/R);
+    document.getElementById('mOut').innerHTML=
+      '<b style="color:#eaf3ff;font-size:15px">管耗 '+(P*1000).toFixed(0)+' mW　T<sub>j</sub> ≈ '+Tj.toFixed(0)+' °C</b> '+(Tj<110?'<span style="color:#9df3c2">（安全）</span>':(Tj<125?'<span style="color:#ffd48a">（偏热，需敷铜）</span>':'<span style="color:#ff9c9c">（超限，会失效）</span>'))+'<br>'+
+      '该封装在当前环境下最大允许电流 ≈ <b>'+Imax.toFixed(2)+' A</b>（T<sub>j</sub> 上限按 125°C 算）<br>'+
+      '<span style="color:#6f7f9c;font-size:11.5px">R<sub>ds(on)</sub> 会随 T<sub>j</sub> 升高而增大（约 +0.5%/°C），实际温升更高；大电流请按 SOA 曲线复核。</span>';
+  }
+  ['r','i','t','a'].forEach(function(id){document.getElementById(id).addEventListener('input',calc)});
+  calc();
+})();
+</script>
+</body>
+</html>
+

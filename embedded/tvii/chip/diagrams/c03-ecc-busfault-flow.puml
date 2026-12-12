@@ -1,0 +1,46 @@
+@startuml
+skinparam backgroundColor white
+skinparam defaultFontName "Microsoft YaHei"
+skinparam defaultFontSize 14
+skinparam shadowing false
+skinparam activity {
+  BackgroundColor #EAF4FB
+  BorderColor #6E95B0
+  FontColor #142B42
+  DiamondBackgroundColor #FFF4E6
+  DiamondBorderColor #C99B69
+}
+title CPU 发起一次内存/寄存器访问：硬件底层 5 道安检门
+
+start
+:CPU (CM0+ / CM4F) 或 DMA 发出 32 位地址访问;
+
+if (① 地址落在有效物理窗口内？\n非保留空洞 / 非不存在的 SMIF) then (否)
+  #FDECEC:总线矩阵拒绝 → 触发 BusFault / HardFault;
+  stop
+else (是)
+endif
+
+if (② 目标外设组/存储宏已上电且开时钟？) then (否)
+  #FDECEC:PERI_GRx_TIMEOUT_CTL 超时 → BusFault;
+  stop
+else (是)
+endif
+
+if (③ 通过 MPU / SMPU / PPU 权限安检？\n匹配当前核、特权级与 PC) then (否)
+  #FDECEC:保护单元拦截 → MemManage / BusFault;
+  stop
+else (是)
+endif
+
+if (④ 访问 SRAM / Flash 时 SECDED ECC 校验结果？) then (无错)
+  #E8F4F3:正常返回数据 / 完成写入;
+  stop
+elseif (单比特 1-bit 错误) then
+  #FFF4E6:硬件自动纠正返回 + 记 Fault 报告\n(注意：硬件不自动回写修复原存储单元！);
+  stop
+else (双比特 2-bit 错 / 读未初始化冷上电 SRAM)
+  #FDECEC:不可纠正 ECC 错 → 立即触发 BusFault / HardFault;
+  stop
+endif
+@enduml

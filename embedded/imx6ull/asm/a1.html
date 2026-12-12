@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>第 01 章 · 最小可跑：工具链与第一条指令 | i.MX6ULL 学习手册</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/doc-compat.css">
+<link rel="stylesheet" href="../assets/mobile.css">
+<link rel="stylesheet" href="../assets/asm.css">
+</head><body style="--acc:#03d6b4">
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+    <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+    <div class="spacer"></div>
+    <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home hide-sm" href="index.html">☰ 汇编目录</a>
+  <a class="home" href="../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+  <aside id="sidebar">
+    <div class="vol-h">手写 ARM 汇编 · 10 篇</div>
+    <ol>
+      <li><a href="index.html"><span class="no">⌂</span><span>路口目录<span class="sub">篇目总览与读法</span></span></a></li>
+      <li><a href="a0.html"><span class="no">00</span><span>为什么非写不可<span class="sub">三个真实场景，和一笔成本账</span></span></a></li>
+      <li><a href="a1.html" class="active"><span class="no">01</span><span>最小可跑：工具链与第一条指令<span class="sub">编、链接、反汇编，看到自己写的字节</span></span></a></li>
+      <li><a href="a2.html"><span class="no">02</span><span>寄存器与立即数：那道 8 位旋转墙<span class="sub">16 个寄存器、APSR、4096 种立即数</span></span></a></li>
+      <li><a href="a3.html"><span class="no">03</span><span>寻址与栈：地址是怎么算出来的<span class="sub">四种寻址、批量搬运、满递减栈</span></span></a></li>
+      <li><a href="a4.html"><span class="no">04</span><span>函数调用与 AAPCS：lr 为什么必须保<span class="sub">传参、返回、保存责任、栈帧布局</span></span></a></li>
+      <li><a href="a5.html"><span class="no">05</span><span>条件码与分支：两套门，别走错<span class="sub">cmp 的本质、14 个条件、IT 块</span></span></a></li>
+      <li><a href="a6.html"><span class="no">06</span><span>位操作：配置一个寄存器的标准三行<span class="sub">bic/orr/bfi，掩码怎么造出来</span></span></a></li>
+      <li><a href="a7.html"><span class="no">07</span><span>C 与汇编互调：四条约束和两个别省<span class="sub">内联汇编、volatile、memory clobber</span></span></a></li>
+      <li><a href="a8.html"><span class="no">08</span><span>裸机第一条：在这块板子上点灯<span class="sub">关狗、开钟、配脚、定方向</span></span></a></li>
+      <li><a href="a9.html"><span class="no">09</span><span>二十道练习清单<span class="sub">A/B/C 三档，每题都写了验收法</span></span></a></li>
+    </ol>
+    <div class="vol-nav"><a href="../hardware/index.html">硬件入口</a><a href="../juan/index.html">十四卷总览</a></div>
+  </aside>
+  <main class="doc">
+    <div class="doc-kicker">汇编练习 · i.MX6ULL / Cortex-A7 <span>·</span> 第 01 章</div>
+    <div class="ch-head">
+      <h1>最小可跑：工具链与第一条指令</h1>
+      <div class="ch-meta"><span class="hot">第 01 章</span><span>约 22 分钟</span><span>★ 必读</span><span>含互动工具</span></div>
+    </div>
+<h2 id="s1">目标：把「写出来的字」和「跑起来的字节」对上</h2>
+<p>学汇编最怕悬空：看懂了助记符，但不知道它长什么样、放在哪里、怎么跑起来。这一篇只干一件事——<b>建立完整闭环</b>：写一个 <code>.s</code> → 汇编 → 链接 → 反汇编 → 看到自己写的 32 位机器码。</p>
+<p>闭环通了，后面所有知识都能自己验证；闭环没通，你只能信我。</p>
+<h2 id="s2">工具链：装哪几个，各自管什么</h2>
+<p>交叉工具链有两条常用路线，选一条即可：</p>
+<table class="regtbl"><thead><tr><th>工具</th><th>用途</th><th>装哪个包</th></tr></thead><tbody><tr><td class="nm"><code>arm-none-eabi-gcc</code></td><td>裸机 / 无操作系统，<code>-nostdlib</code> 直接用</td><td class="nm"><code>gcc-arm-none-eabi</code></td></tr><tr><td class="nm"><code>arm-linux-gnueabihf-gcc</code></td><td>给 Linux 用户态、内核模块用（armhf，硬浮点）</td><td class="nm"><code>gcc-arm-linux-gnueabihf</code></td></tr><tr><td class="nm"><code>arm-none-eabi-as</code> / <code>ld</code></td><td>汇编器与链接器（通常随 gcc 一起来）</td><td>同上</td></tr><tr><td class="nm"><code>arm-none-eabi-objdump</code></td><td>反汇编、看段布局、看机器码</td><td class="nm"><code>binutils-arm-none-eabi</code></td></tr><tr><td class="nm"><code>gdb-multiarch</code></td><td>连 qemu 或板子，看寄存器/内存/单步</td><td class="nm"><code>gdb-multiarch</code></td></tr><tr><td class="nm"><code>qemu-arm</code> / <code>qemu-arm-static</code></td><td>在电脑上跑 ARM 用户态程序，不用板子</td><td class="nm"><code>qemu-user</code></td></tr></tbody></table>
+<p>装完先验一件事：<code>arm-none-eabi-gcc --version</code> 与 <code>arm-none-eabi-objdump --version</code> 都能出来。出不来就是路径问题，先解决这个，别往下走。</p>
+<h2 id="s3">第一条指令：只做一件事</h2>
+<p>新建 <code>start.s</code>：</p>
+<pre class="asm"><code><span class="c">@ start.s —— 最小可跑的最小</span>
+.syntax unified
+.arm
+.global _start
+_start:
+    <span class="k">mov</span>  r0, <span class="hl">#1</span>
+    b    .<span class="c">              @ 死循环，相当于 while(1);</span></code></pre>
+<p>三行伪指令的含义必须清楚：</p>
+<ul>
+<li><code>.syntax unified</code>：让 ARM 态和 Thumb 态共用一套写法（<code>push</code>、<code>ldr r0, =x</code>、<code>movw</code> 这些统一语法才可用）。<b>写在文件头，别省</b>，否则老式分列语法会让你怀疑人生。</li>
+<li><code>.arm</code>：这一段按 32 位 ARM 指令集汇编。对应 <code>.thumb</code> / <code>.thumb_func</code>（后者还要告诉链接器这是 Thumb 函数，否则 <code>bl</code> 会跳错模式）。</li>
+<li><code>.global _start</code>：把 <code>_start</code> 导出成全局符号，链接器才看得见。</li>
+</ul>
+<p>编译、链接、反汇编：</p>
+<pre class="asm"><code>arm-none-eabi-gcc -c -march=armv7-a -marm start.s -o start.o
+arm-none-eabi-ld -Ttext=0x80000000 -e _start start.o -o start.elf
+arm-none-eabi-objdump -d start.elf</code></pre>
+<div class="note">注意 <code>-Ttext=0x80000000</code>：这是 <b>DDR 的起始地址</b>，它隐含一个前提——DDR 已经被初始化好了。纯指令练习不必上板（<code>objdump</code> 就够验收），但真要在板子上跑，得先回答「谁把代码搬到这里、DDR 是谁配的」。</div>
+<h2 id="s4">真上板：DDR 在什么时候才需要初始化</h2>
+<p><code>mov r0,#1; b .</code> 这两条指令本身没有任何问题，能跑；跑起来就是原地死循环。决定它「能不能跑」的是三件事：链接地址有没有对上、谁把镜像搬过去、DDR 有没有起来。</p>
+<table class="regtbl"><thead><tr><th>运行方式</th><th>代码被放到哪</th><th>DDR 谁初始化</th><th>需要自带 IVT/DCD 吗</th></tr></thead><tbody><tr><td class="nm">u-boot 命令行 <code>go</code></td><td>DDR（你 <code>load</code> 进去的）</td><td>u-boot 早就配好了</td><td>不需要</td></tr><tr><td class="nm"><code>uuu</code> / MFG Tool 下载</td><td>默认 OCRAM，也可选 DDR</td><td>工具按自带的 DCD 配</td><td>工具会处理</td></tr><tr><td class="nm">SD/eMMC 冷启动</td><td>DDR</td><td><b>Boot ROM 按你镜像头里的 DCD 配</b></td><td><b>必须</b>，否则 Boot ROM 根本不理你的镜像</td></tr></tbody></table>
+<p>所以：</p>
+<ul>
+<li><b>只想验指令</b>：链接到片内 OCRAM，完全不碰 DDR。</li>
+<p>  ``<code>bash   arm-none-eabi-ld -Ttext=0x00900000 -e _start start.o -o start.elf   arm-none-eabi-objcopy -O binary start.elf start.bin   </code>`<code>   i.MX6ULL 的 OCRAM 在 </code>0x00900000<code>（容量以 RM 的 Memory Map 为准），用 </code>uuu` 直接下进去就能跑。<b>这条路不需要 DCD、不需要 DDR。</b></p>
+<li><b>要从卡上冷启动</b>：必须有 IVT + DCD。DCD 就是那张「先把 IOMUX、时钟、DDR 参数写进寄存器」的表，Boot ROM 读完它、DDR 通了，才跳到你的入口。这也是为什么裸机镜像要用 <code>mkimage</code>/MFG Tool 生成头部，而不是把 <code>.bin</code> 直接 <code>dd</code> 到卡首。</li>
+<li><b>两条路的共同坑</b>：POR 后看门狗可能已经使能，代码跑不到几秒就被复位，看起来像「跑飞了」。开头先清 <code>WDOG1</code>（<code>0x020BC000</code>）的使能位再干活。</li>
+</ul>
+<p>反汇编输出长这样：</p>
+<pre class="asm"><code>80000000 &lt;_start&gt;:
+80000000:   e3a00001    mov  r0, <span class="hl">#1</span>
+80000004:   eafffffe    b    80000000 &lt;_start&gt;</code></pre>
+<p><b>逐列读，这是本篇最重要的一件事：</b></p>
+<ol>
+<li>第一列是<b>地址</b>（<code>0x80000000</code>、<code>0x80000004</code>），差值 4 —— ARM 态指令定长 32 位。</li>
+<li>第二列是<b>机器码</b>（<code>e3a00001</code>），也就是真正写进 flash 的四个字节。小端存放，实际字节序列是 <code>01 00 a0 e3</code>。</li>
+<li>第三列是<b>助记符</b>，第四列是<b>操作数</b>。</li>
+<li><code>b .</code>（跳到自己）被编成 <code>eafffffe</code>：<code>0xEA</code> 是 B 的操作码，低 24 位 <code>0xFFFFFE</code> 是「相对 pc 的偏移 -8」——因为 pc 在读指令时已经指向下一条（+8 流水线偏移），所以「跳到自己」的偏移是 -2 条指令。</li>
+</ol>
+<div class="note">想验证「pc 指向下一条」这件事：把 <code>b .</code> 改成 <code>b .+8</code>，机器码的偏移会变成 0。这个练习比背十遍「ARM 流水线」都有效。</div>
+<h2 id="s5">ARM 态与 Thumb-2：为什么你在板子上看到的反汇编长得不一样</h2>
+<p>同一段代码，用 <code>-mthumb</code> 编译：</p>
+<pre class="asm"><code>arm-none-eabi-gcc -c -march=armv7-a -mthumb start.s -o start_t.o
+arm-none-eabi-objdump -d start_t.o</code></pre>
+<p>输出会变成 2 字节一条（或 2+2 组成 32 位）：</p>
+<pre class="asm"><code>0:   b580        push   {r7, lr}
+2:   466f        mov    r7, sp
+...</code></pre>
+<p>差别不只是「短」。<b>ARMv7-A 的 Thumb-2 是混合编码</b>：常用指令压到 16 位，需要立即数大、寄存器号高的指令仍是 32 位。带来的后果：</p>
+<ul>
+<li>代码体积小约 30%，i-cache 压力小，所以 <b>Linux 内核、armhf 用户态默认都是 Thumb-2</b>。</li>
+<li><b>条件执行受限</b>：ARM 态可以随便给指令加 <code>eq/ne/lt</code> 后缀；Thumb 态只有 <code>b</code> 系列能带条件，其余条件指令必须包在 <code>IT</code> 块里（05 篇细讲）。</li>
+<li>反汇编里会出现「地址 +2 不 +4」的情况，看起来像错位，其实是 16/32 位混排，正常。</li>
+</ul>
+<p>你在板子上 <code>objdump -d</code> 内核模块，看到的大多是这种混排。别以为是工具坏了。</p>
+<h2 id="s6">常量池：<code>ldr r0, =0x12345678</code> 的真身</h2>
+<p>手写时最常用的一条伪指令是 <code>ldr r0, =值</code>。它不是一条指令，而是汇编器的约定：</p>
+<pre class="asm"><code>    <span class="k">ldr</span>  r0, =0x12345678<span class="c">     @ 汇编器处理：把常数塞进常量池，再生成一条 PC 相对的 ldr</span></code></pre>
+<p>编译后变成：</p>
+<pre class="asm"><code>   4:  e59f0008    ldr  r0, [pc, <span class="hl">#8</span>]     @ 去 pc+8 的地方取数
+   8:  ...
+   c:  12345678                          @ 常量池里躺着这个字</code></pre>
+<p>这一步很关键，因为它解释了两个日常现象：</p>
+<ol>
+<li>为什么反汇编里会突然出现一堆看着不像代码的「数据」——那是常量池，被夹在函数之间。</li>
+<li>为什么 <code>ldr r0, =x</code> 是「取内存」而不是「取立即数」——它真的在访存，而且 PC 相对，所以位置无关代码里也能用。</li>
+</ol>
+<h2 id="s7">跑起来：不用板子也能验</h2>
+<p>裸机二进制没法直接在本机跑，但你有两条退路：</p>
+<p><b>退路一：qemu 用户态（验 C 和简单汇编逻辑）</b></p>
+<pre class="asm"><code>arm-linux-gnueabihf-gcc -static -o hello hello.s
+qemu-arm ./hello</code></pre>
+<p><b>退路二：qemu 系统态（验裸机、验向量表）</b></p>
+<pre class="asm"><code>qemu-system-arm -M vexpress-a9 -kernel start.elf -nographic</code></pre>
+<p>vexpress-a9 是 Cortex-A9，不是 A7，但指令集与异常模型同族，用来验「关狗/设栈/向量表」这类骨架足够。真正的外设地址只有板子有。</p>
+<p><b>退路三（推荐）：直接看反汇编，不上板。</b> 90% 的练习（立即数、条件码、栈、位域）用 <code>objdump -d</code> 就能验收，这是最快的学习回路。</p>
+<h2 id="s8">工具：把这些指令一条条走一遍</h2>
+<p>下面这个单步台内置六段程序（算术、循环、函数调用、内存、位域、有符号比较）。每点一次「单步执行」，它会告诉你：这条指令动了哪个寄存器、标志位怎么变、栈上多了什么。<b>先在这里把 04 篇要讲的 <code>push/pop</code> 和 <code>bl/bx lr</code> 看明白，再看文字</b>，效率高得多。</p>
+<div class="tool">
+  <h4>单步台 · 看每条指令到底改了哪个寄存器（先选一段，再点单步）</h4>
+  <div class="sim-row">
+    <select id="simProg"></select>
+    <button class="tbtn" id="simStep">单步执行 →</button>
+    <button class="tbtn" id="simRun">执行到底</button>
+    <button class="tbtn" id="simReset">重置</button>
+  </div>
+  <div class="sim-body">
+    <div class="sim-code" id="simCode"></div>
+    <div>
+      <div class="regs" id="simRegs"></div>
+      <div class="flags" id="simFlags"></div>
+      <div class="mem" id="simMem"></div>
+    </div>
+  </div>
+  <div class="sim-note" id="simNote">选一段程序，然后一步一步走。橙色框是这一步改动的寄存器，绿色标志位是这一步置起来的。</div>
+</div>
+<p>建议按这个顺序玩：</p>
+<ol>
+<li>选 <b>A · 算术与标志位</b>，单步走完。重点看 <code>cmp r2, #0</code> 之后 Z 变 1，然后 <code>addeq</code> 真的执行了（r3 从 0 变 1）。</li>
+<li>选 <b>B · 循环</b>，走两轮就明白 <code>cmp + blt</code> 怎么把控制权拉回去。</li>
+<li>选 <b>C · 函数调用</b>，盯住 <code>lr</code>：<code>bl</code> 把它写成返回地址，<code>push {lr}</code> 把它存进栈，<code>bx lr</code> 又把 pc 拉回去。<b>这就是 04 篇的全部内容。</b></li>
+</ol>
+<h2 id="s9">本篇验收</h2>
+<ul>
+<li>能说出 <code>mov r0,#1</code> 的机器码里哪几位是操作码、哪几位是立即数（<code>e3a00001</code>：<code>e3a</code> 是「mov 立即数」的编码头，低 12 位是立即数 1）。</li>
+<li>能解释 <code>b .</code> 为什么编成偏移 -8。</li>
+<li>能说出「内核为什么用 Thumb-2」，以及 Thumb 态下条件执行受限在哪。</li>
+<li>能解释 <code>ldr r0, =0x12345678</code> 为什么会变成「PC 相对访存 + 常量池」。</li>
+<li>单步台里 C 程序走完后，<code>r0</code> 是 7，<code>sp</code> 回到起始值（栈必须平衡）。</li>
+</ul>
+<p>做完这五条，再进 02：那里有一个 4096 种可能的世界在等你。</p>
+<div class="pager">
+      <a href="a0.html"><span>上一篇</span><b>← 00 为什么非写不可</b></a>
+      <a href="index.html"><span>目录</span><b>篇目总览</b></a>
+      <a class="nx" href="a2.html"><span>下一篇</span><b>02 寄存器与立即数：那道 8 位旋转墙 →</b></a>
+    </div>
+  </main>
+</div>
+<script src="../assets/asm-tools.js"></script>
+</body>
+</html>

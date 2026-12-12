@@ -1,0 +1,170 @@
+<!doctype html><html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GIC 与定时器 · 卷 07 | i.MX6ULL 学习手册</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/viz.css">
+<link rel="stylesheet" href="../assets/iviz.css">
+<link rel="stylesheet" href="../assets/anim2.css">
+<link rel="stylesheet" href="../assets/anim.css">
+<link rel="stylesheet" href="../assets/cpu3.css">
+<link rel="stylesheet" href="../assets/ikit.css">
+<link rel="stylesheet" href="../assets/doc-compat.css">
+<link rel="stylesheet" href="../assets/mobile.css">
+<script src="../assets/readmode.js"></script>
+<script src="../assets/ikit.js" defer></script>
+<script src="../assets/anime.iife.min.js" defer></script>
+<script src="../assets/viz.js" defer></script>
+<script src="../assets/iviz.js" defer></script>
+<script src="../assets/anim2.js" defer></script>
+<script src="../assets/cpu3.js" defer></script>
+<script src="../assets/cpu-cycle.js" defer></script>
+<script src="../assets/catalog.js" defer></script>
+<script src="../assets/sidebar.js" defer></script>
+</head><body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+    <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+    <div class="spacer"></div>
+    <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home hide-sm" href="../juan/j07.html">☰ 本卷目录</a>
+  <a class="home" href="../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+<aside id="sidebar" data-root="../" data-page="docs/course-39.html"></aside>
+<main class="doc">
+  <div class="doc-kicker">卷 07<span>·</span>芯片与硬件底座<span>·</span>07.03</div>
+  <h1>GIC 与定时器</h1>
+  <p class="lede">上百个中断源不可能各占一个 CPU 引脚。它们汇到一个「中断调度中心」——GIC，由它排队、定优先级、再向 CPU 报一个中断号。而「时间」这件事，也靠一个定时器不停打断来实现。这两个东西合起来，构成了内核的「心跳」。</p>
+  <div class="doc-chips">
+    <span class="hot">★ 一读</span>
+    <span>纯读约 1 小时</span>
+    <span>左侧是本卷目录</span>
+    <span>理论为主 · 实作可跳</span>
+  </div>
+
+
+
+    
+    
+
+    <div class="viz" data-kind="map" data-title="GIC 把中断号分成三类" data-sub="不同来源，不同编号段" data-json='{"rows":[{"segs":[{"n":"SGI 0-15","d":"软件触发（核间）","c":"cy","size":2},{"n":"PPI 16-31","d":"每核私有（定时器）","c":"vi","size":2},{"n":"SPI 32-255","d":"外设共享（UART/GPIO）","c":"or","size":3},{"n":"保留 256+","d":"扩展/未用","c":"gray","size":2}],"ptr":"GIC 中断号空间"}],"note":"设备树里的 <code>interrupts</code> 填的就是这些号：SPI 从 32 起、PPI 16~31。填成引脚号是最常见的错误。"}'></div>
+
+    <div class="card">
+      <h4>这一课要回答的问题</h4>
+      <p>① GIC 内部有哪两部分？② SPI / PPI / SGI 差在哪？③ 中断优先级怎么生效？④ 内核里 tick 从哪个定时器来？⑤ 高精度定时器怎么做到微秒级？</p>
+    </div>
+
+    <h2 id="s1">1. GIC 的两部分</h2>
+
+    <ul>
+      <li><b>Distributor</b>：管所有中断源——使能、优先级、分组、目标 CPU。</li>
+      <li><b>CPU Interface</b>：每核一个，向 CPU 报中断（IRQ/FIQ）、应答（IAR）、结束（EOIR）。</li>
+    </ul>
+
+    <p>典型流程：外设拉线 → Distributor 记录 pending → 按优先级选一个 → 通过 CPU Interface 发给某个核 → 内核读 IAR 拿到中断号 → 处理完写 EOIR。</p>
+
+    <p><b>只读 IAR 而不写 EOIR，会导致这个中断永远不再触发</b>——这是新手写裸机中断最常见的坑。</p>
+
+    <h2 id="s2">2. 三类中断号</h2>
+
+    <table>
+      <thead><tr><th>类型</th><th>编号</th><th>来源</th><th>用途</th></tr></thead>
+      <tbody>
+        <tr><td>SGI</td><td>0~15</td><td>软件写寄存器触发</td><td>核间唤醒、IPI（如 TLB shootdown）</td></tr>
+        <tr><td>PPI</td><td>16~31</td><td>每核私有时钟/定时器</td><td>本地 tick、性能计数器</td></tr>
+        <tr><td>SPI</td><td>32~255</td><td>外部设备</td><td>UART、GPIO、DMA、网卡</td></tr>
+      </tbody>
+    </table>
+
+    <p>PPI 是「每核私有」：同一个中断号在每个核上各有一份，适合本地定时器。SPI 可以路由到指定核，也可以广播。</p>
+
+    <h2 id="s3">3. 定时器：内核的心跳</h2>
+
+    <pre><code># i.MX6ULL 上可用的几类
+# 1) GPT（通用定时器）：可做 PWM、输入捕获、周期中断
+# 2) EPIT：增强型周期中断定时器，专为 tick 设计
+# 3) ARM Generic Timer：A7 内置，每核一个，精度高
+
+# 内核里的层次
+clocksource   # 提供「现在几点」（读计数器）
+clockevent    # 提供「N 纳秒后叫我」（编程比较值）
+tick          # 周期性调度时机（可配置 NO_HZ 关掉）
+hrtimer       # 高精度定时器，微秒级</code></pre>
+
+    <p>你会发现内核把「计时」拆成两件事：<b>一个是「读时间」，一个是「定闹钟」</b>。前者要稳定（clocksource 打分选最优），后者要精确（clockevent 用硬件比较寄存器）。</p>
+
+    <h2 id="s4">4. 与 Linux 的接缝</h2>
+
+    <div class="viz" data-kind="compare" data-title="周期 tick 与 NO_HZ" data-sub="省电与实时性的取舍" data-json='{"bad":{"t":"周期 tick（CONFIG_HZ=100/250/1000）","items":["每 1/HZ 秒必被打断一次","调度检查、统计、计时都靠它","空闲时也照样打断（浪费电）","实现简单、行为确定"]},"good":{"t":"NO_HZ_IDLE / NO_HZ_FULL","items":["空闲时关掉 tick，省电明显","有任务时按需定时","适合电池设备","实时性仍由高精度定时器保证"]},"note":"在电池设备上，NO_HZ 能把空闲功耗降一大截；但调试时注意——「没有 tick」会让某些基于 jiffies 的老代码行为异常。"}'></div>
+
+    <pre><code># 看中断分布与定时器
+cat /proc/interrupts | head -20
+cat /sys/devices/system/clocksource/clocksource0/current_clocksource
+grep CONFIG_HZ /boot/config-$(uname -r)</code></pre>
+
+    <h2 id="s5">5. 三条常见误解</h2>
+
+    <div class="viz" data-kind="compare" data-title="关于 GIC 的误解" data-sub="左边是想当然，右边是实际" data-json='{"bad":{"t":"想当然","items":["中断号就是 GPIO 引脚号","读了 IAR 就自动清中断","所有中断都能随便路由到任意核"]},"good":{"t":"实际","items":["中断号是 GIC 编号，引脚号是另一套；要查手册映射表","必须写 EOIR 才算结束，否则不再触发","部分中断有亲和性限制，需按手册设置目标核"]},"note":"第一条是写裸机中断时的头号错误：按引脚号算中断号，结果 handler 永远不被调用，还以为是「中断没开」。"}'></div>
+
+    <h2 id="s6">6. 自测与动手</h2>
+
+    <div class="q"><span class="n">1</span><p>GIC 的 Distributor 与 CPU Interface 各管什么？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>Distributor 管所有源的使能/优先级/路由；CPU Interface 负责向某个核报中断、应答与结束。</p>
+    </div></details>
+
+    <div class="q"><span class="n">2</span><p>SGI 用来做什么？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>核间中断（IPI），如唤醒其它核、请求 TLB 刷新、调度 IPI。</p>
+    </div></details>
+
+    <div class="q"><span class="n">3</span><p>clocksource 与 clockevent 的区别？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>clocksource 用来「读现在的时间」；clockevent 用来「设定下一次中断时刻」。</p>
+    </div></details>
+
+    <div class="q"><span class="n">4</span><p>为什么必须写 EOIR？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>通知 GIC「这个中断处理完了」，否则它保持 active 状态，后续同源中断不再投递。</p>
+    </div></details>
+
+    <div class="q"><span class="n">5</span><p>NO_HZ 省电的原理？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>空闲时停掉周期 tick，让 CPU 真正进入低功耗；有任务时再按需编程定时器。</p>
+    </div></details>
+
+    <div class="steps">
+      <ol>
+        <li>查手册找到 UART1 的 GIC 中断号，与设备树里的对照。</li>
+        <li>在 <code>/proc/interrupts</code> 里找到它并观察计数增长。</li>
+        <li>用 <code>cat /sys/devices/system/clocksource/.../current_clocksource</code> 看当前时钟源。</li>
+        <li>写裸机代码：使能一个 GPT 中断，验证「不写 EOIR 就不再触发」。</li>
+      </ol>
+    </div>
+
+    <div class="note">
+      <b>下一课预告</b>
+      中断与总线都通了，接下来讲具体的存储与外设：第 40 课讲 eMMC/SD、NAND、LCD、I2C/SPI 这些你在板子上真正会碰到的东西。
+    </div>
+
+  
+    <div class="iviz" data-kind="slider" data-iviz="1" data-json='{"title":"改分频，看每秒 tick 几次","hint":"24MHz 晶振示意","label":"定时器分频值","unit":"","min":1,"max":4096,"step":1,"value":24,"presets":[{"t":"分频 24 → 1MHz","v":24},{"t":"1kHz 心跳","v":24000},{"t":"最小分频","v":1}],"note":"tick 是内核的心跳：每次 tick 检查要不要抢占、更新 jiffies。tick 太粗，调度精度差；太细，中断开销吃满 CPU。现在多用 NO_HZ 按需触发。","out":[{"k":"计数频率","expr":"(24000000 / v / 1000).toFixed(2)","unit":" kHz"},{"k":"每 tick 周期","expr":"(v / 24).toFixed(2)","unit":" us"},{"k":"每秒 tick","expr":"(24000000 / v / 1000).toFixed(0)","unit":" k"}]}'></div>
+  
+
+
+
+<div class="rm-bridge">
+  <div class="rb-h">🧭 延伸对照：直达对应芯片手册白板 / 实战指南</div>
+  <div class="rb-links"><a href="../rm/c03.html"><code>白板</code> RM03 中断号总表 →</a><a href="../rm/c24.html"><code>白板</code> RM24 EPIT 定时器 →</a><a href="../rm/c30.html"><code>白板</code> RM30 GPT 定时器 →</a></div>
+</div>
+<nav class="pager">
+  <a href="course-38.html"><span>← 上一篇</span><b>总线</b></a>
+  <a class="nx" href="course-40.html"><span>下一篇 →</span><b>存储与外设</b></a>
+</nav>
+<footer class="doc-foot">本篇属于《i.MX6ULL · 从比特到产品》十四卷主线，共 113 篇。左侧是本卷篇目；「动手 / 实作」段落默认折叠，右下角可一键展开。</footer>
+</main>
+</div>
+</body></html>

@@ -1,0 +1,1376 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta name="robots" content="noindex, nofollow">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>x10 · AUTOSAR BSW 中的 XCP 栈与 VZC-1 逐参数拆解 | XCP 从零到大神</title>
+  <link rel="stylesheet" href="assets/xcp.css">
+  <script src="assets/xcp-stage.js"></script>
+  <script src="assets/xcp-labs.js"></script>
+  <script src="assets/xcp-nav.js" defer></script>
+</head>
+<body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+  <div class="brand"><span class="dot"></span>XCP 从零到大神</div>
+  <div class="spacer"></div>
+  <button type="button" class="top-btn" data-open-search>🔍 搜索 (/)</button>
+  <label for="navChk" class="nav-btn">☰ 目录</label>
+  <a class="top-btn" href="index.html">⌂ 总目录</a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+  <aside id="sidebar" aria-label="XCP 教程目录">
+    <div class="vol-h">XCP 从零到大神 · 15 章</div>
+    <ol>
+      <li><a href="index.html"><span class="no">目录</span><span>全书总目录与学习路线</span></a></li>
+      <li><a href="x00.html"><span class="no">x00</span><span>XCP 是什么：3 分钟直觉入门</span></a></li>
+      <li><a href="x01.html"><span class="no">x01</span><span>汽车标定与测量全景</span></a></li>
+      <li><a href="x02.html"><span class="no">x02</span><span>XCP 协议基石与报文帧解剖</span></a></li>
+      <li><a href="x03.html"><span class="no">x03</span><span>主从握手、连接与保护解锁</span></a></li>
+      <li><a href="x04.html"><span class="no">x04</span><span>在线测量：Polling vs DAQ vs STIM</span></a></li>
+      <li><a href="x05.html"><span class="no">x05</span><span>在线标定与页切换 CAL / PAG</span></a></li>
+      <li><a href="x06.html"><span class="no">x06</span><span>硬件 Overlay 原理与实战</span></a></li>
+      <li><a href="x07.html"><span class="no">x07</span><span>ECU 刷写 PGM 与内存布局</span></a></li>
+      <li><a href="x08.html"><span class="no">x08</span><span>A2L 描述文件深度解析</span></a></li>
+      <li><a href="x09.html"><span class="no">x09</span><span>传输层详解：CAN/CAN-FD 与以太网</span></a></li>
+      <li><a href="x10.html" class="active" aria-current="page"><span class="no">x10</span><span>AUTOSAR BSW 中的 XCP 栈</span></a></li>
+      <li><a href="x11.html"><span class="no">x11</span><span>上位机实战：CANape 与自建客户端</span></a></li>
+      <li><a href="x12.html"><span class="no">x12</span><span>高频踩坑、故障诊断与量产边界</span></a></li>
+      <li><a href="x13.html"><span class="no">x13</span><span>参考资料与官网索引</span></a></li>
+      <li><a href="x14.html"><span class="no">x14</span><span>XCP 命令大字典（全 62 条）</span></a></li>
+    </ol>
+  </aside>
+  <main class="doc">
+    <div class="doc-kicker">x10 · 全书核心实战章 · AUTOSAR Classic Platform BSW</div>
+    <h1>AUTOSAR BSW 中的 <em>XCP 栈</em> 与 VZC-1 逐参数拆解</h1>
+    <div class="doc-meta">
+      <span class="meta-pill">先修：x04, x06, x09</span>
+      <span class="meta-pill">依据：AUTOSAR SWS XCP R22-11 (Doc 412) [R5]</span>
+      <span class="meta-pill">4 张离线 PlantUML 图 · 三个交互实验室 · 40+ 参数 · 12 道自测</span>
+    </div>
+    <p class="lede">
+      懂协议只是纸上谈兵，真正进了量产项目，打开 DaVinci Configurator / EB tresos，满屏都是 <code>EcuC</code>、<code>CanIf</code>、<code>PduR</code>、<code>XcpGeneral</code>、<code>XcpEventChannel</code>、<code>BswM</code>、<code>Os</code>——改错一个勾，发 <a href="x14.html#cmd-CONNECT"><code>CONNECT (0xFF)</code></a> 就彻底石沉大海。本章把虚构三核区域控制器 <strong>VZC-1</strong> 的整条 XCP 配置链从最底层的 CAN 硬件邮箱一路拆到最上层的 <code>CalAdapter</code>，每一个关键参数都讲清<strong>含义 → 取值 → 理由 → 改错后果</strong>，并把多核并发、DTO 队列、量产门控这些“协议书里没有、集成时必踩”的硬核问题一次讲透。
+    </p>
+
+    <h2 id="goals">0. 学习目标、先修与读完能做什么</h2>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>项目</th><th>内容</th></tr></thead>
+        <tbody>
+          <tr><td><strong>先修</strong></td><td>x04（DAQ/ODT/Entry 层级与动态分配）、x06（Overlay 与 D-Cache）、x09（CAN-FD 与以太网帧格式）；知道 AUTOSAR 分层（MCAL / ECU 抽象 / 服务 / RTE）即可，不要求会用某家配置工具。</td></tr>
+          <tr><td><strong>能力 1</strong></td><td>给定一份 Xcp 配置，能沿 <code>CAN ID → CanIfRxPdu → (PduR) → XcpRxPdu</code> 逐跳验证，并在 Rx 与 Tx 两个方向各找出至少 5 种“漏一环就丢包/卡死”的配置错误（实验 L10-C 可练习）。</td></tr>
+          <tr><td><strong>能力 2</strong></td><td>说清 Xcp 公共 API 的调用者、所在核/任务、可重入性与误用后果；知道 DET 只有 4 个错误码、哪些问题 DET 根本查不出来。</td></tr>
+          <tr><td><strong>能力 3</strong></td><td>手算 <code>DYNAMIC_AREA_SIZE</code>、DTO 突发深度与 Event 耗时；能判断 6144 B 是否够用、环形队列该配几槽。</td></tr>
+          <tr><td><strong>能力 4</strong></td><td>写出跨核单写单读无锁环形缓冲（含内存屏障）和 <code>CalAdapter</code> 的完整接口骨架；解释 Spinlock 方案为什么在 5 ms 任务里也可能出毛病。</td></tr>
+          <tr><td><strong>能力 5</strong></td><td>读懂 <code>Xcp_Cfg.h</code> / <code>Xcp_PBcfg.c</code> 里 PC/LT/PB 三类配置的分野，完成 8 B→CAN-FD 64 B 的 7 处联动升级和 UDP 5555 的新增。</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout ref">
+      <div class="callout-title">1 分钟生活类比：XCP 模块在 AUTOSAR 里的位置像“园区里的定制快递分拣站”</div>
+      <div>
+        <strong>MCAL Can</strong> 是园区大门保安，只管按物理信号收发 CAN 帧；<strong>CanIf</strong> 是物流分拨台，按门牌号（CAN ID <code>0x7A0</code>/<code>0x7B0</code>）把快递分给不同的楼；<strong>PduR</strong> 是园区总调度，一张路由表决定包裹去哪栋楼；<strong>Xcp</strong> 就是标定专用分拣站，拿到包裹拆出 PID（<code>0xFF</code>/<code>0xF0</code>/<code>0xD5</code>）干活；<strong>BswM + CalAdapter</strong> 是园区物业经理，决定大门今天开不开（量产默认关）、以及要不要把货架（Overlay）切到 RAM 工作页。类比到此为止——下面全是字节和寄存器。
+      </div>
+    </div>
+
+    <h2 id="two-arch">一、BSW 全栈拓扑：Xcp 与周边模块的分工</h2>
+    <p>
+      先建立全局观。AUTOSAR Classic 把 XCP 做成一个<strong>通信服务层模块</strong>（SWS 文档号 412）：它向下通过 <code>CanIf</code> / <code>SoAd</code>（也可以是 <code>FrIf</code>）收发 PDU，向上暴露 <code>Xcp_Event()</code> 给应用或 RTE 触发采样，横向依赖 OS（时间戳/自旋锁）、Det（开发期错误）、EcuM/BswM（初始化与模式）。<strong>协议本身（命令分派、DAQ 引擎）在 Xcp 里，芯片相关的东西（Overlay、Cache、Flash）不在 Xcp 里</strong>——这条边界就是 <code>CalAdapter</code> 存在的理由。
+    </p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>模块</th><th>与 Xcp 的关系</th><th>VZC-1 中的具体承担</th><th>集成时最常见的出错点</th></tr></thead>
+        <tbody>
+          <tr><td><code>Can</code>（MCAL）</td><td>硬件收发邮箱，不认识 XCP</td><td>MCMCAN 消息 RAM：变体 A 每元素 8 B，变体 B 每元素 64 B + BRS</td><td>元素大小没改成 64 B，长 ODT 被硬件截断</td></tr>
+          <tr><td><code>CanIf</code></td><td>按 CAN ID 找 <code>RxPdu</code>，向上回调 <code>Xcp_CanIfRxIndication</code>；Tx 完成回调 <code>Xcp_CanIfTxConfirmation</code></td><td>2 个连接 = 2 个 RxPdu + 2 个 TxPdu</td><td><code>UserRxIndicationUL</code>/<code>UserTxConfirmationUL</code> 选错或为空</td></tr>
+          <tr><td><code>PduR</code>（可选）</td><td>多总线统一路由，Xcp 与总线之间多一跳 PDU ID 映射</td><td>VZC-1 默认<strong>不</strong>经 PduR（CAN 直连），以太网口演示经 PduR</td><td>只配了 Rx 路径，忘了 Tx 路径与 TxConfirmation 回传路径</td></tr>
+          <tr><td><code>SoAd</code> / <code>TcpIp</code> / <code>EthIf</code></td><td>UDP/TCP 套接字 → PDU；<code>Xcp_SoAdRxIndication</code>、<code>Xcp_SoAdTxConfirmation</code></td><td>UDP 5555，<code>MAX_CTO=252 / MAX_DTO=1468</code></td><td><code>SoAdSocketLocalPort</code> 与 A2L 端口不一致；套接字 PDU 长度小于 DTO</td></tr>
+          <tr><td><code>Os</code></td><td>提供周期任务（<code>Xcp_MainFunction</code>）、计数器（时间戳）、多核 Spinlock</td><td>CPU1 5 ms 任务；<code>SystemTimer</code> 计数器 1 μs 分辨率</td><td>MainFunction 周期与 <code>XcpMainFunctionPeriod</code> 不一致，超时计时全部漂移</td></tr>
+          <tr><td><code>EcuM</code> / <code>BswM</code></td><td>调用 <code>Xcp_Init</code>；根据模式规则触发 <code>Xcp_Control</code>/<code>Xcp_SetTransmissionMode</code></td><td>EcuM 阶段 InitList 顺序固定；BswM 规则监听 UDS 会话与车速</td><td><code>Xcp_Init</code> 排在 <code>CanIf_Init</code> 之前，或 BswM 无条件使能</td></tr>
+          <tr><td><code>Det</code></td><td>开发期错误出口（4 个错误码，见下文 API 表）</td><td>开发台架 <code>XcpDevErrorDetect=TRUE</code>，量产 FALSE</td><td>以为 DET 能发现错配的 PDU 长度——它发现不了</td></tr>
+          <tr><td><code>Gpt</code> / <code>StbM</code> / OS Counter</td><td>时间戳源（具体取哪个由实现/配置决定，<em>实现相关</em>）</td><td>OS Counter 封装 STM，1 μs；不用 Gpt 以免占定时器通道</td><td>用各核本地计数器 → 三核 DAQ 时间戳互相漂移</td></tr>
+          <tr><td><code>NvM</code></td><td>标定固化（<code>STORE_CAL_REQ</code> → 写 NvM 块）</td><td>由 <code>CalAdapter</code> 驱动，不由 Xcp 直接调用</td><td>NvM 写块期间收到 <code>SET_CAL_PAGE</code> 无处理 → 应返回 ERR_CMD_BUSY</td></tr>
+          <tr><td><code>Dcm</code></td><td>UDS 0x27 安全访问；通过回调通知 <code>CalAdapter</code></td><td>量产门控：解锁成功 + 工程标志 + 车速为 0</td><td>只检查了会话类型，没检查安全等级</td></tr>
+          <tr><td><code>CalAdapter</code>（CDD）</td><td>Xcp 的“芯片侧助手”：切页、拷贝页、Overlay、D-Cache、使能门控</td><td>跑在 CPU2 10 ms，向 Xcp 注册页切换回调</td><td>切页回调在 CPU1 的 Xcp 上下文里被调用，却去操作 CPU2 私有寄存器</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>1.1 两种 CAN 接入方案：直连 CanIf vs 经 PduR</h3>
+    <p>
+      SWS XCP [R5] 的回调命名（<code>Xcp_CanIfRxIndication</code>、<code>Xcp_SoAdRxIndication</code> 等）是按“下层模块实例化”生成的——这就是<strong>直连</strong>的标准形态。<strong>经 PduR</strong> 是多总线域控制器常见的工程扩展：回调名与 PduR 上层接口的生成规则由具体厂商决定（下表与图中的 <code>Xcp_RxIndication</code>/<code>PduR_XcpTransmit</code> 仅为示意，<em>工程经验，非 SWS 强制</em>）。
+    </p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>接入方案</th><th>收发调用链</th><th>优点</th><th>局限与配置注意点</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><strong>方案 1：CanIf 直连 Xcp（SWS 标准形态）</strong></td>
+            <td><code>CanIf → Xcp_CanIfRxIndication()</code><br><code>Xcp → CanIf_Transmit()</code><br><code>CanIf → Xcp_CanIfTxConfirmation()</code></td>
+            <td>少一层路由，Rx 中断到 Xcp 的延迟最低，RAM/ROM 最省；PDU ID 只有“CanIf↔Xcp”一层映射</td>
+            <td>需在 <code>CanIfRxPduUserRxIndicationUL</code>/<code>CanIfTxPduUserTxConfirmationUL</code> 选 <code>XCP</code>；无法做跨网段透传</td>
+          </tr>
+          <tr>
+            <td><strong>方案 2：经 PduR / SoAd 统一路由</strong></td>
+            <td><code>CanIf/SoAd → PduR → Xcp</code><br><code>Xcp → PduR → CanIf/SoAd</code><br><code>CanIf → PduR → Xcp（TxConf）</code></td>
+            <td>CAN、CAN-FD、Ethernet 多连接一张路由表管理；支持网关场景（外部诊断仪经域控转发到子节点的 XCP）</td>
+            <td>三层 PDU ID 映射：<code>CanIfRxPdu → EcuC Pdu → PduRSrcPdu/PduRDestPdu → XcpRxPdu</code>，漏一环就丢包；Tx 方向还要为 <strong>TxConfirmation 回传</strong>单独检查</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <figure class="puml-fig">
+      <div class="fig-head">
+        <span>图 10-1 · AUTOSAR BSW XCP 栈、双连接路由与 CalAdapter 协同架构（VZC-1）</span>
+        <span>diagrams/09_autosar_bsw_xcp_stack.svg</span>
+      </div>
+      <div class="fig-scroll">
+        <img src="diagrams/09_autosar_bsw_xcp_stack.svg" alt="AUTOSAR BSW XCP 架构图">
+      </div>
+      <figcaption>读图要点：自上而下依次是应用/CalAdapter → BSW 服务 → Xcp → CanIf/SoAd → MCAL。注意 <code>Xcp_Event</code> 来自多核应用任务，而 <code>Xcp_Control</code> 来自 CalAdapter——两条“向下指向 Xcp”的箭头来自不同的核，这是第六节多核并发问题的根源。</figcaption>
+    </figure>
+
+    <h3>1.2 XCP on Ethernet 路径（SoAd / TcpIp / EthIf）</h3>
+    <p>
+      以太网路径与 CAN 的最大差异有三点：<strong>(1)</strong> 传输层多一个 4 B 包头（LEN + CTR，各 2 B 小端，见 <a href="x09.html#frame-layout">x09 帧布局</a>），它由 Xcp 模块自己加在 PDU 数据区前面，而不是 SoAd 加；<strong>(2)</strong> UDP 是无连接的，Xcp 通过“第一个到达的 CONNECT 的源地址/端口”锁定 Master，之后用 <code>SoAd_...RemoteAddr</code> 相关机制回包（具体 API 随版本/厂商而异）；<strong>(3)</strong> 套接字 PDU 长度要容纳“4 B 头 + MAX_DTO”，即 1468 + 4 = 1472 B，恰好是 1500 − 20（IP）− 8（UDP）的上限。调用链：
+    </p>
+<pre><code>Master UDP:5555 ──► Eth(GETH) ──► EthIf_RxIndication ──► TcpIp ──► SoAd
+   SoAd_RxIndication ──► Xcp_SoAdRxIndication(RxPduId, PduInfoPtr)   // 0x42, 同 CAN 的 RxIndication
+Xcp ──► SoAd_IfTransmit(TxPduId, PduInfoPtr) ──► TcpIp ──► EthIf ──► Eth(GETH)
+   SoAd ──► Xcp_SoAdTxConfirmation(TxPduId, E_OK)                    // 0x40
+// UDP 场景下，TxConfirmation 通常在“已交给 TcpIp”时即回调，并不代表对端收到
+</code></pre>
+
+    <h2 id="pdu-chain">二、PDU 路由链逐跳：一帧 <code>0x7A0</code> 钻进 Xcp 的全过程</h2>
+    <p>
+      “配置链”本质上是 <strong>PDU ID 的接力赛</strong>：每一层各有一套 PDU ID，上下层通过配置工具生成的映射表衔接。下面的图用十六进制把 <code>CONNECT</code> 从物理帧一路送进 Xcp 状态机，再把 <code>RES</code> 送出去并等 TxConfirmation。
+    </p>
+    <figure class="puml-fig">
+      <div class="fig-head">
+        <span>图 10-2 · VZC-1 端到端 PDU 路由链与十六进制帧流（变体 B · CAN-FD 64B）</span>
+        <span>diagrams/x10_pdu_routing_chain.svg</span>
+      </div>
+      <div class="fig-scroll">
+        <img src="diagrams/x10_pdu_routing_chain.svg" alt="CONNECT 从物理帧到 Xcp 状态机再返回 TxConfirmation 的时序图">
+      </div>
+      <figcaption>读图要点：下行（Rx）只有一次回调 <code>Xcp_CanIfRxIndication</code>；上行（Tx）有<strong>两个</strong>事件——<code>CanIf_Transmit</code> 返回（只代表“已排队”）和稍后的 <code>TxConfirmation</code>（代表“真的发完了”），Xcp 的 <code>TX_BUSY</code> 要等后者才释放。RES 字节 <code>FF 0D 80 40 40 00 01 01</code> 的逐字节含义见下表。</figcaption>
+    </figure>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>字节</th><th>值</th><th>含义（见 <a href="x14.html#cmd-CONNECT">CONNECT</a> 及 V1.3 §7.5.1.1）</th><th>来源配置</th></tr></thead>
+        <tbody>
+          <tr><td>0</td><td><code>FF</code></td><td>PID = RES（肯定响应）</td><td>协议固定</td></tr>
+          <tr><td>1</td><td><code>0D</code></td><td>RESOURCE：bit0 CAL/PAG=1、bit2 DAQ=1、bit3 STIM=1（0x01+0x04+0x08）；PGM(bit4)=0</td><td><code>XcpSupportForPgm=FALSE</code>、<code>XcpDaqConfigType</code></td></tr>
+          <tr><td>2</td><td><code>80</code></td><td>COMM_MODE_BASIC：bit7 OPTIONAL=1；bit0 BYTE_ORDER=0（Intel）；bit1-2 地址粒度 AG=00（1 B）</td><td><code>XcpByteOrder</code> / A2L <code>BYTE_ORDER</code></td></tr>
+          <tr><td>3</td><td><code>40</code></td><td>MAX_CTO = 64</td><td><code>XcpMaxCto</code></td></tr>
+          <tr><td>4-5</td><td><code>40 00</code></td><td>MAX_DTO = 0x0040，小端</td><td><code>XcpMaxDto</code></td></tr>
+          <tr><td>6</td><td><code>01</code></td><td>协议层主版本 1</td><td>实现固定</td></tr>
+          <tr><td>7</td><td><code>01</code></td><td>传输层版本 1</td><td>实现固定</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      逐跳核对清单（每一跳回答“<strong>如果这里断了，现象是什么、DET 能不能看到</strong>”）：
+    </p>
+    <ol>
+      <li><strong>硬件过滤</strong>：MCAL <code>CanHardwareObject</code>（Rx HRH）的过滤器必须放行 <code>0x7A0</code>。断了 → 总线上看得到请求，CAN 控制器 Rx 计数不涨；DET 无感。</li>
+      <li><strong><code>CanIfRxPduCanId</code> 匹配</strong>：CanIf 用 CAN ID（+掩码）查 RxPdu。断了 → <code>CanIf_RxIndication</code> 被调到但找不到 PDU，被静默丢弃；<code>CanIfDevErrorDetect</code> 开启时 CanIf 报 <code>CANIF_E_PARAM_CANID</code> 类错误（属于 CanIf 的 DET，不是 Xcp 的）。</li>
+      <li><strong>UL 绑定</strong>：<code>CanIfRxPduUserRxIndicationUL = XCP</code>（直连）或 <code>PDUR</code>（经路由）。断了 → Xcp 永远收不到。</li>
+      <li><strong>PduR 路由（仅方案 2）</strong>：<code>PduRRoutingPath</code> 的 <code>PduRSrcPdu</code> = CanIf 侧 EcuC Pdu、<code>PduRDestPdu</code> = Xcp 侧 EcuC Pdu。断了 → PduR 静默丢弃（PduR 的 DET 若开启会报 <code>PDUR_E_PDU_ID_INVALID</code> 类错误）。</li>
+      <li><strong>长度检查</strong>：<code>EcuC PduLength</code> ≥ 实际 DLC；Xcp 在 <code>Xcp_CanIfRxIndication</code> 内会检查 <code>SduLength</code> 是否≥1 且≤MAX_CTO（实现相关）。</li>
+      <li><strong>Xcp 门控</strong>：使能态为 DISABLE 时直接丢包，<strong>无任何响应</strong>——所以现象与第 1 跳断开完全相同（工具超时），是最容易误判的一类。</li>
+      <li><strong>Tx 方向</strong>：<code>CanIf_Transmit(XcpTxPduId)</code> → <code>CanIfTxPduCanId=0x7A1</code> → <code>Can_Write(Hth)</code>；发出后 <code>TxConfirmation</code> → <code>CanIfTxPduUserTxConfirmationUL</code> 指向 Xcp，Xcp 才清 <code>TX_BUSY</code>。</li>
+    </ol>
+
+    <h3>2.1 EcuC / CanIf / PduR 的最小配置片段（ARXML 思路，伪示意）</h3>
+<pre><code>&lt;!-- 仅表达“谁引用谁”，不是可直接导入的 ARXML --&gt;
+EcucPduCollection
+  Pdu_Xcp0_Rx   PduLength = 64        // 变体 A 为 8
+  Pdu_Xcp0_Tx   PduLength = 64
+CanIf
+  CanIfRxPduCfg  Rx_Xcp0  : CanIfRxPduCanId=0x7A0, CanIfRxPduCanIdType=STANDARD_FD_CAN,
+                            CanIfRxPduRef=Pdu_Xcp0_Rx, UserRxIndicationUL=XCP,
+                            CanIfRxPduHrhIdRef=Hrh_Xcp0
+  CanIfTxPduCfg  Tx_Xcp0  : CanIfTxPduCanId=0x7A1, CanIfTxPduCanIdType=STANDARD_FD_CAN,
+                            CanIfTxPduRef=Pdu_Xcp0_Tx, UserTxConfirmationUL=XCP,
+                            CanIfTxPduBufferRef=Hth_Xcp0
+Xcp
+  XcpRxPdu       : XcpRxPduRef=Pdu_Xcp0_Rx   (经 PduR 时指向 Xcp 侧 EcuC Pdu)
+  XcpTxPdu       : XcpTxPduRef=Pdu_Xcp0_Tx
+// 经 PduR 时再加：
+PduR
+  PduRRoutingPath RP_Xcp0_Rx : Src=Pdu_CanIf_Xcp0_Rx  -&gt; Dest=Pdu_Xcp0_Rx
+  PduRRoutingPath RP_Xcp0_Tx : Src=Pdu_Xcp0_Tx        -&gt; Dest=Pdu_CanIf_Xcp0_Tx
+// 且 Tx 路径必须允许 PduR 把 CanIf 的 TxConfirmation 回传给 Xcp
+</code></pre>
+
+    <h2 id="api-table">三、Xcp 公共 API 全表：调用者、核/任务、可重入性、误用后果</h2>
+    <p>
+      以下函数原型、Service ID 与可重入性取自 SWS XCP R22-11 第 8 章 [R5]；“VZC-1 调用者/核”与“误用后果”为作者结合工程经验的归纳。<code>Xcp_Control</code> 并非每种实现都叫这个名字（其可用性由 <code>XcpControl...</code> 类开关配置，名称以所用 BSW 为准），本章统一用它指代“运行期使能/禁用 Xcp”的门控 API。
+    </p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>API（Service ID）</th><th>原型要点</th><th>可重入</th><th>VZC-1 谁在哪个核调用</th><th>误用后果（DET / 现场）</th></tr></thead>
+        <tbody>
+          <tr><td><code>Xcp_Init</code> (0x00)</td><td><code>void Xcp_Init(const Xcp_ConfigType* Xcp_ConfigPtr)</code></td><td>否</td><td>EcuM InitList，CPU1（拥有 Xcp 的核），在 <code>CanIf_Init</code> 之后</td><td>传 NULL：<code>XCP_E_INIT_FAILED (0x04)</code>（实现可选）；顺序错：之后所有 CanIf_Transmit 返回 E_NOT_OK；重复调用：会话被静默清零，工具表现为“莫名断连”</td></tr>
+          <tr><td><code>Xcp_GetVersionInfo</code> (0x01)</td><td><code>void (Std_VersionInfoType*)</code>；需 <code>XcpVersionInfoApi=TRUE</code></td><td>是</td><td>任意核，仅诊断/日志</td><td>传 NULL：<code>XCP_E_PARAM_POINTER (0x12)</code></td></tr>
+          <tr><td><code>Xcp_Event</code> (0x02)</td><td><code>Std_ReturnType Xcp_Event(EventChannel)</code>，通道号类型随版本为 uint8/uint16，以头文件为准</td><td><strong>是</strong></td><td>应用任务：EV0/EV1@CPU1，EV2/EV3/EV5@CPU0，EV4@CPU2</td><td>未 Init：<code>XCP_E_UNINIT (0x02)</code>；通道号越界：返回 <code>E_NOT_OK</code>；<strong>在 ISR 里长时间执行</strong>：拉长中断延迟（见第十三节耗时手算）</td></tr>
+          <tr><td><code>Xcp_Control</code>（门控，实现相关）</td><td><code>void Xcp_Control(uint8 Control)</code>：0=DISABLE、1=ENABLE（以实现为准）</td><td>否</td><td><code>CalAdapter</code>（CPU2 10 ms 任务内）；<strong>必须</strong>与 <code>Xcp_MainFunction</code>（CPU1）互斥</td><td>DISABLE 时应终止会话并停所有 DAQ；若实现不处理“DAQ 正在运行”，会遗留野 DAQ 继续发帧</td></tr>
+          <tr><td><code>Xcp_MainFunction</code> (0x04)</td><td><code>void Xcp_MainFunction(void)</code></td><td>否</td><td>Os 周期任务，<strong>CPU1 5 ms</strong>，周期=<code>XcpMainFunctionPeriod</code></td><td>同一函数被两核同时调用 → 命令缓冲撕裂；周期配置≠实际 → t1(2 s) 等超时漂移；未调度 → CTO 永远无响应</td></tr>
+          <tr><td><code>Xcp_SetTransmissionMode</code> (0x05)</td><td><code>void (NetworkHandleType Channel, Xcp_TransmissionModeType Mode)</code>，<code>XCP_TX_ON=0x01</code>、<code>XCP_TX_OFF=0x00</code>；需 <code>XcpSuppressTxSupport=TRUE</code></td><td>否</td><td>BswM 规则（通信控制模式变化）/ CalAdapter</td><td>用在“按网络通道静默发送”（如 UDS 0x28 通信控制）；<strong>不是</strong>安全门控，不要拿它替代 Control</td></tr>
+          <tr><td><code>Xcp_CanIfRxIndication</code> (0x42)</td><td><code>void (PduIdType RxPduId, const PduInfoType* PduInfoPtr)</code></td><td>不同 PduId 可重入，同一 PduId 不可</td><td>CanIf，<strong>Can Rx ISR 或 CanIf 轮询上下文</strong>（CPU1 绑定）</td><td>PduId 非法：<code>XCP_E_INVALID_PDUID (0x03)</code>；指针空：<code>0x12</code>；未 Init：<code>0x02</code>；若在 ISR 里直接解析整条命令会拉长中断</td></tr>
+          <tr><td><code>Xcp_CanIfTxConfirmation</code> (0x40)</td><td><code>void (PduIdType TxPduId, Std_ReturnType result)</code></td><td>同上</td><td>CanIf Tx 完成（中断或轮询）</td><td>漏配 → <code>TX_BUSY</code> 卡死；<code>result=E_NOT_OK</code> 时 Xcp 应释放状态并记 DAQ 丢帧计数</td></tr>
+          <tr><td><code>Xcp_CanIfTriggerTransmit</code> (0x41)</td><td><code>Std_ReturnType (PduIdType TxPduId, PduInfoType* PduInfoPtr)</code>：把待发数据<strong>拷进</strong> <code>SduDataPtr</code>，回写长度</td><td>同上</td><td>CanIf（仅当 TxPdu 配为 TriggerTransmit 模式，即“发送时才取数据”）</td><td>返回 <code>E_NOT_OK</code> 则不发；缓冲 <code>SduLength</code> 小于待发长度未检查 → 溢出写（务必 <code>if (PduInfoPtr-&gt;SduLength &lt; len) return E_NOT_OK</code>）</td></tr>
+          <tr><td><code>Xcp_SoAdRxIndication</code> (0x42)</td><td>同 CanIf 版</td><td>同上</td><td>SoAd（以太网 RX 任务）</td><td>包长 &lt; 4 B 头：应丢弃；CTR 不连续的处理由实现决定</td></tr>
+          <tr><td><code>Xcp_SoAdTxConfirmation</code> (0x40)</td><td>同 CanIf 版</td><td>同上</td><td>SoAd</td><td>UDP 的 Confirmation 语义是“已交 TcpIp”，别用它判断对端已收</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>3.1 DET 开发错误码全表（SWS 7.5 [R5]）</h3>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>错误宏</th><th>值</th><th>典型触发 API</th><th>典型根因</th><th>排查动作</th></tr></thead>
+        <tbody>
+          <tr><td><code>XCP_E_UNINIT</code></td><td><code>0x02</code></td><td><code>Xcp_Event</code> / <code>Xcp_MainFunction</code> / 回调</td><td>应用任务早于 EcuM 初始化跑起来；多核启动同步缺失（CPU0 先跑 Event，CPU1 还没 <code>Xcp_Init</code>）</td><td>核间启动屏障：其他核等待“Xcp 就绪”标志再启动含 Event 的任务</td></tr>
+          <tr><td><code>XCP_E_INVALID_PDUID</code></td><td><code>0x03</code></td><td><code>Xcp_&lt;Lo&gt;RxIndication/TxConfirmation/TriggerTransmit</code></td><td>CanIf 的 UL 回调传来的 PduId 与 Xcp 配置的 Pdu 表不符（后配置变体错位最常见）</td><td>核对 CanIf 生成头与 Xcp 的 PduId 常量，确认 PB 变体一致</td></tr>
+          <tr><td><code>XCP_E_INIT_FAILED</code></td><td><code>0x04</code></td><td><code>Xcp_Init</code></td><td>配置指针为空、配置自检（CRC/版本）失败、DAQ 池大小与 PB 配置矛盾</td><td>EcuM 传错变体指针；Flash 中 PB 配置段未随工程一起刷入</td></tr>
+          <tr><td><code>XCP_E_PARAM_POINTER</code></td><td><code>0x12</code></td><td><code>Xcp_GetVersionInfo</code> / 回调</td><td>空指针入参</td><td>调用方检查</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="callout warn">
+      <div class="callout-title">SWS 没有运行期错误，也没有生产错误（DEM）</div>
+      <div>
+        SWS 7.5 明确：Xcp 无运行期错误、无瞬态故障、无生产错误。这意味着<strong>“PDU 长度配小了”“TxConfirmation 漏配”“DAQ 池耗尽”这些最常见的问题，DET 一个字都不会报</strong>——只能靠协议层（<code>ERR_*</code> 负响应、<code>EV_DAQ_OVERLOAD</code> 事件）、总线抓包和本章的逐跳检查发现。想要诊断能力，需在 CDD 里自己加计数器（丢包数、TX_BUSY 持续时间、DAQ 过载次数）并挂到 DID/Dem。
+      </div>
+    </div>
+
+    <h3>3.2 回调上下文与 PB 配置指针：两个容易被忽略的 API 细节</h3>
+    <ul>
+      <li><strong>RxIndication 里做多少事？</strong>SWS 要求这些回调同步返回（Sync），因此“只拷贝 CTO 到内部缓冲并置标志，真正的命令解析放到 <code>Xcp_MainFunction</code>”是常见实现（工程经验）。这正是 <code>XcpMainFunctionPeriod</code> 直接决定命令响应延迟下限的原因：5 ms 周期下，一个命令的往返最少 0~5 ms 排队 + 解析 + 发送。若厂商实现是“在回调里就解析并回包”，则命令延迟极低，但中断里的最坏执行时间要算进 ISR 预算。</li>
+      <li><strong><code>Xcp_ConfigType</code> 的内容是实现相关的</strong>（SWS 只规定 <code>Xcp_Init</code> 保存该指针供后续使用）。所以 <code>Xcp_Init(&amp;Xcp_PBcfg_VarB)</code> 的指针里装的是 PDU 表、事件通道表、长度参数等后配置数据，第十一节有虚构示例。</li>
+    </ul>
+
+    <h2 id="vzc1-params">四、自底向上：VZC-1 虚构工程逐参数深度拆解（40+ 参数）</h2>
+    <p>
+      下面沿着一帧 <code>0x7A0</code> 从总线钻进 ECU 的真实数据流，把配置分成 4 层逐一拆透。参数命名尽量采用 SWS 容器名 [R5]；个别参数（如 <code>XcpMaxBs</code>、门控开关）各厂商命名不同，表中会标注“名称随 BSW 而异”。每行都回答四件事：<strong>取什么值 → 为什么 → 错了会怎样（现场症状）</strong>。
+    </p>
+
+    <h3>4.1 第一层：MCAL Can / EcuC / CanIf / PduR / SoAd（17 项）</h3>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>#</th><th>模块 / 参数</th><th>VZC-1 取值</th><th>为什么这么取</th><th>改错后的现场症状</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td>Can / <code>CanControllerBaudRateConfig</code>（标称段）</td><td>500 kbps，采样点 80%</td><td>与整车网络一致；标定口复用同一物理总线</td><td>采样点与总线其他节点不一致 → 错误帧增多，DAQ 偶发丢帧</td></tr>
+          <tr><td>2</td><td>Can / <code>CanControllerFdBaudrateConfig</code>（数据段 + BRS）</td><td>2 Mbps，BRS=ON（变体 B）</td><td>数据段提速是 CAN-FD 吞吐的来源；变体 A 关闭 FD</td><td>只配 FD 不开 BRS：帧整体仍 500 kbps，总线负载比预期高 3~4 倍</td></tr>
+          <tr><td>3</td><td>Can / 消息 RAM 元素数据域大小</td><td>变体 A：8 B；变体 B：64 B（Rx/Tx 元素均改）</td><td>硬件元素小于 PDU 长度时，驱动按元素大小截断</td><td>仍是 8 B：长 ODT 被截成 8 B，上位机解出“前 8 字节正确、后面全 0 或旧值”</td></tr>
+          <tr><td>4</td><td>Can / HRH（Rx 硬件对象）过滤器</td><td>Id=<code>0x7A0</code>/<code>0x7B0</code>，掩码 <code>0x7FF</code></td><td>精确匹配两个 CTO 请求 ID，不放行其他 ID，节省 Rx 中断</td><td>掩码配成 <code>0x7F0</code> → 也收到 <code>0x7A1</code>（自己的响应 ID，经回环/他节点）与其他 <code>0x7Ax</code> 报文，CanIf 查表失败被丢，CPU 白耗中断</td></tr>
+          <tr><td>5</td><td>Can / HTH（Tx 硬件对象）个数与 Tx FIFO 深度</td><td>每连接 1 个专用 Tx 缓冲 + 公共 Tx FIFO 4 槽</td><td>DAQ 突发时能连续提交数帧而不是“发一帧等一帧”</td><td>深度为 1 → 每帧都要等 TxConfirmation，吞吐被 <code>MainFunction</code> 周期卡住（见 5.3 节）</td></tr>
+          <tr><td>6</td><td>EcuC / <code>PduLength</code>（<code>Pdu_Xcp*_Rx/Tx</code>）</td><td>变体 A：8；变体 B：64；以太网口：1472</td><td>必须 ≥ MAX_CTO 与 MAX_DTO（以太网还含 4 B 头）</td><td>配小了 → CanIf 截断或 <code>CanIf_Transmit</code> 返回 E_NOT_OK，上位机解码全是垃圾；<strong>DET 不报</strong></td></tr>
+          <tr><td>7</td><td>CanIf / <code>CanIfRxPduCanId</code></td><td>连接 0：<code>0x7A0</code>；连接 1：<code>0x7B0</code></td><td>独立点对点 11-bit ID，双连接隔离台架直连口与网关扩展口</td><td>与 A2L 写反（把 <code>0x7A1</code> 配成 Rx）→ <code>CONNECT</code> 石沉大海</td></tr>
+          <tr><td>8</td><td>CanIf / <code>CanIfRxPduCanIdType</code> 与掩码</td><td><code>STANDARD_FD_CAN</code>（变体 B）/ <code>STANDARD_CAN</code>（变体 A）；<code>CanIfRxPduCanIdMask=0x7FF</code></td><td>告诉 CanIf 该 PDU 同时接受 FD 帧；变体 A 严格只收经典帧</td><td>变体 B 配成 <code>STANDARD_CAN</code> → FD 帧（FDF=1）无法匹配或被长度检查拒绝</td></tr>
+          <tr><td>9</td><td>CanIf / <code>CanIfTxPduCanId</code></td><td>连接 0：<code>0x7A1</code>；连接 1：<code>0x7B1</code></td><td>从站应答 RES/ERR/EV/DAQ 共用发送 ID（XCP on CAN 允许 DAQ 另配独立 ID，VZC-1 不用）</td><td>撞上整车其他报文 ID → 总线仲裁错误；CANape 收到乱帧报“同步错”</td></tr>
+          <tr><td>10</td><td>CanIf / <code>CanIfRxPduUserRxIndicationUL</code></td><td><code>XCP</code>（直连）或 <code>PDUR</code>（经路由）</td><td>明确告诉 CanIf 收到 <code>0x7A0</code> 后把指针交给谁</td><td>错选 <code>CAN_TP</code>/<code>COM</code> → 硬件收到了，<code>Xcp_CanIfRxIndication</code> 永远不被调</td></tr>
+          <tr><td>11</td><td>CanIf / <code>CanIfTxPduUserTxConfirmationUL</code></td><td><code>XCP</code>（或 <code>PDUR</code>，且 PduR Tx 路径带 TxConf）</td><td><strong>极其关键</strong>：Xcp 的发送状态机靠它释放 <code>TX_BUSY</code></td><td>漏配 → 第一条 <code>CONNECT</code> 能回，第二条起全超时（见本章 Trace-1）</td></tr>
+          <tr><td>12</td><td>CanIf / <code>CanIfTxPduTriggerTransmit</code></td><td><code>FALSE</code>（直接传 Sdu 指针）</td><td>TriggerTransmit 模式下数据在“发出瞬间”才由 Xcp 拷贝，需实现 <code>Xcp_CanIfTriggerTransmit</code>；DAQ 场景一般不需要</td><td>误开为 TRUE 但 Xcp 侧未启用 TriggerTransmit → 回调返回 E_NOT_OK，帧不发出</td></tr>
+          <tr><td>13</td><td>CanIf / <code>CanIfTxBufferSize</code>（软件 Tx 队列）</td><td>4（与 HTH FIFO 配合）</td><td>CanIf 层的软件缓冲，吸收 <code>Can_Write</code> 返回 BUSY 的瞬时压力</td><td>为 0：硬件忙时 <code>CanIf_Transmit</code> 直接 E_NOT_OK，DAQ 丢帧计数上升</td></tr>
+          <tr><td>14</td><td>PduR / <code>PduRRoutingPath</code>（仅方案 2）</td><td>Rx：<code>Pdu_CanIf_Xcp0_Rx → Pdu_Xcp0_Rx</code>；Tx：<code>Pdu_Xcp0_Tx → Pdu_CanIf_Xcp0_Tx</code></td><td>必须成对：缺 Tx 路径则 Xcp 能收不能发</td><td>只配 Rx：请求到达 Xcp，应答被 PduR 丢弃，工具表现为“发了没回”</td></tr>
+          <tr><td>15</td><td>PduR / <code>PduRDestPduDataProvision</code></td><td><code>PDUR_DIRECT</code>（直接数据提供）</td><td>避免在 PduR 里再缓冲一份 64 B 数据、省 RAM 与一次拷贝</td><td>误选 <code>TRIGGERTRANSMIT</code> → 需要 Xcp 实现 TriggerTransmit，否则 Tx 全部失败</td></tr>
+          <tr><td>16</td><td>SoAd / <code>SoAdSocketLocalPort</code> + <code>SoAdSocketProtocol</code></td><td><code>5555</code> / <code>UDP</code></td><td>与 A2L <code>XCP_ON_UDP_IP</code> 的端口一致；UDP 无连接，低延迟</td><td>端口不一致 → 工具 <code>CONNECT</code> 超时；抓包可见 ICMP port unreachable</td></tr>
+          <tr><td>17</td><td>CanIf / <code>CanIfDevErrorDetect</code>、PduR / <code>PduRDevErrorDetect</code></td><td>开发台架 TRUE，量产 FALSE</td><td>CanIf/PduR 的 DET 能发现“收到未配置 ID/PDU ID 非法”，Xcp 的 DET 发现不了</td><td>量产保持 TRUE → 每个无关 CAN 帧都走一次 DET 调用，CPU 负载上升</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>4.2 第二层：XcpGeneral（18 项）</h3>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>#</th><th>参数</th><th>VZC-1 取值</th><th>为什么这么取</th><th>改错后的现场症状</th></tr></thead>
+        <tbody>
+          <tr><td>18</td><td><code>XcpMainFunctionPeriod</code></td><td><code>0.005</code> s（CPU1 5 ms）</td><td>必须与 OS 实际周期一致；Xcp 用它换算 t1/t3/t6/t7 等超时与 <code>EV_CMD_PENDING</code> 间隔</td><td>配 50 ms 或 OS 没挂任务 → <code>CONNECT</code> 偶发超时，高密 DAQ 必爆过载</td></tr>
+          <tr><td>19</td><td><code>XcpDevErrorDetect</code> / <code>XcpVersionInfoApi</code></td><td>台架 TRUE / TRUE；量产 FALSE / FALSE</td><td>DET 只管 4 类错误；VersionInfo 仅供诊断</td><td>量产保持 DET 开：回调里多一次分支与可能的 DET 钩子，ISR 变长</td></tr>
+          <tr><td>20</td><td><code>XcpMaxCto</code></td><td>A：8；B：64；Eth：252</td><td>与物理层 DLC 及 A2L <code>MAX_CTO</code> 一一对应；影响 <a href="x14.html#cmd-SHORT_UPLOAD">SHORT_UPLOAD</a> 最大字节数（MAX_CTO−1）</td><td>ECU=8、A2L=64 → 上位机发长包收 <code>ERR_CMD_SYNTAX (0x21)</code> 或被硬件丢弃</td></tr>
+          <tr><td>21</td><td><code>XcpMaxDto</code></td><td>A：8；B：64；Eth：1468</td><td>决定单个 ODT 容量：容量 = MAX_DTO − PID(1B) − (ODT0 含时间戳)</td><td>DTO &gt; <code>PduLength</code> → DAQ 帧在 CanIf 被截断</td></tr>
+          <tr><td>22</td><td><code>XcpMaxBs</code> / <code>XcpMinSt</code>（名称随 BSW 而异）</td><td><code>MAX_BS=43</code>；<code>MIN_ST=0</code>（或 100 μs）</td><td>Block 模式（<a href="x14.html#cmd-DOWNLOAD_NEXT">DOWNLOAD_NEXT</a> 等）的连续帧数与帧间隔；43 × 6 B = 258 B 刚好覆盖 16×16 float 半张表</td><td><code>MAX_BS</code> 远大于 Rx FIFO → 连发丢帧，收 <code>ERR_SEQUENCE (0x29)</code></td></tr>
+          <tr><td>23</td><td>字节序 / 地址粒度（A2L <code>BYTE_ORDER</code>、<code>ADDRESS_GRANULARITY</code>）</td><td>Intel（小端）、AG=1（BYTE）</td><td>TC3xx 为小端；AG=1 使地址就是字节地址，最直观</td><td>字节序配反 → 所有多字节数值高低字节颠倒，float 解出天文数字</td></tr>
+          <tr><td>24</td><td><code>XcpIdentificationFieldType</code>（DAQ 包标识）</td><td><code>ABSOLUTE</code>（PID = 绝对 ODT 号，1 B）</td><td>1 B PID 开销最小；绝对 ODT 号上限 <code>0xFB</code>（0xFC~0xFF 保留给 CTO 响应）</td><td>改为相对号后 DAQ 号需额外字节，ODT 容量减 1~2 B，A2L <code>IDENTIFICATION_FIELD_TYPE</code> 必须同步</td></tr>
+          <tr><td>25</td><td><code>XcpDaqConfigType</code></td><td><code>DAQ_DYNAMIC</code></td><td>研发阶段信号组合天天变，动态池比静态灵活 10 倍</td><td>错配 <code>DAQ_STATIC</code> → <a href="x14.html#cmd-FREE_DAQ">FREE_DAQ</a> 返回 <code>ERR_CMD_UNKNOWN (0x20)</code></td></tr>
+          <tr><td>26</td><td><code>DYNAMIC_AREA_SIZE</code>（SWS 对应 <code>XcpDaqConfigMemory</code> 类参数，名称以所用 BSW 为准）</td><td><code>6144</code> B</td><td>见 5.1 节公式：满配 620 项/42 ODT 约占 5560 B</td><td>配成 1024 B → 选信号一多就 <code>ERR_MEMORY_OVERFLOW (0x30)</code>（本章 Trace-2）</td></tr>
+          <tr><td>27</td><td><code>XcpMaxDaq</code></td><td><code>32</code></td><td>A2L <code>MAX_DAQ</code>；每多一个 DAQ 列表 16 B；VZC-1 实际同时用 6 个（每事件 1 个）</td><td>过小 → <a href="x14.html#cmd-ALLOC_DAQ">ALLOC_DAQ</a> 返回 <code>ERR_OUT_OF_RANGE</code>/<code>ERR_MEMORY_OVERFLOW</code></td></tr>
+          <tr><td>28</td><td><code>XcpMaxOdt</code>（全局 ODT 上限）</td><td><code>4096</code>（理论值，实际受池大小限制）</td><td>仅用于校验/表尺寸；真正瓶颈是池而不是此数</td><td>被误以为“可用 4096 个 ODT”，实际 6144 B 池最多 ≈ 300 个 ODT</td></tr>
+          <tr><td>29</td><td><code>XcpMaxOdtEntrySizeDaq</code>（单项最大字节）</td><td>A：7；B：63（受 DTO 限制）</td><td>防止单个 Entry 大于一帧，保证每个 Entry 不跨 ODT</td><td>配大于 DTO−1 → 上位机试图读 64 B 数组 Entry 时越界</td></tr>
+          <tr><td>30</td><td><code>XcpOverloadIndication</code>（名称随 BSW 而异）</td><td><code>EV</code>（发 <code>EV_DAQ_OVERLOAD 0x06</code> 事件包）</td><td>V1.3 §8 允许“PID 最高位”或“事件包”两种；PID 最高位模式要求 ODT 号 &lt; <code>0x7C</code></td><td>选 PID-MSB 但 ODT 编号 ≥ 0x7C → 工具把过载位当作 ODT 号，DAQ 数据错位</td></tr>
+          <tr><td>31</td><td><code>XcpSuppressTxSupport</code></td><td><code>TRUE</code></td><td>开启后 <code>Xcp_SetTransmissionMode</code> 可按通道静默；配合 UDS 0x28（通信控制）使用</td><td>关闭却调用该 API：链接失败或空实现，通信控制期间 DAQ 仍发帧，违反诊断要求</td></tr>
+          <tr><td>32</td><td><code>XcpOnCanEnabled</code> / <code>XcpOnEthernetEnabled</code></td><td><code>TRUE</code> / 变体 C 为 <code>TRUE</code></td><td>按需裁剪代码；每开一个传输层多一组 PDU 与 Connection</td><td>CAN 开关关着却配了 CanIf 回调 → 链接期缺符号</td></tr>
+          <tr><td>33</td><td><code>XcpSupportForPgm</code>（名称随 BSW 而异）</td><td><code>FALSE</code></td><td>刷写统一走 UDS Bootloader，关闭 PGM 既省代码空间又降低量产攻击面</td><td>打开却没提供 Flash 驱动回调 → <a href="x14.html#cmd-PROGRAM_START">PROGRAM_START</a> 后卡死</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>4.3 第三层：XcpDaqList、XcpEventChannel 与时间戳（10 项）</h3>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>#</th><th>参数</th><th>VZC-1 取值</th><th>为什么这么取</th><th>改错后的现场症状</th></tr></thead>
+        <tbody>
+          <tr><td>34</td><td><code>XcpTimestampType</code> / <code>XcpTimestampUnit</code> / <code>XcpTimestampTicks</code></td><td>B：<code>FOUR_BYTE</code>；A：<code>TWO_BYTE</code>；单位 1 μs，Ticks=1</td><td>时间戳随 ODT0 一起出，1 μs 满足 5 ms 任务内的相对测时；4 B 回绕周期 71.58 min</td><td>8 B 帧上用 4 B 时间戳 → ODT0 仅剩 3 B 容纳不了一个 float32</td></tr>
+          <tr><td>35</td><td>时间戳时基来源（Gpt / OS Counter / StbM，实现相关）</td><td>OS Counter 封装的<strong>同一</strong>硬件 STM，三核共读</td><td>各核共享单一时基才能让 EV2(CPU0) 与 EV0(CPU1) 的采样在同一时间轴上对比</td><td>每核用自己的本地计数器 → 三核时间戳互相漂移，跨核信号对不齐</td></tr>
+          <tr><td>36</td><td><code>XcpDaqListType</code>（每个列表）</td><td><code>DAQ</code>（VZC-1 不用 STIM 作业务）</td><td>STIM 方向需 Master 先下发数据，要求事件在特定时刻消费，复杂度高</td><td>配成 <code>DAQ_STIM</code> 却没处理 STIM 缓冲 → 事件触发时读到未初始化数据</td></tr>
+          <tr><td>37</td><td><code>XcpEventChannelNumber</code>（Event ID）</td><td><code>0..5</code></td><td>与 <code>Xcp_Event(n)</code> 调用点、A2L <code>/begin EVENT</code> 的 <code>EVENT_CHANNEL_NUMBER</code> 三处必须一致</td><td>应用调 <code>Xcp_Event(2)</code> 而 A2L 把 20 ms 事件写成 3 → 信号被错误周期标注，波形时间轴整体错</td></tr>
+          <tr><td>38</td><td><code>XcpEventChannelTimeCycle</code> + <code>TimeUnit</code></td><td>5/10/20/50/100 ms，1 s</td><td>告诉 Master 事件周期（用于 <code>GET_DAQ_EVENT_INFO</code> 与 CANape 的周期显示）；<strong>不会真的触发事件</strong>，触发靠应用调用</td><td>周期与应用实际调用周期不符 → CANape 估算带宽与实际不符，时间轴按错误周期绘制</td></tr>
+          <tr><td>39</td><td><code>XcpEventChannelDirection</code></td><td>全部 <code>DAQ_STIM</code>（原设定）</td><td>保留 STIM 能力供后续扩展；常规录制只用 DAQ</td><td>某通道配成 <code>STIM</code> 单向 → 该事件上无法启动 DAQ 列表（<code>ERR_DAQ_CONFIG</code>）</td></tr>
+          <tr><td>40</td><td><code>XcpEventChannelType</code>（consistency/event）</td><td>每核各自的事件为 <code>event</code> 型；跨函数一致性要求高的变量组用 <code>consistency</code>（须在同一任务内整组采样）</td><td>V1.3 的 Event 一致性概念：同一事件下的数据取自同一时刻</td><td>错配导致 Master 误以为 DAQ 间数据同时刻</td></tr>
+          <tr><td>41</td><td><code>XcpEventChannelMaxDaqList</code>（每事件最多挂几个列表，名称随 BSW 而异）</td><td>8</td><td>限制 <code>Xcp_Event</code> 内的遍历长度，从而限制其最坏执行时间</td><td>过大 → 单次 <code>Xcp_Event</code> 最坏耗时随挂载数线性增长，控制任务抖动</td></tr>
+          <tr><td>42</td><td>Event 优先级/DAQ 优先级（<code>DAQ_LIST_MODE</code> 的 Priority 位）</td><td>EV0/EV1 优先于其他</td><td>过载时“丢低优先级保高优先级”</td><td>优先级全同 → 过载时随机丢帧，关键 5 ms 信号反而最先缺失</td></tr>
+          <tr><td>43</td><td>每核 Ring 容量（<code>XCP_RING_SLOTS_C0/C1/C2</code>，实现自定义）</td><td>32 / 64 / 16 槽（均为 2 的幂）</td><td>由第五节手算的峰值突发深度 22/10/10 乘以 1.45~1.6 倍裕度得到</td><td>非 2 的幂 → 掩码取模错误；过小 → 突发时 <code>EV_DAQ_OVERLOAD</code> 频发</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>4.4 第四层：安全使能、内存访问回调与 MemMap（9 项）</h3>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>#</th><th>参数 / 机制</th><th>VZC-1 取值</th><th>为什么这么取</th><th>改错后的现场症状</th></tr></thead>
+        <tbody>
+          <tr><td>44</td><td>Xcp 上电默认使能状态（<code>XcpEnableOnStartup</code> 类开关，名称随 BSW 而异）</td><td><code>FALSE</code>（默认 DISABLE）</td><td>量产默认关闭，由 <code>CalAdapter</code> 在安全条件满足后放开；对应 ISO/SAE 21434 的“默认最小暴露面”</td><td>忘记默认关 → 实车 OBD/内网裸奔开放物理内存读写</td></tr>
+          <tr><td>45</td><td>门控 API（<code>Xcp_Control</code> 类）可用性</td><td><code>TRUE</code></td><td>没有它就无法在运行期收口，只能编译期整体去掉 XCP</td><td>关掉 → 无法在“解锁后”再开 XCP，台架不得不烧调试版本</td></tr>
+          <tr><td>46</td><td>资源保护掩码（<code>RESOURCE</code> 保护位，Seed&amp;Key）</td><td>CAL/PAG 受保护；DAQ 受保护（量产），PGM 无</td><td>三层防护：门控（整体开关）+ UDS 27（会话）+ XCP Seed&amp;Key（资源）</td><td>未保护 CAL/PAG → <a href="x14.html#cmd-DOWNLOAD">DOWNLOAD</a> 直接改标定量，无需 <a href="x14.html#cmd-UNLOCK">UNLOCK</a></td></tr>
+          <tr><td>47</td><td>Seed&amp;Key 回调（教学算法）</td><td>Key = 逐字节取反 Seed 后循环左移 1 位（<strong>仅教学</strong>，量产须用 HSM/CMAC）</td><td>演示 <a href="x14.html#cmd-GET_SEED">GET_SEED</a>/<a href="x14.html#cmd-UNLOCK">UNLOCK</a> 流程</td><td>量产沿用该算法等于没锁——抓一次包即可复现</td></tr>
+          <tr><td>48</td><td>内存读写回调（读：<code>XcpMemRead</code>，写：<code>XcpMemWrite</code> 类，实现相关）</td><td>读：白名单区间（RAM/标定区/外设只读窗）；写：仅标定 RAM 工作页</td><td>在回调里做地址白名单与 MPU 授权，拒绝即返回 <code>ERR_ACCESS_DENIED (0x24)</code></td><td>不做白名单 → 任意地址读写，Master 可读 SFR 甚至写 Flash 控制寄存器</td></tr>
+          <tr><td>49</td><td>页切换参数（Segment 数 / Pages 数 / Freeze 支持）</td><td>1 个 Segment（<code>0x80080000</code> 起 64 KB），2 页（0 参考页，1 工作页），不支持 FREEZE</td><td>对应 x05 的标定段；FREEZE 需要额外的冻结副本，VZC-1 不用</td><td>Segment=2 但 A2L 只声明 1 个 → <a href="x14.html#cmd-GET_SEGMENT_INFO">GET_SEGMENT_INFO</a> 越界</td></tr>
+          <tr><td>50</td><td><code>XcpDaqCallout</code>（DAQ 发送前回调）</td><td>禁用</td><td>可用于过滤/改写发出的 DAQ 包；但每包一次函数调用，开销大</td><td>开启且回调返回 FALSE → 对应 DTO 被丢弃，Master 看到 ODT 缺失</td></tr>
+          <tr><td>51</td><td>MemMap 段（<code>XCP_START_SEC_VAR_NO_INIT_LMU_*</code> 等）</td><td>Ring/时间戳等跨核数据放 LMU 非缓存区；DAQ 池放 CPU1 本地 DSPR</td><td>跨核共享数据必须在“所有核都可见且不被缓存”的区域</td><td>放在 CPU 本地 DSPR（CPU1 私有）→ CPU0 的 <code>Xcp_Event</code> 写到的是错误地址视图</td></tr>
+          <tr><td>52</td><td>Os / 任务与 Spinlock 配置</td><td><code>Xcp_MainFunction</code>→CPU1 5 ms；Ring 方案不需 Spinlock，但命令缓冲需 1 个 <code>Spinlock_Xcp</code></td><td>见第六节</td><td>缺 OS-Application 访问权 → <code>Xcp_Event</code> 在 CPU0 调用时触发保护异常</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>4.5 VZC-1 的 6 路 <code>XcpEventChannel</code> 配置清单</h3>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>Event ID</th><th>名称</th><th>周期与触发核</th><th>典型 DAQ 规模（变体 B）</th><th>典型绑定变量</th></tr></thead>
+        <tbody>
+          <tr><td><code>0</code></td><td><code>EV_5MS_CPU1</code></td><td>5 ms · CPU1</td><td>4 ODT / 59 项</td><td>电机转速、母线电流、核心控制环状态</td></tr>
+          <tr><td><code>1</code></td><td><code>EV_10MS_CPU1</code></td><td>10 ms · CPU1</td><td>6 ODT / 88 项</td><td>扭矩请求/输出、档位与状态机枚举</td></tr>
+          <tr><td><code>2</code></td><td><code>EV_20MS_CPU0</code></td><td>20 ms · CPU0</td><td>8 ODT / 118 项</td><td>车身底盘传感器、开关量输入</td></tr>
+          <tr><td><code>3</code></td><td><code>EV_50MS_CPU0</code></td><td>50 ms · CPU0</td><td>8 ODT / 118 项</td><td>热管理阀门开度、水泵占空比</td></tr>
+          <tr><td><code>4</code></td><td><code>EV_100MS_CPU2</code></td><td>100 ms · CPU2</td><td>10 ODT / 149 项</td><td>温度采样、电源电压、<code>CalAdapter</code> 状态</td></tr>
+          <tr><td><code>5</code></td><td><code>EV_1S_SYS</code></td><td>1000 ms · CPU0</td><td>6 ODT / 88 项</td><td>诊断统计计数、运行时长、系统健康度</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      合计 <strong>42 个 ODT、620 个 Entry</strong>（每项按 4 B 的 float32/uint32 估算，ODT0 含 4 B 时间戳故容 14 项、其余 ODT 容 15 项，故事件 0 为 14+15×3=59；各事件的项数取“不超过满载容量”的整数，事件 4 恰好满载 14+15×9=149）。这个“满配场景”将贯穿第五节所有手算。
+    </p>
+
+    <h2 id="daq-pool">五、动态 DAQ 内存池：公式推导、手算与 DTO 发送队列</h2>
+    <h3>5.1 DYNAMIC_AREA_SIZE 的公式</h3>
+    <p>
+      动态 DAQ 由 <a href="x14.html#cmd-ALLOC_DAQ">ALLOC_DAQ</a> → <a href="x14.html#cmd-ALLOC_ODT">ALLOC_ODT</a> → <a href="x14.html#cmd-ALLOC_ODT_ENTRY">ALLOC_ODT_ENTRY</a> 三级分配（<a href="x04.html#capacity-math">x04</a> 已讲层级）。V1.3 规定：任何一级分配不下时返回 <code>ERR_MEMORY_OVERFLOW</code>，并且<strong>整个 DAQ 配置作废</strong>（必须重新 <a href="x14.html#cmd-FREE_DAQ">FREE_DAQ</a>）。池里放的是三种控制块：
+    </p>
+    <div class="formula-box">
+DYNAMIC_AREA_SIZE ≥ N_daq × S_daq + N_odt × S_odt + N_ent × S_ent + A_align
+其中 VZC-1 演示实现取：S_daq = 16 B（模式/优先级/事件号/预分频/首 ODT 下标/ODT 数/状态）
+                      S_odt = 12 B（首 Entry 下标/Entry 数/累计字节/标志）
+                      S_ent = 8 B（扩展地址 1 + 大小 1 + 地址 4 + 位偏移 1 + 对齐 1）
+(以上三个 S 值为本教程“教学实现”的假设，各 BSW 不同；单个 Entry 的数据本身不占池，因为它只是“指向应用变量的描述符”)
+A_align = 池头 + 4 B 对齐填充（演示实现取已含在 S 中，记 0）
+    </div>
+    <p>
+      为什么 Entry 数据不占池？DAQ 是“在事件时刻按描述符去拷贝应用变量到 DTO”，池里只存“去哪拷、拷多少”。真正占 RAM 的 DTO 发送缓冲在<strong>另一块</strong>（5.3 节的 Ring）。这是新手最常混淆的两块内存。
+    </p>
+
+    <h3>5.2 三道手算</h3>
+    <div class="callout ref">
+      <div class="callout-title">手算 ①：实验室默认值——6 个 DAQ、120 ODT、350 Entry</div>
+      <div>
+        used = 6×16 + 120×12 + 350×8 = 96 + 1440 + 2800 = <strong>4336 B</strong>；利用率 4336/6144 = <strong>70.6%</strong> → 通过。
+        <br>每个 ODT 平均仅 350/120 ≈ 2.9 个 Entry，说明这是“大量小 Entry”的碎片化配置，下面手算 ② 会对比大 ODT 的效率。
+      </div>
+    </div>
+    <div class="callout ref">
+      <div class="callout-title">手算 ②：VZC-1 满配（42 ODT、620 Entry、6 DAQ）</div>
+      <div>
+        used = 6×16 + 42×12 + 620×8 = 96 + 504 + 4960 = <strong>5560 B</strong>；利用率 5560/6144 = <strong>90.5%</strong>，余 584 B。<br>
+        结论：VZC-1 的 6144 B 刚好能装下“满配”，但已超过实验室“80% 预警线”；如果额外加一个 DAQ 列表（每增加 1 ODT+15 Entry = 12+120 = 132 B），最多再加 584/132 = 4.42，即 <strong>4 个 ODT</strong>。想留 25% 余量需池 ≥ 5560/0.75 = <strong>7414 B</strong>，建议取 <strong>8192 B</strong>。
+      </div>
+    </div>
+    <div class="callout ref">
+      <div class="callout-title">手算 ③：为什么 CAN-FD 64 B 比 8 B 省池？——同一 6144 B 的信号承载量</div>
+      <div>
+        <strong>变体 A（8 B）</strong>：DTO=8，PID 1 B，ODT0 再含 2 B 时间戳。ODT0 净载 5 B、其余 7 B。全是 4 B 信号时，每个 ODT 只能放 1 项（7÷4=1.75 取 1），每项单独付 ODT 开销：每项成本 = 12（ODT）+ 8（Entry）= <strong>20 B</strong>。池可容纳 (6144−96)/20 = 302.4 → <strong>302 项</strong>。<br>
+        <strong>变体 B（64 B）</strong>：每 ODT 容 15 项，成本 = 12 + 15×8 = <strong>132 B/ODT</strong>，折合 8.8 B/项。池可容纳 (6144−96)/132 = 45.8 → <strong>45 个 ODT ≈ 675 项</strong>。<br>
+        同样的池，变体 B 的信号承载量是变体 A 的 <strong>2.2 倍</strong>；若变体 A 要装满配 620 项（每项独占 1 个 ODT）则需 96 + 620×20 = 12496 B（池需 12.2 KB，是 6144 B 的两倍多）。这就是“升级 CAN-FD 同时省了池”的原因：<strong>池成本按 ODT 摊销，ODT 越大越划算</strong>。（实际中信号并非全 4 B，变体 A 可把 1 B/2 B 信号合并装填，但上位机的“信号打包”优化器对此的利用程度各异。）
+      </div>
+    </div>
+
+    <h3>5.3 DTO 发送队列深度与吞吐：第二块内存</h3>
+    <p>
+      池解决“能不能配置”，队列解决“发不发得出去”。DAQ 的突发特性：所有事件周期都是 5 ms 的整数倍，在 <code>t = 0</code>（以及 <code>t = 50 ms, 100 ms, 1 s</code> 的倍数）多个事件<strong>同时触发</strong>，一次性产生一大批 ODT 要发。
+    </p>
+    <ol>
+      <li><strong>平均速率</strong>：ODT 帧数/秒 = Σ(事件频率 × ODT 数) = 200×4 + 100×6 + 50×8 + 20×8 + 10×10 + 1×6 = 800+600+400+160+100+6 = <strong>2066 帧/s</strong>。</li>
+      <li><strong>单帧耗时</strong>（11-bit ID、64 B、标称 500 kbps、数据段 2 Mbps）：标称段约 29 bit÷500k = 58 μs；数据段 ESI1+DLC4+512 数据+填充计数 4+CRC21+CRC 界定 1 = 543 bit÷2M ≈ 271.5 μs；合计最好 ≈ 0.33 ms，数据段含位填充最坏 ≈ 0.40 ms；<strong>取 0.34 ms 做估算</strong>（与 <a href="x09.html#bandwidth-math">x09</a> 的“约 320 μs”同量级）。</li>
+      <li><strong>总线占用</strong>：2066 × 0.34 ms = 702 ms/s ≈ <strong>70.2%</strong>——不含 CTO 应答与其他整车报文。<strong>结论：VZC-1 变体 B 的“满配全开”会吃掉 70% 的总线，现实中务必按需选信号，或把 EV0/EV1 降为 10/20 ms</strong>。</li>
+      <li><strong>突发峰值深度</strong>：<code>t=0</code> 时 6 个事件同时触发 → 一次性入队 4+6+8+8+10+6 = <strong>42 帧</strong>，排空需 42×0.34 = <strong>14.3 ms</strong>。按每核 Ring 分：CPU1（EV0+EV1）= 10，CPU0（EV2+EV3+EV5）= 22，CPU2（EV4）= 10。时间推进仿真验证（优先级 C1→C0→C2，每帧 0.34 ms 服务）：三环峰值占用 <strong>10 / 22 / 10</strong>，总峰值 <strong>42</strong>，且因负载 70% &lt; 100% 队列不发散。</li>
+      <li><strong>Ring 配置</strong>：取 2 的幂并留 ≥ 1.45× 裕度：C0 = 32（22×1.45）、C1 = 64、C2 = 16；总 RAM = (32+64+16)×64 B = <strong>7168 B</strong>——比 DAQ 池还大！这就是“DTO 缓冲才是真正的 RAM 大头”的由来。（C1 因为本核零竞争，可只配 16 槽，下一节图中保守取 64。）</li>
+      <li><strong>每次 <code>MainFunction</code> 必须能发多少帧？</strong>平均 2066 帧/s × 5 ms = 10.3 帧/次；峰值时 42 帧。若 Xcp 实现为“每次调用只发 1 帧、其余等下一次 <code>MainFunction</code>”，吞吐上限仅 200 帧/s——比需求低 10 倍，必然持续过载。正确做法：<strong>在 <code>TxConfirmation</code> 回调内链式发下一帧</strong>，或每次 <code>MainFunction</code> 提交 K ≥ 11 帧并由 CanIf/HTH FIFO（#5 的 4 槽）吸收。</li>
+    </ol>
+
+    <figure class="puml-fig">
+      <div class="fig-head">
+        <span>图 10-3 · VZC-1 多核无锁 DTO 环形缓冲（Per-Core SPSC）与 MemMap 分区</span>
+        <span>diagrams/x10_multicore_dto_queue.svg</span>
+      </div>
+      <div class="fig-scroll">
+        <img src="diagrams/x10_multicore_dto_queue.svg" alt="三个生产核各写独立环、CPU1 单消费端聚合发送的队列结构图">
+      </div>
+      <figcaption>读图要点：每条 Ring 只有<strong>一个生产者、一个消费者</strong>（SPSC），因此无需 Spinlock；三个生产核分别写 C0/C1/C2 三条独立环，由 CPU1 的单消费端按 <code>Q1→Q0→Q2</code> 优先级聚合并串行调用 <code>CanIf_Transmit</code>。STM 时基从上方“零漂移”地同时供给三核。</figcaption>
+    </figure>
+
+    <h3>5.4 过载机制：队列满了怎么办？</h3>
+    <ul>
+      <li><strong>检测</strong>：生产者发现 <code>head − tail == 槽数</code>（满）→ <strong>丢弃本次采样</strong>（绝不覆盖未发数据、绝不阻塞控制任务），置该 Ring 的“过载待上报”标志并累加计数器。</li>
+      <li><strong>上报</strong>：V1.3 §8 允许两种：① 把<strong>下一个成功发送</strong>的 DAQ 包 PID 最高位置 1（此时 ODT 编号必须 &lt; <code>0x7C</code>）；② 发送事件包 <code>EV_DAQ_OVERLOAD (0x06)</code>（见 <a href="x14.html#sec-events">x14 事件码表</a>）。规范明确要求从站“不能因为这个额外包再让另一个周期过载”——所以每条 Ring 要预留 1 槽给事件包。</li>
+      <li><strong>恢复</strong>：Master 收到过载提示后应降低 DAQ 负载（减少信号或降低速率）；从站在队列排空到阈值以下自动恢复，无需会话重连。</li>
+      <li><strong>策略</strong>：满时“丢新”优于“丢旧”（保持已排队数据时间连续），“高优先级先发”优于“轮询”（保护 EV0/EV1）。</li>
+    </ul>
+
+    <h2 id="multicore">六、多核部署深入：<code>Xcp_MainFunction</code> 与跨核 <code>Xcp_Event</code> 的并发竞态</h2>
+    <h3>6.1 先看清谁和谁在抢什么</h3>
+    <p>
+      VZC-1 把协议核心放在 CPU1：<code>Xcp_MainFunction</code>（5 ms）解析 CTO、排空 DTO 队列；但 <code>Xcp_Event</code> 的调用点散落在三个核：EV0/EV1 在 CPU1（和 MainFunction 在同一核但<strong>不同任务/优先级</strong>，会抢占），EV2/EV3/EV5 在 CPU0，EV4 在 CPU2。SWS 把 <code>Xcp_Event</code> 定为可重入（Reentrant），意思是“<strong>实现必须保证多处同时调用是安全的</strong>”，而不是“你可以随便调”——线程安全的代价由 Xcp 实现与集成者共同承担。共享资源清单：
+    </p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>共享资源</th><th>写者</th><th>读者</th><th>冲突形态</th><th>推荐保护</th></tr></thead>
+        <tbody>
+          <tr><td>DTO 发送队列（Ring）</td><td>各核 <code>Xcp_Event</code></td><td>CPU1 MainFunction/TxConf</td><td>多写者争同一 head 指针；写入未完成就被读走</td><td>每核一条 SPSC Ring（无锁）</td></tr>
+          <tr><td>DAQ 控制块（池）</td><td>CPU1 命令处理（ALLOC/WRITE_DAQ/START）</td><td>三核 <code>Xcp_Event</code> 遍历</td><td><strong>读写并发</strong>：Master 正在 <code>FREE_DAQ</code> 重配置，别的核恰在遍历它</td><td>“运行/配置”状态位 + 版本号（seqlock）；配置只允许在 DAQ 全停时进行（V1.3 的 <code>ERR_DAQ_ACTIVE</code> 本就如此要求）</td></tr>
+          <tr><td>命令缓冲（CTO Rx/Tx 缓冲）</td><td>Can Rx ISR（CPU1）</td><td>MainFunction（CPU1）</td><td>同核 ISR 与任务：靠关中断/标志</td><td><code>SuspendAllInterrupts</code>（短）或双缓冲</td></tr>
+          <tr><td>使能状态 / 会话状态</td><td><code>CalAdapter</code>（CPU2）</td><td>全部核</td><td>CPU2 写 DISABLE，CPU1 还在发 DAQ；半途状态</td><td>单字节原子标志 + Control 内部完整停 DAQ，再清标志</td></tr>
+          <tr><td>时间戳</td><td>—</td><td>各核 <code>Xcp_Event</code></td><td>读 64 位计数器的撕裂、各核独立计数器漂移</td><td>统一读同一硬件时基，见 6.4</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>6.2 一次真实的竞态是怎么发生的</h3>
+    <p>假设队列是一条<strong>所有核共写</strong>的普通环，<code>head</code> 为共享变量，生产者代码是“<code>slot = head; head = head + 1; 写 slot</code>”（先占位后写数据）：</p>
+<pre><code>时间 t0: CPU0(EV2) 读 head=7，准备占 slot 7
+时间 t1: CPU2(EV4) 读 head=7，同样准备占 slot 7      ← 两核读到同一值（没有原子读-改-写）
+时间 t2: CPU0 写 head=8，开始往 slot 7 填 64 B
+时间 t3: CPU2 写 head=8，开始往 slot 7 填 64 B       ← 两个生产者写同一槽，内容交错
+时间 t4: CPU1 MainFunction 看到 head=8，把 slot 7 发出
+结果: 一帧里前半是 EV2 的数据、后半是 EV4 的数据，且 slot 8 从未被填写却被计入 → 下次发出旧垃圾
+上位机现象: 偶发 ODT 数值“撕裂”(前几个信号对、后几个信号对应另一周期)，约每分钟~每小时一次，无法稳定复现
+</code></pre>
+    <p>
+      单核关中断（<code>SuspendAllInterrupts</code>）只能挡住<strong>本核</strong>的 ISR/任务抢占，对另一颗核<strong>完全无效</strong>——这就是图 10-1 注释里强调的核心误区。解法两条路：<strong>A. Spinlock</strong>（让多个写者互斥）；<strong>B. 单写单读（SPSC）无锁环</strong>（让每条环只有一个写者，根本不需要互斥）。
+    </p>
+
+    <h3>6.3 方案对比：Spinlock vs 无锁 SPSC</h3>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>维度</th><th>多核 Spinlock（AUTOSAR Os <code>GetSpinlock/ReleaseSpinlock</code>）</th><th>每核一条 SPSC 无锁环</th></tr></thead>
+        <tbody>
+          <tr><td>实现复杂度</td><td>低：包一层临界区即可</td><td>中：需要理解内存屏障与指针语义</td></tr>
+          <tr><td>最坏阻塞</td><td><strong>持锁者被抢占时他核自旋无上限</strong>；必须配合 Os 的“获取锁时关本核中断”（<code>LOCK_ALL_INTERRUPTS</code> 等锁方法），否则本核 ISR 再请求同一把锁会<strong>自死锁</strong></td><td>无阻塞（wait-free）：满则丢，永不等待</td></tr>
+          <tr><td>对控制任务抖动的影响</td><td>CPU0 控制任务在 <code>Xcp_Event</code> 里可能等 CPU1 的 <code>MainFunction</code> 持锁排空——把 XCP 的耗时直接转嫁给控制环路</td><td>只有一次本地写入 + 一次屏障，抖动 &lt; 1 μs 量级</td></tr>
+          <tr><td>ASIL 干扰自由（FFI）</td><td>差：低 ASIL 的 XCP 任务持锁时间会延迟高 ASIL 任务，属于时间上的干扰</td><td>好：生产者永不等待消费者，满足“时间干扰自由”的主要论据之一（仍需分析内存分区）</td></tr>
+          <tr><td>RAM</td><td>一条共享环</td><td>N 条环（本例 3 条），总量略大</td></tr>
+          <tr><td>适用</td><td>写入极少、不关心抖动的低频管理路径（如命令缓冲、使能标志）</td><td>DTO 高频路径（本章选择）</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>6.4 SPSC 环形缓冲的 C 实现（含内存屏障）</h3>
+    <p>
+      设计要点：<strong>(1)</strong> 槽数为 2 的幂，用 <code>head &amp; (N-1)</code> 取下标，<code>head/tail</code> 为单调递增的 32 位计数（回绕后差值仍正确）；<strong>(2)</strong> 生产者<strong>先写数据、屏障、再发布 head</strong>；消费者<strong>先读 head、屏障、再读数据，读完屏障后更新 tail</strong>；<strong>(3)</strong> 数据放<strong>非缓存</strong>的 LMU 别名区（或每次操作后做 Cache 清理/失效），并对 64 B 槽做 32 B（Cache 行）对齐避免伪共享；<strong>(4)</strong> head 只被生产者写、tail 只被消费者写，且两者不在同一 Cache 行。
+    </p>
+<pre><code>/* Xcp_DtoRing.h —— 单生产者/单消费者无锁环（VZC-1 教学实现） */
+#include "Std_Types.h"
+
+#define XCP_SLOT_BYTES   64u
+#define XCP_DSYNC()      __dsync()   /* TC3xx：数据同步屏障，等待之前的存储对其他主设备可见；其他核换成对应屏障 */
+
+typedef struct {
+    volatile uint32 head;                        /* 仅生产者写 */
+    uint8           padH[28];                    /* 与 tail 隔离，防伪共享 */
+    volatile uint32 tail;                        /* 仅消费者写 */
+    uint8           padT[28];
+    volatile uint32 dropped;                     /* 生产者累加：丢弃计数 */
+    volatile uint32 overloadPending;             /* 生产者置 1，消费者发 EV_DAQ_OVERLOAD 后清 0 */
+    uint8           pad2[24];
+} Xcp_RingCtl_t;                                 /* 共 96 B，起始对齐 32 B */
+
+typedef struct {
+    Xcp_RingCtl_t   ctl;
+    uint8           slot_len[64];                /* 每槽实际有效长度（槽数上限 64） */
+    uint8           data[64][XCP_SLOT_BYTES];    /* 槽数据，本环只用前 mask+1 个 */
+} Xcp_Ring_t;
+
+/* 生产者：任意核调用，但“同一条 Ring 只允许一个核”写 */
+static inline boolean Xcp_RingPush(Xcp_Ring_t* r, uint32 mask, const uint8* src, uint8 len)
+{
+    uint32 h = r-&gt;ctl.head;
+    uint32 t = r-&gt;ctl.tail;                      /* 读到的 tail 可能略旧 → 只会低估空间，安全 */
+    if ((uint32)(h - t) &gt; mask) {                /* 满（槽数 = mask+1） */
+        r-&gt;ctl.dropped++;
+        r-&gt;ctl.overloadPending = 1u;
+        return FALSE;                            /* 丢新，不阻塞控制任务 */
+    }
+    uint32 idx = h &amp; mask;
+    for (uint8 i = 0u; i &lt; len; i++) { r-&gt;data[idx][i] = src[i]; }
+    r-&gt;slot_len[idx] = len;
+    XCP_DSYNC();                                 /* ① 数据与长度必须先于 head 对消费者可见 */
+    r-&gt;ctl.head = h + 1u;                        /* ② 发布 */
+    return TRUE;
+}
+
+/* 消费者：仅 CPU1 的 Xcp_MainFunction / TxConf 调用 */
+static inline boolean Xcp_RingPeek(Xcp_Ring_t* r, uint32 mask, const uint8** p, uint8* len)
+{
+    uint32 t = r-&gt;ctl.tail;
+    uint32 h = r-&gt;ctl.head;
+    if (h == t) { return FALSE; }                /* 空 */
+    XCP_DSYNC();                                 /* ③ 先看到 head，再读数据：防止读到旧槽内容 */
+    *p   = r-&gt;data[t &amp; mask];
+    *len = r-&gt;slot_len[t &amp; mask];
+    return TRUE;
+}
+
+static inline void Xcp_RingPop(Xcp_Ring_t* r)
+{
+    XCP_DSYNC();                                 /* ④ 数据读完（或 CanIf_Transmit 已拷走）后再释放槽 */
+    r-&gt;ctl.tail = r-&gt;ctl.tail + 1u;
+}
+</code></pre>
+    <p>
+      注意 <code>CanIf_Transmit</code> 通常<strong>拷贝</strong>数据到硬件缓冲（成功返回后即可 <code>Pop</code>）；若 CanIf 配成保留指针（TriggerTransmit 模式），则必须等 <code>TxConfirmation</code> 之后才能 <code>Pop</code>。两种语义不同，务必与 CanIf 配置核对。
+    </p>
+<pre><code>/* 消费端：Xcp_MainFunction 内聚合发送（优先级 Q1 → Q0 → Q2），K = 每次最多提交帧数 */
+#define XCP_TX_BURST  12u   /* 平均 10.3 帧/次，取 12；突发 42 帧则分 4 个 5ms 周期排空 */
+
+static void Xcp_DrainDto(void)
+{
+    static Xcp_Ring_t* const order[3] = { &amp;g_RingC1, &amp;g_RingC0, &amp;g_RingC2 };
+    static const uint32 masks[3]       = { 63u, 31u, 15u };
+    uint8 sent = 0u;
+
+    for (uint8 k = 0u; k &lt; 3u &amp;&amp; sent &lt; XCP_TX_BURST; k++) {
+        const uint8* p; uint8 len;
+        while (sent &lt; XCP_TX_BURST &amp;&amp; Xcp_RingPeek(order[k], masks[k], &amp;p, &amp;len)) {
+            PduInfoType pdu = { (uint8*)p, NULL_PTR, len };
+            if (CanIf_Transmit(Xcp_TxPduId_Dto, &amp;pdu) != E_OK) { return; }  /* 总线忙：下个周期再试 */
+            Xcp_RingPop(order[k]);
+            sent++;
+        }
+    }
+    /* 过载上报：任意环有挂起标志则插入 EV_DAQ_OVERLOAD (0xFD 0x06)，并清标志 */
+    for (uint8 k = 0u; k &lt; 3u; k++) {
+        if (order[k]-&gt;ctl.overloadPending != 0u) {
+            order[k]-&gt;ctl.overloadPending = 0u;
+            Xcp_SendEvent(0x06u);                /* 事件包 PID=0xFD, code=0x06；预留 1 槽，不占 DAQ 容量 */
+        }
+    }
+}
+</code></pre>
+    <div class="callout pitfall">
+      <div class="callout-title">五个必踩的 SPSC 细节</div>
+      <div>
+        ① 忘了屏障：编译器/硬件重排使 <code>head</code> 先于数据可见，消费者发出“半帧”；② 环放在<strong>带缓存的</strong>本地区：生产核写进自己的 D-Cache，消费核读到旧内存；③ 槽数不是 2 的幂却用掩码；④ head/tail 放同一 Cache 行，两核反复抢行（伪共享），性能暴跌；⑤ 把“同一条环的两个生产者”（如 CPU0 的任务与 CPU0 的 ISR 都调 <code>Xcp_Event</code>）当作单生产者——同一核内任务/ISR 抢占也会破坏 SPSC 前提，需要对该环做本核关中断短临界区。
+      </div>
+    </div>
+
+    <h3>6.5 时间戳跨核一致性</h3>
+    <ul>
+      <li><strong>同一时基</strong>：三核必须从同一个硬件计数器取时间。TC3xx 的 STM 各核有独立实例，但时钟同源；VZC-1 选择统一读取 STM0 的计数（由 OS Counter 封装成 1 μs 单位的 <code>GetCounterValue</code>），使 EV2(CPU0) 与 EV0(CPU1) 的时间戳在同一轴上。具体寄存器与“64 位读取的原子性/高位锁存”行为以 TC39xB 用户手册 System Timer (STM) 章为准。</li>
+      <li><strong>读取开销</strong>：跨核读 SFR 要走总线，延迟远大于本地寄存器（量级为几十个周期，<em>工程经验，实测为准</em>）；因此“每个 <code>Xcp_Event</code> 入口读一次时间戳，批量打到该事件所有 ODT0”，而不是每个 ODT 读一次。</li>
+      <li><strong>回绕</strong>：4 B 时间戳单位 1 μs → 2³² μs = 4294.97 s ≈ <strong>71.58 min</strong>；2 B（变体 A）→ 65536 μs = <strong>65.5 ms</strong>，意味着 5 ms 事件的上位机必须用相邻包差值还原，且超过 65 ms 无包就会丢失回绕次数（V1.3 的 <code>TIMESTAMP_FIXED</code> 与 <a href="x14.html#cmd-GET_DAQ_CLOCK">GET_DAQ_CLOCK</a> 用于工具侧重建绝对时间）。</li>
+      <li><strong>采样时刻 ≠ 时间戳时刻</strong>：<code>Xcp_Event</code> 先读时间戳再拷变量，两者之间若被中断抢占，会有 ≤ 中断延迟的偏差。需要严格对应时，应关本核中断读时间戳并拷贝（耗时见第十三节手算）。</li>
+    </ul>
+
+    <h3>6.6 MemMap 段放置</h3>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>数据</th><th>段名（示意）</th><th>放置</th><th>理由</th></tr></thead>
+        <tbody>
+          <tr><td>三条 DTO Ring（含 head/tail）</td><td><code>XCP_VAR_NO_INIT_LMU_ALIGN32</code></td><td>LMU 非缓存别名区</td><td>三核可见、无缓存一致性问题；Ring 不能被 C 启动代码清零成“已有数据”之外的值（NO_INIT + 由 <code>Xcp_Init</code> 显式初始化，避免重启时多核清零竞态）</td></tr>
+          <tr><td>DAQ 控制块池（6144 B）</td><td><code>XCP_VAR_CLEARED_CPU1_32</code></td><td>CPU1 本地 DSPR</td><td>仅 CPU1 的命令处理写；其他核的 <code>Xcp_Event</code> 只读，需 CPU1 DSPR 对其他核可见（TC3xx 本地 RAM 可经全局地址被其他核访问，但较慢；若 Event 热路径要读，则应放 LMU）</td></tr>
+          <tr><td>使能/会话标志</td><td><code>XCP_VAR_NO_INIT_LMU_8</code></td><td>LMU 非缓存</td><td>CPU2 写、CPU1/CPU0 读</td></tr>
+          <tr><td>标定页（Page 1 工作页）</td><td>见 <a href="x06.html">x06</a> 的 <code>.cal</code> 段</td><td>EMEM（ED 芯片）</td><td>与 DAQ 数据无关，勿混放</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="boot-deploy">七、启动链与量产安全门控（EcuM → BswM → <code>Xcp_Init</code> → <code>CalAdapter</code>）</h2>
+    <p>
+      多核区域控制器最容易出玄学问题的是<strong>初始化时序与核间分工</strong>。先看图 10-4：
+    </p>
+    <figure class="puml-fig">
+      <div class="fig-head">
+        <span>图 10-4 · VZC-1 上电启动链、安全门控与多核周期调度时序</span>
+        <span>diagrams/20_bsw_boot_and_multicore_deploy.svg</span>
+      </div>
+      <div class="fig-scroll">
+        <img src="diagrams/20_bsw_boot_and_multicore_deploy.svg" alt="VZC-1 启动链与多核调度时序图">
+      </div>
+      <figcaption>读图要点：阶段 1 严格有序（先 Can/CanIf/SoAd，后 <code>Xcp_Init</code>，最后 <code>CalAdapter_Init</code>）；阶段 2 才进入“UDS 27 + 工程标志 + 车速 = 0”门控；阶段 3 的最后一行体现<strong>反向门控</strong>：车速 &gt; 0 立即切回 Page 0 并禁用 XCP。</figcaption>
+    </figure>
+
+    <h3>7.1 启动顺序为什么必须这样</h3>
+    <ol>
+      <li><strong>多核启动屏障</strong>：EcuM 在 CPU0 起头（<code>EcuM_Init</code> → <code>StartOS</code>），其他核通过 <code>StartCore</code> 拉起。含 <code>Xcp_Event</code> 的任务不能早于 <code>Xcp_Init</code> 运行——否则 DET 报 <code>XCP_E_UNINIT (0x02)</code>（开发期）或静默失败。实用做法：<code>Xcp_Init</code> 完成后置 LMU 里的 <code>g_XcpReady=1</code>，应用侧 <code>Xcp_Event</code> 封装为 <code>if (g_XcpReady) (void)Xcp_Event(id);</code>。</li>
+      <li><strong>Can/CanIf/SoAd 先于 Xcp</strong>：Xcp 初始化时可能就要登记 PDU/准备缓冲；反过来，若 CanIf 已开始收 <code>0x7A0</code> 而 Xcp 未 Init，<code>Xcp_CanIfRxIndication</code> 会被调到未初始化模块上。</li>
+      <li><strong>Xcp 初始状态 = DISABLE</strong>：<code>Xcp_Init</code> 之后会话为 DISCONNECTED 且门控关闭。</li>
+      <li><strong><code>CalAdapter_Init</code> 之后</strong>才可能允许使能：它需要先完成 EMEM 清 ECC、Flash→EMEM 拷贝、三核 OVC 配置并停在 Page 0（<a href="x06.html#driver-init">x06 初始化步骤</a>）。若在此之前放开 XCP，Master 的第一条 <a href="x14.html#cmd-SET_CAL_PAGE">SET_CAL_PAGE</a> 会把“还没初始化的 Overlay”切入，读到全 0 或触发 ECC 错误陷阱。</li>
+    </ol>
+
+    <h3>7.2 量产安全门控：三层防护与联动</h3>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>层</th><th>机制</th><th>谁判定</th><th>失败表现</th><th>相关命令</th></tr></thead>
+        <tbody>
+          <tr><td>L0 整体开关</td><td>Xcp 使能状态，默认 DISABLE</td><td><code>CalAdapter</code> 调 <code>Xcp_Control</code></td><td>请求被<strong>静默丢弃</strong>（无任何 CAN 应答）——对外等同“XCP 不存在”，最小暴露面</td><td>—（<a href="x14.html#cmd-CONNECT">CONNECT</a> 也不响应）</td></tr>
+          <tr><td>L1 诊断会话</td><td>UDS 0x10 扩展/工程会话 + 0x27 安全访问解锁</td><td><code>Dcm</code> → 通知 <code>CalAdapter</code></td><td>会话超时/回到默认会话 → CalAdapter 立刻 DISABLE</td><td>UDS 0x27</td></tr>
+          <tr><td>L2 运行环境</td><td>车速 = 0、工程标志 = 1（来自 NvM/整车配置）</td><td><code>CalAdapter</code> 10 ms 监控任务</td><td>车速 &gt; 0：切回 Page 0 + 禁用 XCP + 终止会话</td><td>—</td></tr>
+          <tr><td>L3 XCP 资源保护</td><td>Seed&amp;Key（量产用 HSM/CMAC）</td><td>Xcp 内部 + 回调</td><td><a href="x14.html#cmd-GET_SEED">GET_SEED</a>/<a href="x14.html#cmd-UNLOCK">UNLOCK</a> 之前对受保护资源返回 <code>ERR_ACCESS_LOCKED (0x25)</code></td><td>GET_SEED / UNLOCK</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      联动流程（解锁 → 放开 → 反向收口）：
+    </p>
+<pre><code>[1] 维修人员/台架: UDS 10 03 (扩展会话) → 27 01 (请求 Seed) → 27 02 (发 Key)
+[2] Dcm 回调 CalAdapter_OnSecurityUnlocked(level=0x01)    // 置 g_unlockedL1 = 1，记录会话起始时刻
+[3] CalAdapter_MainFunction (CPU2, 10 ms) 每周期评估:
+       allow = g_unlockedL1 &amp;&amp; g_engFlag &amp;&amp; (VehSpeed == 0) &amp;&amp; (SessionIsExtended)
+       if (allow &amp;&amp; !g_xcpOn)  { CalAdapter_Enable();  }  // → Xcp_Control(ENABLE) + SetTransmissionMode(TX_ON)
+       if (!allow &amp;&amp; g_xcpOn)  { CalAdapter_Disable(); }  // → 先切回 Page0，再 Xcp_Control(DISABLE)
+[4] 此时 Master 才能: CONNECT → GET_SEED(资源 CAL) → UNLOCK → SET_CAL_PAGE ...
+[5] 反向: 车速 &gt; 0 / UDS 会话超时(S3) / 27 失效 / ECU 复位 → 下一个 10 ms 内自动 DISABLE
+</code></pre>
+    <div class="callout warn">
+      <div class="callout-title">门控的“顺序”决定安全</div>
+      <div>
+        <strong>禁用时必须先切回 Page 0、再禁用 XCP</strong>：若先 DISABLE 再切页，会出现“XCP 已断开但仍运行在调试用的工作页参数上”的状态，整车带着未验证标定行驶。启用时则相反——先把 Overlay 配好（Init 已完成）再放开 XCP。两个方向的顺序恰好相反，要写进 <code>CalAdapter</code> 的单元测试。
+      </div>
+    </div>
+
+    <h2 id="cal-adapter">八、<code>CalAdapter</code>：完整 C 原型与骨架实现</h2>
+    <p>
+      <code>CalAdapter</code> 是 CDD（复杂驱动），职责 = 芯片相关 + 量产策略相关的一切。接口分为三组：<strong>生命周期</strong>（Init/Enable/Disable/MainFunction）、<strong>页面服务</strong>（Set/Get/Copy，供 Xcp 的页切换回调使用；SWS 对应的预期接口形态为 <code>Xcp_SetActivePage/Xcp_GetActivePage/Xcp_CopyCalPage</code>，参数含 Segment/Page/Mode，具体名称与绑定方式随 BSW 而异）、<strong>事件回调</strong>（Dcm 通知）。
+    </p>
+<pre><code>/* CalAdapter.h —— VZC-1 教学骨架 */
+#include "Std_Types.h"
+
+#define CAL_SEGMENT_0        0u
+#define CAL_PAGE_REF         0u   /* Page 0：PFlash 参考页 */
+#define CAL_PAGE_WORK        1u   /* Page 1：EMEM 工作页（经 Overlay） */
+#define CAL_MODE_ECU         0x01u /* V1.3：GET/SET_CAL_PAGE 的 Mode 位 0 = ECU 访问 */
+#define CAL_MODE_XCP         0x02u /* 位 1 = XCP 访问 */
+#define CAL_MODE_ALL         0x80u /* 位 7 = 对所有 Segment（V1.3 §7.5.3.1） */
+
+void           CalAdapter_Init(void);          /* EcuM InitList，CPU2，Xcp_Init 之后 */
+void           CalAdapter_MainFunction(void);  /* CPU2 10 ms：门控评估 + 车速监控 */
+void           CalAdapter_Enable(void);        /* 使能 XCP（内部检查前置条件） */
+void           CalAdapter_Disable(void);       /* 先切回 Page0，再禁用 XCP，终止会话 */
+Std_ReturnType CalAdapter_SetCalPage(uint8 segment, uint8 page, uint8 mode);
+uint8          CalAdapter_GetCalPage(uint8 segment, uint8 mode);   /* 返回页号；非法返回 0xFF */
+Std_ReturnType CalAdapter_CopyCalPage(uint8 srcSeg, uint8 srcPage, uint8 dstSeg, uint8 dstPage);
+void           CalAdapter_OnSecurityUnlocked(uint8 level);         /* Dcm 回调 */
+void           CalAdapter_OnSessionChanged(uint8 session);         /* Dcm 回调 */
+</code></pre>
+<pre><code>/* CalAdapter.c —— 骨架实现（芯片细节以 x06 的 OVC 配置为准，这里用占位函数隔离） */
+#include "CalAdapter.h"
+#include "Xcp.h"
+#include "Os.h"
+
+static volatile uint8 s_unlocked, s_engFlag, s_xcpOn, s_session;
+static uint8 s_pageEcu = CAL_PAGE_REF, s_pageXcp = CAL_PAGE_REF;
+
+extern Std_ReturnType Cal_OvcInitAllCores(void);       /* x06：三核 OVCCON/OMASK/OTAR/RABR */
+extern void           Cal_OvcSelectWork(boolean work); /* 切页：置/清 OVCENABLE 对应位 */
+extern void           Cal_DCacheSync(void);            /* __dsync + 失效对应 Cache 行 */
+extern Std_ReturnType Cal_RamCopy(uint32 dst, uint32 src, uint32 len);
+extern uint8          Cal_VehicleSpeedIsZero(void);
+
+void CalAdapter_Init(void)
+{
+    s_unlocked = 0u; s_xcpOn = 0u; s_session = 0u;
+    if (Cal_OvcInitAllCores() != E_OK) { return; }     /* 失败则永远不使能 XCP（fail-safe） */
+    Cal_OvcSelectWork(FALSE);                          /* 留在 Page 0 */
+    Xcp_Control(0u);                                   /* 显式 DISABLE，不依赖默认值 */
+}
+
+Std_ReturnType CalAdapter_SetCalPage(uint8 seg, uint8 page, uint8 mode)
+{
+    if (seg != CAL_SEGMENT_0)                   { return E_NOT_OK; }  /* → Xcp 回 ERR_SEGMENT_NOT_VALID 0x28 */
+    if (page &gt; CAL_PAGE_WORK)                   { return E_NOT_OK; }  /* → ERR_PAGE_NOT_VALID 0x26 */
+    if ((mode &amp; (CAL_MODE_ECU | CAL_MODE_XCP)) == 0u) { return E_NOT_OK; }  /* → ERR_MODE_NOT_VALID 0x27 */
+    if (s_xcpOn == 0u)                          { return E_NOT_OK; }  /* 门控未开 */
+    if (page == CAL_PAGE_WORK &amp;&amp; Cal_VehicleSpeedIsZero() == 0u) { return E_NOT_OK; } /* 行驶中不得进入工作页 */
+
+    SuspendAllInterrupts();                    /* 本核；Overlay 寄存器在各核各一份，需分别配置，见 x06 */
+    if ((mode &amp; CAL_MODE_ECU) != 0u) { s_pageEcu = page; }
+    if ((mode &amp; CAL_MODE_XCP) != 0u) { s_pageXcp = page; }
+    Cal_OvcSelectWork(s_pageEcu == CAL_PAGE_WORK);     /* ECU 视角决定 Overlay 是否生效 */
+    Cal_DCacheSync();                                  /* 切换后必须同步 D-Cache，否则读到旧页 */
+    ResumeAllInterrupts();
+    return E_OK;
+}
+
+uint8 CalAdapter_GetCalPage(uint8 seg, uint8 mode)
+{
+    if (seg != CAL_SEGMENT_0) { return 0xFFu; }
+    if (mode == CAL_MODE_ECU) { return s_pageEcu; }
+    if (mode == CAL_MODE_XCP) { return s_pageXcp; }
+    return 0xFFu;                                      /* V1.3：Mode 只能是 0x01 或 0x02 */
+}
+
+Std_ReturnType CalAdapter_CopyCalPage(uint8 sSeg, uint8 sPage, uint8 dSeg, uint8 dPage)
+{
+    /* VZC-1：只支持 Page0(Flash) → Page1(EMEM) 的整段拷贝，段长 64 KB */
+    if (sSeg != CAL_SEGMENT_0 || dSeg != CAL_SEGMENT_0) { return E_NOT_OK; }
+    if (sPage != CAL_PAGE_REF || dPage != CAL_PAGE_WORK) { return E_NOT_OK; }
+    if (s_pageEcu == CAL_PAGE_WORK) { return E_NOT_OK; } /* 拷贝期间不得有核正在读工作页 */
+    return Cal_RamCopy(/*dst*/ 0xB9000000u, /*src*/ 0x80080000u, 0x10000u);
+}
+
+void CalAdapter_Enable(void)
+{
+    if (s_unlocked == 0u || s_engFlag == 0u || Cal_VehicleSpeedIsZero() == 0u) { return; }
+    Xcp_Control(1u);
+    Xcp_SetTransmissionMode(0u /* Channel：连接 0 */, XCP_TX_ON);
+    s_xcpOn = 1u;
+}
+
+void CalAdapter_Disable(void)
+{
+    if (s_pageEcu == CAL_PAGE_WORK) {                  /* ① 先切回 Page 0 */
+        s_pageEcu = CAL_PAGE_REF; s_pageXcp = CAL_PAGE_REF;
+        Cal_OvcSelectWork(FALSE); Cal_DCacheSync();
+    }
+    Xcp_Control(0u);                                   /* ② 再禁用，终止会话并停止所有 DAQ */
+    s_xcpOn = 0u;
+}
+
+void CalAdapter_MainFunction(void)                     /* CPU2, 10 ms */
+{
+    uint8 allow = (uint8)(s_unlocked &amp;&amp; s_engFlag &amp;&amp; Cal_VehicleSpeedIsZero() &amp;&amp; (s_session == 0x03u));
+    if (allow != 0u &amp;&amp; s_xcpOn == 0u) { CalAdapter_Enable(); }
+    if (allow == 0u &amp;&amp; s_xcpOn != 0u) { CalAdapter_Disable(); }
+}
+
+void CalAdapter_OnSecurityUnlocked(uint8 level) { if (level == 0x01u) { s_unlocked = 1u; } }
+void CalAdapter_OnSessionChanged(uint8 s)      { s_session = s; if (s != 0x03u) { s_unlocked = 0u; } }
+</code></pre>
+    <div class="callout pitfall">
+      <div class="callout-title">这份骨架里藏着的 4 个集成陷阱（请自查）</div>
+      <div>
+        ① <code>CalAdapter_SetCalPage</code> 会被 <strong>CPU1 的 Xcp 上下文</strong>调用，而 Overlay 寄存器在各核本地——真实实现要通过核间中断请求 CPU0/CPU2 各自配置并等待完成，不能只在 CPU1 上写一遍（x06 已讲）；② <code>Xcp_Control</code> 由 CPU2 调、<code>Xcp_MainFunction</code> 在 CPU1 跑，进入前必须保证 Xcp 内部对“使能状态 + 会话 + DAQ 全停”的变更原子可见；③ <code>SuspendAllInterrupts</code> 里的 <code>Cal_DCacheSync</code> 不能耗时过长（几十 μs 内），否则影响同核控制任务；④ <code>mode</code> 的 bit7（<code>0x80</code> 作用于所有 Segment）若不处理，CANape 在“全部切到工作页”时会收到 <code>ERR_MODE_NOT_VALID</code>。
+      </div>
+    </div>
+
+    <h2 id="variant-ab">九、实战升级清单：从变体 A（8 B）升级到变体 B（CAN-FD 64 B）的 7 处联动</h2>
+    <p>
+      很多团队把 CAN 控制器升级成了 2 Mbps CAN-FD，结果 DAQ 帧率几乎没涨——因为只改了波特率，忘了下面 <strong>7 处联动</strong>，每帧依然只装 8 字节。表格给出“位置 → 改什么 → 漏改的症状 → 怎么验”：
+    </p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>#</th><th>位置</th><th>改动</th><th>漏改症状</th><th>验证手段</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td>MCAL <code>CanControllerFdBaudrateConfig</code> + 消息 RAM 元素大小</td><td>开 BRS；Rx/Tx 元素数据域 8 B → 64 B</td><td>帧仍是经典格式，或 64 B 被截成 8 B</td><td>示波器/抓包看 FDF、BRS 位；用 <code>candump</code> 类工具看 DLC=15（64 B）</td></tr>
+          <tr><td>2</td><td><code>EcuC PduLength</code>（Rx/Tx 两个 PDU）</td><td>8 → 64</td><td><code>CanIf_Transmit</code> 返回 E_NOT_OK 或截断，DET 不报</td><td>生成代码里查 <code>PduInfoType.SduLength</code> 上限</td></tr>
+          <tr><td>3</td><td>CanIf <code>CanIfRxPduCanIdType</code>/<code>CanIfTxPduCanIdType</code></td><td><code>STANDARD_CAN</code> → <code>STANDARD_FD_CAN</code>；掩码不变</td><td>FD 帧匹配失败，或 Tx 发出的是经典帧</td><td>抓包 FDF 位</td></tr>
+          <tr><td>4</td><td><code>XcpMaxCto</code> / <code>XcpMaxDto</code> / <code>XcpMaxOdtEntrySizeDaq</code></td><td>8/8/7 → 64/64/63</td><td>协议层仍按 8 B 打包 DAQ，帧虽能装 64 B 却只发 8 B</td><td><a href="x14.html#cmd-CONNECT">CONNECT</a> 响应的 byte3/byte4-5（本章 Trace 示例）</td></tr>
+          <tr><td>5</td><td><code>XcpMaxBs</code>、Tx 队列与 Ring 的 RAM</td><td>每槽 8 → 64 B；<code>MAX_BS</code> 保持 43，检查 Rx FIFO 容量</td><td>RAM 段溢出（链接失败）或 Block 下载丢帧</td><td>map 文件查 <code>XCP_VAR_*</code> 段大小</td></tr>
+          <tr><td>6</td><td>A2L <code>PROTOCOL_LAYER</code> + <code>XCP_ON_CAN</code>（含 <code>CAN_FD</code> 子块）</td><td><code>MAX_CTO 0x40</code>、<code>MAX_DTO 0x40</code>，加 <code>CAN_FD</code> 信息</td><td>工具以 8 B 假设拼 ODT，与从站实际不一致</td><td>A2L 检查器 + <a href="x14.html#cmd-GET_COMM_MODE_INFO">GET_COMM_MODE_INFO</a></td></tr>
+          <tr><td>7</td><td>上位机硬件通道（CANape/自建工具）</td><td>勾 CAN FD，数据段 2 Mbps，采样点与总线一致，BRS=on</td><td>工具发经典帧，ECU 因 FD 过滤丢包</td><td>工具硬件配置页与 Trace 窗口帧格式列</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="add-eth-ex">十、手把手：在 VZC-1 上新增第 3 个连接——UDP 5555 以太网</h2>
+    <ol>
+      <li><strong>EthIf / TcpIp</strong>：给 VZC-1 分配 IP 地址（例如私有网段 <code>192.168.10.20/24</code>，虚构）。<code>TcpIpLocalAddr</code> 与 <code>EthIfController</code> 绑定。</li>
+      <li><strong>SoAd</strong>：新建 <code>SoAdSocketConnectionGroup</code>：<code>SoAdSocketProtocol=UDP</code>、<code>SoAdSocketLocalPort=5555</code>；远端设为“通配”（接收任意 Master 的首个 CONNECT）。再建一对 <code>SoAdPduRoute</code>：<code>SoAdRxPduRef=Pdu_XcpEth_Rx</code>、<code>SoAdTxPduRef=Pdu_XcpEth_Tx</code>，<strong>长度 1472 B</strong>（4 B 头 + 1468）。</li>
+      <li><strong>EcuC</strong>：新增 <code>Pdu_XcpEth_Rx/Tx</code> 两个 Pdu，<code>PduLength=1472</code>。</li>
+      <li><strong>Xcp</strong>：<code>XcpOnEthernetEnabled=TRUE</code>；新增 Connection：<code>MAX_CTO=252</code>（或 64）、<code>MAX_DTO=1468</code>；以太网头为 <strong>4 B（LEN+CTR）</strong>；可开启“DTO 拼接”（Packet Concatenation，一个 UDP 包含多条 DTO，需 Master 同步支持）。</li>
+      <li><strong>Ring 与队列</strong>：以太网一帧容纳 1468 B ≈ 23 个 64 B 槽的内容，Ring 的槽尺寸与发送聚合需重新设计（建议每个以太网 DTO 聚合一次 <code>MainFunction</code> 内的所有待发 ODT 为一个 UDP 包）。</li>
+      <li><strong>A2L</strong>：新增 <code>/begin XCP_ON_UDP_IP</code> 块，写 <code>PORT 5555</code> 与 ECU IP；<code>MAX_CTO 0xFC</code>、<code>MAX_DTO 0x05BC</code>（1468）。</li>
+      <li><strong>CalAdapter / 门控</strong>：以太网口同样受 <code>Xcp_Control</code> 门控；另需确认 <code>EthIf</code> 网络模式已唤醒（<code>BswM</code> 的以太网通信请求）再放通，否则 <code>SoAd_IfTransmit</code> 返回 E_NOT_OK。</li>
+      <li><strong>验证</strong>：用 Wireshark 过滤 <code>udp.port == 5555</code>，首个 CONNECT 请求的 UDP 载荷应为 <code>02 00 00 00 FF 00</code>（LEN=2、CTR=0，随后是 CONNECT 的 <code>FF 00</code>），回包 RES 的 UDP 载荷应为 <code>08 00 00 00 FF ...</code>（LEN=8、CTR=0，随后 8 B 的 RES；LEN/CTR 均小端）。详见 <a href="x09.html#xcp-eth">x09</a>。</li>
+    </ol>
+    <p>
+      一个常见误解：<strong>“UDP 5555 通了就等于 Xcp 以太网通了”</strong>。若 <code>XcpMaxDto</code> 仍是 CAN 口的 64，则以太网口也只发 64 B 包——吞吐没有任何提升。检查 <code>GET_COMM_MODE_INFO</code>/<code>CONNECT</code> 响应里的 MAX_DTO 才是真值。
+    </p>
+
+    <h2 id="cfg-code">十一、虚构 <code>Xcp_Cfg.h</code> / <code>Xcp_PBcfg.c</code> 解读：PC / LT / PB 三类配置</h2>
+    <p>
+      AUTOSAR 的配置按“绑定时间”分三类：<strong>Pre-compile（PC）</strong>——编译期宏，决定代码形状与 RAM 尺寸；<strong>Link-time（LT）</strong>——链接期常量，在单独编译单元里；<strong>Post-build（PB）</strong>——存在 Flash 里的配置数据，可在<em>不重编代码</em>的情况下替换。具体某个参数落在哪一类由 ECUC 参数的“<code>ConfigurationClass</code>”决定。理解它们的好处是：你能判断“改这个参数需要重编吗？需要重新刷整个软件还是只刷配置段？”。
+    </p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>类</th><th>VZC-1 里放什么</th><th>为什么放这类</th><th>改动代价</th></tr></thead>
+        <tbody>
+          <tr><td>PC（<code>Xcp_Cfg.h</code> 宏）</td><td>DET 开关、Control API 是否编入、最大 DAQ/ODT 数、Ring 槽字节（取各变体最大值 64）、<code>DYNAMIC_AREA_SIZE</code> 数组大小</td><td>数组尺寸、条件编译必须编译期定</td><td>重编全工程并重刷</td></tr>
+          <tr><td>LT（<code>Xcp_Lcfg.c</code>）</td><td>事件通道表（ID/名称/周期/方向）、DAQ 列表静态描述、回调函数指针</td><td>与代码强绑定，改动少</td><td>重链接（可只换目标文件）</td></tr>
+          <tr><td>PB（<code>Xcp_PBcfg.c</code>）</td><td>各变体的 PDU 表（PduId、长度）、<code>MAX_CTO/MAX_DTO</code>、时间戳字节数、<code>MAX_BS/MIN_ST</code></td><td>同一份代码要同时适配“变体 A 经典 CAN”与“变体 B CAN-FD”和“带/不带以太网”的整车配置</td><td>只刷配置段；<strong>RAM 尺寸不可超过 PC 上限</strong></td></tr>
+        </tbody>
+      </table>
+    </div>
+<pre><code>/* ---------- Xcp_Cfg.h（PC；虚构，仅示意常量命名） ---------- */
+#define XCP_DEV_ERROR_DETECT        STD_ON    /* 台架 ON，量产 OFF */
+#define XCP_VERSION_INFO_API        STD_ON
+#define XCP_CONTROL_API             STD_ON    /* Xcp_Control 门控 */
+#define XCP_SUPPRESS_TX_SUPPORT     STD_ON
+#define XCP_MAIN_FUNCTION_PERIOD_MS 5u        /* = XcpMainFunctionPeriod 0.005 s */
+#define XCP_MAX_DTO_BYTES_PC        64u       /* PB 各变体 MAX_DTO 的上限，用于定缓冲 */
+#define XCP_DYNAMIC_AREA_SIZE       6144u     /* DYNAMIC_AREA_SIZE */
+#define XCP_NUM_EVENT_CHANNELS      6u
+#define XCP_NUM_CONNECTIONS         3u        /* 0:CAN 7A0  1:CAN 7B0  2:UDP 5555 */
+#define XCP_RING_SLOTS_C0           32u
+#define XCP_RING_SLOTS_C1           64u
+#define XCP_RING_SLOTS_C2           16u
+/* 编译期一致性自检：槽数必须是 2 的幂 */
+typedef char Xcp_AssertPow2_C0[((XCP_RING_SLOTS_C0 &amp; (XCP_RING_SLOTS_C0 - 1u)) == 0u) ? 1 : -1];
+</code></pre>
+<pre><code>/* ---------- Xcp_PBcfg.c（PB；两套变体，放 Flash 的独立配置段） ---------- */
+#include "Xcp.h"
+#define XCP_START_SEC_CONST_PBCFG
+#include "Xcp_MemMap.h"
+
+static const Xcp_PduType Xcp_Pdus_VarB[] = {
+  /* connId  RxPduId        TxPduId         Rx长 Tx长  传输层     */
+  {   0u,    CanIf_Rx_Xcp0, CanIf_Tx_Xcp0,   64u, 64u,  XCP_TL_CAN },   /* 0x7A0 / 0x7A1 */
+  {   1u,    CanIf_Rx_Xcp1, CanIf_Tx_Xcp1,   64u, 64u,  XCP_TL_CAN },   /* 0x7B0 / 0x7B1 */
+  {   2u,    SoAd_Rx_XcpEth, SoAd_Tx_XcpEth, 1472u,1472u, XCP_TL_UDP },  /* UDP 5555 */
+};
+static const Xcp_PduType Xcp_Pdus_VarA[] = {
+  {   0u,    CanIf_Rx_Xcp0, CanIf_Tx_Xcp0,    8u,  8u,  XCP_TL_CAN },
+  {   1u,    CanIf_Rx_Xcp1, CanIf_Tx_Xcp1,    8u,  8u,  XCP_TL_CAN },
+};
+const Xcp_ConfigType Xcp_PBcfg_VarB = {
+  .pdus = Xcp_Pdus_VarB, .numPdus = 3u,
+  .maxCto = { 64u, 64u, 252u },  .maxDto = { 64u, 64u, 1468u },
+  .tsBytes = 4u, .maxBs = 43u, .minStUs = 0u,
+  .pidMode = XCP_PID_ABSOLUTE, .overload = XCP_OVL_EVENT,
+  .cfgCrc = 0x5A17C3E1u           /* 工具生成，Xcp_Init 校验；不符 → XCP_E_INIT_FAILED(0x04) */
+};
+const Xcp_ConfigType Xcp_PBcfg_VarA = {
+  .pdus = Xcp_Pdus_VarA, .numPdus = 2u,
+  .maxCto = { 8u, 8u }, .maxDto = { 8u, 8u },
+  .tsBytes = 2u, .maxBs = 43u, .minStUs = 0u,
+  .pidMode = XCP_PID_ABSOLUTE, .overload = XCP_OVL_EVENT,
+  .cfgCrc = 0x7E02B94Cu
+};
+#define XCP_STOP_SEC_CONST_PBCFG
+#include "Xcp_MemMap.h"
+</code></pre>
+    <p>解读要点：</p>
+    <ul>
+      <li><strong>变体 A 的 PB 配置里 <code>tsBytes=2</code></strong>：对应 8 B 帧上 ODT0 容量问题（时间戳 2 B → ODT0 净载 8−1−2=5 B，只能放 1 个 4 B 变量）。变体 B 取 4 B，ODT0 净载 59 B。</li>
+      <li><strong><code>cfgCrc</code> 自检</strong>：Xcp_Init 对配置做完整性校验是实现可选的，但强烈推荐——PB 段单独刷写时最常见的问题是“代码是新版本、配置段是旧版本”，会得到 <code>XCP_E_INIT_FAILED</code> 或更糟的静默错位。</li>
+      <li><strong>RAM 上限在 PC</strong>：变体 B 以太网 <code>MAX_DTO=1468</code> 超过 PC 的 <code>XCP_MAX_DTO_BYTES_PC=64</code>——这是本例的刻意陷阱：以太网连接的缓冲要按 1472 B 单独定义（<code>XCP_MAX_DTO_BYTES_ETH_PC</code>），而不能共用 CAN 的 64 B 槽，否则以太网 DTO 在拷贝时越界。</li>
+    </ul>
+
+    <h2 id="traces">十二、十六进制故障 Trace：4 组现场复盘</h2>
+    <p>以下 Trace 格式：<code>M→S</code> 是 Master 发往 <code>0x7A0</code>，<code>S→M</code> 是 Slave 回往 <code>0x7A1</code>。命令码均已对照 V1.3 命令表（<code>GET_STATUS=0xFD</code>、<code>SET_MTA=0xF6</code>、<code>GET_SEED=0xF8</code>、<code>UNLOCK=0xF7</code>、<code>ALLOC_DAQ=0xD5</code>、<code>ALLOC_ODT=0xD4</code>、<code>ALLOC_ODT_ENTRY=0xD3</code>、<code>FREE_DAQ=0xD6</code>、<code>SHORT_UPLOAD=0xF4</code>）。</p>
+
+    <h3>Trace-1：TxConfirmation 漏配——第一条通，第二条起全超时</h3>
+<pre><code>前置状态: 变体 B，门控已 ENABLE，CanIfTxPduUserTxConfirmationUL = NONE（漏配）
+ #1  M→S  7A0  FF 00                                  CONNECT(mode=0)
+ #2  S→M  7A1  FF 0D 80 40 40 00 01 01               RES：见图 10-2 逐字节表          ← 发出后 Xcp.TX_BUSY=1，永不清零
+ #3  M→S  7A0  FD                                     GET_STATUS
+        (无应答)   Xcp_MainFunction 看到 TX_BUSY=1，应答被挂起，不入队
+ #4  M→S  7A0  FD                                     工具按 t1(=2s) 重试 → 仍无应答
+ #5  M→S  7A0  FC                                     SYNCH：无应答 (其 ERR_CMD_SYNCH 应答同样要走被卡死的发送路径)
+ 结果状态: 会话已 CONNECTED，但此后一切命令超时；工具报“通信丢失”
+定位: 总线上 #2 只出现一次 7A1；CanIf 的 Tx 计数=1 而 TxConfirmation 回调计数=0
+修复: CanIfTxPduUserTxConfirmationUL = XCP（或 PduR 路径带 TxConf），重新 CONNECT
+</code></pre>
+
+<pre><code>Trace-2：DYNAMIC_AREA_SIZE 配成 1024 B（应 ≥ 5560 B），ALLOC_ODT_ENTRY 爆池
+前置状态: CONNECTED；实现按 S_daq=16 / S_odt=12 / S_ent=8 计费
+ #1  M→S  7A0  D6                                     FREE_DAQ
+ #2  S→M  7A1  FF                                     OK  (已用 0 B)
+ #3  M→S  7A0  D5 00 06 00                            ALLOC_DAQ  DAQ_COUNT=0x0006
+ #4  S→M  7A1  FF                                     OK  (已用 6×16 = 96 B)
+ #5  M→S  7A0  D4 00 00 00 04                         ALLOC_ODT  daq=0, ODT_COUNT=4
+ #6  S→M  7A1  FF                                     OK  (已用 96 + 4×12 = 144 B)
+ #7  M→S  7A0  D3 00 00 00 00 0F                      ALLOC_ODT_ENTRY daq=0 odt=0 entries=15
+ #8  S→M  7A1  FF                                     OK  (已用 144 + 120 = 264 B)
+        ...... 逐个 ODT / DAQ 分配 ......
+ #n  M→S  7A0  D3 00 04 00 02 0F                      ALLOC_ODT_ENTRY daq=4 odt=2 entries=15
+ #n+1 S→M 7A1  FE 30                                  ERR_MEMORY_OVERFLOW  (累计将超过 1024 B)
+ 结果状态: V1.3 规定整套 DAQ 配置作废；后续必须重新 FREE_DAQ
+定位: 手算“已用 ≤ 1024”最大可配 ODT 数 ≈ (1024−96)/132 ≈ 7 个满 ODT（≈105 项）
+修复: DYNAMIC_AREA_SIZE ≥ 5560 B（建议 8192 B）；或让用户拆成多次录制
+</code></pre>
+
+<pre><code>Trace-3：门控 DISABLE 与 A2L/ECU MAX_CTO 失配（两个“看似都是不通”的现象）
+(a) 门控 DISABLE（量产默认）:
+ M→S  7A0  FF 00                                       CONNECT        → 总线上无任何 7A1 应答（静默）
+ M→S  7A0  FF 00                                       重试           → 同上
+ 判别: CanIf Rx 计数 +1，但 Xcp_CanIfRxIndication 入口后被门控丢弃；这与“CAN ID 配错”的现象完全相同，
+       区分办法：读 CalAdapter 的 s_xcpOn 变量（可经 UDS DID 或调试器），或让 UDS 27 解锁后再试
+(b) 使能后，ECU 实际 MAX_CTO=8，而 A2L/工具认为 64:
+ M→S  7A0  F4 14 00 00 20 10 08 80                    SHORT_UPLOAD size=0x14(20B) ext=0 addr=0x80081020
+ S→M  7A1  FE 22                                       ERR_OUT_OF_RANGE  (20 &gt; MAX_CTO−1 = 7)
+ 判别: 先发 CONNECT 看响应 byte3（MAX_CTO）：回 08 就是 ECU 配 8；工具 A2L 仍写 64
+修复: 对齐 A2L 与 Xcp PB 配置（本章第九节 #4/#6）
+</code></pre>
+
+<pre><code>Trace-4：Seed&amp;Key 解锁（教学算法）与错误密钥
+ #1  M→S  7A0  F8 00 01                              GET_SEED mode=0, resource=0x01 (CAL/PAG)
+ #2  S→M  7A1  FF 04 12 34 56 78                      RES：length=4，seed = 12 34 56 78
+ #3  (Master 计算 Key: 每字节取反再循环左移1位)
+        12→~=ED→rol1=DB   34→CB→97   56→A9→53   78→87→0F      ⇒ Key = DB 97 53 0F
+ #4  M→S  7A0  F7 04 DB 97 53 0F                      UNLOCK  length=4, key
+ #5  S→M  7A1  FF 04                                  RES：当前资源保护状态 = 0x04（置位=仍受保护：仅 DAQ 位 0x04 仍锁；CAL 位 0x01 已清=已解锁）
+ --- 错误密钥分支 ---
+ #4' M→S  7A0  F7 04 00 00 00 00                      UNLOCK 错误
+ #5' S→M  7A1  FE 25                                  ERR_ACCESS_LOCKED；V1.3 规定从站随后进入 DISCONNECTED
+ 之后再发 F6 ... 均无应答，需重新 CONNECT
+</code></pre>
+    <p>
+      <strong>Trace 阅读口诀</strong>：先看 <code>FF</code>（RES）还是 <code>FE</code>（ERR）；<code>FE</code> 后第二字节查 <a href="x14.html#sec-errors">x14 错误码表</a>；<strong>没有应答</strong>则按 BSW 链逐跳排：硬件过滤 → CanIf 匹配 → UL 绑定 → PduR 路径 → Xcp 门控 → TxConfirmation。
+    </p>
+
+    <h2 id="expert">十三、专家专题</h2>
+    <h3>13.1 CPU 负载与 <code>Xcp_Event</code> 耗时手算</h3>
+    <p>
+      <code>Xcp_Event</code> 在应用任务里同步执行，其耗时直接计入该任务的 WCET。模型（<em>以下三个周期数为教学假设，需以目标平台实测为准</em>）：
+    </p>
+    <div class="formula-box">
+C_event = C_fix + N_ent × c_ent + N_odt × c_odt
+C_fix  = 300 cycles （取时间戳、遍历 DAQ 列表头、门控检查）
+c_ent  =  40 cycles （按描述符取变量并写入槽，含对 LMU 非缓存的写）
+c_odt  = 120 cycles （PID/时间戳写槽头 + Ring 发布 + 屏障）
+f_cpu  = 300 MHz
+    </div>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>Event</th><th>N_ent / N_odt</th><th>周期数</th><th>耗时</th><th>占自身周期</th></tr></thead>
+        <tbody>
+          <tr><td>0 · 5 ms · CPU1</td><td>59 / 4</td><td>59×40 + 4×120 + 300 = <strong>3140</strong></td><td>10.47 μs</td><td>0.209%</td></tr>
+          <tr><td>1 · 10 ms · CPU1</td><td>88 / 6</td><td>3520 + 720 + 300 = <strong>4540</strong></td><td>15.13 μs</td><td>0.151%</td></tr>
+          <tr><td>2 · 20 ms · CPU0</td><td>118 / 8</td><td>4720 + 960 + 300 = <strong>5980</strong></td><td>19.93 μs</td><td>0.100%</td></tr>
+          <tr><td>3 · 50 ms · CPU0</td><td>118 / 8</td><td><strong>5980</strong></td><td>19.93 μs</td><td>0.040%</td></tr>
+          <tr><td>4 · 100 ms · CPU2</td><td>149 / 10</td><td>5960 + 1200 + 300 = <strong>7460</strong></td><td>24.87 μs</td><td>0.025%</td></tr>
+          <tr><td>5 · 1 s · CPU0</td><td>88 / 6</td><td><strong>4540</strong></td><td>15.13 μs</td><td>0.002%</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      <strong>分核汇总</strong>：CPU1 的 Event 负载 = 0.209 + 0.151 = <strong>0.36%</strong>；CPU0 = 0.100 + 0.040 + 0.0015 ≈ <strong>0.14%</strong>；CPU2 ≈ <strong>0.025%</strong>。真正的大头在 CPU1 的<strong>发送侧</strong>：2066 帧/s × (CanIf_Transmit+Can_Write 约 3 μs + Tx 完成中断约 1.5 μs) = 9.3 ms/s ≈ <strong>0.93%</strong>。CPU1 总计 ≈ <strong>1.3%</strong>。结论：<strong>XCP 的 CPU 代价很低，但“最坏单次抖动”才是风险</strong>：CPU1 的 5 ms 控制任务里若 EV0 与 EV1 在 <code>t=0</code> 连续执行，一次最长约 10.47+15.13 = 25.6 μs 的延迟叠加在控制环路上。设计规则（工程经验）：单次 <code>Xcp_Event</code> ≤ 控制任务周期的 1%，超出就把大列表拆到更慢事件，或让 Event 只拷贝到 Ring 而把“组包”留给 MainFunction。
+    </p>
+
+    <h3>13.2 ASIL 干扰自由（FFI）：把 QM 的 XCP 放进 ASIL 系统</h3>
+    <p>
+      VZC-1 的控制功能假设为 ASIL B，而 XCP 通常按 QM 开发。ISO 26262-6 附录 D 把干扰分为<strong>时间与执行、内存、信息交换</strong>三类，逐类给出对策：
+    </p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>干扰类型</th><th>XCP 如何干扰 ASIL</th><th>VZC-1 对策</th></tr></thead>
+        <tbody>
+          <tr><td>时间/执行</td><td>ASIL 任务里调用 <code>Xcp_Event</code> 的耗时、阻塞（Spinlock 等待）、中断风暴</td><td>① Ring 无锁、满则丢，永不等待；② <code>Xcp_Event</code> 有界循环（<code>MaxDaqList</code> 限制）；③ OS 时间保护（执行预算）监控该调用；④ CanIf Rx ISR 只做拷贝</td></tr>
+          <tr><td>内存</td><td>Master 通过 <code>DOWNLOAD</code>/<code>SHORT_DOWNLOAD</code> 写入 ASIL RAM；XCP 自身指针越界</td><td>① 写回调白名单（仅标定 RAM 工作页）；② MPU：Xcp 的 OS-Application 对 ASIL 数据区<strong>只读</strong>；③ ASIL 标定量使用“双份存储 + CRC/取反”并在使用端做范围检查（XCP 写入的数值不被无条件信任）</td></tr>
+          <tr><td>信息交换</td><td>XCP 读取到的数据被误用于控制；XCP 状态（使能）影响功能</td><td>① 单向信息流（只读采样）；② 禁止应用读取“XCP 是否使能”来改变控制行为；③ 页切换（Page 0/1）不改变 ASIL 参数的合法范围校验</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="callout pitfall">
+      <div class="callout-title">一个易被忽略的 FFI 漏洞：标定页切换是“整套参数同时变化”</div>
+      <div>
+        Overlay 切页让<strong>所有标定量在一个时刻整体变为另一套数值</strong>。对 ASIL 功能，这等价于一次“参数突变”——需要在 <code>CalAdapter</code> 里规定只在<strong>车速 = 0、ASIL 功能处于安全状态</strong>时才允许切入工作页（本章骨架中的 <code>Cal_VehicleSpeedIsZero()</code>），并在切页后让 ASIL 任务重新完成一轮参数自检。
+      </div>
+    </div>
+
+    <h3>13.3 Post-build 变体切换：一套代码、多种整车配置</h3>
+    <ol>
+      <li><strong>何时选变体</strong>：EcuM 在 <code>Xcp_Init</code> 之前读取变体标识（硬件编码引脚 / NvM 中的整车配置字），选择 <code>&amp;Xcp_PBcfg_VarA</code> 或 <code>&amp;Xcp_PBcfg_VarB</code> 传入。<strong>一次上电只能选一次</strong>：SWS 没有 <code>Xcp_DeInit</code>，运行期换变体等于复位。</li>
+      <li><strong>RAM 取最大</strong>：PC 配置按所有变体的最大值定尺寸（本例 64 B 槽、6144 B 池）。若 PB 允许 <code>MAX_DTO=1468</code>，则 PC 必须为以太网路径预留相应缓冲，否则 PB 配置通过校验却在运行期越界。</li>
+      <li><strong>A2L 必须同步</strong>：不同变体对应不同 A2L（或 A2L 中用 <code>/begin IF_DATA</code> 的多个 XCP_ON_* 块）。工具用 <a href="x14.html#cmd-GET_ID">GET_ID</a> 读取软件/配置标识（EPK 之类）来自动匹配 A2L，不匹配则必须报警——这是防止“用 B 变体 A2L 去连 A 变体 ECU”的主要手段。</li>
+      <li><strong>验证矩阵</strong>：每个变体各跑一遍 <code>CONNECT → GET_COMM_MODE_INFO → ALLOC_* → START_STOP_DAQ_LIST</code> 回归，并核对 <code>CONNECT</code> 响应里的 MAX_CTO/MAX_DTO 与 PB 配置一致。</li>
+      <li><strong>PB 单独刷写</strong>：为配置段加版本号与 CRC；Bootloader 在更新配置段时必须同步更新“代码版本 ↔ 配置版本”的兼容表，不兼容就拒绝启动 XCP（Fail-safe：宁可 XCP 不可用，也不要错配运行）。</li>
+    </ol>
+
+    <h2 id="trouble-matrix">十四、集成排障全矩阵（20 条）</h2>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>#</th><th>现象</th><th>总线/日志上看到什么</th><th>根因</th><th>恢复 / 预防</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td>CONNECT 无应答</td><td>只有 <code>7A0 FF 00</code>，无 <code>7A1</code></td><td>门控 DISABLE / HRH 过滤不放行 / CanIf ID 错 / UL 绑定错</td><td>按逐跳清单排查；先确认门控状态</td></tr>
+          <tr><td>2</td><td>CONNECT 通、第二条起超时</td><td><code>7A1</code> 只出现一次</td><td>TxConfirmation 漏配，TX_BUSY 卡死</td><td>补 <code>UserTxConfirmationUL=XCP</code>；计数器核对 Tx 与 TxConf</td></tr>
+          <tr><td>3</td><td>应答只在 5 ms 整数倍延迟到达</td><td><code>7A0</code> 与 <code>7A1</code> 间隔 0~5 ms 抖动</td><td>命令在 MainFunction 里处理</td><td>正常现象；需要更快则缩短周期或在回调内直接处理</td></tr>
+          <tr><td>4</td><td>CONNECT 响应 MAX_CTO 与 A2L 不符</td><td><code>FF 0D 80 08 08 00 ..</code> vs A2L=64</td><td>PB 变体/A2L 未同步</td><td>对齐；用 GET_ID 自动配对</td></tr>
+          <tr><td>5</td><td>长 ODT 后半全 0</td><td>FD 帧 DLC=8 而非 15</td><td>MCAL 消息 RAM 元素仍 8 B，或 EcuC 长度 8</td><td>第九节 #1/#2</td></tr>
+          <tr><td>6</td><td>ALLOC 阶段 0x30</td><td><code>FE 30</code></td><td>DYNAMIC_AREA_SIZE 不足</td><td>手算 + L10-A；拆分录制</td></tr>
+          <tr><td>7</td><td>ALLOC 阶段 0x29</td><td><code>FE 29</code></td><td>未先 FREE_DAQ，或顺序错（ODT 前 ALLOC_ODT_ENTRY）</td><td>工具侧严格执行 FREE→DAQ→ODT→ENTRY</td></tr>
+          <tr><td>8</td><td>启动 DAQ 后偶发数值撕裂</td><td>同一 ODT 内前后信号来自不同周期</td><td>多核共写同一队列，无锁/无屏障</td><td>每核一条 SPSC Ring；加屏障；放非缓存区</td></tr>
+          <tr><td>9</td><td>DAQ 周期性丢帧</td><td>FD 帧序列中 ODT 号跳变；<code>FD 06</code> 事件</td><td>队列满 / 总线负载 &gt; 70%</td><td>减信号；EV0/EV1 降速；增大 Ring；提高 MainFunction 提交帧数</td></tr>
+          <tr><td>10</td><td>DAQ 吞吐远低于预期</td><td>每 5 ms 只有 1 帧</td><td>实现每次 MainFunction 只发 1 帧，未在 TxConf 里链式发</td><td>每周期提交 K≥11 帧 / TxConf 链式</td></tr>
+          <tr><td>11</td><td>三核信号时间轴对不上</td><td>EV2/EV4 时间戳回退或漂移</td><td>各核用本地计数器</td><td>统一读同一硬件时基</td></tr>
+          <tr><td>12</td><td>切页后读到旧值</td><td><code>UPLOAD</code> 返回切换前数值</td><td>D-Cache 未同步 / 仅配了一个核的 OVC</td><td><code>Cal_DCacheSync</code> + 三核 OVC（x06）</td></tr>
+          <tr><td>13</td><td>SET_CAL_PAGE 报 0x28/0x26/0x27</td><td><code>FE 28</code>/<code>FE 26</code>/<code>FE 27</code></td><td>Segment/Page/Mode 与 CalAdapter 支持范围不符（含 bit7 全段）</td><td>补充 Mode 处理，核对 A2L SEGMENT 声明</td></tr>
+          <tr><td>14</td><td>使能后立即被禁用</td><td>会话断开、<code>EV_SESSION_TERMINATED</code>（<code>FD 07</code>）</td><td>CalAdapter 10 ms 周期评估到条件不满足（车速信号无效/会话回默认）</td><td>检查车速信号有效位与 S3 定时器；加滞回</td></tr>
+          <tr><td>15</td><td>量产版仍可 CONNECT</td><td>实车 OBD 口收到 <code>FF 0D...</code></td><td>默认使能未关 / BswM 无条件使能</td><td>CI 加“量产镜像上电后无应答”自动用例</td></tr>
+          <tr><td>16</td><td>DET <code>0x02</code> 在启动期出现</td><td>DET 日志：XCP_E_UNINIT</td><td>CPU0 的任务早于 CPU1 的 Xcp_Init 调 Event</td><td>核间启动屏障 + <code>g_XcpReady</code></td></tr>
+          <tr><td>17</td><td>DET <code>0x03</code></td><td>XCP_E_INVALID_PDUID</td><td>PB 变体与 CanIf 生成头的 PduId 错位</td><td>同时更新两侧；CRC 校验</td></tr>
+          <tr><td>18</td><td>以太网 CONNECT 超时</td><td>Wireshark 见 ICMP port unreachable</td><td>SoAd 端口/协议与 A2L 不一致，或 EthIf 网络未唤醒</td><td>核对 5555；确认 BswM 网络请求</td></tr>
+          <tr><td>19</td><td>以太网 DAQ 速度没有提升</td><td>UDP 载荷仍 ≤ 68 B</td><td>以太网 Connection 的 MAX_DTO 仍为 64 / 未开拼接</td><td>检查 CONNECT 响应 byte4-5；开 Packet Concatenation</td></tr>
+          <tr><td>20</td><td>长时间录制后时间戳突然跳零</td><td>时间戳回绕</td><td>4 B/1 μs 回绕 71.58 min；2 B 回绕 65.5 ms</td><td>工具侧按差值重建；或用 GET_DAQ_CLOCK 同步</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="lab-l10">十五、交互实验室 L10：内存审计 · 配置审计 · PDU 路由连通性检查</h2>
+    <section class="v3-stage" aria-label="L10-A 动态 DAQ 内存核算">
+      <div class="v3-stage-head">
+        <h3 class="v3-stage-title">L10-A · 估算动态 DAQ 控制块占用，防止现场报 ERR_MEMORY_OVERFLOW (0x30)</h3>
+        <span class="v3-stage-badge">内存池核算</span>
+      </div>
+      <div class="v3-controls">
+        <label>DYNAMIC_AREA_SIZE (Bytes): <input id="l10Pool" type="number" value="6144" min="512" step="512" style="width:95px;"></label>
+        <label>规划 DAQ List 数: <input id="l10Daq" type="number" value="6" min="1" max="64" style="width:70px;"></label>
+        <label>总 ODT 数: <input id="l10Odt" type="number" value="120" min="1" max="2000" style="width:80px;"></label>
+        <label>总 Entry(信号)数: <input id="l10Entry" type="number" value="350" min="1" max="4000" style="width:80px;"></label>
+      </div>
+      <div class="v3-metrics">
+        <div class="v3-metric"><small>估算控制块占用</small><strong id="l10Used">-</strong></div>
+        <div class="v3-metric"><small>内存池余量</small><strong id="l10Free">-</strong></div>
+        <div class="v3-metric"><small>池利用率</small><strong id="l10Pct">-</strong></div>
+      </div>
+      <div id="l10Verdict" class="v3-verdict">调整参数实时查看是否有 ERR_MEMORY_OVERFLOW (0x30) 风险。（公式：16×DAQ + 12×ODT + 8×Entry，教学假设；试试 6 / 42 / 620 复现手算 ②，得 5560 B）</div>
+    </section>
+
+    <section class="v3-stage" aria-label="L10-B BSW 配置链路逐行审计器">
+      <div class="v3-stage-head">
+        <h3 class="v3-stage-title">L10-B · 逐行审计一份 VZC-1 AUTOSAR XCP 配置清单（点出埋藏的 3 个致命配置错误）</h3>
+        <span class="v3-stage-badge">BSW 配置审计</span>
+      </div>
+      <div id="l10AuditList" class="v3-audit-list"></div>
+      <div id="l10AuditVerdict" class="v3-verdict" style="margin-top:10px;"></div>
+    </section>
+
+    <section class="v3-stage" aria-label="L10-C BSW PDU 路由链连通性检查器">
+      <div class="v3-stage-head">
+        <h3 class="v3-stage-title">L10-C · BSW PDU 路由链连通性检查器：勾选/下拉你的配置，看 CONNECT 能走到哪一跳</h3>
+        <span class="v3-stage-badge">路由链检查</span>
+      </div>
+      <p>选择接入方案并设置每一跳的配置，点击“检查连通性”，检查器会像第二节的逐跳清单一样，从 Rx 方向走到 Xcp，再从 Tx 方向走回物理总线，并指出<strong>第一个断点</strong>。</p>
+      <div class="v3-controls">
+        <label>接入方案:
+          <select id="l10cArch">
+            <option value="direct" selected>方案 1：CanIf 直连 Xcp</option>
+            <option value="pdur">方案 2：经 PduR</option>
+          </select>
+        </label>
+        <label>变体:
+          <select id="l10cVar">
+            <option value="B" selected>B（CAN-FD 64B）</option>
+            <option value="A">A（经典 8B）</option>
+          </select>
+        </label>
+        <label>XcpMaxCto/Dto:
+          <select id="l10cXcpLen"><option value="64" selected>64</option><option value="8">8</option></select>
+        </label>
+        <label>EcuC PduLength:
+          <select id="l10cPduLen"><option value="64" selected>64</option><option value="8">8</option></select>
+        </label>
+        <label>MCAL 消息 RAM 元素:
+          <select id="l10cRam"><option value="64" selected>64 B</option><option value="8">8 B</option></select>
+        </label>
+      </div>
+      <div class="v3-controls">
+        <label>Rx CAN ID:
+          <select id="l10cRxId"><option value="7A0" selected>0x7A0（正确）</option><option value="7A1">0x7A1（写反）</option></select>
+        </label>
+        <label>CanIfRx UL:
+          <select id="l10cRxUl"><option value="XCP" selected>XCP</option><option value="PDUR">PDUR</option><option value="COM">COM（错）</option><option value="CANTP">CAN_TP（错）</option></select>
+        </label>
+        <label>PduR Rx 路径:
+          <select id="l10cPdurRx"><option value="yes" selected>已配</option><option value="no">缺失</option></select>
+        </label>
+        <label>PduR Tx 路径:
+          <select id="l10cPdurTx"><option value="yes" selected>已配</option><option value="no">缺失</option></select>
+        </label>
+        <label>CanIfTx UL(TxConf):
+          <select id="l10cTxUl"><option value="XCP" selected>XCP</option><option value="PDUR">PDUR</option><option value="NONE">NONE（漏配）</option></select>
+        </label>
+        <label>Xcp 门控:
+          <select id="l10cGate"><option value="on" selected>ENABLE</option><option value="off">DISABLE（量产默认）</option></select>
+        </label>
+        <label>CanIf 初始化顺序:
+          <select id="l10cOrder"><option value="ok" selected>Can→CanIf→Xcp（正确）</option><option value="bad">Xcp 先于 CanIf（错）</option></select>
+        </label>
+      </div>
+      <div style="margin:8px 0;">
+        <button type="button" class="v3-btn primary" id="l10cRun">检查连通性</button>
+        <button type="button" class="v3-btn" id="l10cReset">重置为全正确</button>
+      </div>
+      <div id="l10cHops" style="white-space:pre-wrap;font-family:Consolas,monospace;font-size:13px;background:#0d1b2a;border:1px solid #2b4560;border-radius:8px;padding:10px;"></div>
+      <div id="l10cVerdict" class="v3-verdict" style="margin-top:10px;">点击“检查连通性”。</div>
+    </section>
+
+    <h2 id="quiz">十六、自测（12 题，场景化）</h2>
+    <section class="quiz-box" aria-label="第 10 章自测">
+      <h3>第 10 章自测（12 题，覆盖 AUTOSAR 集成核心痛点）</h3>
+      <div class="quiz-q" data-answer="B">
+        <p><strong>1.</strong> 为什么量产工程通常用 <code>CalAdapter</code>（CDD 适配层）统一包装使能门控和切页逻辑？</p>
+        <label class="quiz-opt"><input type="radio" name="q10_1" value="A"> A. 因为 AUTOSAR 禁止直接调用 <code>Xcp_Init</code></label>
+        <label class="quiz-opt"><input type="radio" name="q10_1" value="B"> B. 需要把 EMEM 初始化、多核 OVC 同步、D-Cache 清理与量产禁用门控（UDS/车速）统一收口</label>
+        <label class="quiz-opt"><input type="radio" name="q10_1" value="C"> C. 因为 CANape 只认 <code>CalAdapter</code> 这个函数名</label>
+        <label class="quiz-opt"><input type="radio" name="q10_1" value="D"> D. 因为标准规定 Xcp 模块不得访问任何内存</label>
+        <div class="quiz-exp">标准 Xcp 模块与具体芯片无关，芯片级 Overlay、D-Cache 和量产安全使能条件由 CDD 适配层统一封装；工具不关心函数名（A、C 错），Xcp 是需要通过回调访问内存的（D 错）。</div>
+      </div>
+      <div class="quiz-q" data-answer="A">
+        <p><strong>2.</strong> 上位机发 <code>ALLOC_ODT_ENTRY (0xD3)</code> 时返回 <code>FE 30</code>，首要检查哪一项？</p>
+        <label class="quiz-opt"><input type="radio" name="q10_2" value="A"> A. 动态 DAQ 内存池大小是否小于已申请的 DAQ/ODT/Entry 控制块总字节数</label>
+        <label class="quiz-opt"><input type="radio" name="q10_2" value="B"> B. CAN 总线终端电阻是否为 120 Ω</label>
+        <label class="quiz-opt"><input type="radio" name="q10_2" value="C"> C. A2L 文件的单位字符串长度</label>
+        <label class="quiz-opt"><input type="radio" name="q10_2" value="D"> D. UDS 0x27 是否已解锁</label>
+        <div class="quiz-exp">0x30 = ERR_MEMORY_OVERFLOW：动态配置池空间耗尽，且按 V1.3 整套配置作废。未解锁对应的是 0x25 ERR_ACCESS_LOCKED。</div>
+      </div>
+      <div class="quiz-q" data-answer="C">
+        <p><strong>3.</strong> 发 <code>CONNECT</code> 能收到 <code>FF 0D 80 40 40 00 01 01</code>，紧接着的 <code>GET_STATUS (0xFD)</code> 永远无应答。最可能漏配了什么？</p>
+        <label class="quiz-opt"><input type="radio" name="q10_3" value="A"> A. 漏配了 Seed&amp;Key DLL</label>
+        <label class="quiz-opt"><input type="radio" name="q10_3" value="B"> B. 漏配了 <code>XcpSupportForPgm</code></label>
+        <label class="quiz-opt"><input type="radio" name="q10_3" value="C"> C. <code>CanIfTxPdu</code> 的 TxConfirmation 回调没有指向 Xcp，发送状态机卡在 TX_BUSY</label>
+        <label class="quiz-opt"><input type="radio" name="q10_3" value="D"> D. HRH 过滤器没放行 <code>0x7A0</code></label>
+        <div class="quiz-exp">第一帧能收到说明 Rx 通道（过滤器、ID、UL）正常，D 排除；Seed&amp;Key 只影响受保护资源，PGM 开关与此无关。经典坑：第一帧发出后收不到 TxConfirmation。</div>
+      </div>
+      <div class="quiz-q" data-answer="B">
+        <p><strong>4.</strong> 把 VZC-1 从经典 8 字节升级到 CAN-FD 64 字节，以下哪组必须<strong>全部</strong>同步改大？</p>
+        <label class="quiz-opt"><input type="radio" name="q10_4" value="A"> A. 只需要改 CAN 控制器数据段波特率</label>
+        <label class="quiz-opt"><input type="radio" name="q10_4" value="B"> B. 消息 RAM 元素 64 B + <code>EcuC PduLength=64</code> + CanIf FD ID 类型 + <code>XcpMaxCto/Dto=64</code> + A2L 协议层参数 + 上位机 FD 通道</label>
+        <label class="quiz-opt"><input type="radio" name="q10_4" value="C"> C. 只需把 CANape 界面字体调大</label>
+        <label class="quiz-opt"><input type="radio" name="q10_4" value="D"> D. 只需改 <code>XcpMaxDto</code></label>
+        <div class="quiz-exp">链路中任何一环停留在 8 B 都会成为木桶短板：被截断、DET 不报错、协议仍按 8 B 打包。</div>
+      </div>
+      <div class="quiz-q" data-answer="A">
+        <p><strong>5.</strong> <code>Xcp_MainFunction</code> 在 CPU1，<code>Xcp_Event(2)</code> 在 CPU0 的 20 ms 任务，共享一条 DAQ 队列若只用单核关中断保护，会怎样？</p>
+        <label class="quiz-opt"><input type="radio" name="q10_5" value="A"> A. 双核并发读写队列指针，出现数据撕裂或偶发错位</label>
+        <label class="quiz-opt"><input type="radio" name="q10_5" value="B"> B. 采样精度提高一倍</label>
+        <label class="quiz-opt"><input type="radio" name="q10_5" value="C"> C. 自动切换为经典 CAN 8 字节</label>
+        <label class="quiz-opt"><input type="radio" name="q10_5" value="D"> D. DET 立刻报 <code>XCP_E_UNINIT</code></label>
+        <div class="quiz-exp">关本地核中断对另一颗核无效。应使用每核一条 SPSC 无锁环（含屏障）或多核 Spinlock。</div>
+      </div>
+      <div class="quiz-q" data-answer="D">
+        <p><strong>6.</strong> 下列哪项问题是 DET（<code>XcpDevErrorDetect=TRUE</code>）<strong>能够</strong>报告的？</p>
+        <label class="quiz-opt"><input type="radio" name="q10_6" value="A"> A. <code>EcuC PduLength</code> 配成 8 而 <code>XcpMaxDto</code> 为 64</label>
+        <label class="quiz-opt"><input type="radio" name="q10_6" value="B"> B. CanIf 漏配 TxConfirmation</label>
+        <label class="quiz-opt"><input type="radio" name="q10_6" value="C"> C. 动态 DAQ 池耗尽</label>
+        <label class="quiz-opt"><input type="radio" name="q10_6" value="D"> D. CPU0 的任务在 <code>Xcp_Init</code> 之前调用 <code>Xcp_Event</code>（<code>XCP_E_UNINIT 0x02</code>）</label>
+        <div class="quiz-exp">SWS 7.5：DET 只有 UNINIT(0x02)、INVALID_PDUID(0x03)、INIT_FAILED(0x04)、PARAM_POINTER(0x12) 四种，无运行期错误。A/B/C 都是 DET 看不见的配置/容量问题。</div>
+      </div>
+      <div class="quiz-q" data-answer="B">
+        <p><strong>7.</strong> 在 5 ms 周期的 <code>MainFunction</code> 下，实现每次只发 1 帧 DTO，则 CAN-FD 64 B 的 DAQ 帧吞吐上限约为？</p>
+        <label class="quiz-opt"><input type="radio" name="q10_7" value="A"> A. 2066 帧/s</label>
+        <label class="quiz-opt"><input type="radio" name="q10_7" value="B"> B. 200 帧/s（1/5 ms），远低于满配需求 2066 帧/s</label>
+        <label class="quiz-opt"><input type="radio" name="q10_7" value="C"> C. 4000 帧/s</label>
+        <label class="quiz-opt"><input type="radio" name="q10_7" value="D"> D. 取决于波特率，与 MainFunction 周期无关</label>
+        <div class="quiz-exp">1/0.005 s = 200 帧/s。必须在 TxConfirmation 里链式发送，或每次提交 ≥ 11 帧（2066×0.005 = 10.3）。</div>
+      </div>
+      <div class="quiz-q" data-answer="C">
+        <p><strong>8.</strong> VZC-1 满配 6 个 DAQ、42 个 ODT、620 个 Entry，按 16/12/8 B 计费，池用量与 6144 B 池的利用率最接近：</p>
+        <label class="quiz-opt"><input type="radio" name="q10_8" value="A"> A. 4336 B，70.6%</label>
+        <label class="quiz-opt"><input type="radio" name="q10_8" value="B"> B. 6000 B，97.7%</label>
+        <label class="quiz-opt"><input type="radio" name="q10_8" value="C"> C. 5560 B，90.5%</label>
+        <label class="quiz-opt"><input type="radio" name="q10_8" value="D"> D. 3000 B，48.8%</label>
+        <div class="quiz-exp">96 + 504 + 4960 = 5560；5560/6144 = 90.5%。A 是实验室默认值（6/120/350）的结果。</div>
+      </div>
+      <div class="quiz-q" data-answer="D">
+        <p><strong>9.</strong> 车速由 0 变为 20 km/h，<code>CalAdapter</code> 正确的收口顺序是？</p>
+        <label class="quiz-opt"><input type="radio" name="q10_9" value="A"> A. 先 <code>Xcp_Control(DISABLE)</code>，再切页</label>
+        <label class="quiz-opt"><input type="radio" name="q10_9" value="B"> B. 只 DISABLE，不用管页</label>
+        <label class="quiz-opt"><input type="radio" name="q10_9" value="C"> C. 只切页，不用 DISABLE</label>
+        <label class="quiz-opt"><input type="radio" name="q10_9" value="D"> D. 先切回 Page 0（含 D-Cache 同步），再 DISABLE 并终止会话</label>
+        <div class="quiz-exp">先 DISABLE 后切页会出现“XCP 已断开但仍运行在工作页”的状态。使能方向则相反：先把 Overlay 配好再放开 XCP。</div>
+      </div>
+      <div class="quiz-q" data-answer="A">
+        <p><strong>10.</strong> 抓包看到 Master 连发 3 次 <code>7A0 FF 00</code>，ECU 毫无应答，CanIf 的 Rx 计数在涨。下列哪个原因<strong>与</strong>该现象不符？</p>
+        <label class="quiz-opt"><input type="radio" name="q10_10" value="A"> A. HRH 硬件过滤器没放行 0x7A0</label>
+        <label class="quiz-opt"><input type="radio" name="q10_10" value="B"> B. Xcp 门控为 DISABLE，请求被静默丢弃</label>
+        <label class="quiz-opt"><input type="radio" name="q10_10" value="C"> C. <code>CanIfRxPduUserRxIndicationUL</code> 绑成了 COM</label>
+        <label class="quiz-opt"><input type="radio" name="q10_10" value="D"> D. 经 PduR 时缺少 Rx 路由路径</label>
+        <div class="quiz-exp">Rx 计数在涨，说明硬件过滤器已经放行并产生了 Rx 中断，A 与题干矛盾；B/C/D 都是“CanIf 收到但 Xcp 没响应”的典型原因。</div>
+      </div>
+      <div class="quiz-q" data-answer="C">
+        <p><strong>11.</strong> 为什么“每核一条 SPSC Ring”比“所有核共享一条 Ring + Spinlock”更适合 ASIL 系统中的 XCP？</p>
+        <label class="quiz-opt"><input type="radio" name="q10_11" value="A"> A. 因为 Spinlock 不能在多核上使用</label>
+        <label class="quiz-opt"><input type="radio" name="q10_11" value="B"> B. 因为 SPSC 不需要任何内存屏障</label>
+        <label class="quiz-opt"><input type="radio" name="q10_11" value="C"> C. 因为生产者永不等待消费者，满则丢，不会把 XCP 的耗时转嫁给高 ASIL 控制任务（时间干扰自由）</label>
+        <label class="quiz-opt"><input type="radio" name="q10_11" value="D"> D. 因为 SPSC 占用 RAM 更少</label>
+        <div class="quiz-exp">Spinlock 可用，但持锁者被抢占时他核自旋时间无上限；SPSC 必须用屏障，且 RAM 更多（N 条环），其优势在于无阻塞。</div>
+      </div>
+      <div class="quiz-q" data-answer="B">
+        <p><strong>12.</strong> 4 字节、单位 1 μs 的 DAQ 时间戳，连续录制多久会回绕一次？2 字节呢？</p>
+        <label class="quiz-opt"><input type="radio" name="q10_12" value="A"> A. 4 B：约 4.3 ms；2 B：约 65 μs</label>
+        <label class="quiz-opt"><input type="radio" name="q10_12" value="B"> B. 4 B：2³² μs ≈ 71.58 min；2 B：65536 μs ≈ 65.5 ms</label>
+        <label class="quiz-opt"><input type="radio" name="q10_12" value="C"> C. 4 B：约 49 天；2 B：约 65 s</label>
+        <label class="quiz-opt"><input type="radio" name="q10_12" value="D"> D. 都不会回绕</label>
+        <div class="quiz-exp">2³² = 4,294,967,296 μs ≈ 4294.97 s ≈ 71.58 min；2¹⁶ = 65,536 μs。C 是把单位当作毫秒的错误。</div>
+      </div>
+      <button type="button" class="v3-btn primary" data-quiz-submit>提交批改</button>
+      <div class="v3-verdict" data-quiz-result style="margin-top:10px;">选好 12 题答案后点击提交批改。</div>
+    </section>
+
+    <h2 id="summary">十七、本章小结：必须记住的 5 条</h2>
+    <ol>
+      <li><strong>Xcp 只管协议，芯片与量产策略归 CDD</strong>：<code>CalAdapter</code> 收口 Overlay/D-Cache/门控；启用顺序“先配好再放开”，禁用顺序“先切回 Page 0 再关”。</li>
+      <li><strong>配置链是 PDU ID 接力赛</strong>：硬件过滤 → CanIf ID → UL → (PduR) → Xcp → 门控；Tx 方向多一个 <strong>TxConfirmation</strong>。DET 只有 4 个错误码，看不见这些配置问题。</li>
+      <li><strong>两块内存别混</strong>：DAQ 控制块池（16/12/8 B 计费，VZC-1 满配 5560 B/6144 B）与 DTO 发送 Ring（突发峰值 42 帧）；ODT 越大，池越省。</li>
+      <li><strong>跨核共享用 SPSC 无锁环 + 屏障 + 非缓存 LMU</strong>；关本核中断挡不住另一颗核；时间戳必须同一时基。</li>
+      <li><strong>量产默认禁用 + 三层门控（开关/UDS 27/Seed&amp;Key）</strong>，Seed&amp;Key 教学算法不可量产；A2L、PB 变体与 ECU 实际必须一一对应。</li>
+    </ol>
+
+    <div class="callout ref" style="margin-top:24px;">
+      <div class="callout-title">本章权威参考来源与边界</div>
+      <div>
+        • <strong>[R5]</strong> <a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_XCP.pdf" target="_blank" rel="noopener">AUTOSAR Classic Platform R22-11 — Specification of Module XCP (Doc 412)</a>：第 7.5 节错误分类、第 8 章 API、第 10 章配置参数。<br>
+        • <strong>[R4]</strong> <a href="https://cdn.vector.com/cms/content/application-areas/ecu-calibration/xcp/XCP_Book_V1.5_EN.pdf" target="_blank" rel="noopener">Vector XCP Book V1.5 EN</a>（AUTOSAR 集成章节，作概念理解，本章未复制原文）。<br>
+        • ASAM MCD-1 XCP Protocol Layer V1.3：错误码表（Error Codes）、DAQ 动态配置命令（§7.5.4）、DAQ 列表参数部分关于过载指示的说明。<br>
+        • ISO 26262-6 附录 D（干扰自由）、ISO/SAE 21434（网络安全工程）：仅引用章节主题，未摘录原文。<br>
+        • 本章标注“实现相关 / 教学假设 / 工程经验”的内容不属于标准要求；多个参数名随 BSW 厂商而异，请以所用配置工具为准。<br>
+        • 关联命令字典：<a href="x14.html#cmd-CONNECT">CONNECT (0xFF)</a> · <a href="x14.html#cmd-GET_STATUS">GET_STATUS (0xFD)</a> · <a href="x14.html#cmd-FREE_DAQ">FREE_DAQ (0xD6)</a> · <a href="x14.html#cmd-ALLOC_DAQ">ALLOC_DAQ (0xD5)</a> · <a href="x14.html#cmd-ALLOC_ODT">ALLOC_ODT (0xD4)</a> · <a href="x14.html#cmd-ALLOC_ODT_ENTRY">ALLOC_ODT_ENTRY (0xD3)</a> · <a href="x14.html#cmd-GET_COMM_MODE_INFO">GET_COMM_MODE_INFO (0xFB)</a> · <a href="x14.html#cmd-GET_SEED">GET_SEED (0xF8)</a> · <a href="x14.html#cmd-UNLOCK">UNLOCK (0xF7)</a> · <a href="x14.html#cmd-SET_CAL_PAGE">SET_CAL_PAGE (0xEB)</a> · <a href="x14.html#cmd-GET_CAL_PAGE">GET_CAL_PAGE (0xEA)</a> · <a href="x14.html#cmd-COPY_CAL_PAGE">COPY_CAL_PAGE (0xE4)</a> · <a href="x14.html#cmd-GET_DAQ_CLOCK">GET_DAQ_CLOCK</a> · <a href="x14.html#cmd-GET_ID">GET_ID</a> · <a href="x14.html#cmd-SHORT_UPLOAD">SHORT_UPLOAD</a>
+      </div>
+    </div>
+
+    <div class="pager">
+      <a href="x09.html"><small>← 上一章</small><strong>x09 · 传输层详解：CAN/CAN-FD 与以太网</strong></a>
+      <a href="x11.html"><small>下一章 →</small><strong>x11 · 上位机实战：CANape 与自建客户端</strong></a>
+    </div>
+  </main>
+</div>
+
+<script>
+(function () {
+  function calc() {
+    var pool = parseInt(document.getElementById('l10Pool').value, 10) || 1;
+    var daq = parseInt(document.getElementById('l10Daq').value, 10) || 0;
+    var odt = parseInt(document.getElementById('l10Odt').value, 10) || 0;
+    var ent = parseInt(document.getElementById('l10Entry').value, 10) || 0;
+    var used = daq * 16 + odt * 12 + ent * 8;
+    var free = pool - used;
+    var pct = (used / pool) * 100;
+    document.getElementById('l10Used').textContent = used + ' B';
+    document.getElementById('l10Free').textContent = free + ' B';
+    document.getElementById('l10Pct').textContent = pct.toFixed(1) + '%';
+    var v = document.getElementById('l10Verdict');
+    if (free < 0) {
+      v.className = 'v3-verdict danger';
+      v.textContent = '爆池！超出 ' + (-free) + ' B，上位机发 ALLOC_ODT_ENTRY 时必收 ERR_MEMORY_OVERFLOW (0x30)！请调大 DYNAMIC_AREA_SIZE。';
+    } else if (pct > 80) {
+      v.className = 'v3-verdict warn';
+      v.textContent = '余量偏紧（已用 ' + pct.toFixed(1) + '%），不同平台结构体对齐开销可能略高，建议至少留 25% 安全裕度（即池 ≥ ' + Math.ceil(used / 0.75) + ' B）。';
+    } else {
+      v.className = 'v3-verdict';
+      v.textContent = '配置健康！估算占用 ' + used + ' B，尚余 ' + free + ' B 裕量。';
+    }
+  }
+  ['l10Pool', 'l10Daq', 'l10Odt', 'l10Entry'].forEach(function (id) { document.getElementById(id).addEventListener('input', calc); });
+  calc();
+
+  var bswLines = [
+    {
+      code: 'CanIfRxPdu[XcpConn0]: CanId=0x7A0, UL=XCP, PduLength=8',
+      tag: '接收链路正常',
+      level: 'ok',
+      explain: '<strong>配置正确</strong>：主标定口请求 ID <code>0x7A0</code> 精确指向 Xcp 上层，且长度与变体 A 的 <code>MAX_CTO=8</code> 匹配。'
+    },
+    {
+      code: 'CanIfTxPdu[XcpConn0]: CanId=0x7A1, TxConfirmationUL=NONE  /* 忘了配回调! */',
+      tag: '致命坑 #1',
+      level: 'bad',
+      explain: '<strong>首帧之后立刻卡死！</strong>缺少 <code>TxConfirmationUL = XCP</code> 时，第一帧 <code>CONNECT</code> 回包发完后 Xcp 永远收不到发送完成通知，发送状态机锁死在 <code>BUSY</code>，后续一切命令全部超时！'
+    },
+    {
+      code: 'XcpGeneral: XcpMaxCto=64, XcpMaxDto=64  /* 但底层 EcuC PduLength 仍为 8! */',
+      tag: '致命坑 #2',
+      level: 'bad',
+      explain: '<strong>上下层长度失配！</strong>Xcp 以为可以一帧发 64B ODT，递交给 CanIf 时被底层 8B 截断或直接返回 <code>E_NOT_OK</code>，DAQ 完全不可用。必须同步修改 <code>Can/EcuC/CanIf</code> 至 64B！DET 不会报这个错。'
+    },
+    {
+      code: 'XcpGeneral: XcpDaqConfigType=DAQ_DYNAMIC, DYNAMIC_AREA_SIZE=6144, XcpMaxDaq=32',
+      tag: '容量充裕',
+      level: 'ok',
+      explain: '<strong>推荐配置</strong>：动态 DAQ 配合 6144 B 共享内存池，足以支撑满配 5560 B（90.5%）；若还要扩展，建议升到 8192 B。'
+    },
+    {
+      code: 'BswM_InitAction: Xcp_Control(XCP_ENABLE);  /* 无条件开机全开放! */',
+      tag: '量产安全红线!',
+      level: 'bad',
+      explain: '<strong>严重违反车载信息安全（ISO/SAE 21434）！</strong>量产软件严禁上电无条件使能 XCP；应默认 DISABLE，仅当通过 UDS 安全解锁 + 工程模式标志 + 车速为 0 时由 <code>CalAdapter</code> 临时放通。'
+    },
+    {
+      code: 'OsTask_CPU1_5ms: Xcp_MainFunction();  OsTask_CPU2_10ms: CalAdapter_MainFunction();',
+      tag: '多核分工清晰',
+      level: 'ok',
+      explain: '<strong>合理部署</strong>：5ms 节拍保证命令快响与 DTO 排空，CPU2 专门承接切页/安全门控与低频管理；注意跨核共享队列务必使用每核 SPSC 无锁环或多核 Spinlock。'
+    }
+  ];
+  XcpLabs.mountAuditor(document.getElementById('l10AuditList'), document.getElementById('l10AuditVerdict'), bswLines);
+
+  /* ---------- L10-C：PDU 路由链连通性检查器 ---------- */
+  function $(id) { return document.getElementById(id); }
+  function runChain() {
+    var arch = $('l10cArch').value, variant = $('l10cVar').value;
+    var xl = parseInt($('l10cXcpLen').value, 10), pl = parseInt($('l10cPduLen').value, 10), ram = parseInt($('l10cRam').value, 10);
+    var rxId = $('l10cRxId').value, rxUl = $('l10cRxUl').value, rxR = $('l10cPdurRx').value, txR = $('l10cPdurTx').value;
+    var txUl = $('l10cTxUl').value, gate = $('l10cGate').value, order = $('l10cOrder').value;
+    var want = variant === 'B' ? 64 : 8;
+    var hops = [], firstBad = null, warns = [];
+    function hop(name, ok, msg, fatal) {
+      hops.push((ok ? '[ OK ] ' : (fatal ? '[FAIL] ' : '[WARN] ')) + name + ' —— ' + msg);
+      if (!ok && fatal && !firstBad) { firstBad = name + '：' + msg; }
+      if (!ok && !fatal) { warns.push(name + '：' + msg); }
+    }
+    hop('0. 初始化顺序', order === 'ok', order === 'ok' ? 'Can→CanIf→Xcp，次序正确' : 'Xcp_Init 先于 CanIf_Init：Xcp 注册/缓冲准备可能失败，Tx 全部返回 E_NOT_OK', true);
+    hop('1. MCAL 硬件过滤', rxId === '7A0', rxId === '7A0' ? 'HRH 放行 0x7A0，Rx 中断产生' : '放行 ID 为 0x7A1（响应 ID），请求 0x7A0 不被接收：总线可见请求，Rx 计数不涨', true);
+    var ulOk = (arch === 'direct') ? (rxUl === 'XCP') : (rxUl === 'PDUR');
+    hop('2. CanIf Rx UL 绑定', ulOk, ulOk ? 'UL=' + rxUl + '，与方案匹配' : 'UL=' + rxUl + ' 与方案“' + (arch === 'direct' ? '直连需 XCP' : '经 PduR 需 PDUR') + '”不符：CanIf 收到但 Xcp 永不被调', true);
+    if (arch === 'pdur') { hop('3. PduR Rx 路由', rxR === 'yes', rxR === 'yes' ? 'CanIf EcuC Pdu → Xcp EcuC Pdu 路径存在' : '缺 Rx 路由路径：PduR 静默丢弃（PduR DET 开才可见）', true); }
+    else { hop('3. PduR Rx 路由', true, '直连方案，无此跳'); }
+    hop('4. EcuC PduLength ≥ 协议长度', pl >= xl, pl >= xl ? 'PduLength=' + pl + ' ≥ Xcp ' + xl : 'PduLength=' + pl + ' < Xcp MaxCto/Dto=' + xl + '：长帧被截断/E_NOT_OK，DET 不报', true);
+    hop('5. MCAL 消息 RAM 元素', ram >= xl, ram >= xl ? '元素 ' + ram + ' B 足够' : '元素 ' + ram + ' B < ' + xl + '：硬件层截断（CONNECT 的 8 B 仍可通过，故“CONNECT 通、DAQ 坏”）', true);
+    hop('6. 变体与长度一致', xl === want, xl === want ? '变体 ' + variant + ' 与 MaxCto/Dto=' + xl + ' 一致' : '变体 ' + variant + ' 期望 ' + want + '，实际 ' + xl + '：吞吐不达标或 A2L 失配（警告级）', false);
+    hop('7. Xcp 门控', gate === 'on', gate === 'on' ? 'ENABLE：请求进入协议状态机' : 'DISABLE：请求被静默丢弃，与第 1 跳断开现象相同（量产默认）', true);
+    if (arch === 'pdur') { hop('8. PduR Tx 路由', txR === 'yes', txR === 'yes' ? 'Xcp EcuC Pdu → CanIf EcuC Pdu 路径存在' : '缺 Tx 路由：请求到达 Xcp 但应答被丢，表现为“发了没回”', true); }
+    else { hop('8. PduR Tx 路由', true, '直连方案，无此跳'); }
+    var txOk = (arch === 'direct') ? (txUl === 'XCP') : (txUl === 'PDUR');
+    hop('9. TxConfirmation 回传', txOk, txOk ? 'UL=' + txUl + '，TX_BUSY 可被释放' : 'UL=' + txUl + '：第一条应答可发出，TX_BUSY 永不清零，第二条命令起全部超时', true);
+    $('l10cHops').textContent = hops.join('\n');
+    var v = $('l10cVerdict');
+    if (firstBad) {
+      v.className = 'v3-verdict danger';
+      v.innerHTML = '<strong>链路不通。</strong>第一个断点 → ' + firstBad + (warns.length ? '<br>另有警告：' + warns.join('；') : '');
+    } else if (warns.length) {
+      v.className = 'v3-verdict warn';
+      v.innerHTML = '<strong>可连接，但有警告：</strong>' + warns.join('；');
+    } else {
+      v.className = 'v3-verdict';
+      v.innerHTML = '<strong>全链路连通。</strong>CONNECT → RES（FF 0D 80 ' + (want === 64 ? '40 40 00' : '08 08 00') + ' 01 01）→ TxConfirmation 释放 TX_BUSY，后续命令可正常收发。';
+    }
+  }
+  $('l10cRun').addEventListener('click', runChain);
+  $('l10cReset').addEventListener('click', function () {
+    $('l10cArch').value = 'direct'; $('l10cVar').value = 'B'; $('l10cXcpLen').value = '64'; $('l10cPduLen').value = '64';
+    $('l10cRam').value = '64'; $('l10cRxId').value = '7A0'; $('l10cRxUl').value = 'XCP'; $('l10cPdurRx').value = 'yes';
+    $('l10cPdurTx').value = 'yes'; $('l10cTxUl').value = 'XCP'; $('l10cGate').value = 'on'; $('l10cOrder').value = 'ok';
+    runChain();
+  });
+  ['l10cArch', 'l10cVar', 'l10cXcpLen', 'l10cPduLen', 'l10cRam', 'l10cRxId', 'l10cRxUl', 'l10cPdurRx', 'l10cPdurTx', 'l10cTxUl', 'l10cGate', 'l10cOrder'].forEach(function (id) {
+    $(id).addEventListener('change', runChain);
+  });
+  runChain();
+})();
+</script>
+</body>
+</html>

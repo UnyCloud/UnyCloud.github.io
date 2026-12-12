@@ -1,0 +1,460 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="CanSM、ComM、CanNm、CanTrcv 与控制器如何配合？"><title>a11 CAN 网络状态与收发器 | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="deep.css"><script src="a11.js" defer></script><link rel="stylesheet" href="../shared/v3-stage.css"><script src="../shared/v3-stage.js" defer></script><script src="wave3c-v3.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script></head>
+<body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录"><header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ AUTOSAR 专题</a><a class="home" href="../index.html">⌂ 全书总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell"><aside id="sidebar" aria-label="AUTOSAR 与芯片专题"><div class="vol-h">AUTOSAR 与芯片 · 16 章</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li><li><a href="a00.html"><span class="no">a00</span><span>AUTOSAR 是什么</span></a></li><li><a href="a01.html"><span class="no">a01</span><span>配置与初始化</span></a></li><li><a href="a02.html"><span class="no">a02</span><span>时钟与引脚</span></a></li><li><a href="a03.html"><span class="no">a03</span><span>CAN 通信栈</span></a></li><li><a href="a04.html"><span class="no">a04</span><span>定时、PWM 和模拟输入</span></a></li><li><a href="a05.html"><span class="no">a05</span><span>非易失存储与看门狗</span></a></li><li><a href="a06.html"><span class="no">a06</span><span>诊断与通信</span></a></li><li><a href="a07.html"><span class="no">a07</span><span>密码与 HSM</span></a></li><li><a href="a08.html"><span class="no">a08</span><span>内存分段与 MemMap</span></a></li><li><a href="a09.html"><span class="no">a09</span><span>OS、中断与临界区</span></a></li><li><a href="a10.html"><span class="no">a10</span><span>SPI、串行外设与片选</span></a></li><li><a href="a11.html" class="active" aria-current="page"><span class="no">a11</span><span>CAN 网络状态与收发器</span></a></li><li><a href="a12.html"><span class="no">a12</span><span>LIN 和其他通信</span></a></li><li><a href="a13.html"><span class="no">a13</span><span>诊断、错误与运行监测</span></a></li><li><a href="a14.html"><span class="no">a14</span><span>电源模式、唤醒和看门狗</span></a></li><li><a href="a15.html"><span class="no">a15</span><span>硬件相关扩展与测试</span></a></li></ol><div class="vol-nav"><a href="../index.html">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">AUTOSAR 与芯片 · a11</div><h1>CAN 网络状态与收发器：谁决定这条总线“开”还是“关”</h1>
+<p class="lede">a03 讲的是一帧怎样走完 Com 到 Can 的路；本篇讲这条路什么时候通、什么时候断。ComM 汇总“谁需要通信”，CanSM 把它变成控制器和收发器的一串动作，CanNm 和网络上的其他节点协商何时一起睡，CanTrcv 驱动 STB 脚或 SBC 寄存器切换收发器模式。总线关闭后的恢复，也由 CanSM 的一个子状态机按时间参数完成。本篇把这些模块的状态机、接口和时序逐条对照 R22-11 规范讲清楚，并落到课堂板 HB-1 的三种物理层：SBC 内置收发器、独立收发器、无收发器直连。</p>
+<div class="notice"><strong>证据范围：</strong>标准内容以 AUTOSAR CP R22-11 为准：CAN State Manager（文档 ID 253）、Communication Manager（79）、CAN Network Management（13）、CAN Transceiver Driver（71），以及 CAN Interface（12）、CAN Driver（11）中相关部分。API 签名与服务号照抄规范第 8 章，页码为规范 PDF 页。芯片与板级事实见 <a href="../chip/c08.html">c08</a>、<a href="../chip/c14.html">c14</a>。课堂板 HB-1 是据真实原理图改写的<span class="ev board">假想板卡</span>；文中所有时间参数、网络句柄、恢复次数都是<span class="ev hyp">假想示例</span>。收发器与 SBC 的具体引脚极性、模式寄存器和时序以各自手册为准，标为<span class="ev todo">待核实</span>。</div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#v3-a11-microscope">🔬 00 V3 显微镜：ComM → CanSM → CanTrcv 开关网与 Bus-Off L1/L2 恢复</a></li>
+<li><a href="#why">本篇解决什么问题</a></li>
+<li><a href="#concept">一句话概念与资料</a></li>
+<li><a href="#layers">四个模块的分工</a></li>
+<li><a href="#comm">ComM：汇总通信需求</a></li>
+<li><a href="#cansm">CanSM：网络状态机</a></li>
+<li><a href="#bor">总线关闭恢复</a></li>
+<li><a href="#trcv">CanTrcv：收发器模式</a></li>
+<li><a href="#nm">CanNm：协同睡眠</a></li>
+<li><a href="#wakeup">唤醒、验证与部分网络</a></li>
+<li><a href="#hb1">课堂板 HB-1：三种物理层</a></li>
+<li><a href="#lab">交互实验：恢复时序模拟器</a></li>
+<li><a href="#vendor">标准与供应商实现的边界</a></li>
+<li><a href="#debug">排障：症状 → 证据 → 下一步</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#sources">来源与边界</a></li>
+</ol></nav>
+
+
+<h2 id="v3-a11-microscope">零、网络状态显微镜：ComM 记账、CanSM 开网铁序与 Bus-Off L1/L2 剧场</h2>
+<div class="v3-hero-badges">
+  <span class="v3-pill">🔬 ComM→CanSM→CanTrcv 显微镜</span>
+  <span class="v3-pill">⚡ 4 套开网退网/L1L2恢复/SBC切模式败/漏报唤醒剧本</span>
+  <span class="v3-pill">📐 UML 图解（可放大）</span>
+  <span class="v3-pill warn">🛡 网络管理配置逐行审计器</span>
+</div>
+<div class="v3-analogy-grid">
+  <div class="v3-card"><strong>1. ComM = 唯一通信总账本</strong><span>所有应用/诊断都只向 ComM 申请 FULL_COM 或 NO_COM！谁也不准绕过 ComM 私自开关 CAN 控制器！</span></div>
+  <div class="v3-card"><strong>2. CanSM 开网必须先醒收发器</strong><span>先切 CanTrcv→NORMAL，再切 Can Controller→STARTED，最后开 CanIf ONLINE 与 Com 组；退网则严格逆序！</span></div>
+  <div class="v3-card"><strong>3. Bus-Off L1 快试 + L2 慢恢</strong><span>遇瞬时干扰按 L1(如 50ms) 快恢复；若连续短路超阈值切 L2(如 1s) 慢试探并报 Dem，绝不 0ms 疯狂刷爆整车总线！</span></div>
+  <div class="v3-card"><strong>4. 唤醒必须接棒报 ComM</strong><span>总线上来唤醒帧叫醒 MCU 后，校验通过必须调 ComM_EcuM_WakeUpIndication，否则几秒后又默默睡死！</span></div>
+</div>
+
+<div id="a11-cansm-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ① · ComM → CanSM → CanIf / CanTrcv 开网、休眠与 Bus-Off L1/L2 显微镜</h3>
+    <span class="ev ds">AUTOSAR R22-11 ComM / CanSM / CanTrcv SWS</span>
+  </div>
+  <div class="v3-controls">
+    <label for="a11-sc" style="color:#9cb8d4;font-size:.88rem">网络状态剧本：</label>
+    <select id="a11-sc">
+      <option value="ok">✅ 正常开网：ComM FULL → CanSM 先醒 CanTrcv → 启控制器 → 开 ONLINE 全通</option>
+      <option value="busoff_l1l2">⚠ 场景 2：总线短路进 Bus-Off → 立刻停发 → L1 快试 5 次仍败切 L2 慢恢复 + 报 Dem！</option>
+      <option value="trcv_spi_err">💥 惨案 3：SBC 内置收发器经 SPI 切模式失败 → CanSM 反复重试卡死在启动态无法发帧！</option>
+      <option value="wake_miss">💥 惨案 4：唤醒帧已叫醒 MCU 但漏调 ComM_EcuM_WakeUpIndication → 3 秒后再次睡死！</option>
+    </select>
+    <button type="button" id="a11-auto" class="v3-btn primary">▶ 自动慢放网络状态</button>
+    <button type="button" id="a11-next" class="v3-btn">下一拍 →</button>
+    <button type="button" id="a11-reset" class="v3-btn">重置</button>
+  </div>
+  <div class="v3-svg-stage" aria-label="🔬 实验 ① · ComM → CanSM → CanIf / CanTrcv 开网、休眠与 Bus-Off L1/L2 显微镜">
+    <svg viewBox="0 -8 680 180" width="680" height="180" role="img" aria-label="🔬 实验 ① · ComM → CanSM → CanIf / CanTrcv 开网、休眠与 Bus-Off L1/L2 显微镜">
+      <defs><marker id="a11m-cy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#3DDBD9"/></marker></defs>
+      <path id="w-a11-1" d="M 186 86 L 246 86" fill="none" stroke="#60A5FA" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a11m-cy)"/>
+      <path id="w-a11-2" d="M 436 86 L 494 86" fill="none" stroke="#3DDBD9" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a11m-cy)"/>
+      <path id="w-a11-3" d="M 580 130 L 580 154 L 100 154 L 100 130" fill="none" stroke="#34D399" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a11m-cy)"/>
+      <g id="b-a11-comm"><rect x="14" y="36" width="172" height="94" rx="10" fill="#13253A" stroke="#60A5FA" stroke-width="1.6"/><text x="100" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#93C5FD">ComM 总账本</text><text x="100" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">汇总 User &amp; 唤醒源</text><text x="100" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">NO / SILENT / FULL</text></g>
+      <g id="b-a11-sm"><rect x="248" y="36" width="188" height="94" rx="10" fill="#102C32" stroke="#3DDBD9" stroke-width="1.6"/><text x="342" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#3DDBD9">CanSM 通道管家</text><text x="342" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">先收发器→再控制器</text><text x="342" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">L1/L2 Bus-Off 恢复</text></g>
+      <g id="b-a11-trcv"><rect x="496" y="36" width="170" height="94" rx="10" fill="#132F26" stroke="#34D399" stroke-width="1.6"/><text x="581" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#6EE7B7">CanIf + CanTrcv</text><text x="581" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">STB 脚 / SBC SPI</text><text x="581" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">NORMAL ↔ STANDBY</text></g>
+      <g id="a11-orb" class="v3-orb" style="opacity:0">
+        <rect x="-56" y="-13" width="112" height="26" rx="13" fill="#156B70" stroke="#8FE3C5" stroke-width="2"/>
+        <text id="a11-orb-txt" x="0" y="4" text-anchor="middle" font-size="10.5" font-weight="700" font-family="Consolas,monospace" fill="#FFFFFF">待命</text>
+      </g>
+    </svg>
+    <small id="a11-svg-cap" class="v3-svg-caption">待命</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="a11-m-comm"><small>ComM 模式</small><strong>—</strong></div>
+    <div class="v3-metric" id="a11-m-cansm"><small>CanSM 状态</small><strong>—</strong></div>
+    <div class="v3-metric" id="a11-m-trcv"><small>收发器状态</small><strong>—</strong></div>
+    <div class="v3-metric" id="a11-m-busoff"><small>Bus-Off / 唤醒</small><strong>—</strong></div>
+  </div>
+  <div id="a11-verdict" class="v3-verdict"></div>
+</div>
+
+<div id="a11-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🛡 实验 ② · ComM 申请、Bus-Off L1/L2 与休眠收发器逐行审计器</h3>
+    <div style="display:flex;gap:.4rem;flex-wrap:wrap">
+      <button type="button" class="v3-btn primary" data-audit-mode="good">✅ 合规标杆配置</button>
+      <button type="button" class="v3-btn danger" data-audit-mode="bad">💥 高危排雷反例</button>
+    </div>
+  </div>
+  <div class="v3-audit-grid">
+    <div class="v3-audit-list" data-audit-list></div>
+    <div class="v3-verdict" data-audit-detail>点击左侧任一行配置/代码，查看逐行工程裁决。</div>
+  </div>
+</div>
+
+<div class="v3-diagram-grid">
+  <figure class="v3-diagram-card">
+    <img src="diagrams/v3-a11-cansm.svg" alt="AUTOSAR ComM → CanSM → CanTrcv 开网/退网序与 Bus-Off L1/L2 状态机" loading="lazy">
+    <figcaption>
+      <span><strong>高清 PlantUML 图解：</strong>AUTOSAR ComM → CanSM → CanTrcv 开网/退网序与 Bus-Off L1/L2 状态机</span>
+      <span class="v3-diagram-actions">
+        <button type="button" class="v3-btn primary" data-v3-zoom-src="diagrams/v3-a11-cansm.svg" data-v3-zoom-title="AUTOSAR ComM → CanSM → CanTrcv 开网/退网序与 Bus-Off L1/L2 状态机">🔍 180% 放大查看</button>
+        <a class="v3-btn" href="diagrams/v3-a11-cansm.puml" download style="text-decoration:none">⬇ .puml 源码</a>
+      </span>
+    </figcaption>
+  </figure>
+</div>
+
+
+<h2 id="why">一、本篇解决什么问题</h2>
+<p>沿用 a03 的课堂板 HB-1 练习：CANB 上周期发送 <code>HB_Status</code>，接收网关的 <code>GW_Cmd</code>。现在加三个要求：<span class="ev hyp">假想示例</span></p>
+<ol>
+<li>HB-1 处于低功耗时，总线 B 上任一节点开始通信，HB-1 都要被唤醒并加入通信；</li>
+<li>网络上所有节点都不再需要通信后，HB-1 与其他节点<strong>一起</strong>进入总线睡眠，而不是自己先停；</li>
+<li>CANB 发生总线关闭（例如总线短路或对端波特率不对）时，HB-1 要按“先快后慢”的节奏尝试恢复，并能报出故障，但不能因为反复重试而干扰总线。</li>
+</ol>
+<p>做这个练习的人常见的困惑有三类，本篇各节会回答：</p>
+<ul>
+<li><strong>“我已经调了 <code>ComM_RequestComMode(…, COMM_FULL_COMMUNICATION)</code>，为什么 CANB 还是不发？”</strong>ComM 可能被限制（禁止唤醒、限于无通信），CanSM 可能卡在等收发器模式确认，或者 BswM 还没启动 I-PDU 组。</li>
+<li><strong>“应用已经释放通信，为什么总线还要过好几秒才安静？”</strong>这是 CanNm 的设计：要等网络上最后一个节点也释放，再经过超时和等待时间。</li>
+<li><strong>“总线关闭后，第一次很快恢复，后面越来越慢，最后一直不发了”</strong>：这是 CanSM 两级恢复时间在起作用，再加上恢复后的“确认期”判断。</li>
+</ul>
+
+<h2 id="concept">二、一句话概念与资料</h2>
+<p><strong>一句话：</strong>ComM 回答“要不要通信”，CanSM 回答“怎样让这条 CAN 网络进入或离开通信”，CanNm 回答“网络上的节点何时一起睡”，CanTrcv 回答“收发器此刻处于什么物理模式”；四者通过 CanIf 和回调连在一起，任何一个不点头，总线都不会进入完整通信。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>资料</th><th>版本 / 文档 ID</th><th>本篇用到的章节（PDF 页）</th></tr></thead><tbody>
+<tr><td>Specification of CAN State Manager</td><td>R22-11 / ID 253，110 页</td><td>§7.2 网络状态机（第 26–64 页），其中 §7.2.22 PRE_FULLCOM（第 49–52 页）、§7.2.23 FULLCOM 与恢复（第 53–60 页）；§8.3 API（第 70–89 页）；§10 配置（第 93–106 页）</td></tr>
+<tr><td>Specification of Communication Manager</td><td>R22-11 / ID 79，193 页</td><td>§7 通道状态机（第 56–58 页附近）；§8.3 API（第 97–127 页）；<code>ComMNmVariant</code>（第 184 页）</td></tr>
+<tr><td>Specification of CAN Network Management</td><td>R22-11 / ID 13，118 页</td><td>§7 状态机（第 23–30 页附近）；§8.3 API（第 55–75 页）</td></tr>
+<tr><td>Specification of CAN Transceiver Driver</td><td>R22-11 / ID 71，92 页</td><td>§7 模式与唤醒；§8.2 类型（第 29–31 页）；§8.3 API（第 32–50 页）；§10 配置（第 61–90 页）</td></tr>
+<tr><td>CYT2BL 资料</td><td>c08、c14 已整理</td><td>CAN 通道总线关闭行为、GPIO 唤醒、低功耗模式</td></tr>
+</tbody></table></div>
+<p>四个模块各自用不同的“模式”词汇，读规范时要先对齐：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>模块</th><th>模式类型</th><th>取值</th></tr></thead><tbody>
+<tr><td>ComM</td><td><code>ComM_ModeType</code></td><td><code>COMM_NO_COMMUNICATION</code>、<code>COMM_SILENT_COMMUNICATION</code>、<code>COMM_FULL_COMMUNICATION</code></td></tr>
+<tr><td>CanSM</td><td>网络状态机状态</td><td><code>CANSM_BSM_S_NOCOM</code>、<code>…_S_PRE_FULLCOM</code>、<code>…_S_FULLCOM</code>、<code>…_S_SILENTCOM</code>、<code>…_S_PRE_NOCOM</code>、<code>…_S_CHANGE_BAUDRATE</code> 等</td></tr>
+<tr><td>CanIf / Can</td><td>控制器状态、PDU 通道模式</td><td><code>CAN_CS_STARTED/STOPPED/SLEEP</code>；<code>CANIF_ONLINE</code> 等（见 <a href="a03.html#ctrl">a03 第八节</a>）</td></tr>
+<tr><td>CanTrcv</td><td><code>CanTrcv_TrcvModeType</code></td><td><code>CANTRCV_TRCVMODE_NORMAL</code>、<code>…_STANDBY</code>、<code>…_SLEEP</code></td></tr>
+<tr><td>CanNm</td><td>NM 状态（<code>Nm_StateType</code>）</td><td>总线睡眠、准备总线睡眠、网络模式（含重复报文、正常运行、准备睡眠三个子状态）</td></tr>
+</tbody></table></div>
+
+<h2 id="layers">三、四个模块的分工</h2>
+<figure class="diagram inline-svg" role="img" aria-label="网络管理分层图：通信用户向 ComM 请求通信；ComM 向 CanSM 请求通信模式，向 CanNm 请求或释放网络；CanSM 经 CanIf 控制 Can 控制器模式和 CanTrcv 收发器模式；CanNm 经 CanIf 收发 NM 报文；BswM 接收 CanSM 状态并启停 Com 的 I-PDU 组；EcuM 处理唤醒源">
+<svg viewBox="0 0 900 450" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="b1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#70d5d0"/></marker><marker id="b2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#f2c18b"/></marker></defs>
+<g font-size="13" fill="#e2eaf2">
+<rect x="330" y="15" width="240" height="40" rx="8" fill="#1c2a44" stroke="#b9c8ff"/><text x="450" y="40" text-anchor="middle">通信用户（应用 / 诊断 / BswM）</text>
+<rect x="330" y="95" width="240" height="50" rx="8" fill="#16304a" stroke="#70d5d0"/><text x="450" y="117" text-anchor="middle" font-weight="bold">ComM</text><text x="450" y="135" text-anchor="middle" font-size="12">用户 → 通道，抑制，最短保持</text>
+<rect x="80" y="195" width="220" height="50" rx="8" fill="#16304a" stroke="#70d5d0"/><text x="190" y="217" text-anchor="middle" font-weight="bold">CanSM</text><text x="190" y="235" text-anchor="middle" font-size="12">网络状态机，总线关闭恢复</text>
+<rect x="600" y="195" width="220" height="50" rx="8" fill="#16304a" stroke="#70d5d0"/><text x="710" y="217" text-anchor="middle" font-weight="bold">Nm / CanNm</text><text x="710" y="235" text-anchor="middle" font-size="12">NM 报文，协同睡眠</text>
+<rect x="330" y="290" width="240" height="50" rx="8" fill="#16304a" stroke="#70d5d0"/><text x="450" y="312" text-anchor="middle" font-weight="bold">CanIf</text><text x="450" y="330" text-anchor="middle" font-size="12">控制器 / 收发器 / PDU 模式的统一入口</text>
+<rect x="200" y="380" width="200" height="50" rx="8" fill="#101d30" stroke="#4d6a8a"/><text x="300" y="402" text-anchor="middle" font-weight="bold">Can（M_CAN）</text><text x="300" y="420" text-anchor="middle" font-size="12">STARTED / STOPPED / SLEEP</text>
+<rect x="500" y="380" width="200" height="50" rx="8" fill="#101d30" stroke="#4d6a8a"/><text x="600" y="402" text-anchor="middle" font-weight="bold">CanTrcv</text><text x="600" y="420" text-anchor="middle" font-size="12">Dio 控制 STB / SPI 访问 SBC</text>
+<rect x="20" y="95" width="160" height="50" rx="8" fill="#1c2a44" stroke="#b9c8ff"/><text x="100" y="117" text-anchor="middle" font-weight="bold">BswM</text><text x="100" y="135" text-anchor="middle" font-size="12">启停 I-PDU 组</text>
+<rect x="720" y="95" width="160" height="50" rx="8" fill="#1c2a44" stroke="#b9c8ff"/><text x="800" y="117" text-anchor="middle" font-weight="bold">EcuM</text><text x="800" y="135" text-anchor="middle" font-size="12">唤醒源与验证</text>
+<line x1="450" y1="55" x2="450" y2="93" stroke="#70d5d0" marker-end="url(#b1)"/>
+<line x1="380" y1="145" x2="230" y2="193" stroke="#70d5d0" marker-end="url(#b1)"/><text x="250" y="170" font-size="12" fill="#70d5d0">CanSM_RequestComMode</text>
+<line x1="520" y1="145" x2="670" y2="193" stroke="#70d5d0" marker-end="url(#b1)"/><text x="600" y="168" font-size="12" fill="#70d5d0">Nm_NetworkRequest / Release</text>
+<line x1="230" y1="245" x2="380" y2="288" stroke="#70d5d0" marker-end="url(#b1)"/><text x="190" y="275" font-size="12" fill="#70d5d0">SetControllerMode / SetTrcvMode / SetPduMode</text>
+<line x1="670" y1="245" x2="520" y2="288" stroke="#70d5d0" marker-end="url(#b1)"/><text x="610" y="275" font-size="12" fill="#70d5d0">NM 报文收发</text>
+<line x1="400" y1="340" x2="330" y2="378" stroke="#70d5d0" marker-end="url(#b1)"/><line x1="500" y1="340" x2="570" y2="378" stroke="#70d5d0" marker-end="url(#b1)"/>
+<line x1="140" y1="193" x2="110" y2="147" stroke="#f2c18b" marker-end="url(#b2)"/><text x="20" y="175" font-size="12" fill="#f2c18b">BswM_CanSM_CurrentState</text>
+<line x1="160" y1="193" x2="330" y2="135" stroke="#f2c18b" stroke-dasharray="4 3" marker-end="url(#b2)"/>
+<text x="210" y="160" font-size="11" fill="#f2c18b">ComM_BusSM_ModeIndication</text>
+<line x1="760" y1="193" x2="560" y2="130" stroke="#f2c18b" stroke-dasharray="4 3" marker-end="url(#b2)"/><text x="690" y="160" font-size="11" fill="#f2c18b">ComM_Nm_*</text>
+</g></svg>
+<figcaption>图 1：CAN 网络管理相关模块与主要调用（简化图）。青色实线为请求，橙色为状态回报。Nm 是 ComM 与各总线 NM 之间的通用接口层，图中合并画出。来源：各模块 SWS 第 5 章依赖关系与第 8 章接口。</figcaption>
+</figure>
+<p>分工可以用一句话记：<strong>ComM 只发愿望，CanSM 负责动手，CanNm 负责商量，CanTrcv 负责执行物理层。</strong>ComM 自己不碰 CanIf；CanSM 不知道“哪个应用要通信”，只知道某个网络句柄被请求进入某种模式；CanNm 不控制控制器，它只在网络模式下收发 NM 报文、管理定时器，并把“网络需要我醒着”或“网络可以睡了”告诉 ComM；CanTrcv 只管收发器，不管控制器。</p>
+<p>另一个容易被忽略的角色是 BswM。CanSM 每次状态变化都会通过 <code>BswM_CanSM_CurrentState</code> 报告给 BswM（取值如 <code>CANSM_BSWM_NO_COMMUNICATION</code>、<code>CANSM_BSWM_FULL_COMMUNICATION</code>、<code>CANSM_BSWM_BUS_OFF</code>、<code>CANSM_BSWM_CHANGE_BAUDRATE</code>），BswM 再按规则启停 Com 的 I-PDU 组、Dcm 的通信控制等。CanSM 不直接调用 Com。这也是 a03 现象 A 的一个来源：CanSM 已到 FULLCOM，但 BswM 规则没写，I-PDU 组没启动。</p>
+
+<h3>3.1 一个完整周期：醒来、通信、睡去</h3>
+<p>把四个模块放到同一条时间线上，HB-1 的 CANB 从睡眠到睡眠经历下面几段。每一段写出“谁在推动”，排障时先判断卡在哪一段。<span class="ev hyp">假想示例</span></p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>阶段</th><th>推动者</th><th>主要调用</th><th>总线上能看到什么</th></tr></thead><tbody>
+<tr><td>1 唤醒检测</td><td>收发器 → GPIO → EcuM</td><td><code>CanIf_CheckWakeup</code> → <code>CanTrcv_CheckWakeup</code></td><td>别的节点在发；HB-1 还不发</td></tr>
+<tr><td>2 唤醒验证（可选）</td><td>EcuM、CanSM</td><td><code>CanSM_StartWakeupSource</code>，<code>CanIf_CheckValidation</code></td><td>HB-1 控制器开着，只收不发</td></tr>
+<tr><td>3 建立通信</td><td>ComM → CanSM</td><td><code>CanSM_RequestComMode</code>，收发器 NORMAL，控制器 STARTED，<code>CanIf_SetPduMode</code></td><td>HB-1 开始应答（ACK）</td></tr>
+<tr><td>4 加入网络</td><td>Nm/CanNm，BswM</td><td><code>Nm_PassiveStartUp</code> 或 <code>Nm_NetworkRequest</code>；<code>Com_IpduGroupStart</code></td><td>HB-1 的 NM PDU 与应用报文</td></tr>
+<tr><td>5 本地释放</td><td>应用 → ComM → Nm</td><td><code>ComM_RequestComMode(…, COMM_NO_COMMUNICATION)</code>，<code>Nm_NetworkRelease</code></td><td>HB-1 停发 NM PDU，应用报文照发</td></tr>
+<tr><td>6 准备睡眠</td><td>CanNm 定时器 → ComM → CanSM</td><td><code>ComM_Nm_PrepareBusSleepMode</code>，<code>CanSM_RequestComMode(…, SILENT)</code></td><td>全网停发应用报文</td></tr>
+<tr><td>7 总线睡眠</td><td>CanNm → ComM → CanSM</td><td><code>ComM_Nm_BusSleepMode</code>，<code>CanSM_RequestComMode(…, NO_COM)</code>，控制器 SLEEP，收发器 STANDBY</td><td>总线安静</td></tr>
+</tbody></table></div>
+<h2 id="comm">四、ComM：汇总通信需求</h2>
+<p>ComM 的输入是“用户”（<code>ComMUser</code>），输出是“通道”（<code>ComMChannel</code>）的通信模式。一个用户可以映射到多个通道，一个通道也可以有多个用户；只要还有一个用户请求完整通信，通道就保持完整通信。用户请求的接口只有一个：</p>
+<div class="calc">Std_ReturnType ComM_RequestComMode(ComM_UserHandleType User, ComM_ModeType ComMode)
+  服务号 0x05，同步，可重入                       （ComM SWS 第 100 页）
+  ComMode 只能是 COMM_FULL_COMMUNICATION 或 COMM_NO_COMMUNICATION
+  返回 E_OK / E_NOT_OK / COMM_E_MODE_LIMITATION（因抑制而不能满足）</div>
+<p>“同步”只是指这个函数立即返回，<strong>不是</strong>指通信已经建立。ComM 记下请求，在 <code>ComM_MainFunction_&lt;ComMChannel.ShortName&gt;</code>（服务号 0x60）里推进通道状态机，向下调用 <code>CanSM_RequestComMode</code>，再等 CanSM 用 <code>ComM_BusSM_ModeIndication</code>（0x33）回报实际模式。用户要知道“现在通了没有”，应调用 <code>ComM_GetCurrentComMode</code>（0x08），或者通过 RTE 的模式通知获得。</p>
+<p>ComM 的通道状态机（ComM SWS 图 7，第 56 页）有三个主状态和若干子状态：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>主状态</th><th>子状态</th><th>含义</th></tr></thead><tbody>
+<tr><td rowspan="2"><code>COMM_NO_COMMUNICATION</code></td><td><code>COMM_NO_COM_NO_PENDING_REQUEST</code></td><td>无请求，总线不通</td></tr>
+<tr><td><code>COMM_NO_COM_REQUEST_PENDING</code></td><td>有请求，但还不允许通信（如 EcuM 尚未进入运行、<code>ComM_CommunicationAllowed</code> 尚未为真）</td></tr>
+<tr><td rowspan="2"><code>COMM_FULL_COMMUNICATION</code></td><td><code>COMM_FULL_COM_NETWORK_REQUESTED</code></td><td>有用户请求，或被唤醒后保持最短时间</td></tr>
+<tr><td><code>COMM_FULL_COM_READY_SLEEP</code></td><td>本地已无请求，等网络管理同意睡眠</td></tr>
+<tr><td><code>COMM_SILENT_COMMUNICATION</code></td><td>—</td><td>只收不发，用于关机同步（对应 CanNm 的准备总线睡眠）</td></tr>
+</tbody></table></div>
+<p>几个参数和接口直接决定“为什么请求了却不通”：</p>
+<ul>
+<li><code>ComMNmVariant</code>（第 184 页）：FULL（有完整 AUTOSAR NM）、PASSIVE（NM 只被动运行）、LIGHT（无 NM，但有超时关闭通道的机制）、NONE（无 NM），另有 SLAVE_ACTIVE、SLAVE_PASSIVE。它决定 READY_SLEEP 之后由谁、何时把通道带回无通信。</li>
+<li><code>ComMTMinFullComModeDuration</code>：被总线唤醒或被动启动后，通道至少保持完整通信的时间，防止刚醒就睡。</li>
+<li>抑制接口：<code>ComM_PreventWakeUp</code>（0x09）、<code>ComM_LimitChannelToNoComMode</code>（0x0b）、<code>ComM_LimitECUToNoComMode</code>（0x0c）。被限制时，用户请求返回 <code>COMM_E_MODE_LIMITATION</code>，这是区分“被抑制”与“下层故障”的第一条证据。</li>
+<li>诊断：<code>ComM_DCM_ActiveDiagnostic</code>（0x1f）让诊断会话期间通道保持完整通信，即使所有用户都已释放。</li>
+</ul>
+<p>ComM 与 NM 的关系：在 FULL 变体下，进入 <code>COMM_FULL_COM_NETWORK_REQUESTED</code> 时 ComM 调 <code>Nm_NetworkRequest</code>，进入 READY_SLEEP 时调 <code>Nm_NetworkRelease</code>；被总线唤醒（无本地请求）时调 <code>Nm_PassiveStartUp</code>。CanNm 反过来先调 Nm 通用接口层的回调 <code>Nm_NetworkMode</code>（0x12）、<code>Nm_PrepareBusSleepMode</code>（0x13）、<code>Nm_BusSleepMode</code>（0x14），Nm 再转发给 ComM 对应的 <code>ComM_Nm_NetworkMode</code>（0x18）、<code>ComM_Nm_PrepareBusSleepMode</code>（0x19）、<code>ComM_Nm_BusSleepMode</code>（0x1a），例如 SWS_Nm_00158 规定 <code>Nm_NetworkMode</code> 必须转发为 <code>ComM_Nm_NetworkMode</code>，ComM 据此把通道带到 SILENT、再到 NO_COMMUNICATION。所以“本地释放后总线多久安静”，主要由 NM 的定时器决定（第八节）。</p>
+
+<h2 id="cansm">五、CanSM：网络状态机</h2>
+<p>CanSM 为每个配置的 CAN 网络（<code>CanSMManagerNetwork</code>）维护一个状态机 <code>CANSM_BSM</code>。它的外部接口很少：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>API / 回调</th><th>服务号 / 同步性</th><th>调用者与作用</th></tr></thead><tbody>
+<tr><td><code>Std_ReturnType CanSM_RequestComMode(NetworkHandleType network, ComM_ModeType ComM_Mode)</code></td><td>0x02 / Asynchronous</td><td>ComM 调用；被接受的最新请求作为状态机的触发（SWS_CanSM_00635，第 26 页）</td></tr>
+<tr><td><code>Std_ReturnType CanSM_GetCurrentComMode(NetworkHandleType network, ComM_ModeType* ComM_ModePtr)</code></td><td>0x03 / Synchronous</td><td>ComM 查询当前模式（第 72–73 页）</td></tr>
+<tr><td><code>void CanSM_ControllerBusOff(uint8 ControllerId)</code></td><td>0x04 / Synchronous</td><td>CanIf 在总线关闭时调用（第 81 页）</td></tr>
+<tr><td><code>void CanSM_ControllerModeIndication(uint8 ControllerId, Can_ControllerStateType ControllerMode)</code></td><td>0x07 / Synchronous</td><td>CanIf 转发控制器模式切换完成（第 82 页）</td></tr>
+<tr><td><code>void CanSM_TransceiverModeIndication(uint8 TransceiverId, CanTrcv_TrcvModeType TransceiverMode)</code></td><td>0x09 / Synchronous</td><td>CanIf 转发收发器模式切换完成（第 83 页）</td></tr>
+<tr><td><code>void CanSM_TxTimeoutException(NetworkHandleType Channel)</code></td><td>0x0b / Synchronous</td><td>上层发现发送超时时调用，触发控制器重启子状态机（第 84 页）</td></tr>
+<tr><td><code>Std_ReturnType CanSM_SetEcuPassive(boolean CanSM_Passive)</code></td><td>0x13 / Synchronous</td><td>ECU 被动模式：恢复在线时用 <code>CANIF_TX_OFFLINE_ACTIVE</code> 代替 <code>CANIF_ONLINE</code>（第 79 页）</td></tr>
+<tr><td><code>void CanSM_MainFunction(void)</code></td><td>0x05</td><td>周期 <code>CanSMMainFunctionTimePeriod</code>；所有定时与重试都在这里推进（第 87 页）</td></tr>
+</tbody></table></div>
+<h3>5.1 从无通信到完整通信</h3>
+<p>收到完整通信请求后，CanSM 进入子状态机 <code>CANSM_BSM_S_PRE_FULLCOM</code>（第 49–52 页，图 7-7），按固定顺序做三件事：</p>
+<ol>
+<li><strong>S_TRCV_NORMAL：</strong>若网络配置了收发器，调用 <code>CanIf_SetTrcvMode(…, CANTRCV_TRCVMODE_NORMAL)</code>，等 <code>CanSM_TransceiverModeIndication</code> 报告 NORMAL（SWS_CanSM_00483–00485）。没有收发器则直接视为已完成（SWS_CanSM_00558）。</li>
+<li><strong>S_CC_STOPPED：</strong>对网络的每个控制器调用 <code>CanIf_SetControllerMode(…, CAN_CS_STOPPED)</code>（当前模式不同才调），等全部模式指示（SWS_CanSM_00487–00489）。</li>
+<li><strong>S_CC_STARTED：</strong>再调 <code>CanIf_SetControllerMode(…, CAN_CS_STARTED)</code>，等全部模式指示（SWS_CanSM_00491–00493）。</li>
+</ol>
+<p>之后效果 <code>E_FULL_COM</code> 依次：对每个控制器 <code>CanIf_SetPduMode(…, CANIF_ONLINE)</code>（ECU 被动时用 <code>CANIF_TX_OFFLINE_ACTIVE</code>），通知 BswM <code>CANSM_BSWM_FULL_COMMUNICATION</code>，通知 ComM <code>COMM_FULL_COMMUNICATION</code>（SWS_CanSM_00539、00647，第 29–30 页）。</p>
+<p>每一步“等指示”都有超时：在 <code>CanSMModeRequestRepetitionTime</code> 内没有等到指示，就重发请求；重发超过 <code>CanSMModeRequestRepetitionMax</code> 次仍没有得到 E_OK 或模式指示，CanSM 通过 <code>Det_ReportRuntimeError</code> 报告 <code>CANSM_E_MODE_REQUEST_TIMEOUT</code>（SWS_CanSM_00385，第 25 页）。之后状态机如何走（继续重试还是退回），按各子状态机的超时迁移核对。在 HB-1 上，这正是“CANA 的 SBC 没响应 SPI 命令”时会看到的现象：CanSM 反复请求收发器 NORMAL，最终报超时。</p>
+<h3>5.2 从完整通信回到无通信</h3>
+<p>ComM 先请求 <code>COMM_SILENT_COMMUNICATION</code>（FULL 变体下对应 NM 的准备总线睡眠），CanSM 把 PDU 模式切到 <code>CANIF_TX_OFFLINE</code>，只收不发；再请求 <code>COMM_NO_COMMUNICATION</code>，CanSM 进入 <code>CANSM_BSM_S_PRE_NOCOM</code>：不支持部分网络时，顺序是控制器 STOPPED → 控制器 SLEEP → 收发器 NORMAL → 收发器 STANDBY（图 7-5）。若收发器支持部分网络（<code>CanTrcvPnEnabled</code> 为真），走另一条分支，额外清唤醒标志、检查唤醒标志（SWS_CanSM_00436、00437，第 35 页）。ComMNmVariant 为 LIGHT 时，ComM 可以不经 SILENT 直接请求无通信（第 28 页注释）。</p>
+
+<h3>5.3 另外两个子状态机：波特率切换与发送超时异常</h3>
+<p><strong>波特率切换。</strong><code>CanSM_SetBaudrate</code>（0x0d，同步）只有在网络处于完整通信时才接受（SWS_CanSM_00505）。接受后进入 <code>CANSM_BSM_S_CHANGE_BAUDRATE</code>：能直接改就调 <code>CanIf_SetBaudrate</code>；不能直接改，就先通知 ComM 进入无通信、停控制器、改波特率、再启动（SWS_CanSM_00529–00535，第 61–64 页）。期间 BswM 收到 <code>CANSM_BSWM_CHANGE_BAUDRATE</code>。它用于“自动波特率检测”或产线切换速率这类少见场景；车身网络在运行中一般不切换。</p>
+<p><strong>发送超时异常。</strong>某些上层（例如网络管理或应用自己的监测）发现“一直发不出去、但也没有总线关闭”，可以调 <code>CanSM_TxTimeoutException</code>（0x0b）。CanSM 进入 <code>CANSM_BSM_S_TX_TIMEOUT_EXCEPTION</code>：把网络的控制器先 STOPPED 再 STARTED（SWS_CanSM_00576–00582，第 57–58 页），相当于对控制器做一次软复位，清掉卡住的发送缓冲。它和总线关闭恢复的区别是：没有 L1/L2 等待，也不报 <code>CANSM_E_BUS_OFF</code>。</p>
+<h3>5.4 静默通信有什么用</h3>
+<p><code>COMM_SILENT_COMMUNICATION</code> 对应 CanSM 的 <code>CANSM_BSM_S_SILENTCOM</code>：控制器继续运行、PDU 模式为 <code>CANIF_TX_OFFLINE</code>，节点只听不发（SWS_CanSM_00541）。它有两个用途。第一是关机同步：NM 进入准备总线睡眠后，节点不再发应用报文，但还要能听到“有人又要通信了”，以便立即回到网络模式。第二是总线关闭后的过渡：E_BUS_OFF 会把 ComM 的模式报告为 SILENT，表示“通道还在，但暂时发不了”，上层据此暂停发送超时监测，而不是把它当成通道关闭。</p>
+<h2 id="bor">六、总线关闭恢复</h2>
+<p>先看硬件。M_CAN 发送错误计数超过 255 时进入总线关闭，硬件自动置 <code>CCCR.INIT</code>，停止收发；软件清 <code>INIT</code> 后，控制器要在总线上观察到 128 次“11 个连续隐性位”才重新参与通信（ISO 11898-1，见 <a href="../chip/c08.html#states">c08 §8.1</a>）。Can 驱动必须禁止自动恢复，只通知上层（SWS_Can_00274）。<span class="ev ds">原厂手册</span><span class="ev ds">规范</span></p>
+<p>CanSM 在完整通信状态里用子状态机 <code>CANSM_BSM_S_FULLCOM</code>（图 7-8，第 53–57 页）管理恢复：</p>
+<figure class="diagram inline-svg" role="img" aria-label="CanSM 完整通信子状态机简化图：S_BUS_OFF_CHECK 中发生总线关闭则执行 E_BUS_OFF 进入 S_RESTART_CC；控制器重启成功后进入 S_TX_OFF；经过 L1 或 L2 恢复时间后执行 E_TX_ON 回到 S_BUS_OFF_CHECK；在确认期内未再次总线关闭则执行 E_BUS_OFF_PASSIVE 进入 S_NO_BUS_OFF">
+<svg viewBox="0 0 900 360" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="b3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#70d5d0"/></marker><marker id="b4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#ff9f9f"/></marker></defs>
+<g font-size="13" fill="#e2eaf2">
+<rect x="40" y="40" width="200" height="60" rx="10" fill="#16304a" stroke="#70d5d0"/><text x="140" y="66" text-anchor="middle" font-weight="bold">S_BUS_OFF_CHECK</text><text x="140" y="86" text-anchor="middle" font-size="12">发送已恢复，确认期</text>
+<rect x="640" y="40" width="200" height="60" rx="10" fill="#16304a" stroke="#70d5d0"/><text x="740" y="66" text-anchor="middle" font-weight="bold">S_NO_BUS_OFF</text><text x="740" y="86" text-anchor="middle" font-size="12">正常通信</text>
+<rect x="40" y="250" width="200" height="60" rx="10" fill="#2a1b24" stroke="#ff9f9f"/><text x="140" y="276" text-anchor="middle" font-weight="bold">S_RESTART_CC</text><text x="140" y="296" text-anchor="middle" font-size="12">重启控制器（STARTED）</text>
+<rect x="640" y="250" width="200" height="60" rx="10" fill="#2a1b24" stroke="#ff9f9f"/><text x="740" y="276" text-anchor="middle" font-weight="bold">S_TX_OFF</text><text x="740" y="296" text-anchor="middle" font-size="12">控制器运行，PDU 不发</text>
+<line x1="240" y1="70" x2="638" y2="70" stroke="#70d5d0" marker-end="url(#b3)"/><text x="440" y="60" text-anchor="middle" font-size="12">[G_BUS_OFF_PASSIVE] 确认期满 / E_BUS_OFF_PASSIVE（Dem PASSED）</text>
+<line x1="110" y1="100" x2="110" y2="248" stroke="#ff9f9f" marker-end="url(#b4)"/><text x="100" y="170" text-anchor="end" font-size="12" fill="#ff9f9f">T_BUS_OFF</text><text x="100" y="186" text-anchor="end" font-size="12" fill="#ff9f9f">/ E_BUS_OFF</text>
+<path d="M740,100 C740,180 300,160 200,248" fill="none" stroke="#ff9f9f" marker-end="url(#b4)"/><text x="520" y="160" text-anchor="middle" font-size="12" fill="#ff9f9f">T_BUS_OFF / E_BUS_OFF</text>
+<line x1="240" y1="280" x2="638" y2="280" stroke="#70d5d0" marker-end="url(#b3)"/><text x="440" y="270" text-anchor="middle" font-size="12">[G_RESTART_CC_OK] + 模式指示已收齐 / E_TX_OFF</text>
+<path d="M700,250 C640,200 300,200 200,102" fill="none" stroke="#70d5d0" marker-end="url(#b3)"/><text x="470" y="225" text-anchor="middle" font-size="12">[G_TX_ON] 距上次总线关闭满 L1 或 L2 / E_TX_ON</text>
+<text x="450" y="340" text-anchor="middle" font-size="12" fill="#b9c8ff">E_BUS_OFF：BswM ← BUS_OFF；ComM ← SILENT；Dem ← PRE_FAILED　　E_TX_ON：PDU 模式 ONLINE；BswM ← FULL；ComM ← FULL</text>
+</g></svg>
+<figcaption>图 2：<code>CANSM_BSM_S_FULLCOM</code> 子状态机的恢复部分（简化图，省略发送超时异常、波特率切换和静默请求分支）。来源：CanSM SWS 图 7-8 与 §7.2.23。</figcaption>
+</figure>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>要素</th><th>规范规定（CanSM §7.2.23）</th></tr></thead><tbody>
+<tr><td>T_BUS_OFF</td><td><code>CanSM_ControllerBusOff</code> 中，网络任一控制器报总线关闭即触发；同一网络的其他控制器也一并停止（SWS_CanSM_00500、00653）</td></tr>
+<tr><td>E_BUS_OFF</td><td>依次：<code>BswM_CanSM_CurrentState(…, CANSM_BSWM_BUS_OFF)</code>；<code>ComM_BusSM_ModeIndication(…, COMM_SILENT_COMMUNICATION)</code>；<code>Dem_SetEventStatus(CANSM_E_BUS_OFF, DEM_EVENT_STATUS_PRE_FAILED)</code>（SWS_CanSM_00508、00521、00522）</td></tr>
+<tr><td>S_RESTART_CC</td><td>反复请求 <code>CanIf_SetControllerMode(…, CAN_CS_STARTED)</code> 直到全部返回 E_OK 并收到模式指示（SWS_CanSM_00509–00511）</td></tr>
+<tr><td>G_TX_ON</td><td>距<strong>最近一次</strong>总线关闭满 <code>CanSMBorTimeL1</code>（重试次数 &lt; <code>CanSMBorCounterL1ToL2</code>）或 <code>CanSMBorTimeL2</code>（≥ 该值）；启用 <code>CanSMEnableBusOffDelay</code> 时再加上 <code>&lt;User_GetBusOffDelay&gt;</code> 给出的随机延时（SWS_CanSM_00514、00515、00636）</td></tr>
+<tr><td>E_TX_ON</td><td>依次：<code>CanIf_SetPduMode(…, CANIF_ONLINE)</code>（被动时 <code>CANIF_TX_OFFLINE_ACTIVE</code>）；BswM ← FULL；ComM ← FULL（SWS_CanSM_00516–00518、00648）</td></tr>
+<tr><td>G_BUS_OFF_PASSIVE</td><td>未启用 <code>CanSMBorTxConfirmationPolling</code> 时：E_TX_ON 后经过 <code>CanSMBorTimeTxEnsured</code> 未再总线关闭；启用时：<code>CanIf_GetTxConfirmationState</code> 对所有控制器返回 <code>CANIF_TX_RX_NOTIFICATION</code>（SWS_CanSM_00496、00497）</td></tr>
+<tr><td>E_BUS_OFF_PASSIVE</td><td><code>Dem_SetEventStatus(CANSM_E_BUS_OFF, DEM_EVENT_STATUS_PASSED)</code>（SWS_CanSM_00498）</td></tr>
+</tbody></table></div>
+<p>几个细节决定实际时序：</p>
+<ul>
+<li><strong>“重试次数”只统计没通过确认期的总线关闭。</strong>规范的措辞是“未通过 G_BUS_OFF_PASSIVE 的 E_BUS_OFF 次数”。按这个措辞理解，某次恢复后稳定运行满 <code>CanSMBorTimeTxEnsured</code>，计数就重新开始，下次总线关闭又从 L1 开始。实现是否如此，以所用 CanSM 为准。<span class="ev todo">待核实</span></li>
+<li><strong>L1/L2 从“上一次总线关闭”起算</strong>，不是从控制器重启完成起算。控制器重启本身（含 128×11 个隐性位的总线集成）占用的时间包含在 L1 之内。250 kbit/s 下 128×11 = 1408 位，至少 5.632 ms；如果把 L1 配得比这还短，重启还没完成，G_TX_ON 就已经满足，PDU 模式切到在线后的第一批发送请求会被挡在控制器之外。<span class="ev hyp">假想示例</span></li>
+<li><strong>所有判断都在 <code>CanSM_MainFunction</code> 里进行</strong>，时间被量化到主函数周期的整数倍。主函数周期 4 ms、L1 = 80 ms 时，实际恢复点落在 80–84 ms 之间。</li>
+<li><strong>S_TX_OFF 期间控制器是开着的</strong>：它能接收、能应答（ACK），只是 PDU 模式不允许发送。所以恢复期间 HB-1 仍能收到网关的报文，应用层看到的是“只收不发”。</li>
+</ul>
+
+<h3>6.1 纸面算例：故障时多久会再次总线关闭</h3>
+<p>模拟器里“恢复在线后多久再次总线关闭”这个输入，可以按 ISO 11898-1 的错误计数规则粗略估算。设 CANB 的 CAN_H 与 CAN_L 短路，HB-1 每次发送都在第一个显性位附近检测到位错误。<span class="ev hyp">假想示例</span></p>
+<div class="calc">规则：每次发送错误，发送错误计数 TEC + 8；TEC ≥ 128 进入错误被动；TEC &gt; 255 进入总线关闭
+从 0 到总线关闭：256 / 8 = 32 次发送错误
+  错误主动阶段 16 次：每次约 1 位 + 主动错误标志 6 位 + 错误界定符 8 位 + 帧间隔 3 位 ≈ 18 位
+  错误被动阶段 16 次：每次约 1 位 + 被动错误标志 6 位 + 界定符 8 位 + 帧间隔 3 位 + 暂停发送 8 位 ≈ 26 位
+  合计 ≈ 16×18 + 16×26 = 704 位
+250 kbit/s 每位 4 µs → 约 2.8 ms
+
+再加上：E_TX_ON 之后第一帧发送请求的等待（取决于报文周期，周期报文最长等一个周期）
+所以“恢复在线 → 再次总线关闭”≈ 等待第一帧 + 2.8 ms；模拟器默认取 12 ms</div>
+<p>这个估算说明了两件事。其一，持续性故障下，总线关闭几乎是“一发就关”，节点真正占用总线的时间很短，L1/L2 主要决定的是“多久试探一次”。其二，确认期 <code>CanSMBorTimeTxEnsured</code> 必须足够长，至少要让一帧真正被发出并被确认，否则“没有总线关闭”可能只是因为“根本还没发”。规范为此提供了另一种判据：打开 <code>CanSMBorTxConfirmationPolling</code>，用 <code>CanIf_GetTxConfirmationState</code> 确认确实有发送成功（SWS_CanSM_00497）。按 <strong>ISO 11898-1</strong>：Error Active 节点发 <strong>6 个连续显性位</strong>（Error Passive 发 6 个隐性位，其他节点可叠加 0–6 位）+ <strong>8 个隐性位</strong>错误界定符；TEC &gt; 255 进入 Bus-Off 后，重初始化并监测到 <strong>128 次连续 11 个隐性位</strong>才清零错误计数器恢复 Error Active<span class="ev ds">公开标准</span>。</p>
+<h3>6.2 错误报告：DET、运行时错误与 Dem 事件</h3>
+<p>CanSM 把问题分三类报告（CanSM SWS §7.3，第 64–66 页），排障时要知道去哪里找：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>类别</th><th>错误</th><th>什么时候出现</th></tr></thead><tbody>
+<tr><td>开发错误（DET）</td><td><code>CANSM_E_UNINIT</code>、<code>CANSM_E_PARAM_POINTER</code>、<code>CANSM_E_INVALID_NETWORK_HANDLE</code>、<code>CANSM_E_PARAM_CONTROLLER</code>、<code>CANSM_E_PARAM_TRANSCEIVER</code>、<code>CANSM_E_NOT_IN_NO_COM</code></td><td>调用参数或时机不对，只在打开开发错误检测时报告；量产软件通常关闭</td></tr>
+<tr><td>运行时错误</td><td><code>CANSM_E_MODE_REQUEST_TIMEOUT</code></td><td>模式请求重试次数超过配置（第五节）</td></tr>
+<tr><td>扩展生产错误（Dem 事件）</td><td><code>CANSM_E_BUS_OFF</code></td><td>总线关闭时立即报 PRE_FAILED（在错误中断上下文中），恢复后成功发送一帧报 PASSED；何时确认为 FAILED 由 Dem 的去抖配置决定</td></tr>
+</tbody></table></div>
+<p>最后一行很重要：<strong>CanSM 不决定“几次总线关闭算故障”</strong>，它只报 PRE_FAILED 与 PASSED，确认故障的门限在 Dem 的去抖算法里（见 <a href="a13.html">a13</a>）。所以“总线关闭了却没有故障码”时，先查 Dem 的去抖配置，再查 CanSM。</p>
+<h2 id="trcv">七、CanTrcv：收发器模式</h2>
+<p>收发器驱动把一颗收发器芯片（或 SBC 中的收发器部分）抽象成三个模式（CanTrcv SWS 第 22 页）：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>模式</th><th>规范描述（意译）</th><th>典型硬件含义</th></tr></thead><tbody>
+<tr><td><code>CANTRCV_TRCVMODE_NORMAL</code></td><td>完整总线通信；若收发器控制 ECU 供电，ECU 全部上电</td><td>收发器驱动总线、接收数据</td></tr>
+<tr><td><code>CANTRCV_TRCVMODE_STANDBY</code></td><td>不能通信；ECU 仍上电；<strong>只有从这里才能进入 SLEEP</strong>；总线或本地事件可唤醒</td><td>只保留低功耗的唤醒检测</td></tr>
+<tr><td><code>CANTRCV_TRCVMODE_SLEEP</code></td><td>不能通信；ECU 可能被断电；总线或本地事件可唤醒</td><td>常通过 INH 类输出关掉 ECU 电源（取决于收发器）</td></tr>
+</tbody></table></div>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>API</th><th>服务号 / 同步性</th><th>说明</th></tr></thead><tbody>
+<tr><td><code>Std_ReturnType CanTrcv_SetOpMode(uint8 Transceiver, CanTrcv_TrcvModeType OpMode)</code></td><td>0x01 / Asynchronous</td><td>由 CanIf 的 <code>CanIf_SetTrcvMode</code>（0x0d，异步）转来；完成后回调 <code>CanIf_TrcvModeIndication</code>，CanIf 再转给 CanSM（第 33 页）</td></tr>
+<tr><td><code>Std_ReturnType CanTrcv_GetOpMode(uint8 Transceiver, CanTrcv_TrcvModeType* OpMode)</code></td><td>0x02 / Synchronous</td><td>读当前模式（第 36 页）</td></tr>
+<tr><td><code>Std_ReturnType CanTrcv_GetBusWuReason(uint8 Transceiver, CanTrcv_TrcvWakeupReasonType* reason)</code></td><td>0x03 / Synchronous</td><td>唤醒原因：<code>CANTRCV_WU_BY_BUS</code>、<code>…_BY_PIN</code>、<code>…_POWER_ON</code>、<code>…_RESET</code>、<code>…_INTERNALLY</code>、<code>…_BY_SYSERR</code>、<code>…_NOT_SUPPORTED</code>、<code>…_ERROR</code>（第 31、37 页）</td></tr>
+<tr><td><code>Std_ReturnType CanTrcv_SetWakeupMode(uint8 Transceiver, CanTrcv_TrcvWakeupModeType TrcvWakeupMode)</code></td><td>0x05 / Synchronous</td><td>开启、关闭或清除唤醒通知（<code>CANTRCV_WUMODE_*</code>）</td></tr>
+<tr><td><code>Std_ReturnType CanTrcv_CheckWakeup(uint8 Transceiver)</code></td><td>0x07 / Synchronous</td><td>EcuM 经 CanIf 调用，确认唤醒是否来自本收发器（第 45 页）</td></tr>
+<tr><td><code>void CanTrcv_MainFunction(void)</code></td><td>0x06</td><td>仅当 <code>CanTrcvWakeUpSupport</code> = <code>CANTRCV_WAKEUP_BY_POLLING</code> 时需要，轮询唤醒标志（第 49、65 页）</td></tr>
+</tbody></table></div>
+<p>收发器驱动访问硬件的方式在配置里二选一：经 Dio 通道（<code>CanTrcvDioAccess</code>，用 <code>CanTrcvDioSymNameRef</code> 指向模式控制脚）或经 Spi（<code>CanTrcvSpiSequence</code>，<code>CanTrcvSpiAccessSynchronous</code> 决定同步还是异步传输）。上电后的模式由 <code>CanTrcvInitState</code> 决定（NORMAL、STANDBY 或 SLEEP，第 71 页）。若唤醒由 GPIO 中断检测，用 <code>CanTrcvIcuChannelRef</code> 关联 Icu 通道：规范要求收发器进入 STANDBY 时使能该 Icu 通知、回到 NORMAL 时关闭，以免丢唤醒（SWS_CanTrcv_00171–00173，第 24 页）。</p>
+<p>有一个规范与硬件之间的常见落差：很多独立收发器只有一个 STB 脚，只有“正常”和“待机”两种模式，没有独立的“睡眠”。这时驱动如何把 <code>CANTRCV_TRCVMODE_SLEEP</code> 映射到硬件，要看驱动实现和收发器手册。CanSM 的退出流程最后只把收发器带到 STANDBY（第五节），所以对这类收发器不构成问题。<span class="ev todo">待核实</span></p>
+
+<h3>7.1 CANB：用一个 Dio 通道控制收发器</h3>
+<p>CANB 的收发器只有一根模式控制线 STB，接在 P5.1。软件上牵涉三个模块的配置，任何一处不一致都会让收发器停在错误模式：<span class="ev board">假想板卡</span></p>
+<ul>
+<li><strong>Port：</strong>P5.1 配为 GPIO 输出、推挽，初始电平与“收发器上电后应处的模式”一致（见 <a href="../chip/c06.html">c06</a>）。</li>
+<li><strong>Dio：</strong>为 P5.1 建一个 Dio 通道；CanTrcv 的 <code>CanTrcvDioSymNameRef</code> 引用它，驱动通过 <code>Dio_WriteChannel</code> 切换模式。</li>
+<li><strong>CanTrcv：</strong><code>CanTrcvInitState</code> 与 Port 初始电平对应；<code>CanTrcvWakeupByBusUsed</code> 决定是否使用总线唤醒；若用 Icu 检测唤醒，<code>CanTrcvIcuChannelRef</code> 指向 P14.1 对应的 Icu 通道。</li>
+</ul>
+<p>即使模式控制只是写一个 GPIO，<code>CanTrcv_SetOpMode</code> 在规范中仍是<strong>异步</strong>的：收发器从待机到正常需要一段模式切换时间（以收发器手册为准），驱动要在这段时间之后才报告 <code>CanIf_TrcvModeIndication</code>。有的实现在函数内忙等再回调，有的放到主函数里。CanSM 不关心哪一种，它只等指示；但如果驱动忙等，CanSM 主函数的执行时间会被拉长。<span class="ev todo">待核实</span>（模式切换时间与驱动实现）</p>
+<h2 id="nm">八、CanNm：协同睡眠</h2>
+<p>CanNm 解决一个分布式问题：每个节点都可能还需要通信，只有<strong>所有</strong>节点都不需要时，网络才能一起睡。做法是“谁需要谁发 NM 报文”：需要网络的节点周期性发送 NM PDU，其他节点收到就重置自己的 NM 超时定时器；当所有节点都停止发送，超时到期，大家几乎同时进入准备睡眠。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>状态</th><th>行为</th><th>相关参数</th></tr></thead><tbody>
+<tr><td>总线睡眠（Bus-Sleep Mode）</td><td>不收发；收到 NM PDU 则通知上层网络启动（<code>Nm_NetworkStartIndication</code>）</td><td>—</td></tr>
+<tr><td>网络模式 → 重复报文（Repeat Message State）</td><td>进入网络模式时启动 NM 超时定时器（SWS_CanNm_00096），本状态停留 <code>CanNmRepeatMessageTime</code>（SWS_CanNm_00102）并周期发 NM PDU</td><td><code>CanNmRepeatMessageTime</code>、<code>CanNmMsgCycleTime</code>、<code>CanNmImmediateNmTransmissions</code></td></tr>
+<tr><td>网络模式 → 正常运行（Normal Operation State）</td><td>本地需要网络：周期发 NM PDU</td><td><code>CanNmMsgCycleTime</code></td></tr>
+<tr><td>网络模式 → 准备睡眠（Ready Sleep State）</td><td>本地已释放，不再发 NM PDU；仍收，收到就重置超时；超时到期进入准备总线睡眠（SWS_CanNm_00109）</td><td><code>CanNmTimeoutTime</code></td></tr>
+<tr><td>准备总线睡眠（Prepare Bus-Sleep Mode）</td><td>停止发送应用报文；停留 <code>CanNmWaitBusSleepTime</code> 后进入总线睡眠（SWS_CanNm_00115）</td><td><code>CanNmWaitBusSleepTime</code></td></tr>
+</tbody></table></div>
+<p>主要接口：<code>CanNm_NetworkRequest</code>（0x02，异步）、<code>CanNm_NetworkRelease</code>（0x03）、<code>CanNm_PassiveStartUp</code>（0x01，异步；在网络模式中调用返回 E_NOT_OK，SWS_CanNm_00147）、<code>CanNm_MainFunction</code>（0x13）。CanNm 作为 CanIf 的上层，自己实现 <code>CanNm_RxIndication</code>（0x42）和 <code>CanNm_TxConfirmation</code>（0x40）。（CanNm SWS 第 55–75 页）</p>
+<p><strong>Nm 通用接口层（Nm_*）。</strong>ComM 不直接调 CanNm，而是调 Nm 模块，Nm 再按网络通道转发给对应总线的 NM（CAN 就是 CanNm）。<span class="ev ds">原厂手册</span>下面的服务号、同步性取自 Network Management Interface SWS §8.3、§8.4（第 76–102 页），<strong>与 CanNm 自己的服务号不同，不能混用</strong>：请求类 <code>Nm_PassiveStartUp</code>（0x01）、<code>Nm_NetworkRequest</code>（0x02）、<code>Nm_NetworkRelease</code>（0x03）、<code>Nm_DisableCommunication</code>（0x04）、<code>Nm_EnableCommunication</code>（0x05）都是异步，对同一 <code>NetworkHandle</code> 不可重入、对不同通道可重入；<code>Nm_SetUserData</code>（0x06）同步、对同一通道不可重入；<code>Nm_GetUserData</code>（0x07）、<code>Nm_GetPduData</code>（0x08）、<code>Nm_GetState</code>（0x0e）同步可重入；<code>Nm_CheckRemoteSleepIndication</code>（0x0d）同步；<code>Nm_MainFunction</code>（0x10）经 <code>SchM_Nm.h</code> 提供。总线 NM 向上的回调 <code>Nm_NetworkStartIndication</code>（0x11）、<code>Nm_NetworkMode</code>（0x12）、<code>Nm_PrepareBusSleepMode</code>（0x13）、<code>Nm_BusSleepMode</code>（0x14）、<code>Nm_PduRxIndication</code>（0x15）、<code>Nm_StateChangeNotification</code>（0x16）、<code>Nm_RemoteSleepIndication</code>（0x17）、<code>Nm_RemoteSleepCancellation</code>（0x18）、<code>Nm_RepeatMessageIndication</code>（0x1a）、<code>Nm_TxTimeoutException</code>（0x1b）都是异步、可重入的 void 函数。规范明确：ComM 提供与前四个回调对应的 <code>ComM_Nm_*</code>，Nm 的其余接口留给 OEM 扩展，不被任何 AUTOSAR 模块调用（SWS_Nm 第 65–66 页）。本章的 HB-1 假想方案里，各条车身总线各自独立做网络管理，ICAN 不跑 CanNm，不涉及跨总线的 NM 协调，因此 <code>Nm_CoordReadyToSleepIndication</code>（0x1e）等协调接口不会被用到。</p>
+
+<h3>8.1 算一算：最后一帧 NM 报文之后多久总线安静</h3>
+<p>设 <code>CanNmTimeoutTime</code> = 2.0 s，<code>CanNmWaitBusSleepTime</code> = 2.5 s，<code>CanNmMsgCycleTime</code> = 0.4 s。<span class="ev hyp">假想示例</span></p>
+<div class="calc">t = 0        网络上最后一个仍需要通信的节点发出最后一帧 NM PDU，随后它也释放
+             HB-1 收到该帧，重置 NM 超时定时器（HB-1 自己早已处于准备睡眠）
+t = 2.0 s    超时到期 → 进入准备总线睡眠；ComM ← SILENT，CanSM 把 PDU 模式切到 TX_OFFLINE
+t = 4.5 s    WaitBusSleepTime 到 → 进入总线睡眠；ComM ← NO_COM，CanSM 停控制器、收发器到 STANDBY
+
+结论：从最后一帧 NM PDU 到总线睡眠 = TimeoutTime + WaitBusSleepTime = 4.5 s
+      （再加主函数周期量化误差）</div>
+<p>为什么网络上各节点几乎同时睡：每个节点都是从“最后一帧 NM PDU”开始计时，而这帧是大家同时收到的。所以 <code>CanNmTimeoutTime</code> 和 <code>CanNmWaitBusSleepTime</code> 在整车网络里通常统一规定，单个节点不能随意改。<code>CanNmTimeoutTime</code> 必须大于 <code>CanNmMsgCycleTime</code>，否则正常运行中的节点会因为相邻两帧 NM PDU 的间隔就把对方判成已经释放。</p>
+
+<h3>8.2 被动节点、NM 用户数据与重复报文请求</h3>
+<p><strong>被动模式。</strong><code>CanNmPassiveModeEnabled</code> 为真时，节点从不发送 NM PDU，只接收。这样的节点不能“让网络保持醒着”，它的通信需求只能靠别的节点；对应 ComM 的 <code>ComMNmVariant</code> = PASSIVE。适合只在别人需要时才跟着工作的从属节点。规范还要求：一个 ECU 内所有 NM 网络的被动模式设置必须一致（SWS_CanNm_00161）。HB-1 若要主动唤醒总线 B（例如本地事件触发上报），就不能是被动节点。</p>
+<p><strong>NM PDU 的内容。</strong>NM PDU 除了“我还需要网络”这层含义，还可以携带节点标识和用户数据：<code>CanNm_SetUserData</code>（0x04）设置本节点要发的用户数据，<code>CanNm_GetNodeIdentifier</code>（0x06）读出最近收到的 NM PDU 的发送者。整车网络常用这些字段实现“谁在保持网络醒着”的诊断。<code>CanNm_RepeatMessageRequest</code>（0x08，异步）让本节点重新进入重复报文状态，并在 NM PDU 中置位重复报文请求位，促使其他节点也回到重复报文状态，常用于新节点上线后让全网重新“报到”。这些字段的布局（控制位向量、节点标识的位置）由配置决定，以整车网络规范为准。<span class="ev todo">待核实</span></p>
+<h2 id="wakeup">九、唤醒、验证与部分网络</h2>
+<p>CAN 唤醒在 CYT2BL 上的硬件事实已在 <a href="../chip/c08.html#states">c08 §8.3</a> 讲过：CAN 控制器在 DeepSleep 下不工作，唤醒检测在收发器或 SBC 里，它们通过拉低一个 GPIO 叫醒 MCU。软件这边的链条是：</p>
+<ol>
+<li><strong>检测：</strong>GPIO 中断（经 Icu 通道或供应商扩展）报告一个唤醒源事件给 EcuM。</li>
+<li><strong>确认来源：</strong>EcuM 调 <code>EcuM_CheckWakeup</code>，经 <code>CanIf_CheckWakeup</code>（0x11）到 <code>CanTrcv_CheckWakeup</code>（0x07）；收发器确认后调用 <code>EcuM_SetWakeupEvent</code>。</li>
+<li><strong>验证：</strong>总线上的一个毛刺也可能“唤醒”收发器。EcuM 可以对唤醒源配置验证：CanSM 用 <code>CanSM_StartWakeupSource</code>（0x11）临时启动控制器（子状态机 <code>CANSM_BSM_WUVALIDATION</code>），CanIf 在此期间若收到任意帧，<code>CanIf_CheckValidation</code>（0x12）就把唤醒判为有效，EcuM 调 <code>ComM_EcuM_WakeUpIndication</code>（0x2a）；验证超时则判为无效，<code>CanSM_StopWakeupSource</code>（0x12）停掉控制器。</li>
+<li><strong>加入网络：</strong>ComM 收到唤醒指示后通常以被动方式启动 NM（<code>Nm_PassiveStartUp</code>），通道进入完整通信并至少保持 <code>ComMTMinFullComModeDuration</code>。</li>
+</ol>
+<p><strong>部分网络（PN）</strong>是更进一步的节能：收发器在 STANDBY 时不是“见帧就醒”，而是只对特定 ID、特定数据位的唤醒帧响应。规范里对应 <code>CanTrcvHwPnSupport</code>、<code>CanTrcvPnEnabled</code>、<code>CanTrcvPnFrameCanId</code> 与 <code>CanTrcvPnFrameDataMaskSpec</code>，CanSM 在 PN 支持时走另一条退出分支，并经 <code>CanIf_ConfirmPnAvailability</code> → <code>CanSM_ConfirmPnAvailability</code> → <code>CanNm_ConfirmPnAvailability</code> 通知 NM。PN 需要支持选择性唤醒的收发器硬件；HB-1 的两种收发器是否支持，原理图看不出来。<span class="ev todo">待核实</span></p>
+
+<h3>9.1 纸面算例：从总线唤醒到发出第一帧</h3>
+<p>HB-1 在 DeepSleep，CANB 收发器在 STANDBY。网关开始发 NM PDU。估算 HB-1 发出第一帧 NM PDU 的时间。<span class="ev hyp">假想示例</span></p>
+<div class="calc">收发器唤醒滤波（收发器手册给出，设）          0.1 ms
+GPIO 中断唤醒 MCU、时钟恢复（见 c14，设）        1.0 ms
+EcuM 处理唤醒、CanIf/CanTrcv 确认来源（设）       0.5 ms
+唤醒验证：等到总线上任意一帧（设 NM 周期 0.4 s，
+  最坏要等一个周期；若不验证则为 0）              最长 400 ms
+ComM 被动启动 → CanSM：收发器 NORMAL（设 2 个主函数周期）  8 ms
+  控制器 STOPPED、STARTED（各 1–2 个周期）                  8 ms
+CanNm 进入重复报文状态，立即发送（若配置立即发送） ≈ 0–4 ms
+-------------------------------------------------------------
+不验证：约 20 ms；验证且刚错过一帧：约 420 ms</div>
+<p>结论：唤醒验证是这条链上最大的变量。整车网络规范通常对“被唤醒后多久必须发出第一帧 NM PDU”有要求，所以是否验证、验证窗口多长，不能只从“防误唤醒”一个角度决定。</p>
+<h2 id="hb1">十、课堂板 HB-1：三种物理层</h2>
+<div class="board-card">
+<h3>同一套 CanSM，三种收发器处理 <span class="ev board">假想板卡</span></h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>网络</th><th>物理层（原理图）</th><th>模式控制</th><th>唤醒路径</th><th>CanTrcv 建模（常见做法）</th></tr></thead><tbody>
+<tr><td>CANA</td><td>SBC 内置收发器</td><td>经 SCB4 SPI（片选 0）写 SBC 寄存器</td><td>SBC 检测总线唤醒，经 SBC_INT_N（P2.1，47 kΩ 上拉）通知 MCU；SBC 同时管 MCU 供电与 XRES</td><td>SBC 供应商提供的收发器驱动，内部用 Spi；或 SBC 作为 CDD、再提供 CanTrcv 接口<span class="ev todo">待核实</span></td></tr>
+<tr><td>CANB</td><td>独立收发器</td><td>P5.1 → STB（Dio）</td><td>待机时检测到总线唤醒拉低 RXD → P14.1 下降沿（端口中断，DeepSleep 可用，见 c08）</td><td>标准 CanTrcv，<code>CanTrcvDioAccess</code> 指向 P5.1；唤醒经 Icu 通道或 GPIO 中断</td></tr>
+<tr><td>ICAN</td><td>无收发器，与门直连协处理器 A</td><td>无</td><td>无总线唤醒；可用协处理器 A 的握手线或 COPA_ALIVE 作为本地唤醒源</td><td>不配 CanTrcv；CanSM 网络不设 <code>CanSMTransceiverId</code></td></tr>
+</tbody></table></div>
+</div>
+<p><strong>CANB 的 STB 极性和初始状态。</strong>MCU 复位期间和 Port 初始化之前，P5.1 是高阻，收发器处于什么模式取决于 STB 脚的内部上下拉（见 <a href="../chip/c08.html#hb1">c08 §10.2</a>）。CanTrcv 的 <code>CanTrcvInitState</code> 决定 <code>CanTrcv_Init</code> 之后的模式；Port 配置决定 P5.1 的初始输出电平。两者要一致：如果 Port 初始电平让收发器进入正常模式，而 <code>CanTrcvInitState</code> 是 STANDBY，驱动内部记录与硬件就会不一致，直到第一次 <code>CanTrcv_SetOpMode</code> 才纠正。STB 的有效极性以收发器手册为准。<span class="ev todo">待核实</span></p>
+<p><strong>CANA 的模式切换依赖 SPI。</strong>CanSM 请求收发器 NORMAL 时，SBC 驱动要发一次 SPI 事务；如果 Spi 是异步的（<code>CanTrcvSpiAccessSynchronous</code> 为假），模式指示要等 SPI 完成后才回报。而 SCB4 这条总线上还挂着外部 Flash 和安全元件（三个片选），SPI 被其他作业占用时，CANA 的模式切换就会被推迟。设计时要给 <code>CanSMModeRequestRepetitionTime</code> 留出 SPI 排队的余量，否则 CanSM 会在 SPI 还没轮到时就判定超时并重发。<span class="ev hyp">假想示例</span> SPI 作业与序列的仲裁见 <a href="a10.html">a10</a>。</p>
+<p><strong>ICAN 没有总线唤醒，也没有 NM 的必要。</strong>板内两颗芯片的通信由本板软件完全掌控，通常不跑 CanNm，ComM 通道用 <code>ComMNmVariant</code> = LIGHT 或 NONE。需要注意的是总线关闭：协处理器 A 复位时 ICAN 会持续总线关闭（a03 第十节）。可以给 ICAN 网络配一组与车身总线不同的恢复参数，例如更长的 L2，并在协处理器 A 的心跳恢复后再由应用请求通信。</p>
+<p><strong>三路网络之间怎样协调。</strong>ComM 的“用户”可以同时映射到多个通道。假设 HB-1 的应用有一个用户“车身服务”映射到 CANA 和 CANB，另一个用户“协处理器服务”只映射到 ICAN。应用请求“车身服务”完整通信时，两条车身总线一起被带起；协处理器 A 的通信则独立开关。这样设计的好处是：ICAN 的反复总线关闭不会把车身总线也带进静默；代价是应用要分别管理两个用户的请求与释放。用户与通道的划分是一项系统设计决策，没有标准答案。<span class="ev hyp">假想示例</span></p>
+<h3>10.1 假想参数表</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>参数</th><th>CANB（车身总线 B）</th><th>ICAN（板内）</th><th>理由</th></tr></thead><tbody>
+<tr><td><code>CanSMMainFunctionTimePeriod</code></td><td colspan="2">4 ms</td><td>恢复时间按它量化</td></tr>
+<tr><td><code>CanSMBorTimeL1</code></td><td>80 ms</td><td>40 ms</td><td>首几次快速恢复；须大于控制器重启所需时间</td></tr>
+<tr><td><code>CanSMBorTimeL2</code></td><td>1.2 s</td><td>2.0 s</td><td>持续故障时降低对总线的干扰</td></tr>
+<tr><td><code>CanSMBorCounterL1ToL2</code></td><td>4</td><td>3</td><td>快速重试次数</td></tr>
+<tr><td><code>CanSMBorTimeTxEnsured</code></td><td>400 ms</td><td>200 ms</td><td>至少覆盖最快周期报文的两个周期，确认“真的发出去了”</td></tr>
+<tr><td><code>ComMNmVariant</code></td><td>FULL</td><td>LIGHT</td><td>CANB 参与整车协同睡眠；ICAN 不需要</td></tr>
+<tr><td><code>ComMTMinFullComModeDuration</code></td><td>4.0 s</td><td>—</td><td>被唤醒后至少保持完整通信</td></tr>
+<tr><td><code>CanNmTimeoutTime</code> / <code>CanNmWaitBusSleepTime</code></td><td>2.0 s / 2.5 s</td><td>—</td><td>一般由整车网络规范统一给定</td></tr>
+</tbody></table></div>
+<p class="ev-line"><span class="ev hyp">假想示例</span> 表中数值为本站为练习构造，不来自任何产品；实际数值由整车网络规范和时序分析决定。</p>
+
+<h2 id="lab">十一、交互实验：恢复时序模拟器</h2>
+<div class="lab" id="bor-lab" hidden>
+<p style="margin-top:4px">按 CanSM §7.2.23 的规则推演一次故障的恢复过程：每次 PDU 恢复在线后，如果故障仍在，控制器会在“到达总线关闭所需时间”后再次总线关闭；故障在第 N 次恢复后消失。所有数值都是<span class="ev hyp">假想</span>的，只用于理解规则。</p>
+<div class="lab-row">
+<label for="b-rate">名义速率 (kbit/s)</label><input id="b-rate" type="number" min="10" max="1000" value="250" style="width:5.5em">
+<label for="b-main">CanSM 主函数周期 (ms)</label><input id="b-main" type="number" min="1" max="100" value="4" style="width:4.5em">
+</div>
+<div class="lab-row">
+<label for="b-l1">L1 (ms)</label><input id="b-l1" type="number" min="0" max="65535" value="80" style="width:5em">
+<label for="b-l2">L2 (ms)</label><input id="b-l2" type="number" min="0" max="65535" value="1200" style="width:5.5em">
+<label for="b-cnt">L1→L2 次数</label><input id="b-cnt" type="number" min="0" max="255" value="4" style="width:4em">
+<label for="b-ens">TxEnsured (ms)</label><input id="b-ens" type="number" min="0" max="65535" value="400" style="width:5em">
+</div>
+<div class="lab-row">
+<label for="b-tbo">恢复在线后多久再次总线关闭 (ms)</label><input id="b-tbo" type="number" min="1" max="10000" value="12" style="width:4.5em">
+<label for="b-n">故障在第几次恢复后消失（0 = 一直存在）</label><input id="b-n" type="number" min="0" max="50" value="6" style="width:4em">
+<button type="button" id="b-go">推演</button>
+</div>
+<output id="b-out" aria-live="polite"></output>
+</div>
+<noscript><p>脚本关闭时请按第六节手算：第 k 次总线关闭后，若此前未通过确认期的次数 &lt; L1→L2 次数，则等 L1，否则等 L2，从总线关闭时刻起算并向上取整到主函数周期；恢复在线后若在 TxEnsured 内又总线关闭，次数加 1；若平安度过 TxEnsured，Dem 事件置 PASSED。还要检查 L1 是否大于 128×11 位的总线集成时间。</p></noscript>
+<p>默认参数下可以观察到：前 4 次重试间隔约 80 ms，从第 5 次起变为 1.2 s；故障在第 6 次恢复后消失，再过 400 ms 确认期，Dem 事件变为 PASSED。把“故障在第几次恢复后消失”设为 0，可以看到持续故障时总线上 HB-1 每 1.2 s 只“试探”一次；把 L1 改成 4 ms，模拟器会提示它短于 250 kbit/s 下的总线集成时间。</p>
+
+<h2 id="vendor">十二、标准与供应商实现的边界</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>差异类型</th><th>影响</th><th>核实方法</th></tr></thead><tbody>
+<tr><td>SBC 的收发器功能怎样建模（CanTrcv 驱动、CDD、或 SBC 专用驱动）</td><td>CanSM 能否直接控制 CANA 的收发器；唤醒原因从哪里读</td><td>SBC 供应商软件包说明</td></tr>
+<tr><td>收发器驱动对“SLEEP”的映射、STB 极性、模式切换等待时间</td><td>退出流程的最后一步是否真的生效</td><td>收发器手册 + 驱动手册</td></tr>
+<tr><td>唤醒检测是走 Icu 通道还是 Port/供应商扩展</td><td>DeepSleep 下能否被唤醒</td><td>EcuM 唤醒源配置、Icu 与 Port 配置</td></tr>
+<tr><td>CanSM 是否实现总线关闭随机延时、Tx 确认轮询等可选功能</td><td>恢复时序与规范描述是否一致</td><td>CanSM 配置开关（<code>CanSMEnableBusOffDelay</code>、<code>CanSMBorTxConfirmationPolling</code>）</td></tr>
+<tr><td>NM 报文的发送方式（经 CanIf 直接发，或用触发发送）</td><td>NM 用户数据的时效</td><td>CanNm 与 CanIf 配置</td></tr>
+<tr><td>多网络、多核时各模块主函数在哪个核、哪个任务</td><td>状态机推进与回调的上下文</td><td>OS 与 SchM 配置，见 <a href="a09.html">a09</a></td></tr>
+</tbody></table></div>
+
+<h2 id="debug">十三、排障：症状 → 证据 → 下一步</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>症状</th><th>先看的证据</th><th>下一步</th></tr></thead><tbody>
+<tr><td><code>ComM_RequestComMode</code> 返回 <code>COMM_E_MODE_LIMITATION</code></td><td>抑制状态（<code>ComM_GetInhibitionStatus</code>）</td><td>查谁调用了 <code>ComM_PreventWakeUp</code> 或限于无通信；这不是下层故障</td></tr>
+<tr><td>请求后通道一直停在 <code>COMM_NO_COM_REQUEST_PENDING</code></td><td><code>ComM_CommunicationAllowed</code> 是否为真</td><td>查 EcuM/BswM 是否在运行状态下允许通信</td></tr>
+<tr><td>DET 运行时错误 <code>CANSM_E_MODE_REQUEST_TIMEOUT</code></td><td>CanSM 子状态（卡在收发器还是控制器步骤）</td><td>收发器步骤：CANB 测 P5.1 电平，CANA 抓 SPI；控制器步骤：读 <code>CCCR.INIT</code> 与时钟</td></tr>
+<tr><td>CanSM 已 FULLCOM，但 Com 报文不发</td><td>BswM 收到的 <code>CANSM_BSWM_FULL_COMMUNICATION</code>；I-PDU 组状态</td><td>补 BswM 规则启动 I-PDU 组（a03 现象 A）</td></tr>
+<tr><td>总线关闭后很快恢复，随后间隔变长</td><td>重试计数与 L1/L2 参数</td><td>属于预期行为；确认故障源（终端、波特率、短路）</td></tr>
+<tr><td>恢复后 Dem 事件一直是 PRE_FAILED，不变 PASSED</td><td><code>CanSMBorTimeTxEnsured</code> 与报文周期</td><td>确认期内必须有成功发送；无周期报文的网络要改用 Tx 确认轮询或调整参数</td></tr>
+<tr><td>总线上有通信，HB-1 不醒</td><td>收发器 STANDBY 时 RXD 是否被拉低；GPIO 中断是否使能且 DeepSleep 可用</td><td>查 <code>CanTrcvIcuChannelRef</code> 或等价配置；查 EcuM 唤醒源</td></tr>
+<tr><td>被总线毛刺频繁“唤醒”后又睡</td><td>EcuM 唤醒验证结果</td><td>属于验证机制在工作；若频繁，查总线干扰或改用 PN</td></tr>
+<tr><td>应用释放后总线几秒才安静</td><td>CanNm 状态与定时器</td><td>正常；= 最后一帧 NM PDU 后的 TimeoutTime + WaitBusSleepTime</td></tr>
+<tr><td>总线关闭多次但没有故障码</td><td>Dem 中 <code>CANSM_E_BUS_OFF</code> 的去抖配置与事件状态</td><td>CanSM 只报 PRE_FAILED / PASSED，确认门限在 Dem；按需求调整去抖</td></tr>
+<tr><td>CANA 模式切换偶尔超时，CANB 从不超时</td><td>SCB4 上 SPI 作业的排队时间</td><td>CANA 的收发器靠 SPI 访问 SBC，与外部 Flash、安全元件共用总线；加大重试时间或调整 SPI 作业优先级</td></tr>
+<tr><td>ICAN 上电后持续总线关闭</td><td>协处理器 A 的复位线与心跳</td><td>对方未就绪；以心跳为条件请求通信，或放长 ICAN 的 L2</td></tr>
+</tbody></table></div>
+
+<h2 id="quiz">十四、自测</h2>
+<div class="quiz">
+<details><summary>1. <code>ComM_RequestComMode</code> 是同步函数，返回 E_OK 后总线就通了吗？</summary><p>没有。“同步”只表示函数立即返回结果是否被接受。通道状态在 ComM 主函数中推进，再经 CanSM 的异步流程（收发器、控制器、PDU 模式）完成，最后由 <code>ComM_BusSM_ModeIndication</code> 回报。</p></details>
+<details><summary>2. CanSM 进入完整通信时，先切收发器还是先启控制器？</summary><p>先收发器 NORMAL，再控制器 STOPPED、STARTED，最后 PDU 模式 ONLINE（图 7-7 与 E_FULL_COM）。没有收发器的网络跳过第一步。</p></details>
+<details><summary>3. 第 6 次总线关闭用 L1 还是 L2？（L1→L2 次数 = 4，前 5 次都没通过确认期）</summary><p>用 L2。此前未通过确认期的次数是 5，≥ 4，所以用 L2。</p></details>
+<details><summary>4. 恢复期间（S_TX_OFF）HB-1 能收到网关的报文吗？</summary><p>能。控制器已经重启，只是 PDU 模式不允许发送；它能接收并应答。</p></details>
+<details><summary>5. 为什么 CanNm 的 TimeoutTime 必须大于 MsgCycleTime？</summary><p>节点靠收到 NM PDU 重置超时。若超时短于 NM PDU 周期，两帧之间就会超时，节点会误以为网络已释放而进入准备睡眠。</p></details>
+<details><summary>6. ICAN 没有收发器，CanSM 和 EcuM 少了哪些能力？</summary><p>少了收发器模式控制、总线唤醒检测和收发器诊断。CanSM 跳过收发器步骤；唤醒只能靠本地信号（如握手线），总线关闭的物理原因也只能靠对方状态判断。</p></details>
+</div>
+
+<h2 id="sources">十五、来源与边界</h2>
+<p class="source">AUTOSAR CP R22-11：<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_CANStateManager.pdf">CAN State Manager</a>（§7.2 第 26–64 页；SWS_CanSM_00385 第 25 页；PRE_FULLCOM 第 49–52 页；FULLCOM 与恢复第 53–57 页；§8.3 API 第 70–89 页；§10 配置第 93–106 页）、<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_COMManager.pdf">Communication Manager</a>（通道状态机图 7 第 56 页；§8.3 API 第 97–127 页；<code>ComMNmVariant</code> 第 184 页）、<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_CANNetworkManagement.pdf">CAN Network Management</a>（状态机第 24–28 页附近；API 第 55–75 页）、<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_CANTransceiverDriver.pdf">CAN Transceiver Driver</a>（模式第 21–22 页；Icu 唤醒第 24 页；类型第 29–31 页；API 第 32–50 页；配置第 61–90 页）、<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_CANInterface.pdf">CAN Interface</a>、<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_CANDriver.pdf">CAN Driver</a>（SWS_Can_00274 第 43 页）。<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_NetworkManagementInterface.pdf">Network Management Interface</a>（§8.3 请求类 API 第 76–88 页；§8.4 回调第 90–101 页；<code>Nm_MainFunction</code> 第 102 页；ComM 回调说明第 65–66 页）。</p>
+<p class="source">Infineon：CYT2BL 架构 TRM 002-19314 Rev. *J 第 23 章（总线关闭与 INIT、低功耗）；芯片与板级细节见 <a href="../chip/c08.html#sources">c08 来源</a>、<a href="../chip/c14.html">c14</a>。</p>
+<p class="source"><strong>边界：</strong>HB-1 是据真实原理图改写的假想板卡；所有时间参数、重试次数、网络变体选择都是假想示例。SBC 与收发器的建模方式、STB 极性、PN 能力、驱动对 SLEEP 的映射、重试计数的复位方式标为待核实。本篇没有做任何实板验证。</p>
+<div class="pager"><a href="a10.html">← SPI、串行外设与片选</a><a class="nx" href="a12.html">LIN 和其他通信 →</a></div></main></div></body></html>

@@ -1,0 +1,498 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="输入、采样、参考电压、分辨率、逻辑/物理通道"><title>c12 SAR ADC | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="deep.css"><link rel="stylesheet" href="../shared/v3-stage.css"><script src="../shared/v3-stage.js" defer></script><script src="wave2b-v3.js" defer></script><script src="c12.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script>  <script src="../shared/v4-wave-labs.js" defer></script>
+</head>
+<body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录"><header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ 芯片专题</a><a class="home" href="../index.html">⌂ 总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell"><aside id="sidebar" aria-label="芯片与模块原理"><div class="vol-h">芯片与模块原理 · 18 章</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li>
+<li><a href="c01.html"><span class="no">c01</span><span>芯片总览与框图</span></a></li>
+<li><a href="c02.html"><span class="no">c02</span><span>双核与核间通信</span></a></li>
+<li><a href="c03.html"><span class="no">c03</span><span>内存和地址空间</span></a></li>
+<li><a href="c04.html"><span class="no">c04</span><span>复位与启动</span></a></li>
+<li><a href="c05.html"><span class="no">c05</span><span>时钟树</span></a></li>
+<li><a href="c06.html"><span class="no">c06</span><span>GPIO 和 HSIOM</span></a></li>
+<li><a href="c07.html"><span class="no">c07</span><span>中断与异常</span></a></li>
+<li><a href="c08.html"><span class="no">c08</span><span>CAN FD</span></a></li>
+<li><a href="c09.html"><span class="no">c09</span><span>SCB：UART / SPI / I²C</span></a></li>
+<li><a href="c10.html"><span class="no">c10</span><span>LIN 与 CXPI</span></a></li>
+<li><a href="c11.html"><span class="no">c11</span><span>TCPWM</span></a></li>
+<li><a href="c12.html" class="active" aria-current="page"><span class="no">c12</span><span>SAR ADC</span></a></li>
+<li><a href="c13.html"><span class="no">c13</span><span>DMA 与触发</span></a></li>
+<li><a href="c14.html"><span class="no">c14</span><span>电源和低功耗</span></a></li>
+<li><a href="c15.html"><span class="no">c15</span><span>看门狗与故障</span></a></li>
+<li><a href="c16.html"><span class="no">c16</span><span>Flash 编程和 OTA 基础</span></a></li>
+<li><a href="c17.html"><span class="no">c17</span><span>安全与保护</span></a></li>
+<li><a href="c18.html"><span class="no">c18</span><span>RTC、Smart I/O、eFuse、其他资源</span></a></li>
+</ol><div class="vol-nav"><a href="../index.html">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">芯片与模块原理 · c12</div><h1>c12 · SAR ADC：从一根分压电阻算到寄存器里的码值</h1><p class="lede">三个 SAR 单元、逻辑通道与物理通道、采样时间与源阻抗、VREFH 与 VDDA。最后用课堂板上的电池电压采样，把分压比、采样窗和 1 nF 滤波电容的电荷分享完整算一遍。</p>
+<div class="notice"><strong>证据范围：</strong>芯片能力、电气参数与寄存器字段来自公开的原厂资料（版本见文末）。课堂板 HB-1 的连接据一份真实原理图改写为假想板卡；分压电阻阻值、ADC 时钟和采样周期等数字是为练习构造的假想值，不代表任何产品配置。没有执行任何构建或板级测量。</div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#v3-c12-microscope">🔬 00 V3 显微镜：SAR ADC 高阻分压采样与电荷分享剧场</a></li>
+<li><a href="#why">本篇解决什么问题</a></li>
+<li><a href="#concept">一句话概念与资料</a></li>
+<li><a href="#arch">SAR 子系统怎样工作</a></li>
+<li><a href="#channels">逻辑通道、物理通道与 64-LQFP</a></li>
+<li><a href="#analog">采样时间、源阻抗与参考电压</a></li>
+<li><a href="#regs">寄存器入口</a></li>
+<li><a href="#board">课堂板 HB-1：电池电压采样</a></li>
+<li><a href="#calc">完整算例：分压、采样窗与电荷分享</a></li>
+<li><a href="#lab">动手：分压采样计算器</a></li>
+<li><a href="#trigger">触发、分组与结果搬运</a></li>
+<li><a href="#post">后处理：校准、平均、范围检测</a></li>
+<li><a href="#checklist">ADC 配置核对清单</a></li>
+<li><a href="#myths">五个常见误区</a></li>
+<li><a href="#safety">ADC 与功能安全</a></li>
+<li><a href="#autosar">AUTOSAR 关联</a></li>
+<li><a href="#debug">排障：症状与证据</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#source">来源与边界</a></li>
+</ol></nav>
+
+
+  <section id="v4-lab-c12-sar" class="v4-wave-lab lab" aria-label="c12 · SAR ADC 采保 RC 充电与 12-bit 逐次逼近天平"></section>
+<h2 id="v3-c12-microscope">零、模拟显微镜：SAR ADC 分压采样、电荷分享与 12 位转换剧场</h2>
+<div class="v3-hero-badges">
+  <span class="v3-pill">🔬 高阻分压 → HIGHZ_ANALOG → C_hold → 12位码值</span>
+  <span class="v3-pill">⚡ 3 套充饱精准 / 采样窗太短 / 误开上拉剧本</span>
+  <span class="v3-pill">📐 深色 PlantUML 采样链 (180%放大)</span>
+  <span class="v3-pill warn">🛡 ADC 采样与校准审计器</span>
+</div>
+
+<div id="c12-sar-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ① · HB-1 电池电压 P18.1 采样电容充电与 12 位转换显微镜</h3>
+    <span class="ev ds">Datasheet §3.3 · TRM §37 SAR ADC</span>
+  </div>
+  <div class="v3-controls">
+    <label for="c12-sc" style="color:#9cb8d4;font-size:.88rem">采样剧本：</label>
+    <select id="c12-sc">
+      <option value="ok">✅ 精准采样：HIGHZ_ANALOG + 采样窗 ≥ 9×RC → 12 位码值吻合万用表</option>
+      <option value="short_win">💥 惨案 1：20kΩ 高阻分压硬套 600ns 最小窗 → 电容没充饱偏低 80 mV！</option>
+      <option value="pullup_leak">💥 惨案 2：P18.1 误开数字上拉电阻 → 内部电阻并联进分压网络，读数全歪！</option>
+    </select>
+    <button type="button" id="c12-auto" class="v3-btn primary">▶ 自动慢放 ADC</button>
+    <button type="button" id="c12-next" class="v3-btn">下一拍 →</button>
+    <button type="button" id="c12-reset" class="v3-btn">重置</button>
+  </div>
+  <div class="v3-svg-stage" aria-label="SAR ADC 模拟采样与转换动画">
+    <svg viewBox="0 -6 680 178" width="680" height="178" role="img" aria-label="CYT2BL SAR ADC 分压、引脚隔离、采样电容与 12 位转换显微镜">
+      <defs><marker id="c12m-cy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#3DDBD9"/></marker></defs>
+      <path id="w-c12-1" d="M 156 84 L 190 84" fill="none" stroke="#60A5FA" stroke-width="3" class="v3-wire idle" marker-end="url(#c12m-cy)"/>
+      <path id="w-c12-2" d="M 330 84 L 364 84" fill="none" stroke="#3DDBD9" stroke-width="3" class="v3-wire idle" marker-end="url(#c12m-cy)"/>
+      <path id="w-c12-3" d="M 502 84 L 536 84" fill="none" stroke="#34D399" stroke-width="3" class="v3-wire idle" marker-end="url(#c12m-cy)"/>
+      <rect x="14"  y="38" width="142" height="90" rx="9" fill="#13253A" stroke="#60A5FA" stroke-width="1.6"/>
+      <text x="85"  y="66" text-anchor="middle" font-size="12.5" font-weight="700" fill="#93C5FD">VBAT 分压网络</text>
+      <text x="85"  y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">R1/R2 + 1nF 滤波</text>
+      <text x="85"  y="108" text-anchor="middle" font-size="10" fill="#F2C18B">源阻抗 R_s ≈ 20kΩ</text>
+      <rect x="192" y="38" width="138" height="90" rx="9" fill="#321721" stroke="#FF8585" stroke-width="1.6"/>
+      <text x="261" y="66" text-anchor="middle" font-size="12.5" font-weight="700" fill="#FFB8B8">P18.1 模拟脚</text>
+      <text x="261" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">HIGHZ_ANALOG</text>
+      <text x="261" y="108" text-anchor="middle" font-size="10" fill="#FF9F9F">禁开数字缓冲/上拉</text>
+      <rect x="366" y="38" width="136" height="90" rx="9" fill="#102C32" stroke="#3DDBD9" stroke-width="1.6"/>
+      <text x="434" y="66" text-anchor="middle" font-size="12.5" font-weight="700" fill="#3DDBD9">采样保持 C_hold</text>
+      <text x="434" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">t_sample ≥ 9τ</text>
+      <text x="434" y="108" text-anchor="middle" font-size="10" fill="#8FE3C5">充至 &lt; 0.5 LSB</text>
+      <g id="b-c12-sar"><rect x="538" y="38" width="128" height="90" rx="9" fill="#132F26" stroke="#34D399" stroke-width="1.6"/>
+        <text x="602" y="66" text-anchor="middle" font-size="12.5" font-weight="700" fill="#6EE7B7">12位 SAR 核</text>
+        <text x="602" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">0..4095 / VREFH</text>
+        <text x="602" y="108" text-anchor="middle" font-size="10" fill="#8FE3C5">硬件平均 · 越限报</text></g>
+      <g id="c12-orb" class="v3-orb" style="opacity:0">
+        <rect x="-52" y="-13" width="104" height="26" rx="13" fill="#156B70" stroke="#8FE3C5" stroke-width="2"/>
+        <text id="c12-orb-txt" x="0" y="4" text-anchor="middle" font-size="10.5" font-weight="700" font-family="Consolas,monospace" fill="#FFFFFF">待命</text>
+      </g>
+    </svg>
+    <small id="c12-svg-cap" class="v3-svg-caption">待命</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="c12-m-vin"><small>输入电压 / 源阻</small><strong>—</strong></div>
+    <div class="v3-metric" id="c12-m-pad"><small>P18.1 引脚模式</small><strong>—</strong></div>
+    <div class="v3-metric" id="c12-m-cap"><small>采样保持电容</small><strong>—</strong></div>
+    <div class="v3-metric" id="c12-m-code"><small>12 位转换结果</small><strong>—</strong></div>
+  </div>
+  <div id="c12-verdict" class="v3-verdict"></div>
+</div>
+
+<div id="c12-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ② · SAR ADC 采样时间、模拟脚与 VREFH 逐行审计器</h3>
+    <div class="v3-chip-row" style="margin:0">
+      <button type="button" class="v3-chip danger active" data-audit-mode="broken">❌ 问题配置原稿</button>
+      <button type="button" class="v3-chip" data-audit-mode="fixed">✅ 精准量产版</button>
+    </div>
+  </div>
+  <div data-audit-list class="v3-audit-list"></div>
+  <div data-audit-detail class="v3-verdict"></div>
+</div>
+
+<div class="v3-diagram-grid">
+  <article class="v3-diagram-card">
+    <header><strong>PlantUML 链路图 · SAR ADC 高阻分压采样全流程</strong><small>点击 180% 高清放大</small></header>
+    <button type="button" class="v3-diagram-preview" data-v3-zoom-src="diagrams/c12-sar-chain.svg" data-v3-zoom-title="CYT2BL SAR ADC 分压、引脚隔离、采样电容与 12 位码值链路图">
+      <img src="diagrams/c12-sar-chain.svg" width="940" height="280" alt="CYT2BL SAR ADC 物理采样链路图">
+      <span class="v3-zoom-hint">🔍 点击 180% 放大预览</span>
+    </button>
+    <div class="v3-diagram-foot">彻底搞懂为什么万用表准但 ADC 偏低几十 mV。<a href="diagrams/c12-sar-chain.puml">下载 .puml 源码</a></div>
+  </article>
+</div>
+
+<h2 id="why">本篇解决什么问题</h2>
+<p>课堂板 HB-1 <span class="ev board">假想板卡</span> 上只有一根模拟信号进 MCU：电池电压经电阻分压、再经 1 nF 电容滤波后接到 64-LQFP 的第 42 脚 P18.1。这一根线足够把 SAR ADC 的大部分知识串起来：</p>
+<ul>
+<li>第 42 脚能不能做模拟输入？它属于哪个 SAR 单元、是该单元的第几个物理输入？</li>
+<li>软件里说的“通道 1”指的是物理输入 AN1，还是逻辑通道 1？两者为什么要分开？</li>
+<li>分压比怎样选，才能让最高电池电压也不超过 VREFH，同时分辨率又够用？</li>
+<li>源阻抗十几千欧、外面还并着 1 nF 电容，手册里最短 600 ns 的采样时间还够不够？</li>
+<li>测出来比万用表低了几十毫伏，是电阻精度问题、采样窗太短、引脚漏电，还是参考电压在动？</li>
+</ul>
+<p>读完本篇，你应能从原理图上的一根网络出发，写出“引脚 → SAR 单元 → 物理地址 → 逻辑通道 → 采样窗 → 结果寄存器 → 搬运方式”的完整查找链，并对每一个误差来源给出数量级估算。</p>
+
+<h2 id="concept">一句话概念与资料</h2>
+<p><strong>SAR ADC</strong>（Successive Approximation Register Analog-to-Digital Converter，逐次逼近型模数转换器）先把输入电压“拍照”到片内的采样电容上（采样阶段），再用一个内部 DAC 从最高位开始逐位比较、逼近这张“照片”（转换阶段）。它的精度不仅取决于转换器本身，更取决于采样阶段那张“照片”拍得准不准——而这恰恰是由外部电路决定的。</p>
+<p>CYT2BL 把 ADC 放在 PASS（Programmable Analog Subsystem，可编程模拟子系统）里，PASS0 下面有三个 SAR 单元：SAR0、SAR1、SAR2。每个单元有自己的模拟多路器 SARMUX、ADC 核、序列器（sequencer）和一组“逻辑通道”寄存器。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">资料</th><th scope="col">本章用到的位置</th><th scope="col">解决什么问题</th></tr></thead><tbody>
+<tr><td>CYT2BL Datasheet 002-28876 Rev. *J <span class="ev ds">原厂手册</span></td><td>特性 p.3；Table 1 p.9；§3.3.3 p.16；引脚表 Table 14 pp.41–48；电源引脚 Table 15 p.52；§27.6.1 Table 33/34 pp.157–162；Table 22 触发 1:1 pp.90–91；地址表 p.24</td><td>每个封装有哪些 ADC 引脚、电气限值、触发连线、基地址</td></tr>
+<tr><td>Body Entry Architecture TRM 002-19314 Rev. *J <span class="ev ds">原厂手册</span></td><td>第 31 章 SAR ADC，pp.618–650</td><td>序列器、分组、采样时间、预充电、后处理的工作机理</td></tr>
+<tr><td>TVII-B-E-4M Registers TRM 002-29852 Rev. *E <span class="ev ds">原厂手册</span></td><td>§19 PASS，p.1088 起；SAMPLE_CTL 字段 pp.1126–1127</td><td>寄存器地址、位域与访问条件</td></tr>
+</tbody></table></div>
+<p>先修：<a href="c05.html">c05 时钟树</a>（ADC 时钟来自外设分频器）、<a href="c06.html">c06 GPIO 和 HSIOM</a>（模拟输入时引脚该怎么设）、<a href="c13.html">c13 DMA 与触发</a>（结果怎么搬走）。</p>
+
+<h2 id="arch">SAR 子系统怎样工作</h2>
+<p>把一次转换拆成五个动作，每个动作都对应一组寄存器和一种常见故障：</p>
+<ol>
+<li><strong>触发</strong>：一个触发到达某组的第一个逻辑通道，该通道的 TR_PEND 置位。触发可以来自软件、TCPWM 定时器、事件发生器、引脚或其他系统触发。</li>
+<li><strong>上电等待</strong>：如果 ADC 处于空闲掉电状态，先等待 PWRUP_TIME 规定的时间。</li>
+<li><strong>采样</strong>：序列器按逻辑通道里的 PIN_ADDR 打开 SARMUX 对应开关，采样窗持续 SAMPLE_TIME 个 ADC 时钟。可选的预充电（preconditioning）会在采样前先把采样电容拉到 VREFL 或 VREFH。</li>
+<li><strong>转换</strong>：采样窗结束后，ADC 核用 13–15 个时钟完成 12 位逐次逼近。</li>
+<li><strong>后处理与发布</strong>：可选的符号扩展、左右对齐、平均、移位、范围检测、脉冲检测。整组最后一个通道完成后，所有通道的 RESULT 一起更新，置位“组扫描完成”中断，并按通道输出“完成”触发（可直接触发 P-DMA）。</li>
+</ol>
+<figure class="diagram inline-svg" role="img" aria-label="SAR 子系统简化框图：引脚经 SARMUX 进入采样电容和 ADC 核，序列器调度，后处理后写入结果寄存器并产生中断或 DMA 触发">
+<svg viewBox="0 0 860 300" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="a12" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#70d5d0"/></marker></defs>
+<g font-size="13" fill="#e2eaf2">
+<rect x="10" y="40" width="130" height="150" rx="8" fill="none" stroke="#8da0b7"/>
+<text x="22" y="62">输入来源</text><text x="22" y="86" fill="#aabbd0">AN0…AN31 引脚</text><text x="22" y="108" fill="#aabbd0">Vmotor（ADC[x]_M）</text><text x="22" y="130" fill="#aabbd0">内部：VDDA、VCCD</text><text x="22" y="152" fill="#aabbd0">带隙、温度传感器</text><text x="22" y="174" fill="#aabbd0">AMUXBUS A/B</text>
+<rect x="180" y="70" width="110" height="80" rx="8" fill="none" stroke="#70d5d0"/><text x="200" y="100">SARMUX</text><text x="192" y="122" fill="#aabbd0">PIN_ADDR 选择</text>
+<rect x="330" y="70" width="140" height="80" rx="8" fill="none" stroke="#70d5d0"/><text x="345" y="98">采样电容 CVIN</text><text x="345" y="120" fill="#aabbd0">≈4.8 pF，经 RVIN</text><text x="345" y="140" fill="#aabbd0">采样窗 SAMPLE_TIME</text>
+<rect x="510" y="70" width="120" height="80" rx="8" fill="none" stroke="#70d5d0"/><text x="530" y="100">ADC 核</text><text x="522" y="122" fill="#aabbd0">12 位逐次逼近</text><text x="522" y="142" fill="#aabbd0">13–15 时钟</text>
+<rect x="670" y="40" width="175" height="150" rx="8" fill="none" stroke="#8da0b7"/><text x="682" y="62">后处理与发布</text><text x="682" y="86" fill="#aabbd0">平均 / 移位 / 对齐</text><text x="682" y="108" fill="#aabbd0">范围、脉冲检测</text><text x="682" y="130" fill="#aabbd0">CHx_RESULT（双缓冲）</text><text x="682" y="152" fill="#aabbd0">组完成中断</text><text x="682" y="174" fill="#aabbd0">CH_DONE → P-DMA0</text>
+<rect x="330" y="220" width="300" height="60" rx="8" fill="none" stroke="#f2c18b"/><text x="345" y="244">序列器：触发 → 优先级 → 分组扫描</text><text x="345" y="266" fill="#aabbd0">8 级组优先级，4 种抢占方式</text>
+<path d="M140,110 H178" stroke="#70d5d0" marker-end="url(#a12)"/><path d="M290,110 H328" stroke="#70d5d0" marker-end="url(#a12)"/><path d="M470,110 H508" stroke="#70d5d0" marker-end="url(#a12)"/><path d="M630,110 H668" stroke="#70d5d0" marker-end="url(#a12)"/>
+<path d="M480,220 V160" stroke="#f2c18b" stroke-dasharray="4 3" marker-end="url(#a12)"/><path d="M380,220 V160" stroke="#f2c18b" stroke-dasharray="4 3" marker-end="url(#a12)"/><path d="M240,250 H328" stroke="#f2c18b" stroke-dasharray="4 3"/><text x="160" y="254" fill="#f2c18b">触发输入</text>
+</g></svg>
+<figcaption>图 1：SAR 子系统简化图（据 Architecture TRM 图 31-1、31-2 重画，省略校准、诊断参考与参考缓冲细节）。</figcaption></figure>
+<p>两个容易被忽略的事实：</p>
+<ul>
+<li><strong>ADC 只在高速时钟存在时可用。</strong>Datasheet §3.3.3（p.16）明确写到：ADC 在 DeepSleep 和 Hibernate 下不可用。所以“睡眠中定期测电池”这件事，MCU 的 SAR 做不到，只能醒来测，或者交给外部器件（如 SBC）去做。这一点直接影响 <a href="c14.html">c14 低功耗</a> 的设计。</li>
+<li><strong>结果是整组一起“发布”的。</strong>组内所有通道采完，RESULT 才统一更新（TRM 31.3.1 第 6 步）。这保证了同一组里几个通道的值来自同一轮扫描，但也意味着只读组里第一个通道并不会更早拿到新值。</li>
+</ul>
+<p>ADC 时钟的两条硬约束（TRM p.620 注释）：给 ADC 的外设分频比至少为 2（SAR 需要 50% 占空比的时钟）；CLK_GR9 不要再分频，否则 SAR 内部几路时钟不相等，可能让 ABORT_CANCEL 抢占时的 GRP_CANCELLED 标志误置位。</p>
+
+<h2 id="channels">逻辑通道、物理通道与 64-LQFP</h2>
+<p>这是 ADC 章节里最容易混淆的概念，必须先分清：</p>
+<ul>
+<li><strong>物理输入（physical input）</strong>：SARMUX 上的一个开关位置，例如 SAR2 的 AN1。它由硬件布线决定：AN1 固定连到 P18.1。寄存器里用 PIN_ADDR 表示（0–31 是引脚，32 以上是内部信号）。</li>
+<li><strong>逻辑通道（logical channel）</strong>：一组配置寄存器（TR_CTL、SAMPLE_CTL、POST_CTL、RANGE_CTL、RESULT……），描述“采哪个物理输入、采多久、怎样后处理、结果放哪”。SAR0 有 24 个、SAR1 有 32 个、SAR2 有 8 个逻辑通道（Datasheet p.3、p.9）。</li>
+<li>任一逻辑通道都可以指向本单元任一物理输入（“Any external channel can be connected to any logical channel in the respective SAR”，p.3）。同一个物理输入也可以被多个逻辑通道使用，例如一个通道做普通测量，另一个通道打开诊断功能做断线检测。</li>
+</ul>
+<p>所以当配置工具或驱动文档里写“通道 3”时，第一件事是问清楚它说的是逻辑通道还是物理输入。DMA 触发、中断、RESULT 寄存器都按<strong>逻辑通道</strong>编号；原理图、引脚表按<strong>物理输入</strong>编号。</p>
+<h3>系列最大值与 64-LQFP 的实际数量</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">项目</th><th scope="col">系列最多（176-LQFP）</th><th scope="col">CYT2BL3CAS 64-LQFP</th><th scope="col">出处</th></tr></thead><tbody>
+<tr><td>外部模拟输入</td><td>64 个外部通道 + 3 个电机采样输入</td><td>27 个：SAR0 11、SAR1 9、SAR2 7</td><td>Datasheet Table 1 p.9 <span class="ev ds">原厂手册</span></td></tr>
+<tr><td>逻辑通道</td><td>SAR0 24 / SAR1 32 / SAR2 8，共 64（特性页写最多 85 个逻辑通道，含内部）</td><td>逻辑通道数与封装无关，但可用物理输入变少</td><td>p.3、p.9、§3.3.3 p.16</td></tr>
+<tr><td>内部采样输入</td><td>每个 ADC 6 路，共 18 路</td><td>同左</td><td>Table 1 p.9</td></tr>
+<tr><td>电机同步采样输入</td><td>ADC[0..2]_M 各 1 路</td><td>P11.0 / P11.1 / P11.2（第 23–25 脚）</td><td>Table 14 p.44</td></tr>
+</tbody></table></div>
+<p>从 Table 14 的 64-LQFP 一列整理出的模拟引脚 <span class="ev ds">原厂手册</span>：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">SAR 单元</th><th scope="col">端口 → 物理输入（64-LQFP 脚号）</th><th scope="col">供电域</th></tr></thead><tbody>
+<tr><td>SAR0（11 路）</td><td>P6.0–P6.6 → AN0–AN6（9–15）；P7.0–P7.2 → AN8–AN10（18–20）；P8.1 → AN16（22）</td><td>VDDIO_1 组，在 64-LQFP 上并入 VDDD（Table 5 脚注，p.19）</td></tr>
+<tr><td>SAR1（9 路）</td><td>P12.0/P12.1 → AN4/AN5（30/31）；P13.0–P13.3 → AN12–AN15（34–37）；P14.0–P14.2 → AN20–AN22（38–40）</td><td>VDDIO_2</td></tr>
+<tr><td>SAR2（7 路）</td><td>P18.0/P18.1 → AN0/AN1（41/42）；P18.3–P18.7 → AN3–AN7（43–47）</td><td>VDDD</td></tr>
+</tbody></table></div>
+<p>注意两个细节：一是 64-LQFP 上 P6.7、P7.3 之后、P18.2 等引脚不存在，物理输入编号因此“跳号”；二是 Table 33 的脚注规定：启用 ADC[2] 时 VDDD 必须大于 0.8×VDDA，启用 ADC[0] 时 VDDIO_1 必须大于 0.8×VDDA（p.158）。在 64-LQFP 上 VDDIO_1 就是 VDDD，两条合并为一条。单一 3.3 V 供电的板子天然满足；如果 VDDA 用 5 V 而 VDDD 用 3.3 V，就违反了这一条。</p>
+
+<h2 id="analog">采样时间、源阻抗与参考电压</h2>
+<h3>等效电路</h3>
+<p>Datasheet 图 20（p.159）给出了模拟输入的等效电路：外部源阻抗 R<sub>EXT</sub>、板上电容 C<sub>EXT</sub>、焊盘电容 C<sub>IN</sub>，经过 SARMUX 的导通电阻 R<sub>VIN</sub> 给采样电容 C<sub>VIN</sub> 充电。并给出了采样时间要求：</p>
+<div class="calc">t_SAMPLE &gt; K × { C_VIN × (R_VIN + R_EXT) + (C_IN + C_EXT) × R_EXT }
+K = ln(4096 / LSb_SAMPLE)，取 K = 9 可在 12 位下得到 0.5 LSB 的采样精度</div>
+<figure class="diagram inline-svg" role="img" aria-label="分压采样等效电路：电池经上下分压电阻得到节点电压，节点并联外部电容和焊盘电容，再经 SARMUX 导通电阻给采样电容充电">
+<svg viewBox="0 0 820 230" xmlns="http://www.w3.org/2000/svg"><g font-size="13" fill="#e2eaf2" stroke="#aabbd0" fill-opacity="1">
+<text x="20" y="40" stroke="none">V_BAT</text><line x1="70" y1="36" x2="110" y2="36"/>
+<rect x="110" y="26" width="70" height="20" fill="none"/><text x="128" y="20" stroke="none">R1</text>
+<line x1="180" y1="36" x2="300" y2="36"/><circle cx="300" cy="36" r="3" fill="#aabbd0"/>
+<line x1="240" y1="36" x2="240" y2="80"/><rect x="230" y="80" width="20" height="60" fill="none"/><text x="258" y="114" stroke="none">R2</text><line x1="240" y1="140" x2="240" y2="190"/>
+<line x1="300" y1="36" x2="300" y2="90"/><line x1="285" y1="90" x2="315" y2="90"/><line x1="285" y1="98" x2="315" y2="98"/><line x1="300" y1="98" x2="300" y2="190"/><text x="320" y="100" stroke="none">C_EXT 1 nF</text>
+<line x1="300" y1="36" x2="460" y2="36"/><text x="400" y="26" stroke="none">引脚</text>
+<line x1="430" y1="36" x2="430" y2="90"/><line x1="415" y1="90" x2="445" y2="90"/><line x1="415" y1="98" x2="445" y2="98"/><line x1="430" y1="98" x2="430" y2="190"/><text x="450" y="100" stroke="none">C_IN ≤5 pF</text>
+<rect x="520" y="26" width="80" height="20" fill="none" stroke="#70d5d0"/><text x="530" y="20" stroke="none" fill="#70d5d0">R_VIN</text><line x1="460" y1="36" x2="520" y2="36"/>
+<line x1="600" y1="36" x2="680" y2="36"/><line x1="680" y1="36" x2="680" y2="90"/><line x1="665" y1="90" x2="695" y2="90" stroke="#70d5d0"/><line x1="665" y1="98" x2="695" y2="98" stroke="#70d5d0"/><line x1="680" y1="98" x2="680" y2="190"/><text x="700" y="100" stroke="none" fill="#70d5d0">C_VIN ≈4.8 pF</text>
+<line x1="200" y1="190" x2="700" y2="190"/><text x="420" y="214" stroke="none">VSSA / AGND</text>
+<text x="520" y="70" stroke="none" fill="#aabbd0">片内（SARMUX + 采样）</text><line x1="505" y1="10" x2="505" y2="200" stroke-dasharray="4 4" stroke="#8da0b7"/>
+</g></svg>
+<figcaption>图 2：分压采样等效电路（据 Datasheet 图 20 改画；R1、R2 取值见算例，为假想值）。</figcaption></figure>
+<h3>手册参数（VDDA 分两档）</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">参数（Spec ID）</th><th scope="col">4.5 V ≤ VDDA ≤ 5.5 V</th><th scope="col">2.7 V ≤ VDDA &lt; 4.5 V</th><th scope="col">说明</th></tr></thead><tbody>
+<tr><td>ADC 时钟上限 f_ADC（SID114/114A）</td><td>26.67 MHz</td><td>13.34 MHz</td><td>p.160</td></tr>
+<tr><td>本单元引脚最短采样时间（SID113/113A）</td><td>412 ns</td><td>600 ns</td><td>设计保证</td></tr>
+<tr><td>借用其他 SARMUX 的最短采样时间（SID113E/F）</td><td>824 ns</td><td>1648 ns</td><td>仅 ADC0 可借用</td></tr>
+<tr><td>诊断参考 / 温度传感器采样时间</td><td>2 µs / 3 µs</td><td>2.5 µs / 3 µs</td><td>SID113B–D</td></tr>
+<tr><td>最大吞吐率（SID106/106A）</td><td>1 Msps（80 MHz/3，11 采样 + 15 转换周期）</td><td>0.5 Msps（80 MHz/6）</td><td>p.160–161</td></tr>
+<tr><td>R_VIN（SID108/108A）</td><td>9.4 kΩ</td><td>13.9 kΩ</td><td>最大值，设计保证</td></tr>
+<tr><td>C_VIN（SID107）</td><td colspan="2">4.8 pF</td><td>设计保证</td></tr>
+<tr><td>引脚输入电容 C_IN（SID77）</td><td colspan="2">最大 5 pF</td><td>I/O 规格 p.148</td></tr>
+<tr><td>选通时引脚漏电 I_AIC（SID115）</td><td colspan="2">−350 … +350 nA（典型 70 nA）</td><td>p.162</td></tr>
+<tr><td>总误差 A_TE / A_TEB（SID109/109A）</td><td colspan="2">±5 LSB（偏移和增益校准后）/ ±12 LSB（校准前）</td><td>VDDA = VREFH</td></tr>
+<tr><td>VREFH 范围（SID102）</td><td colspan="2">2.7 V … VDDA</td><td>高于 VDDA 时性能下降</td></tr>
+<tr><td>工作电流 I_VDDA / I_VREF（SID117/118）</td><td colspan="2">各典型 360 µA、最大 550 µA，每个启用的 ADC</td><td>p.162</td></tr>
+</tbody></table></div>
+<p>表中最值得记住的是两点。第一，<strong>3.3 V 系统和 5 V 系统的 ADC 不是一回事</strong>：同一颗芯片在 VDDA = 3.3 V 时，时钟上限、吞吐率减半，开关电阻变大，最短采样时间变长。第二，<strong>±5 LSB 的总误差是“校准后”的数字</strong>：如果软件没有做偏移、增益校准，应该按 ±12 LSB 估算。</p>
+<h3>参考电压：VREFH、VREFL 与 VDDA</h3>
+<p>三个 SAR 共用一对专用参考输入 VREFH / VREFL（§3.3.3 p.16）。1 LSB = (VREFH − VREFL) / 4096。VREFL 的作用是让 VSSIO、VSSA 路径上的 IR 压降不直接进入测量（p.16 脚注 6）。64-LQFP 上 VREFH 在第 29 脚、VREFL 第 26 脚、VDDA 第 28 脚、VSSA 第 27 脚（Table 15 p.52）。</p>
+<p>如果 VREFH 直接接在 3.3 V 电源上，参考电压的精度和噪声就是电源的精度和噪声。测电池电压这类“比例式”以外的绝对量时，3.3 V 电源 ±2% 的误差会原样变成测量误差。手册提供两个补救手段：带隙参考（SID103A，0.882–0.918 V）可作为内部通道被采样，用来反推实际 VREFH；以及 VDDA/VCCD 的内部监测通道（PIN_ADDR 36、37）。</p>
+<div class="tipbox"><strong>工程上常见的做法：</strong>用带隙通道做一次“参考标定”。假设带隙读出码值 N_bg，则实际 VREFH ≈ 0.9 V × 4096 / N_bg。但带隙本身有 ±2% 容差（0.882–0.918 V），这只能消除电源的大偏差，不能把测量提升到优于 2%。需要更高精度时，要么用外部精密基准作 VREFH，要么在产线逐板标定。</div>
+
+<h2 id="regs">寄存器入口</h2>
+<p>以下只做只读讲解。寄存器 TRM 对 SAMPLE_CTL 的注释是“修改本寄存器前确保通道或 IP 已禁用”，所以运行中直接改采样时间是不被支持的。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">寄存器</th><th scope="col">地址（SAR2 逻辑通道 1 为例）</th><th scope="col">关键字段</th><th scope="col">要点</th></tr></thead><tbody>
+<tr><td>PASS0_SAR2_CTL</td><td>0x4090_2000</td><td>PWRUP_TIME、IDLE_PWRDWN、MSB_STRETCH、HALF_LSB、ENABLED</td><td>单元级；空闲自动掉电会给第一次转换增加上电延迟</td></tr>
+<tr><td>PASS0_SAR2_CH1_TR_CTL</td><td>0x4090_2840</td><td>触发选择、组优先级、抢占类型、GROUP_END</td><td>组的起点和终点在这里定义</td></tr>
+<tr><td>PASS0_SAR2_CH1_SAMPLE_CTL</td><td>0x4090_2844</td><td>PIN_ADDR[5:0]、PORT_ADDR[7:6]、EXT_MUX[11:8]、PRECOND_MODE[13:12]、OVERLAP_DIAG[15:14]、SAMPLE_TIME[27:16]、ALT_CAL[31]</td><td>复位值未定义，必须显式配置；PORT_ADDR 只对 ADC0 有效</td></tr>
+<tr><td>PASS0_SAR2_CH1_POST_CTL</td><td>0x4090_2848</td><td>平均次数、右移、对齐、符号扩展、范围模式</td><td>平均不改变偏置，只降低噪声</td></tr>
+<tr><td>PASS0_SAR2_CH1_RANGE_CTL</td><td>0x4090_284C</td><td>RANGE_LO / RANGE_HI</td><td>越限可直接触发 TCPWM 或中断</td></tr>
+<tr><td>PASS0_SAR2_CH1_INTR</td><td>0x4090_2850</td><td>组完成、溢出、取消、范围、脉冲</td><td>写 1 清零（W1C）</td></tr>
+<tr><td>PASS0_SAR2_CH1_RESULT</td><td>0x4090_2864</td><td>RESULT[15:0]，镜像位 [31:28]</td><td>VALID_MIR（bit 31）表示结果有效</td></tr>
+</tbody></table></div>
+<p>地址推导：SAR2 通道结构基址 0x4090_2800，每个通道 0x40 字节（Datasheet p.24 地址表）；通道 1 = 0x4090_2840；SAMPLE_CTL 偏移 0x04、RESULT 偏移 0x24（Registers TRM p.1103）。<span class="ev ds">原厂手册</span></p>
+<h3>SAMPLE_CTL.PIN_ADDR 的取值</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">值</th><th scope="col">含义</th><th scope="col">值</th><th scope="col">含义</th></tr></thead><tbody>
+<tr><td>0–31</td><td>AN0–AN31（引脚）</td><td>36</td><td>VCCD</td></tr>
+<tr><td>32</td><td>Vmotor</td><td>37</td><td>VDDA</td></tr>
+<tr><td>33</td><td>Vaux</td><td>38</td><td>带隙 Vbg</td></tr>
+<tr><td>34 / 35</td><td>AMUXBUS A / B</td><td>39</td><td>温度传感器（同一时刻只允许一个 ADC 使用）</td></tr>
+<tr><td>40–61</td><td>保留</td><td>62 / 63</td><td>VREFL / VREFH（旁路 SARMUX）</td></tr>
+</tbody></table></div>
+<p>Registers TRM pp.1126–1127。采样 VREFL、VREFH 通道是检查“零点”和“满量程”最直接的方法：理想情况下分别应读出接近 0 和 4095 的码值。</p>
+<pre>/* 概念伪代码，不可直接执行：仅说明字段组合关系，未考虑写保护、禁用通道等前置条件 */
+sample_ctl = (SAMPLE_TIME &lt;&lt; 16)      /* 采样窗，ADC 时钟周期数，1..4095 */
+           | (PRECOND_OFF &lt;&lt; 12)     /* 不预充电 */
+           | (PORT_OWN &lt;&lt; 6)         /* 用本单元 SARMUX */
+           | (1 &lt;&lt; 0);              /* PIN_ADDR = AN1 */</pre>
+
+<h2 id="board">课堂板 HB-1：电池电压采样</h2>
+<div class="board-card">
+<h3>原理图上能读到什么 <span class="ev board">假想板卡</span></h3>
+<ul>
+<li>MCU 为 CYT2BL3CAS 64-LQFP，VDDD、VDDA、VREFH 都接同一个 3.3 V（由 SBC 的 VCC1 提供，SBC 的电压选择脚设为 3.3 V）。</li>
+<li>VDDA（第 28 脚）就近有一只 2.2 µF 与一只 100 nF 去耦到 VSSA；VREFH（第 29 脚）单独一只 100 nF 到模拟地；VREFL（第 26 脚）、VSSA（第 27 脚）接模拟地。原理图标注“模拟地与数字地单点连接”。</li>
+<li>信号 AI_VBAT 进入第 42 脚 P18.1，引脚处有 1 nF 滤波电容。分压电阻在 SBC 附近，阻值不在本页讨论范围，下文用假想值。</li>
+<li>SAR2 的其他 6 个模拟引脚（P18.0、P18.3–P18.7）在 HB-1 上全部被用作数字功能（5 V 使能、Flash 写保护、握手线、板内 CAN）。SAR0、SAR1 的模拟引脚同样大多被 SPI、UART、CAN 占用。这在 64-LQFP 上很常见：<strong>模拟能力往往不是瓶颈，引脚才是</strong>。</li>
+</ul>
+</div>
+<h3>从网络到配置的查找链</h3>
+<ol>
+<li><strong>网络 → 脚号：</strong>AI_VBAT → 第 42 脚。</li>
+<li><strong>脚号 → 端口与模拟功能：</strong>Table 14 中 64-LQFP 列为 42 的一行是 P18.1，GPIO_STD，模拟功能 ADC[2]_1 <span class="ev ds">原厂手册 p.48</span>。所以它属于 SAR2，物理输入 AN1，PIN_ADDR = 1。</li>
+<li><strong>引脚设置：</strong>做模拟输入时，GPIO 驱动模式应为高阻（模拟），HSIOM 选择 GPIO（不要把一个数字外设功能同时连上来），并关闭数字输入缓冲以免引入额外漏电和噪声。详见 <a href="c06.html">c06</a>。</li>
+<li><strong>逻辑通道：</strong>SAR2 有 8 个逻辑通道，选哪个是软件设计的事。本文假设用逻辑通道 1 <span class="ev hyp">假想示例</span>，组内只有这一个通道。</li>
+<li><strong>时钟：</strong>VDDA = 3.3 V 属于 2.7–4.5 V 档，ADC 时钟不超过 13.34 MHz。假设外设时钟 80 MHz、分频 6，得到 13.33 MHz <span class="ev hyp">假想示例</span>，满足“分频比至少为 2”。</li>
+<li><strong>触发与读取：</strong>周期测量可以由软件触发，也可以由 TCPWM 定时器触发。按 Table 22（p.90），TCPWM0 Group #1 Counter #02 的输出直连 SAR2 逻辑通道 0，Group #1 Counter #05 直连 SAR2 逻辑通道 1，Group #0 Counter #48–51 直连 SAR2 逻辑通道 4–7。结果读取可以用中断，也可以经 SAR2 通道完成触发直接启动 P-DMA0（见下文）。</li>
+</ol>
+
+<h2 id="calc">完整算例：分压、采样窗与电荷分享</h2>
+<div class="worked-example">
+<h3>已知条件 <span class="ev hyp">假想示例</span></h3>
+<ul>
+<li>测量范围：电池 0–20 V（为过压留余量）；VREFH = VDDA = 3.3 V。</li>
+<li>分压：R1 = 120 kΩ（上），R2 = 22 kΩ（下），节点并 C_EXT = 1 nF（HB-1 原理图上的电容值）。</li>
+<li>ADC 时钟 13.33 MHz（周期 75 ns）。手册参数取 VDDA &lt; 4.5 V 档：R_VIN = 13.9 kΩ，C_VIN = 4.8 pF，C_IN = 5 pF。</li>
+</ul>
+<h3>第一步：分压比与分辨率</h3>
+<div class="calc">分压比 k = R2 / (R1 + R2) = 22 / 142 = 0.15493
+20 V 时节点电压 = 20 × 0.15493 = 3.099 V  &lt; 3.3 V，不饱和
+1 LSB = 3.3 V / 4096 = 0.8057 mV
+折算到电池：0.8057 mV / 0.15493 = 5.20 mV / LSB
+12 V 时：节点 1.8592 V → 码值约 1.8592 / 0.8057 mV ≈ 2307</div>
+<p>分压比的选择是两难：比值越大，分辨率越好，但离 VREFH 越近，过压时越容易饱和；比值越小越安全，但每个 LSB 对应的电池电压越大。20 V 留到 3.1 V，给 VREFH 的电源误差留了约 6% 的余量。</p>
+<h3>第二步：源阻抗与按公式算采样时间</h3>
+<div class="calc">R_EXT = R1 ∥ R2 = 120 × 22 / 142 = 18.59 kΩ
+项 1：C_VIN × (R_VIN + R_EXT) = 4.8 pF × 32.49 kΩ = 0.156 µs
+项 2：(C_IN + C_EXT) × R_EXT = 1005 pF × 18.59 kΩ = 18.68 µs
+t_SAMPLE &gt; 9 × (0.156 + 18.68) µs ≈ 169.6 µs
+换成 ADC 时钟：169.6 µs / 75 ns ≈ 2262 周期（SAMPLE_TIME 上限 4095，可以配）</div>
+<p>如果没有那只 1 nF 电容，项 2 只有 5 pF × 18.59 kΩ = 0.093 µs，采样时间约 2.24 µs，约 30 个周期即可。也就是说，<strong>公式结果被外部电容支配了</strong>。但这个公式描述的是“外部电容也要被重新充电到位”的保守情况，并没有利用 C_EXT 作为电荷“水库”的好处。我们换一个角度再算一遍。</p>
+<h3>第三步：用电荷分享估算短采样窗的误差</h3>
+<p>当 C_EXT 远大于 C_VIN 时，采样开关闭合的瞬间，C_VIN 主要从 C_EXT 上“借”电荷，而不是通过 R_EXT 从电池那边充电。最坏情况是采样电容在采样前被预充电到 VREFL（0 V），而输入是满量程附近：</p>
+<div class="calc">分享后的电压跌落 ΔV ≈ V_in × C_VIN / (C_VIN + C_EXT + C_IN)
+                   = 3.099 V × 4.8 / 1009.8 ≈ 14.7 mV ≈ 18.3 LSB
+12 V 输入时：1.859 V × 4.8 / 1009.8 ≈ 8.8 mV ≈ 11 LSB → 电池侧约 57 mV</div>
+<p>片内充电时间常数 R_VIN × C_VIN ≈ 13.9 kΩ × 4.8 pF ≈ 67 ns，所以 600 ns 的采样窗足以让 C_VIN 与 C_EXT 达到平衡；但跌落之后，C_EXT 要靠 R_EXT 慢慢补回来，时间常数是 18.59 kΩ × 1005 pF ≈ 18.7 µs，600 ns 内只能补回约 3%。结论：<strong>采样窗短的时候，误差主要来自电荷分享，大小约 11–18 LSB，而且方向固定（偏低）</strong>。</p>
+<h3>第四步：三种处理办法</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">办法</th><th scope="col">计算</th><th scope="col">代价</th></tr></thead><tbody>
+<tr><td>A. 加长采样窗到约 170 µs</td><td>满足 K = 9 公式，误差 &lt; 0.5 LSB</td><td>一次转换占用 SAR2 约 0.17 ms；同组其他通道被拖慢</td></tr>
+<tr><td>B. 加大 C_EXT，让电荷分享本身 &lt; 0.5 LSB</td><td>C_EXT ≥ 4.8 pF × 3.099 V / 0.4029 mV ≈ 37 nF；可选 47 nF</td><td>滤波截止频率降到约 1/(2π × 18.59 kΩ × 47 nF) ≈ 182 Hz，上电后的稳定时间变长</td></tr>
+<tr><td>C. 关闭预充电，并让该通道相邻两次采样之间留足恢复时间</td><td>预充电关闭后，采样电容残留上一次转换的电压；若上一通道电压差很大仍会出现分享误差。恢复到 0.5 LSB 需约 ln(18.3/0.5) × 18.7 µs ≈ 67 µs</td><td>结果受组内前一个通道影响，需要逐项验证</td></tr>
+</tbody></table></div>
+<p>电池电压变化很慢，每 10 ms 测一次就足够，所以办法 A 在时间上完全承受得起；办法 B 改硬件，适合新设计。现实中常见的组合是：电容取几十纳法，采样窗取几微秒到几十微秒，再用 POST_CTL 做 4–16 次平均来压噪声。</p>
+<h3>第五步：别忘了漏电和电阻容差</h3>
+<div class="calc">选通时引脚漏电最坏 350 nA × 18.59 kΩ ≈ 6.5 mV ≈ 8.1 LSB（约 42 mV 电池侧）
+电阻 1% 容差：分压比最坏偏差约 ±1.7%（两只电阻反向偏）→ 12 V 时 ±0.2 V
+VREFH = 3.3 V ±2%（电源精度）→ 同比例的读数误差</div>
+<p>和这两项相比，ADC 自身 ±5 LSB 的总误差反而是小头。<strong>测电池电压的精度瓶颈通常在分压电阻和参考电压，不在 ADC。</strong>如果系统要求 ±50 mV，就需要 0.1% 电阻或者产线标定。</p>
+<h3>第六步：低功耗的账</h3>
+<p>分压器常通时，电池侧电流 = 13.5 V / 142 kΩ ≈ 95 µA。对比 Datasheet 中 Hibernate 电流约 5 µA（SID62，25 °C）、64 KB 保持的 DeepSleep 电流数十微安（SID59A），这个分压器就是睡眠电流里最大的一项。常见做法是用一个高边开关只在测量时接通分压器，或者把睡眠中的电压监测交给 SBC。这个问题在 <a href="c14.html">c14</a> 继续讨论。</p>
+</div>
+
+<h2 id="lab">动手：分压采样计算器</h2>
+<p>改动下面任何一个输入，结果会立刻重算。所有数值都是假想输入；公式与手册参数和上面的算例一致，可以用纸面结果核对。</p>
+<form id="adc-lab" class="lab" hidden onsubmit="return false">
+<div class="lab-row"><label>电池电压 V <input id="vbat" type="number" value="12" step="0.1" min="0" max="40"></label><label>R1 kΩ <input id="r1" type="number" value="120" step="1" min="1"></label><label>R2 kΩ <input id="r2" type="number" value="22" step="1" min="1"></label><label>C_EXT nF <input id="cext" type="number" value="1" step="0.1" min="0"></label></div>
+<div class="lab-row"><label>VREFH=VDDA V <input id="vref" type="number" value="3.3" step="0.1" min="2.7" max="5.5"></label><label>ADC 时钟 MHz <input id="fadc" type="number" value="13.33" step="0.01" min="0.1"></label><label>采样周期数 <input id="cycles" type="number" value="8" step="1" min="1" max="4095"></label>
+<label>预充电 <select id="pre"><option value="vrefl">到 VREFL（最坏）</option><option value="off">关闭（理想）</option><option value="vrefh">到 VREFH</option></select></label><button type="button" id="adc-reset">恢复默认</button></div>
+<output id="adc-out" aria-live="polite"></output>
+</form>
+<noscript><p>脚本已关闭。纸面版本：默认输入下 ADC 输入 1.859 V、码值约 2307；8 个周期即 0.6 µs 的采样窗满足手册最小值，但远小于按公式所需的约 170 µs；电荷分享误差约 11 LSB；漏电最坏约 8 LSB；分压器电流约 85 µA（12 V）。</p></noscript>
+<p>建议依次尝试：把 C_EXT 改成 47 nF，看电荷分享误差降到多少；把采样周期改成 2300，看公式条件是否满足；把 VREFH 改成 5，看时钟上限和 R_VIN 怎样变化。</p>
+
+<h2 id="trigger">触发、分组与结果搬运</h2>
+<h3>分组与优先级</h3>
+<p>SAR 的调度单位是“组”：一组是连续编号的若干逻辑通道，第一个通道的 TR_CTL 定义触发源和组优先级，最后一个通道标记 GROUP_END。一组可以从 1 个通道到 32 个通道（TRM §31.3.1）。组之间有 8 级优先级；高优先级组到来时，低优先级组按配置的抢占方式处理：恢复（resume）、重新开始（restart）、取消（cancel）或做完当前组（finish）。</p>
+<p>设计上的一个经验：<strong>慢信号放低优先级组、采样窗可以长；对时间敏感的信号放高优先级组、采样窗必须短</strong>。像本例 170 µs 的长采样窗，如果和一个电流环采样放在同一个 SAR 单元同一优先级里，就会把后者拖慢。SAR2 在 HB-1 上只有这一个模拟通道，正好没有这个冲突。</p>
+<h3>触发来源</h3>
+<ul>
+<li><strong>软件触发：</strong>写对应通道的 TR_CMD。</li>
+<li><strong>TCPWM 直连：</strong>Table 22 MUX Group 1（p.90）列出 TCPWM0 各计数器到 PASS0_CH_TR_IN 的一对一连线，例如 SAR2 逻辑通道 4–7 由 PWM0_48–PWM0_51 触发。</li>
+<li><strong>通用触发组：</strong>PASS_GEN_TR_IN 可以经触发多路器接 EVTGEN、引脚输入等（Datasheet 图 14 p.84）。</li>
+</ul>
+<h3>结果怎么离开 ADC</h3>
+<p>每个逻辑通道完成时都会输出 CH_DONE 触发。Table 22 MUX Group 2（p.91）把它们直接连到 P-DMA0：SAR0 逻辑通道 0–23 → PDMA0_TR_IN[28:51]，SAR1 逻辑通道 0–31 → PDMA0_TR_IN[52:83]，SAR2 逻辑通道 0–7 → PDMA0_TR_IN[84:91]。所以 SAR2 逻辑通道 1 的完成事件可以直接启动 P-DMA0 的第 85 号输入 <span class="ev ds">原厂手册</span>，把 RESULT 搬到 SRAM 的环形缓冲。这样 CPU 不用每次转换都进中断。具体怎样写描述符，见 <a href="c13.html#adc-dma">c13 的 ADC 搬运例子</a>。</p>
+<p>范围检测是另一个降低 CPU 负担的手段：把 RANGE_LO/HI 设成欠压、过压门限，只有越限时才产生中断；越限事件还可以经 MUX Group 3 直接触发 TCPWM 计数器（p.91）。</p>
+<h3>诊断功能</h3>
+<p>功能安全相关的测量常用到三项诊断：预充电（采样前把电容拉到 VREFL 或 VREFH，断线时读数会停在预充电值附近，从而发现开路）；重叠诊断（采样时叠加一个小的偏置电流，比较读数变化判断源阻抗是否异常）；SARMUX 诊断（只接诊断参考，验证多路器通路本身）。三者共用每个 ADC 唯一的诊断参考发生器，配置互斥（TRM §31.4.1–31.4.3）。注意：预充电恰恰会放大上面算出的电荷分享误差，所以“断线检测”和“精确测量”通常放在两个不同的逻辑通道里，指向同一个物理输入。</p>
+
+
+<h2 id="post">后处理：校准、平均、范围检测</h2>
+<h3>偏移与增益校准</h3>
+<p>Table 34 给了两组总误差：校准前 ±12 LSB，偏移和增益校准后 ±5 LSB（SID109A/109）。SAR 子系统提供模拟校准值（ANA_CAL）与数字校准值（DIG_CAL）两套寄存器，各有一个“备用”副本（ANA_CAL_ALT、DIG_CAL_ALT），通过 CAL_UPD_CMD 一致地切换；逻辑通道的 SAMPLE_CTL.ALT_CAL 位选择该通道使用哪一套（Registers TRM p.1088、p.1126）。架构手册把这叫作“非侵入式后台重校准”与“一致的校准更新”（TRM §31.1）。</p>
+<p>理解校准最简单的方式是两点法：用 PIN_ADDR = 62（VREFL）采一次，理想值为 0，实际读出值就是偏移；用 PIN_ADDR = 63（VREFH）采一次，理想值为 4095，扣掉偏移后的实际跨度与 4095 之比就是增益误差。真正的校准流程（采几次、怎样写回寄存器、多久重做一次）由供应商驱动或启动代码决定，本章不展开具体步骤 <span class="ev todo">待核实</span>。</p>
+<div class="worked-example">
+<h3>纸面例：两点修正 <span class="ev hyp">假想示例</span></h3>
+<div class="calc">采 VREFL：读数 6        → 偏移 = +6 LSB
+采 VREFH：读数 4086     → 有效跨度 = 4086 − 6 = 4080，理想 4095
+增益系数 = 4095 / 4080 = 1.00368
+AI_VBAT 原始读数 2300 → 修正后 (2300 − 6) × 1.00368 ≈ 2302.4
+换算电池电压：2302.4 × 0.8057 mV / 0.15493 ≈ 11.97 V</div>
+<p>注意这个修正只消除 ADC 自身的偏移和增益，<strong>不包括</strong>分压电阻容差、VREFH 绝对误差、电荷分享和漏电。后几项要靠电路设计或产线标定解决。</p>
+</div>
+<h3>平均与右移</h3>
+<p>POST_CTL 支持一阶“累加后输出”的平均，最多 256 个样本，并可以再右移（TRM §31.1）。12 位结果累加 16 次得到最大 16 位的和；右移 4 位回到 12 位刻度，相当于取平均。平均能把随机噪声降低约 √N 倍（16 次约 4 倍），但对固定偏差（例如电荷分享造成的偏低）毫无作用——平均 16 个都偏低 11 LSB 的数，结果还是偏低 11 LSB。</p>
+<div class="calc">噪声 σ = 2 LSB（假想），平均 16 次 → σ ≈ 2 / √16 = 0.5 LSB
+累加 16 次的最大和 = 4095 × 16 = 65520 &lt; 65536，16 位放得下
+右移 4 位 → 仍是 0–4095 刻度
+代价：一个“结果”需要 16 次转换，通道吞吐率降为 1/16</div>
+<p>平均还有一个副作用：在 VALID 位置 1 之前，要等满 N 次转换。如果组里还有别的通道，平均会把整组的完成时间拉长。慢信号放在单独的组里做平均，是比较稳妥的安排。</p>
+<h3>用范围检测做欠压、过压告警</h3>
+<p>RANGE_CTL 设置上下门限，POST_CTL 选择检测模式（低于、高于、区间内、区间外）。结果越限时置位通道的范围中断，还可以经 Table 22 MUX Group 3 的直连触发 TCPWM 计数器（p.91）。用它监测电池电压，CPU 平时不必去读结果。</p>
+<div class="worked-example">
+<h3>纸面例：9 V 欠压、16 V 过压门限 <span class="ev hyp">假想示例</span></h3>
+<div class="calc">分压比 0.15493，1 LSB = 0.8057 mV
+9 V  → 1.3944 V → 1.3944 / 0.8057 mV ≈ 1730.6 → RANGE_LO 取 1730
+16 V → 2.4789 V → 2.4789 / 0.8057 mV ≈ 3076.7 → RANGE_HI 取 3077
+模式：区间外（OUTSIDE_RANGE），越限时 RESULT 的 ABOVE_HI_MIR 指出是高还是低</div>
+<p>门限要按“修正后”的刻度还是“原始码值”设，取决于硬件比较发生在哪一步——范围检测在后处理链中，比较的是平均、移位之后的值，但不包含软件做的两点修正。所以门限要么留出偏移、增益余量，要么基于原始码值重新换算。另外，电池电压在 9 V 附近抖动时，单一门限会让中断反复触发，常见做法是软件里加滞回，或用两个通道分别设“进入”和“退出”门限。</p>
+</div>
+<h3>内部通道：温度、VDDA、VCCD、带隙</h3>
+<p>每个 SAR 有 6 路内部输入（Table 1 p.9）。温度传感器只有一个，三个 ADC 共享，同一时刻只能有一个 ADC 采它，采样时间至少 3 µs（SID113D），读数需要软件换算成摄氏度；在 3.0–3.6 V 或 4.5–5.5 V 且 VDDA = VREFH 的条件下精度 ±5 °C（SID201），其他条件 ±10 °C（SID201A，p.163）。VDDA 和 VCCD 也可以直接作为通道（PIN_ADDR 37、36），用来在软件里做电源合理性检查；Table 36 还给出了监测分压器相对于“电源 / 2”的未校正精度 ±2%（SID202）。这些内部通道和 AI_VBAT 放在同一个 SAR2 上，就可以用一组扫描同时拿到“电池、芯片电源、温度”三项诊断量，这也是 c15 看门狗与故障一章会用到的输入。</p>
+<h2 id="checklist">拿到一份 ADC 配置时的核对清单</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">核对项</th><th scope="col">依据</th><th scope="col">常见错误</th></tr></thead><tbody>
+<tr><td>物理输入编号与封装脚对得上</td><td>Datasheet Table 14 的 64-LQFP 列</td><td>沿用大封装的 AN 编号，64-LQFP 上该脚不存在</td></tr>
+<tr><td>引脚没有被别的外设占用</td><td>原理图 + Port 配置</td><td>同一引脚既配了 SCB 又配了模拟输入</td></tr>
+<tr><td>ADC 时钟不超过对应 VDDA 档的上限，分频比 ≥ 2</td><td>SID114/114A；TRM p.620</td><td>按 5 V 档的 26.67 MHz 配了 3.3 V 系统</td></tr>
+<tr><td>采样窗 ≥ 手册最小值，并按源阻抗核算</td><td>SID113/113A；图 20 公式</td><td>所有通道统一用最短采样时间</td></tr>
+<tr><td>预充电、重叠诊断的设置与该通道用途一致</td><td>TRM §31.4</td><td>测量通道打开了预充电，读数系统性偏差</td></tr>
+<tr><td>组的划分、优先级与抢占方式</td><td>TR_CTL</td><td>长采样窗通道与快速通道放在同一高优先级组</td></tr>
+<tr><td>结果由中断还是 DMA 取走，DMA 通道号与 Table 22 一致</td><td>Datasheet p.91</td><td>DMA 通道号与逻辑通道号错位</td></tr>
+<tr><td>VDDD / VDDIO_1 ≥ 0.8 × VDDA</td><td>Table 33 脚注</td><td>模拟 5 V、数字 3.3 V 的混合供电</td></tr>
+<tr><td>睡眠策略里没有“睡眠中采样”的假设</td><td>§3.3.3</td><td>指望 DeepSleep 中 ADC 继续工作</td></tr>
+</tbody></table></div>
+
+
+<h2 id="myths">五个常见误区</h2>
+<ol>
+<li><strong>“12 位 ADC 就有 12 位精度。”</strong>12 位是分辨率。校准后总误差 ±5 LSB，意味着有效精度大约 9–10 位；再叠加参考电压和外部电路误差，测电池电压的实际精度往往只有 1%–2%。</li>
+<li><strong>“采样时间取手册最小值最省事。”</strong>最小值 600 ns（3.3 V 档）对应的是源阻抗足够低的理想情况。手册给了公式，就是让你按每个信号的源阻抗去算；对高阻分压采样，最小值几乎一定不够。</li>
+<li><strong>“外部滤波电容越大越好。”</strong>大电容能抵消电荷分享，但会让滤波截止频率变低、上电后读数要很久才稳定；还会让真实的快速变化（例如发动机启动时的电压跌落）被滤掉，诊断功能可能因此漏报。</li>
+<li><strong>“平均可以消除误差。”</strong>平均只降低随机噪声，对固定偏差（电荷分享、漏电、电阻容差）没有作用。</li>
+<li><strong>“逻辑通道号就是引脚号。”</strong>逻辑通道是一组寄存器，引脚号由 PIN_ADDR 决定。DMA 触发和中断按逻辑通道编号，原理图按物理输入编号，二者对错位是最常见的集成错误之一。</li>
+</ol>
+<h2 id="safety">ADC 与功能安全的接口</h2>
+<p>Datasheet 把 CYT2BL 定位为 ISO 26262 ASIL-B 兼容器件（特性 p.2）。对 ADC 而言，“安全”不是一个开关，而是一组可组合的诊断手段，系统设计要决定用哪些、怎样证明它们有效：</p>
+<ul>
+<li><strong>参考与零点诊断：</strong>周期性采样 VREFL、VREFH 和带隙，确认转换链本身正常。</li>
+<li><strong>断线检测：</strong>预充电到 VREFL 或 VREFH 后采样，开路时读数会停在预充电值附近；也可以用重叠诊断叠加偏置电流，观察读数变化。</li>
+<li><strong>SARMUX 诊断：</strong>只接诊断参考到选定输入，验证多路器路径。诊断参考电阻梯精度 ±4%（SID119，p.161）。</li>
+<li><strong>合理性检查：</strong>用内部 VDDA 通道与外部电池采样相互印证；或者与 SBC 上报的电池电压比较。</li>
+<li><strong>范围检测：</strong>越限立即中断，不依赖软件周期读取。</li>
+</ul>
+<p>这些手段相互之间有资源冲突（每个 ADC 只有一个诊断参考发生器），也和测量精度有冲突（预充电会放大电荷分享误差）。工程上常见的做法是为同一物理输入配置“测量”和“诊断”两个逻辑通道，分时运行。具体的安全机制选择和诊断覆盖率，要以安全分析结果为准，本章不作结论。</p>
+
+<h2 id="autosar">AUTOSAR 关联</h2>
+<p>AUTOSAR Classic 的 <strong>Adc 驱动</strong>属于 MCAL 的 I/O 驱动，负责初始化 ADC 硬件、按“组（group）”启动转换、管理结果缓冲和通知。以下接口名已对照 R22-11 Adc SWS 原文，逐条签名、服务号、错误码和流式缓冲的行为见 <a href="../autosar/a04.html#adc">a04 Adc 一节</a>；供应商是否实现全部可选接口 <span class="ev todo">待核实</span>：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">标准服务</th><th scope="col">谁调用</th><th scope="col">对应的硬件动作</th></tr></thead><tbody>
+<tr><td>Adc_Init</td><td>EcuM 的驱动初始化列表</td><td>配置 SAR 单元、逻辑通道、采样时间、后处理</td></tr>
+<tr><td>Adc_SetupResultBuffer</td><td>上层（IoHwAb 或复杂驱动）</td><td>告诉驱动结果放到哪块 RAM；可能映射为 DMA 目的地址</td></tr>
+<tr><td>Adc_StartGroupConversion / Adc_StopGroupConversion</td><td>上层，软件触发组</td><td>写 TR_CMD 或使能连续扫描</td></tr>
+<tr><td>Adc_EnableHardwareTrigger / Adc_DisableHardwareTrigger</td><td>上层，硬件触发组</td><td>打开 TCPWM 或其他触发源到 SAR 的连线</td></tr>
+<tr><td>Adc_ReadGroup / Adc_GetStreamLastPointer</td><td>上层</td><td>读取 RESULT 或缓冲</td></tr>
+<tr><td>Adc_GetGroupStatus、组通知回调</td><td>上层</td><td>查组完成中断或标志</td></tr>
+</tbody></table></div>
+<p>标准“组”和硬件“组”是两个概念：AUTOSAR 的 Adc 组是一组需要一起转换的通道的抽象，供应商驱动再把它映射到 SAR 的逻辑通道组。物理输入编号、采样时间、预充电、DMA 搬运等通常是供应商扩展参数，不在标准参数集中。</p>
+<p>真实项目里还有一种情况值得知道：<strong>并非每个 ECU 都会启用标准 Adc 驱动。</strong>如果唯一的模拟量是电池电压，而 SBC 本身已经测量并通过 SPI 上报，MCU 的 SAR 可能完全不用；也有项目用复杂驱动（CDD）直接操作 SAR。拿到一份配置时，先确认 Adc 模块是否存在、由谁读电池电压，再谈采样参数。</p>
+<p>上层通常由 IoHwAb（I/O 硬件抽象）把“码值”换算成“电池电压”，标定系数（分压比、偏移）放在这一层，而不是放进 Adc 驱动。</p>
+
+<h2 id="debug">排障：症状与证据</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">症状</th><th scope="col">先查什么证据</th><th scope="col">下一步</th></tr></thead><tbody>
+<tr><td>读数稳定地比万用表低 1%–2%</td><td>采样窗长度、预充电设置；同时读 VREFH 通道（PIN_ADDR 63）和带隙通道</td><td>加长采样窗看读数是否上升；上升说明是电荷分享或建立时间问题</td></tr>
+<tr><td>读数总是 4095</td><td>节点电压是否超过 VREFH；PIN_ADDR 是否指到 VREFH</td><td>测引脚电压；核对分压比和 PIN_ADDR</td></tr>
+<tr><td>读数总是 0 或接近 0</td><td>引脚 HSIOM 是否被别的数字外设占用；驱动模式是否强驱动输出低</td><td>按 c06 检查引脚配置；读 VREFL 通道确认 ADC 本身工作</td></tr>
+<tr><td>读数随组内另一个通道变化</td><td>两通道的采样顺序、预充电是否关闭</td><td>交换顺序或打开预充电，观察是否消失；确认是残留电荷问题</td></tr>
+<tr><td>RESULT 一直不更新，VALID_MIR 为 0</td><td>触发是否到达（TR_PEND）；组的最后通道是否标了 GROUP_END；SAR 单元是否使能</td><td>软件触发一次；读 STATUS 看序列器状态</td></tr>
+<tr><td>进入 DeepSleep 后再也没有新读数</td><td>是否在睡眠中等待 ADC 结果</td><td>ADC 在 DeepSleep 不可用；改为醒来后测</td></tr>
+<tr><td>读数噪声大、跳动十几个 LSB</td><td>VDDA/VREFH 去耦；模拟地单点连接；附近数字引脚翻转</td><td>用 POST_CTL 平均后对比；检查相邻引脚注入电流（Datasheet §27.6.2）</td></tr>
+<tr><td>温度通道读数异常</td><td>是否有两个 ADC 同时选中温度传感器</td><td>同一时刻只允许一个 ADC 采样温度传感器（§3.3.3）</td></tr>
+<tr><td>同一块板，冷机读数比热机高十几个 LSB</td><td>漏电随温度变化；分压电阻温漂；VREFH 温漂</td><td>在两个温度下同时读带隙、VREFH、AI_VBAT，分离是参考漂移还是输入通路漂移</td></tr>
+<tr><td>改了采样时间，读数没有任何变化</td><td>改写 SAMPLE_CTL 时通道或 IP 是否已禁用；生成配置是否真的进入了镜像</td><td>寄存器 TRM 要求先禁用再改；读回 SAMPLE_CTL 核对字段</td></tr>
+<tr><td>相邻数字引脚翻转时读数跳变</td><td>相邻引脚的注入电流；PCB 走线耦合</td><td>按 Datasheet §27.6.2 用 I_LEAK = I_INJ × 耦合比、V_ERR = I_LEAK × (R_CLAMP + R_SOURCE) 估算，再对照实测</td></tr>
+<tr><td>同组两个通道的结果互相“串”了</td><td>两通道 PIN_ADDR 是否相同或相邻输入有大电压差；预充电是否关闭</td><td>在两通道之间插一个采 VREFL 的“隔离”通道，或打开预充电，看串扰是否消失</td></tr>
+<tr><td>ADC 使能后第一次读数明显偏离，之后正常</td><td>空闲掉电（IDLE_PWRDWN）与 PWRUP_TIME 是否足够</td><td>加长 PWRUP_TIME，或丢弃上电后的第一组结果</td></tr>
+</tbody></table></div>
+
+<h2 id="quiz">自测</h2>
+<div class="quiz">
+<details><summary>1. P18.1 在 64-LQFP 上属于哪个 SAR，PIN_ADDR 填几？</summary><p>SAR2，物理输入 AN1，PIN_ADDR = 1（Table 14 p.48）。逻辑通道号由软件决定，与 PIN_ADDR 无关。</p></details>
+<details><summary>2. VDDA = 3.3 V 时，ADC 时钟和最短采样时间各是多少？</summary><p>时钟不超过 13.34 MHz，本单元引脚最短采样 600 ns；5 V 档分别是 26.67 MHz 和 412 ns。</p></details>
+<details><summary>3. 为什么源阻抗 18.6 kΩ、外部 1 nF 时，600 ns 采样窗会读低？</summary><p>采样电容从外部电容分走电荷，跌落约 C_VIN/(C_VIN+C_EXT) 倍的电压差，而外部电容要 18.7 µs 的时间常数才能补回；最坏约 18 LSB。加长采样窗、加大外部电容或关闭预充电并留足恢复时间都可缓解。</p></details>
+<details><summary>4. 测电池电压的精度瓶颈通常在哪里？</summary><p>分压电阻容差和参考电压精度。ADC 校准后总误差 ±5 LSB，换算到电池侧只有约 26 mV；1% 电阻和 2% 参考各自都会带来上百毫伏误差。</p></details>
+<details><summary>5. 能不能在 DeepSleep 里每 100 ms 测一次电池？</summary><p>不能靠 SAR：ADC 需要高速时钟，在 DeepSleep 与 Hibernate 下不可用。可以用 EVTGEN 周期唤醒到 Active 再测，或者交给 SBC 等外部器件监测。</p></details>
+<details><summary>6. SAR2 逻辑通道 1 的完成事件可以直接触发哪个 DMA 输入？</summary><p>P-DMA0 的 PDMA0_TR_IN[85]（SAR2 逻辑通道 0–7 → [84:91]，Table 22 p.91）。</p></details>
+<details><summary>7. 64-LQFP 上 SAR1 有 9 个外部输入，为什么还能配置 32 个逻辑通道？</summary><p>逻辑通道是寄存器资源，数量与封装无关；多出来的逻辑通道可以重复指向同一物理输入（例如一个测量、一个断线诊断），或指向内部信号（带隙、VDDA、温度）。封装只限制“能接到哪些引脚”。</p></details>
+<details><summary>8. 想把电荷分享误差压到 0.5 LSB 以内而不改硬件，采样窗至少要多长？</summary><p>误差从约 18.3 LSB 衰减到 0.5 LSB，需要 ln(18.3/0.5) ≈ 3.6 个外部时间常数，18.7 µs × 3.6 ≈ 67 µs；按 K = 9 的保守公式则约 170 µs。两者差别来自公式假定外部电容也要从零充电，而电荷分享估算利用了外部电容的“储能”。实际取值应以测量验证为准。</p></details>
+</div>
+
+<h2 id="source">来源与边界</h2>
+<p class="source">Infineon CYT2BL Datasheet 002-28876 Rev. *J（2026-03-10）：特性 p.3；Table 1 pp.8–9；Table 5 p.19；§3.3.3 p.16；地址表 p.24；Table 22 pp.90–91；Table 14 pp.41–48；Table 15 p.52；Table 33–34 pp.157–162；SID77 p.148；SID59A p.144、SID62 p.145。TRAVEO T2G Body Entry Architecture TRM 002-19314 Rev. *J（2024-09-18）第 31 章 pp.618–626。TVII-B-E-4M Registers TRM 002-29852 Rev. *E（2026-08-11）§19 pp.1088、1103、1126–1127。</p>
+<p class="source">课堂板 HB-1 的连接据一份真实原理图改写，已去除所有身份信息；分压电阻阻值、ADC 时钟、采样周期、逻辑通道选择均为假想值。Adc 标准接口名称已对照 R22-11 Adc SWS。芯片勘误未取得，本章未涉及任何勘误条目 <span class="ev todo">待核实</span>。所有算例为纸面推导，未经过编译、生成或实板测量。</p>
+<div class="pager"><a href="c11.html">← TCPWM</a><a class="nx" href="c13.html">DMA 与触发 →</a></div>
+<section class="v4-reg-card" id="v4-reg-c12">
+  <h3><span class="v4-badge">工位速查卡</span> 12 位 SAR ADC 高频寄存器 <span class="ev ds">原厂手册</span></h3>
+  <p class="v4-lead">上板排障时无需临时翻千页 Registers TRM：先按这张速查卡核对 4 个核心寄存器与第一取证动作。</p>
+  <div class="table-wrap"><table class="regtbl">
+    <thead><tr><th>寄存器</th><th>基址 / 偏移</th><th>关键位域</th><th>正常预期与含义</th><th>异常排障第一动作</th></tr></thead>
+    <tbody>
+<tr><td><code>PASS0_SARx_CTL</code></td><td><code>SAR 基址+0x00</code></td><td>PWR_MODE / REF_SEL / ENABLED[31]</td><td>ADC 使能、参考电压源（VDDA/VREFH）与工作模式</td><td>采样全 0xFFF 检查 VREFH 电压与 ENABLED=1</td></tr>
+<tr><td><code>PASS0_SARx_CHy_SAMPLE_CTL</code></td><td><code>通道基址+0x04</code></td><td>PIN_ADDR[5:0] / SAMPLE_TIME[11:0] / PRECOND_MODE</td><td>决定采样保持窗长度（高内阻分压须加长 SAMPLE_TIME）</td><td>通道串扰或读数偏低第一时间拉长 SAMPLE_TIME</td></tr>
+<tr><td><code>PASS0_SARx_CHy_RESULT</code></td><td><code>通道基址+0x28</code></td><td>RESULT[15:0] / VALID[31]</td><td>12 位转换结果及结果有效标志</td><td>配合 TR_CTL 检查软件/TCPWM 硬件触发是否到位</td></tr>
+<tr><td><code>PASS0_SARx_CHy_INTR</code></td><td><code>通道基址+0x30</code></td><td>GRP_DONE / CH_OVERFLOW / CH_RANGE</td><td>通道组完成、溢出与越界报警标志</td><td>DMA 搬运漏帧查 CH_OVERFLOW 是否置位</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+</main></div></body></html>

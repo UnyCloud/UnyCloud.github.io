@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>1.8 运放与比较器：虚短虚断、跟随、迟滞 | 第一篇 · 电学与器件基础 | i.MX6ULL 学习手册</title>
+<meta name="description" content="从虚短虚断推出四种基本组态增益，讲清跟随器为什么能救 ADC 采样，再用板上 MAX809R 复位监控说清比较器、基准与迟滞。">
+<link rel="stylesheet" href="../../assets/style.css">
+<link rel="stylesheet" href="../../assets/book.css">
+<link rel="stylesheet" href="../../assets/mobile.css">
+</head><body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+  <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+  <div class="spacer"></div>
+  <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home" href="../../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+
+<div class="shell">
+  <aside id="sidebar"><div class="vol-h">第一篇 · 电学与器件基础</div><ol id="sideList"></ol><div class="vol-nav" id="volNav"></div></aside>
+  <main class="doc book">
+    <div class="ch-meta"><span class="lv">第一篇 · 电学基础</span><span class="sep">/</span>第 8 章<span class="sep">/</span>约 50 分钟</div>
+    <h1>运放与比较器：虚短虚断、跟随、迟滞</h1>
+    <p class="lede">运放是模拟电路里唯一一个「只要记住两条假设，就能算完 90% 电路」的器件：<b>虚短（两输入电压相等）、虚断（输入不吸电流）</b>。比较器则是它的「开关版」：不带负反馈，专门把两个电压比大小。这一章把四种组态的增益推一遍，再讲清「为什么给 ADC 采样必须先加跟随器」，最后用板上 MAX809R 复位监控做实。</p>
+
+    <div class="goals">
+      <h4>读完这一章，你应该能</h4>
+      <ol>
+        <li>说清虚短、虚断成立的前提（负反馈 + 理想运放），以及不成立时会怎样</li>
+        <li>推出跟随、同相、反相、差分四种组态的增益公式</li>
+        <li>解释跟随器为什么能解决「高源阻抗 + ADC 采样电容」的精度问题</li>
+        <li>用正反馈算比较器的迟滞窗口，理解为什么单阈值比较器会抖动</li>
+        <li>读懂板上 MAX809R：阈值、复位延时、POR_B 的低有效逻辑与 R33/C13 的作用</li>
+      </ol>
+    </div>
+
+    <h2><span class="n">1.8.1</span>两条假设：虚短与虚断</h2>
+    <p>理想运放有三个特征：<b>开环增益无穷大、输入阻抗无穷大、输出阻抗为零</b>。接上负反馈后，就得到两条黄金假设：</p>
+    <ul>
+      <li><b>虚短</b>：V<sub>+</sub> = V<sub>−</sub>。因为增益无穷大，任何微小差压都会让输出饱和；负反馈把差值压到「几乎为零」。</li>
+      <li><b>虚断</b>：I<sub>+</sub> = I<sub>−</sub> = 0。输入阻抗无穷大，不吸电流。</li>
+    </ul>
+    <p>注意前提：<b>必须闭环负反馈</b>。开环（比较器）或正反馈时虚短不成立——这是初学者最常犯的概念错误：「为什么比较器两输入不相等？」因为它们本来就不该相等。</p>
+
+    <h2><span class="n">1.8.2</span>四种组态：四条增益公式</h2>
+    <p>用虚短虚断 + 节点电流法，四种组态几行就能推完：</p>
+    <table>
+      <thead><tr><th>组态</th><th>增益</th><th>输入阻抗</th><th>典型用途</th></tr></thead>
+      <tbody>
+        <tr><td class="nm">跟随器</td><td>A = 1</td><td>极高</td><td>阻抗变换、驱动 ADC/长线</td></tr>
+        <tr><td class="nm">同相放大</td><td>A = 1 + R<sub>f</sub>/R<sub>g</sub></td><td>极高</td><td>传感器小信号放大</td></tr>
+        <tr><td class="nm">反相放大</td><td>A = −R<sub>f</sub>/R<sub>in</sub></td><td>= R<sub>in</sub></td><td>需要反相/精确增益</td></tr>
+        <tr><td class="nm">差分</td><td>A = R<sub>f</sub>/R<sub>in</sub>（四电阻匹配）</td><td>较高</td><td>抑制共模、电流采样</td></tr>
+      </tbody>
+    </table>
+    <p>推导示范（反相）：V<sub>−</sub> 虚地（=V<sub>+</sub>=0），输入电流 I=(V<sub>in</sub>−0)/R<sub>in</sub>，全部流过 R<sub>f</sub>（虚断，电流无处可去），所以 V<sub>out</sub>=0−I·R<sub>f</sub>=−V<sub>in</sub>·R<sub>f</sub>/R<sub>in</sub>。</p>
+    <p>同相组态：V<sub>−</sub>=V<sub>in</sub>，R<sub>g</sub> 与 R<sub>f</sub> 构成分压，V<sub>−</sub>=V<sub>out</sub>·R<sub>g</sub>/(R<sub>g</sub>+R<sub>f</sub>)，联立得 V<sub>out</sub>=V<sub>in</sub>(1+R<sub>f</sub>/R<sub>g</sub>)。<b>注意同相组态的增益永远 ≥1，不能小于 1</b>——想衰减就得用分压或反相组态。</p>
+
+    <h2><span class="n">1.8.3</span>跟随器：为什么它是 ADC 的「救命稻草」</h2>
+    <p>回到第 1.2 章那个事故：100k/100k 分压监测 12V，源阻抗 50k，直接接 ADC，读数随采样率跳变。原因：ADC 采样瞬间接入一个几 pF 的采样电容，需要一个「电荷包」快速充满；源阻抗太大，RC 时间常数远大于采样窗口，读数就偏低且不稳。</p>
+    <p>加一级跟随器后：</p>
+    <ul>
+      <li>运放输入阻抗极高（MΩ–GΩ 级），对分压点几乎不加载；</li>
+      <li>输出阻抗极低（几十 Ω），能在采样瞬间提供电荷；</li>
+      <li>增益为 1，不改变电压值。</li>
+    </ul>
+    <p>这就是为什么「高阻节点 + ADC」这个组合，教科书上永远画一个跟随器。判据：<b>源阻抗 × 采样电容 &gt; 采样窗口</b> 就必须加缓冲。</p>
+
+    <h2><span class="n">1.8.4</span>单电源运放：三个必须确认的边界</h2>
+    <p>板上只有 3.3V/5V 单电源，没有 ±15V，所以选运放必须确认：</p>
+    <ul>
+      <li><b>是否轨到轨（Rail-to-Rail）</b>：输入共模范围能不能到电源轨？输出能不能摆到接近 0V 与 V<sub>cc</sub>？普通运放输入到不了正电源，输出也差 1–2V。</li>
+      <li><b>共模范围</b>：同相端电压必须落在手册标明的范围内，否则虚短失效、输出反相。</li>
+      <li><b>输出摆幅与负载</b>：带 10k 与带 100Ω 的摆幅完全不同，手册会给曲线。</li>
+    </ul>
+    <p>另一个常被忽略的点：<b>单电源下「地」是 0V，信号必须偏置在中间</b>（如 V<sub>cc</sub>/2）。交流信号直接进来会被削掉负半周——这就是「单电源运放要加虚地偏置」的原因。</p>
+
+    <h2><span class="n">1.8.5</span>比较器：为什么必须加迟滞</h2>
+    <p>比较器没有负反馈，输出只有高/低两态：V<sub>+</sub> &gt; V<sub>−</sub> 输出高，反之低。问题是：<b>当输入正好在阈值附近抖动（噪声）时，输出会疯狂翻转</b>，后级计数器/中断被打爆。</p>
+    <p>解决办法是<b>正反馈迟滞</b>：把输出的一部分送回同相端，让「上升阈值」和「下降阈值」分开。以反相比较器为例，回差：</p>
+    <p style="text-align:center">ΔV = V<sub>OH</sub> × R1/(R1+R2)（近似，取决于接法）</p>
+    <p>这样噪声幅度小于 ΔV 时，输出就不会来回跳。代价是「判断变迟钝」：输入要越过更宽的窗口才动作，所以迟滞要按噪声幅度设计，不能拍脑袋取大。</p>
+    <p>另一个选择是<b>软件消抖</b>（连续采样 N 次一致才认），但硬件迟滞更快、更可靠，电源监控类场合基本都用硬件。</p>
+
+    <h2><span class="n">1.8.6</span>板上真实：MAX809R 复位监控</h2>
+    <figure class="fig">
+      <img src="../../assets/img/sch/core_p6_reset.png" alt="CORE V2.0 第 6 页 MAX809R 复位电路" loading="lazy">
+      <figcaption><b>图 1-9</b>　CORE V2.0 第 6 页原图：<b>U2 = MAX809R</b>，VDD(3) 由 DCDC_3V3 经 R31 0Ω 供电并挂 C11 104；RST(2) 经 <b>R33 0Ω</b> 输出 <b>POR_B</b>，POR_B 上挂 <b>C13 104</b> 到地。R33/C13 的作用是给这条复位线一个确定的边沿与抗扰，而不是「随便挂个电容」。<a class="zoom" href="../../assets/img/sch/core_p6_reset.png" target="_blank" rel="noopener">原图 ↗</a></figcaption>
+    </figure>
+    <p>MAX809 内部是「基准 + 比较器 + 延时」三件套：</p>
+    <ul>
+      <li>监测 VDD，当 VDD 低于阈值（R 档约 <b>2.63V</b>，S 档 2.93V、T 档 3.08V）时，RST 拉低；</li>
+      <li>VDD 恢复后，RST 继续保持低电平一段<b>复位延时</b>（典型 140–460ms，视型号），保证 SoC 时钟稳定后才放行；</li>
+      <li>输出是<b>低有效</b>（POR_B 的 _B 就是这个意思），所以 SoC 的 POR_B 脚低电平即复位。</li>
+    </ul>
+    <p>为什么用 2.63V 而不是 3.0V？因为要给 3.3V 轨的正常容差（±5% → 3.135V）留空间：阈值必须低于 3.135V 才不会误复位，又要高于 SoC 的最低工作电压，2.63V 是折中。这也解释了「为什么不能随便换型号」：S 档 2.93V 在 3.3V 掉到 3.0V 时就复位，可能过于敏感。</p>
+    <p>R33 0Ω + C13 104 形成一个小 RC（若后级有上拉，τ 取决于上拉值），主要作用是<b>抑制复位线上的窄脉冲干扰</b>，并给走线一个本地电荷；但 C13 不能取太大，否则复位释放变慢，SoC 可能错过时序。</p>
+
+    <h2><span class="n">1.8.7</span>怎么测：虚短与阈值的实测</h2>
+    <ol class="steps">
+      <li><b>验虚短</b>：给运放接成跟随器，输入 1.000V，量输出与两输入。三者应在几 mV 内一致；若差几十 mV，说明失调电压大或不是轨到轨。</li>
+      <li><b>验增益</b>：输入 0.5V，按公式算输出，实测对比；注意输入必须在共模范围内，否则结论无效。</li>
+      <li><b>验阈值</b>：用可调电源缓慢升/降 MAX809 的 VDD，记录 RST 翻转的两个电压（上升阈值与下降阈值）。若两者差很多，说明器件带迟滞（正常）；若完全一样，可能是软件/后级影响。</li>
+    </ol>
+
+    <div class="box pit">
+      <h5>三个常见错误</h5>
+      <p>① <b>把比较器当运放接负反馈</b>：比较器内部没有相位补偿，闭环会振荡。</p>
+      <p>② <b>单电源运放输入接地</b>：普通运放的共模范围到不了 0V，输入贴近地时输出会反相或锁死。</p>
+      <p>③ <b>复位线挂大电容</b>：释放变慢，SoC 在电容充电期间反复复位或进入异常启动。</p>
+    </div>
+
+    <div class="demo">
+      <div class="dh"><b>运放增益 / 比较器迟滞计算器</b><span>上面算增益与输出，下面算回差窗口</span></div>
+      <div class="db">
+        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px">
+          <div><div style="font-size:12px;color:#9fb0c7">Vin <b id="vinv" style="color:#5ff1ef">0.50</b> V</div><input id="vin" type="range" min="0" max="3.3" step="0.01" value="0.5" style="width:100%;accent-color:#5ff1ef"></div>
+          <div><div style="font-size:12px;color:#9fb0c7">R<sub>in</sub> <b id="riv" style="color:#5ff1ef">10</b> kΩ</div><input id="ri" type="range" min="1" max="100" step="0.5" value="10" style="width:100%;accent-color:#5ff1ef"></div>
+          <div><div style="font-size:12px;color:#9fb0c7">R<sub>f</sub> <b id="rfv" style="color:#5ff1ef">47</b> kΩ</div><input id="rf" type="range" min="1" max="200" step="0.5" value="47" style="width:100%;accent-color:#5ff1ef"></div>
+          <div><div style="font-size:12px;color:#9fb0c7">模式 <select id="mode" style="background:#0a1020;color:#5ff1ef;border:1px solid #2a3a55;border-radius:6px"><option value="inv">反相</option><option value="non">同相</option><option value="buf">跟随</option></select></div></div>
+        </div>
+        <div id="opOut" style="margin-top:14px;padding:14px 16px;border-radius:12px;border:1px solid rgba(95,241,239,.3);background:rgba(95,241,239,.06);font-size:13.5px;line-height:2;color:#cfdcf7"></div>
+      </div>
+    </div>
+
+    <h2><span class="n">1.8.8</span>四个选型误区</h2>
+    <ol>
+      <li><b>不看共模范围。</b>输入贴近电源轨时普通运放会失效。</li>
+      <li><b>不看输出摆幅。</b>轨到轨也要看负载，带 100Ω 时摆幅会缩。</li>
+      <li><b>用比较器做放大。</b>没有补偿，闭环振荡。</li>
+      <li><b>迟滞取太大。</b>判断变迟钝，小信号直接被吞掉。</li>
+    </ol>
+
+    <h3>练习（答案在折叠里）</h3>
+    <details class="quiz"><summary>1. 反相组态 R<sub>in</sub>=10k、R<sub>f</sub>=47k，输入 0.5V，输出多少？</summary><div class="ans">A=−47/10=−4.7，V<sub>out</sub>=−2.35V。单电源下会饱和到 0V，必须加偏置或用双电源。</div></details>
+    <details class="quiz"><summary>2. 同相组态 R<sub>g</sub>=10k、R<sub>f</sub>=47k，增益多少？</summary><div class="ans">1+47/10=5.7。</div></details>
+    <details class="quiz"><summary>3. 跟随器的输入阻抗与输出阻抗大致多少？</summary><div class="ans">输入 MΩ–GΩ 级；输出几十 Ω 以内。</div></details>
+    <details class="quiz"><summary>4. MAX809R 的 RST 是低有效还是高有效？板上为什么叫 POR_B？</summary><div class="ans">低有效；_B 后缀表示低电平有效，SoC 的 POR_B 被拉低即复位。</div></details>
+    <details class="quiz"><summary>5. 比较器不加迟滞，输入带 20mV 噪声会怎样？</summary><div class="ans">输出在阈值附近高频翻转，后级中断/计数被打爆；应加回差 &gt; 噪声峰值。</div></details>
+    <details class="quiz"><summary>6. 为什么高阻分压点接 ADC 要先加跟随器？</summary><div class="ans">ADC 采样电容需要瞬间电荷，源阻抗大则充不满；跟随器输入高阻、输出低阻，正好隔离。</div></details>
+
+    <div class="ch-nav"><a href="c07.html"><span>上一章</span><b>← 1.7 三极管与 MOS</b></a>
+      <a class="nx" id="chNavNext" href="c09.html"><span>下一章</span><b>1.9 数字电平 →</b></a></div>
+  </main>
+</div>
+<script src="../../assets/parts.js"></script><script src="../../assets/part.js"></script>
+<script>
+renderPart('p1','c08.html');
+(function(){
+  function calc(){
+    var vin=+document.getElementById('vin').value, ri=+document.getElementById('ri').value*1000;
+    var rf=+document.getElementById('rf').value*1000, mode=document.getElementById('mode').value;
+    document.getElementById('vinv').textContent=vin.toFixed(2);
+    document.getElementById('riv').textContent=(ri/1000).toFixed(1);
+    document.getElementById('rfv').textContent=(rf/1000).toFixed(1);
+    var A = mode==='inv' ? -rf/ri : mode==='non' ? 1+rf/ri : 1;
+    var vout=A*vin, sat = vout>3.3? '（超出 3.3V，实际饱和）' : vout<0? '（低于 0V，单电源下饱和）':'';
+    document.getElementById('opOut').innerHTML=
+      '<b style="color:#eaf3ff;font-size:15px">增益 A = '+A.toFixed(3)+'　输出 = '+vout.toFixed(3)+' V</b>'+sat+'<br>'+
+      '输入阻抗：'+(mode==='inv'?(ri/1000).toFixed(1)+' kΩ（=R<sub>in</sub>）':'极高（MΩ 级）')+'<br>'+
+      (mode==='non'?'同相增益不能小于 1；要衰减只能分压或反相。':'反相组态输入阻抗由 R<sub>in</sub> 决定，高阻信号要加缓冲。')+
+      '<br><span style="color:#6f7f9c;font-size:11.5px">单电源运放必须做 V<sub>cc</sub>/2 偏置，否则负半周被削掉。</span>';
+  }
+  ['vin','ri','rf'].forEach(function(id){document.getElementById(id).addEventListener('input',calc)});
+  document.getElementById('mode').addEventListener('change',calc);
+  calc();
+})();
+</script>
+</body></html>

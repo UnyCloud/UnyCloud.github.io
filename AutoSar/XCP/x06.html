@@ -1,0 +1,1615 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta name="robots" content="noindex, nofollow">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>x06 · 硬件 Overlay 原理与实战（TC3xx OVC）| XCP 从零到大神</title>
+  <link rel="stylesheet" href="assets/xcp.css">
+  <script src="assets/xcp-stage.js"></script>
+  <script src="assets/xcp-labs.js"></script>
+  <script src="assets/xcp-nav.js" defer></script>
+</head>
+<body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+  <div class="brand"><span class="dot"></span>XCP 从零到大神</div>
+  <div class="spacer"></div>
+  <button type="button" class="top-btn" data-open-search>🔍 搜索 (/)</button>
+  <label for="navChk" class="nav-btn">☰ 目录</label>
+  <a class="top-btn" href="index.html">⌂ 总目录</a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+  <aside id="sidebar" aria-label="XCP 教程目录">
+    <div class="vol-h">XCP 从零到大神 · 15 章</div>
+    <ol>
+      <li><a href="index.html"><span class="no">目录</span><span>全书总目录与学习路线</span></a></li>
+      <li><a href="x00.html"><span class="no">x00</span><span>XCP 是什么：3 分钟直觉入门</span></a></li>
+      <li><a href="x01.html"><span class="no">x01</span><span>汽车标定与测量全景</span></a></li>
+      <li><a href="x02.html"><span class="no">x02</span><span>XCP 协议基石与报文帧解剖</span></a></li>
+      <li><a href="x03.html"><span class="no">x03</span><span>主从握手、连接与保护解锁</span></a></li>
+      <li><a href="x04.html"><span class="no">x04</span><span>在线测量：Polling vs DAQ vs STIM</span></a></li>
+      <li><a href="x05.html"><span class="no">x05</span><span>在线标定与页切换 CAL / PAG</span></a></li>
+      <li><a href="x06.html" class="active" aria-current="page"><span class="no">x06</span><span>硬件 Overlay 原理与实战</span></a></li>
+      <li><a href="x07.html"><span class="no">x07</span><span>ECU 刷写 PGM 与内存布局</span></a></li>
+      <li><a href="x08.html"><span class="no">x08</span><span>A2L 描述文件深度解析</span></a></li>
+      <li><a href="x09.html"><span class="no">x09</span><span>传输层详解：CAN/CAN-FD 与以太网</span></a></li>
+      <li><a href="x10.html"><span class="no">x10</span><span>AUTOSAR BSW 中的 XCP 栈</span></a></li>
+      <li><a href="x11.html"><span class="no">x11</span><span>上位机实战：CANape 与自建客户端</span></a></li>
+      <li><a href="x12.html"><span class="no">x12</span><span>高频踩坑、故障诊断与量产边界</span></a></li>
+      <li><a href="x13.html"><span class="no">x13</span><span>参考资料与官网索引</span></a></li>
+      <li><a href="x14.html"><span class="no">x14</span><span>XCP 命令大字典（全 62 条）</span></a></li>
+    </ol>
+  </aside>
+  <main class="doc">
+    <div class="doc-kicker">x06 · 全书核心硬核章 · TC3xx Data Access Overlay (OVC)</div>
+    <h1>硬件 <em>Overlay</em> 原理与实战</h1>
+    <div class="doc-meta">
+      <span class="meta-pill">先修：x05（PAG）· x03（解锁）</span>
+      <span class="meta-pill">依据：AURIX TC3xx UM v2.0 §5.3.9 + Infineon KBA [R8][R9][R10] + ASAM XCP V1.3 §4.4 / §7.5.3</span>
+      <span class="meta-pill">4 张离线 PlantUML 图 · 5 个交互实验 · 12 道场景自测 · 附 C / 链接脚本 / Python 下载</span>
+    </div>
+    <p class="lede">
+      上一章你学会了发 <a href="x14.html#cmd-SET_CAL_PAGE"><code>SET_CAL_PAGE (0xEB)</code></a> 把 ECU 从参考页（Flash）切到工作页（RAM）。但你有没有停下来想过一个让人头皮发麻的底层问题：C 代码里写死了 <code>const float VzcTorqueLim = 50.0f;</code>，链接器把它钉死在 PFlash 地址 <code>0x80081020</code>，汇编指令直接按 <code>0x80081020</code> 取数——<strong>代码一行没改、指针也没换，CPU 凭什么突然读到了 RAM 里的 <code>65.0f</code>？</strong>本章彻底拆穿车规多核 MCU 的“硬件偷梁换柱”魔术：<strong>Overlay（OVC）</strong>，并把它从寄存器位、地址手算、字节级 XCP Trace，一路推到 Slave 侧 C 驱动、多核一致性与量产收口。
+    </p>
+
+    <div class="callout ref">
+      <div class="callout-title">1 分钟生活类比：给印好的教科书贴“透明便签”</div>
+      <div>
+        把 PFlash 想象成一本已经印刷装订好的教科书，字印在纸上改不了（擦写 Flash 必须整块擦除且耗时毫秒级，运行时绝对不能擦）。<strong>硬件 Overlay</strong> 相当于在教科书的第 80~81 页上贴了一张半透明可擦写便签（RAM）：
+        <ul style="margin:6px 0 0;padding-left:20px;">
+          <li><strong>打开 Overlay（切到工作页 Page 1）</strong>：你的眼睛（CPU）翻到第 80 页第 20 行（地址 <code>0x80081020</code>）时，硬件自动把视线折射到便签上的同一行，读到用铅笔改好的 <code>65.0</code>；</li>
+          <li><strong>关闭 Overlay（切回参考页 Page 0）</strong>：撕掉便签，视线重新直达原书印刷字，瞬间恢复 <code>50.0</code>；</li>
+          <li><strong>全程零改动</strong>：原书一个字没刮花，读者的翻书动作（算法代码）也一行不用改！</li>
+        </ul>
+        类比到此为止——它解释不了“便签只对用眼睛读的人生效，对用扫描仪（DMA）的人无效”，也解释不了“便签必须贴在 64 KB 整页边界上”。这些才是本章的重点。
+      </div>
+    </div>
+
+    <h2 id="goals">零、学习目标、先修与“读完你能做什么”</h2>
+    <p>
+      <strong>先修</strong>：读过 <a href="x05.html#pag-concept">x05 · PAG 页切换机制</a>（Segment / Page、<code>SET_CAL_PAGE</code> 的 Mode 位）与 <a href="x03.html#seed-key-rules">x03 · Seed&amp;Key 解锁</a>（CAL_PAG 资源默认被保护）；会读十六进制 CAN 帧；了解 C 的位运算与 <code>volatile</code>。
+    </p>
+    <p><strong>读完本章你应当能（每条都有对应的算例、Trace 或实验可自检）</strong>：</p>
+    <ol>
+      <li><strong>选型</strong>：向评审会说清为什么 VZC-1 选“硬件 Overlay”而不是“纯 RAM / 指针 / ETK”，并给出各方案的代价（§一）。</li>
+      <li><strong>读寄存器</strong>：不看手册说出 <code>OTAR[27:5]</code>、<code>OMASK[16:5]</code>、<code>RABR.OBASE[21:5]/OMEM[27:24]/OVEN[31]</code>、<code>SCU_OVCENABLE</code>、<code>SCU_OVCCON</code> 的位域与写保护差异（§二）。</li>
+      <li><strong>手算</strong>：给定“Flash 基址 + 窗口大小 + RAM 基址”，在纸上写出 3 个 32 位寄存器值，并判定任意地址是否命中、命中后落到哪里；识别未对齐、跨界两类陷阱（§三）。</li>
+      <li><strong>划红线</strong>：不假思索地回答“DMA 行不行？取指行不行？量产芯片有没有 EMEM？LMU 能放多大？”（§二-B）。</li>
+      <li><strong>读 Trace</strong>：逐字节解释 <code>GET_SEGMENT_INFO / GET_PAGE_INFO / COPY_CAL_PAGE / SET_CAL_PAGE / SET_SEGMENT_MODE</code> 的请求与响应，并说出每一帧在 ECU 内部触发了哪个寄存器动作（§五）。</li>
+      <li><strong>写驱动</strong>：独立写出 <code>CalAdapter_OvcInit / CopyCalPage / SetCalPage</code>，含 Safety Endinit 解锁、D-Cache 失效与读回校验，并知道哪里<em>不该</em>解锁（§六）。</li>
+      <li><strong>算时间</strong>：估算 64 KB 工作页用 CPU memcpy、DMA、逐帧 DOWNLOAD 各需多久（§七）。</li>
+      <li><strong>防事故</strong>：处理 D-Cache 陈旧数据、多核“半新半旧”、Block 不足、MPU 防踩、ASIL CRC 与量产关闭（§八~§十）。</li>
+    </ol>
+
+    <h2 id="four-schemes">一、为什么量产域控偏爱硬件 Overlay？四种在线标定方案深评</h2>
+    <p>
+      在汽车电子工程里，实现“不停机在线修改标定常量”一共有四条主流技术路线。很多新人一上来就问“为什么不直接把参数定义成普通 RAM 全局变量？”——把下面这张横向对比表看懂，你就真正理解车规架构师的取舍了：
+    </p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead>
+          <tr><th>方案</th><th>实现原理</th><th>RAM 占用</th><th>代码侵入度</th><th>多核原子切页</th><th>量产安全与成本</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>1. 纯 RAM 标定</strong></td>
+            <td>所有标定量干脆放 <code>.data</code> 段，上电启动代码从 Flash 拷进普通 SRAM，XCP 直接改 SRAM</td>
+            <td>高（哪怕不标定也常驻消耗 SRAM）</td>
+            <td>低（去掉 <code>const</code>）</td>
+            <td>不支持标准双页秒切（没有“参考页”可回退）</td>
+            <td>量产车 RAM 紧张且易被野指针踩坏，一般只用于极简原型板</td>
+          </tr>
+          <tr>
+            <td><strong>2. 软件指针法<br>(AUTOSAR 单/双指针)</strong></td>
+            <td>每个 SWC 通过指针结构体 <code>pCal-&gt;TorqueLim</code> 访问标定量；切页时改指针指向 RAM 副本</td>
+            <td>中（按需拷入工作页）</td>
+            <td><strong>高</strong>（每处查表多一次间接寻址，破坏常量内联/折叠优化）</td>
+            <td>弱（多核同时换多个指针需自建锁/帧同步）</td>
+            <td><strong>无硬件依赖</strong>，适合不带 OVC 的 Cortex-M/R 芯片</td>
+          </tr>
+          <tr>
+            <td><strong>3. 硬件 Overlay<br>(如 TC3xx OVC)</strong></td>
+            <td>标定量保持 <code>const</code> 编进 PFlash；标定时开启 OVC 硬件比较器，总线级把 Flash 读写地址重定向到 EMEM/LMU</td>
+            <td>量产零占用（ED 仿真芯片有专用 EMEM；量产芯片可借用 LMU/DLMU）</td>
+            <td><strong>零侵入</strong>（算法按普通 <code>const</code> 编译，无额外指令）</td>
+            <td><strong>硬件级单次写切换</strong>（一次写 <code>SCU_OVCCON</code> 选中多核，见 §九对“同拍”的精确含义）</td>
+            <td><strong>动力/底盘/域控常见做法</strong>；下电或关 OVC 立刻回归 Flash 出厂值</td>
+          </tr>
+          <tr>
+            <td><strong>4. 外部仿真器<br>(ETK / XETK 类)</strong></td>
+            <td>通过专用调试/仿真接口挂外部标定探头与双口 RAM，由探头在总线上截获并替换数据</td>
+            <td>外部硬件自带大容量 RAM</td>
+            <td>零侵入</td>
+            <td>极佳（探头侧完成）</td>
+            <td>硬件成本与线束/接口占用远高于其它方案（工程经验，非标准要求），多用于发动机类高带宽标定</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>1.1 每条路线的“真实代价”拆解</h3>
+    <ul>
+      <li><strong>纯 RAM</strong>：最大问题不是 RAM 贵，而是<em>失去了参考页</em>。XCP 的 PAG 模型要求“Page 0 永远存在并保存初始数据”（ASAM XCP V1.3 §4.4.3），纯 RAM 方案要么再多放一份 Flash 镜像（等于 2 倍 RAM），要么放弃“一键回退出厂值”。野指针越界写入也会直接污染唯一的一份标定数据。</li>
+      <li><strong>指针法</strong>：每次读 <code>pCal-&gt;k</code> 都是“先取指针、再取数据”两次访存。更隐蔽的是编译器无法再把 <code>const</code> 参数当编译期常量折叠；一个 1 ms 任务里读 200 个参数，就多 200 次依赖加载。多核场景下，CPU0/1/2 各自持有指针，切页时三核指针必须一致——这本身就需要一个同步协议，工作量不比写 OVC 驱动小。</li>
+      <li><strong>硬件 Overlay</strong>：代价集中在“<em>硬件边界</em>与<em>缓存一致性</em>”，即本章后面要讲透的红线与 D-Cache 问题；一旦驱动写对，应用层完全无感，且“量产关闭”极简单（不使能即可）。</li>
+      <li><strong>ETK</strong>：性能最好，但依赖外部硬件与芯片上的仿真接口，批量台架/整车长时间路试难以普及；同时 ED 芯片（Emulation Device）本身就是为此类工具设计的。</li>
+    </ul>
+    <div class="callout ref">
+      <div class="callout-title">VZC-1 的选型结论（理由写进评审纪要）</div>
+      <div>
+        VZC-1 为三核区域控制器：① 标定量约 64 KB，三核都会读，且要求“一键秒回出厂值”→ 排除纯 RAM；② 控制环最短 5 ms，但存在更短的内部环，不愿为 200+ 参数增加间接寻址 → 排除指针法；③ 台架/路试以 CAN-FD 为主，不引入专用探头 → 排除 ETK；④ 开发阶段使用 ED 样件（EMEM），量产样件 PD 可退化到 LMU，同一份驱动、仅 <code>OMEM</code> 字段不同 → <strong>选硬件 Overlay</strong>。
+      </div>
+    </div>
+
+    <h2 id="tc3xx-ovc">二、AURIX TC3xx OVC 硬件全景与硬边界</h2>
+    <p>
+      以车规多核标杆芯片 <strong>Infineon AURIX TC3xx</strong>（TC37x / TC38x / TC39x）为例，每个 TriCore 内核（<code>CPU0 ~ CPU5</code>，视型号而定）的数据存储接口（DMI）内部都集成了一套独立的 <strong>Data Access Overlay（OVC）</strong> 硬件单元：
+    </p>
+    <ul>
+      <li>每核内置 <strong>32 个独立重映射块（Block 0 ~ Block 31）</strong>；</li>
+      <li>每个块支持 <strong>32 B 到 128 KB</strong> 之间任意 <strong>2 的整数次幂</strong> 窗口大小（13 种档位，见 §三）；</li>
+      <li>被覆盖的“目标内存（Target）”必须是 NVM 类地址：KBA 列出 PFlash（<code>0x8...</code> Cached 或 <code>0xA...</code> Non-Cached）、OLDA、EBU；<strong>DFlash 未被列入，不要假设可用</strong>；</li>
+      <li>重定向落脚的“源内存（Overlay Memory）”由 <code>RABR.OMEM</code> 选择：各核 <code>DSPR/PSPR</code>（<code>0h~5h</code>）、全局 <code>LMU</code>（<code>8h</code>）、仿真扩展内存 <code>EMEM</code>（<code>9h</code>，仅 ED）或 <code>EBU</code>（<code>Ah</code>）；</li>
+      <li>“只拦读写数据访问”：KBA 明确“Only read and write data accesses can be redirected”。</li>
+    </ul>
+
+    <figure class="puml-fig">
+      <div class="fig-head">
+        <span>图 6-1 · TC3xx 硬件 Overlay (OVC) 总线地址重定向架构</span>
+        <span>diagrams/06_tc3xx_overlay_architecture.svg</span>
+      </div>
+      <div class="fig-scroll">
+        <img src="diagrams/06_tc3xx_overlay_architecture.svg" alt="TC3xx 硬件 Overlay 架构图">
+      </div>
+      <figcaption>读图要点：自上而下是“CPU 数据读 → D-Cache（Hit 则绕过 OVC）→ 每核 32 块比较器 → PFlash 或 EMEM/LMU”。右侧 SCU 的 <code>OVCENABLE</code>（需 Safety Endinit）与 <code>OVCCON</code>（不需）分别负责“总开关”和“运行时原子切页”。DMA 与取指走红色旁路，永远读到原始 Flash。</figcaption>
+    </figure>
+
+    <h3 id="hw-boundaries">2.1 三条必须死记的硬件硬约束（踩中任意一条直接调几天！）</h3>
+    <div class="callout pitfall">
+      <div class="callout-title">红线 1–3（每条都对应一个真实的现场事故模式）</div>
+      <div>
+        <ol style="margin:6px 0 0;padding-left:20px;">
+          <li><strong>OVC 只拦截 CPU 的“数据访问”，不拦截指令取指与 DMA！</strong>——想把一段被 DMA 搬运的查表数据放进 Overlay 区是徒劳的，DMA 绕过 CPU DMI，读到的永远是原始 PFlash；同理，也不能用 OVC 在运行时“热替换函数代码”。这条红线有一个反向的好处：<strong>DMA 恰好是“看真 Flash”的后门</strong>（§七 用它做安全拷贝）。</li>
+          <li><strong>EMEM（<code>OMEM = 9h</code>）仅存在于仿真/标定芯片（ED，Emulation Device）！</strong>——量产芯片（PD，Production Device）硬件上没有 EMEM SRAM，在量产样件上强行写 <code>0xB900_0000</code> 会直接进 Bus Error 类 Trap。量产芯片需要临时标定时，必须把 <code>OMEM</code> 改为 <code>8h</code>（LMU/DLMU 空间，例如 <code>0xB004_0000</code>）或预留的空闲 DSPR。</li>
+          <li><strong>同一核内同时激活的多个 Block，目标窗口不得互相重叠。</strong>重叠时哪个块优先取决于硬件仲裁，易造成部分参数被错误 RAM 遮蔽；应在初始化时用区间断言（§六 <code>CalAdapter_OvcInit</code> 里的 <code>Vzc_BlkOk</code>）提前拒绝。<em>（本条属工程规范，手册未给出重叠时的行为保证，因此要靠软件规避。）</em></li>
+        </ol>
+      </div>
+    </div>
+
+    <h3 id="ed-vs-pd">2.2 ED 与 PD：EMEM 与替代 RAM 的容量账</h3>
+    <p>
+      TC39xB UM 的内存映射中，EMEM 以 <code>EMEMRAM0~3</code> 四个 1 MB 的 SRI 从接口出现：Cached 视图在 <code>0x9900_0000</code> 起，Non-Cached 视图在 <code>0xB900_0000</code> 起（段 9 与段 11，UM Memory Maps）。这是 VZC-1 工作页落在 <code>0xB900_0000</code> 的来源。但<strong>只有 ED 芯片真正焊有这块 RAM</strong>。量产 PD 可用的替代落脚点来自同一张内存映射（KBA 内存映射表，TC39x）：
+    </p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>OMEM</th><th>落脚存储器</th><th>NC 视图地址（TC39x）</th><th>单块容量</th><th>适用性与限制</th></tr></thead>
+        <tbody>
+          <tr><td><code>9h</code></td><td>EMEM（ED 仿真芯片）</td><td><code>0xB900_0000</code> 起（EMEMRAM0~3 各 1 MB）</td><td>MB 级（具体以 ED 型号为准）</td><td>VZC-1 开发样件首选；<strong>PD 上不存在</strong></td></tr>
+          <tr><td><code>8h</code></td><td>LMU0 / LMU1 / LMU2</td><td><code>0xB004_0000</code> / <code>0xB008_0000</code> / <code>0xB00C_0000</code></td><td>各 256 KB</td><td>128 KB 工作页占掉半块 LMU；LMU 被所有核/DMA 共享，注意总线带宽与 ECC 初始化（工程经验）</td></tr>
+          <tr><td><code>8h</code></td><td>DLMU0~3（CPU4/5 另有）</td><td><code>0xB000_0000</code> / <code>0xB001_0000</code> / <code>0xB002_0000</code> / <code>0xB003_0000</code></td><td>各 64 KB</td><td>仅够一个 64 KB 块；DLMU 属于某个核，对属核快、对他核慢；KBA 提示：启用 D-Cache 时 DSPR/DLMU 作为 Overlay 存储可能使重定向失效，须按 §八处理</td></tr>
+          <tr><td><code>0h~5h</code></td><td>CPUx DSPR / PSPR</td><td>由核本地映射决定</td><td>数十~数百 KB（随型号）</td><td>最快，但直接挤占该核的算法 RAM；通常只在 128 KB 以下小标定集合上使用</td></tr>
+          <tr><td><code>Ah</code></td><td>EBU 外部总线</td><td>外部地址</td><td>外部器件决定</td><td>需要外挂 RAM，量产极少使用</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      <strong>VZC-1 的容量结论</strong>：Segment 0 目前 64 KB，仅占 1 个 64 KB 块；ED 上走 EMEM，PD 样件走 LMU0 的前 64 KB（<code>0xB004_0000</code>）。若后续需要扩到 128 KB（链接脚本已预留 <code>PFLASH_CAL = 128K</code> 与 <code>ASSERT ≤ 131072</code>），在 LMU 上也只是再占 64 KB，仍不超过单块 LMU 的 256 KB。
+    </p>
+    <div class="callout warn">
+      <div class="callout-title">别被“Memory Overlay”这个名字骗了：OVC 不是 MMU</div>
+      <div>
+        OVC 没有“页表”“权限位”“按进程隔离”这些概念；它只是一个<strong>按地址范围比较并改写高位地址</strong>的组合逻辑，外加每块一个 <code>OVEN</code> 使能位。因此：窗口不能比 128 KB 大（要用多块拼）；没有“写保护”（CPU 对窗口内地址的<em>写</em>同样会被重定向进 RAM，见 §十 MPU 专题）；没有“按核不同映射”之外的任何灵活性。
+      </div>
+    </div>
+
+    <h2 id="ovc-regs">三、寄存器级逐位拆解：6 类寄存器 + 地址表</h2>
+    <p>
+      下面把 TC3xx 的 4 类<strong>每核私有寄存器</strong>与 2 个<strong>SCU 全局控制寄存器</strong>按真实位号拆开讲清（已对照 <code>TC39xB UM v2.0</code> 寄存器索引、<code>TC3xx_overlay_KBA</code> 与 iLLD 头文件的字段命名）：
+    </p>
+
+    <h3 id="ovc-addr">3.1 地址表：每核 SFR 基址 + 偏移</h3>
+    <p>
+      UM 寄存器索引给出核内偏移：<code>CPUx_OSEL = 0x0FB00</code>，<code>CPUx_RABRi = 0x0FB10 + i×12</code>，<code>CPUx_OTARi = 0x0FB14 + i×12</code>，<code>CPUx_OMASKi = 0x0FB18 + i×12</code>（i = 0..31，步长 12 字节即 0xC）。核 SFR 基址由内存映射“Overlay Block Control registers (CPUx)”所在的 128 KB 窗口给出：CPU0 = <code>0xF880_0000</code>，CPU1 = <code>0xF882_0000</code>，CPU2 = <code>0xF884_0000</code>，以此类推（每核 +0x2_0000）。SCU 基址 <code>0xF003_6000</code>：<code>SCU_OVCENABLE = +0x01E0</code>，<code>SCU_OVCCON = +0x01E4</code>。
+    </p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>寄存器</th><th>CPU0 绝对地址</th><th>CPU1 绝对地址</th><th>CPU2 绝对地址</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr><td><code>CPUx_OSEL</code></td><td><code>0xF880_FB00</code></td><td><code>0xF882_FB00</code></td><td><code>0xF884_FB00</code></td><td>块选择掩码</td></tr>
+          <tr><td><code>CPUx_RABR0</code></td><td><code>0xF880_FB10</code></td><td><code>0xF882_FB10</code></td><td><code>0xF884_FB10</code></td><td>Block 0 的 RAM 基址/存储器选择</td></tr>
+          <tr><td><code>CPUx_OTAR0</code></td><td><code>0xF880_FB14</code></td><td><code>0xF882_FB14</code></td><td><code>0xF884_FB14</code></td><td>Block 0 的 Flash 目标基址</td></tr>
+          <tr><td><code>CPUx_OMASK0</code></td><td><code>0xF880_FB18</code></td><td><code>0xF882_FB18</code></td><td><code>0xF884_FB18</code></td><td>Block 0 的窗口大小掩码</td></tr>
+          <tr><td><code>CPUx_RABR1 / OTAR1 / OMASK1</code></td><td><code>…FB1C / FB20 / FB24</code></td><td>同左（基址换算）</td><td>同左</td><td>Block 1（+12 字节步进）</td></tr>
+          <tr><td><code>CPUx_RABR31 / OTAR31 / OMASK31</code></td><td><code>…FC84 / FC88 / FC8C</code></td><td>同左</td><td>同左</td><td>最后一块（0xFB10 + 31×12 = 0xFC84）</td></tr>
+          <tr><td><code>SCU_OVCENABLE</code></td><td colspan="3"><code>0xF003_61E0</code>（全局，仅此一份）</td><td>读 U,SV；写 SV,SE,P0；复位类型 Application Reset</td></tr>
+          <tr><td><code>SCU_OVCCON</code></td><td colspan="3"><code>0xF003_61E4</code>（全局，仅此一份）</td><td>读 U,SV；写 SV,P0；复位类型 Application Reset</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>3.2 逐位表</h3>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead>
+          <tr><th>寄存器（作用域）</th><th>关键位域（精确位号）</th><th>写保护权限</th><th>工程职责与易错细节</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>CPUx_OSEL</code><br><small>每核 1 个</small></td>
+            <td><code>[31:0]</code> 每位对应一个 Block</td>
+            <td>核 SFR（需特权访问，见 UM）</td>
+            <td>32 位块选择掩码：<code>bit k = 1</code> 表示下一次 <code>OVCCON.OVSTRT</code> 要激活 Block k；<code>bit k = 0</code> 的块会被<strong>去激活</strong>（OVSTRT 描述为“选中的激活、其余的去激活”，它是<em>全集</em>语义而非增量）。<strong>每颗会读标定量的 CPU 核都要各自配一份！</strong></td>
+          </tr>
+          <tr>
+            <td><code>CPUx_BLK[k].OTAR</code><br><small>每核 32 个</small></td>
+            <td><code>[31:28]</code> 保留（被忽略）<br><code>TBASE[27:5]</code> (23 bit)<br><code>[4:0]</code> 固定 0</td>
+            <td>核 SFR</td>
+            <td>被覆盖目标 Flash 的基准地址（<code>addr &gt;&gt; 5</code> 后放入 TBASE）。因为<strong>高 4 位 <code>[31:28]</code> 被硬件忽略</strong>，无论代码访问 Cached <code>0x8008_xxxx</code> 还是 Non-Cached <code>0xA008_xxxx</code>，都会被同一条 <code>OTAR</code> 命中！低 5 位恒 0，决定最小块粒度为 32 B。</td>
+          </tr>
+          <tr>
+            <td><code>CPUx_BLK[k].OMASK</code><br><small>每核 32 个</small></td>
+            <td><code>[31:17]</code> 保留<br><code>OMASK[16:5]</code> (12 bit)<br><code>[4:0]</code> 固定 0</td>
+            <td>核 SFR</td>
+            <td>窗口大小位掩码：位为 <code>1</code> 表示该地址位参与比较，位为 <code>0</code> 表示作为块内偏移直接透传。<code>0xFFF</code> = 32 B，<code>0x800</code> = 64 KB，<code>0x000</code> = 128 KB。</td>
+          </tr>
+          <tr>
+            <td><code>CPUx_BLK[k].RABR</code><br><small>每核 32 个</small></td>
+            <td><code>OVEN[31]</code> (1 bit)<br><code>[30:28]</code> 保留<br><code>OMEM[27:24]</code> (4 bit)<br><code>[23:22]</code> 保留<br><code>OBASE[21:5]</code> (17 bit)<br><code>[4:0]</code> 固定 0</td>
+            <td>核 SFR</td>
+            <td>重定向源 RAM 寄存器：<code>OBASE</code> 是<strong>所选存储器内部的偏移</strong>（<code>addr &gt;&gt; 5</code> 取低 17 位，故最大覆盖 4 MB 偏移）；<code>OMEM</code> 选存储器类型（下表）；<code>OVEN</code> 是块激活状态，由 <code>OVSTRT / OVSTP</code> 置/清，<strong>初始化时写 0，不要自己写 1</strong>。</td>
+          </tr>
+          <tr>
+            <td><code>SCU_OVCENABLE</code><br><small>全局偏移 <code>0x01E0</code></small></td>
+            <td><code>OVEN0..OVEN5</code> (bits <code>[5:0]</code>)</td>
+            <td><strong><code>SV, SE, P0</code></strong><br>（需解 Safety Endinit！）</td>
+            <td>全局每核 OVC 总开关（OVCx 是否被允许启动）。必须先解锁 <strong>Safety Endinit</strong> 再写入，否则写操作静默失效或触发保护 Trap；通常上电初始化写一次后即重锁。复位类型为 Application Reset，<strong>应用复位后会回到 0，需重新使能</strong>。</td>
+          </tr>
+          <tr>
+            <td><code>SCU_OVCCON</code><br><small>全局偏移 <code>0x01E4</code></small></td>
+            <td><code>CSEL0..5 [5:0]</code><br><code>OVSTRT [16]</code><br><code>OVSTP [17]</code><br><code>DCINVAL [18]</code><br><code>OVCONF [24]</code><br><code>POVCONF [25]</code></td>
+            <td><strong><code>SV, P0</code></strong><br>（<strong>无需 Safety Endinit！</strong>）</td>
+            <td><strong>运行时切页总控器</strong>：一次写入同时选中 <code>CSEL0..5</code> 多颗核，并联动启动（<code>OVSTRT</code>）/停止（<code>OVSTP</code>）与 <strong>失效数据缓存（<code>DCINVAL</code>）</strong>。<code>CSELx/OVSTRT/OVSTP/DCINVAL/POVCONF</code> 为只写位（读回 0），<code>OVCONF</code> 可读写。社区文章常把 <code>OVCCON</code> 与 <code>OVCENABLE</code> 混为一谈说都要解 SE，按 UM 寄存器表只有 <code>OVCENABLE</code> 需要 <code>SE</code>。</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <figure class="puml-fig">
+      <div class="fig-head">
+        <span>图 6-2 · OTAR / OMASK / RABR 32-bit 位域与地址重映射拼接原理</span>
+        <span>diagrams/x06_rabr_otar_omask_bits.svg</span>
+      </div>
+      <div class="fig-scroll">
+        <img src="diagrams/x06_rabr_otar_omask_bits.svg" alt="OTAR OMASK RABR 位域与地址拼接图">
+      </div>
+      <figcaption>读图要点：上半是三个寄存器的位布局（OTAR 的 [31:28] 被忽略、OMASK 只有 [16:5] 有效、RABR 把 OVEN/OMEM/OBASE 打包）；下半用 <code>VzcTorqueLim</code> 的真实地址走一遍“窗口比较 → 高位替换 → 低位透传”。注意输出地址的 [31:28] 保留了缓存属性：0x8→0x9、0xA→0xB。</figcaption>
+    </figure>
+
+    <h3 id="omem-table">3.3 RABR.OMEM[27:24] 完整编码表</h3>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>OMEM</th><th>十进制</th><th>落脚存储器</th><th>NC 视图基址</th><th>谁能用</th></tr></thead>
+        <tbody>
+          <tr><td><code>0h</code></td><td>0</td><td>CPU0 DSPR/PSPR</td><td>核本地</td><td>所有型号</td></tr>
+          <tr><td><code>1h</code></td><td>1</td><td>CPU1 DSPR/PSPR</td><td>核本地</td><td>所有型号</td></tr>
+          <tr><td><code>2h</code></td><td>2</td><td>CPU2 DSPR/PSPR</td><td>核本地</td><td>≥ 3 核型号</td></tr>
+          <tr><td><code>3h / 4h / 5h</code></td><td>3 / 4 / 5</td><td>CPU3 / CPU4 / CPU5 DSPR/PSPR</td><td>核本地</td><td>核数足够的型号（TC39x 6 核）</td></tr>
+          <tr><td><code>6h / 7h</code></td><td>6 / 7</td><td>保留</td><td>—</td><td>KBA 未定义，<strong>不要使用</strong></td></tr>
+          <tr><td><code>8h</code></td><td>8</td><td>LMU（含 DLMU/LMU 空间）</td><td><code>0xB000_0000</code> 起</td><td>PD 与 ED 均可</td></tr>
+          <tr><td><code>9h</code></td><td>9</td><td>EMEM</td><td><code>0xB900_0000</code> 起</td><td><strong>仅 ED</strong></td></tr>
+          <tr><td><code>Ah</code></td><td>10</td><td>EBU</td><td>外部</td><td>需外挂 RAM</td></tr>
+          <tr><td><code>Bh~Fh</code></td><td>11~15</td><td>保留</td><td>—</td><td>不要使用</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      因此 <code>RABR</code> 的最终值 = <code>(OMEM &lt;&lt; 24) | (ram_nc_addr &amp; 0x003F_FFE0)</code>。注意 <code>OBASE</code> 里只放 <strong>0xB.../0x9... 之后的偏移</strong>（<code>&amp; 0x003FFFE0</code> 正好丢掉高位，留下 22 位地址偏移中的 [21:5]），这就是为什么 <code>0xB9000000 → OBASE=0</code>，而 <code>0xB0044000 → OBASE=0x44000&gt;&gt;5</code>。
+    </p>
+
+    <h3 id="ovccon-semantics">3.4 OVCCON 的动作语义（按位）</h3>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>位</th><th>名称</th><th>读/写</th><th>语义</th></tr></thead>
+        <tbody>
+          <tr><td><code>[5:0]</code></td><td><code>CSEL0..CSEL5</code></td><td>只写</td><td>本次写要作用到哪些核；1=作用于该核，0=该核不受影响。<strong>三核都读标定量就必须 <code>CSEL0|CSEL1|CSEL2 = 0x07</code></strong></td></tr>
+          <tr><td><code>[16]</code></td><td><code>OVSTRT</code></td><td>只写</td><td>对每个被选核：激活其 <code>OSEL</code> 选中的块（并去激活未选中的块），对应 <code>RABR.OVEN</code> 置 1。按 UM 描述，同一次写若 <code>OVSTP</code> 也为 1，则 <code>OVSTRT</code> 不生效</td></tr>
+          <tr><td><code>[17]</code></td><td><code>OVSTP</code></td><td>只写</td><td>对每个被选核：去激活全部 Overlay 块，并清除各块 <code>RABR.OVEN</code>。回到参考页（Page 0）</td></tr>
+          <tr><td><code>[18]</code></td><td><code>DCINVAL</code></td><td>只写</td><td>对每个被选核：失效 DMI 的数据缓存。<strong>仅失效、不回写</strong>：若该核有脏的 cached RAM 行，其最近的写会丢失（按 UM 描述，须读者对照原文核实），所以 VZC-1 约定“可写数据只放 DSPR / 非缓存区”</td></tr>
+          <tr><td><code>[24]</code></td><td><code>OVCONF</code></td><td>读/写</td><td>“块寄存器已配置完毕”握手位：调试工具（外部）配置完块寄存器后置 1，应用侧据此启动；0=尚未配置或已启动</td></tr>
+          <tr><td><code>[25]</code></td><td><code>POVCONF</code></td><td>只写</td><td><code>OVCONF</code> 的写保护开关：本次写 <code>POVCONF=1</code> 才允许改 <code>OVCONF</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      VZC-1 里用到的两个关键写值（均已手算）：<strong>启动 Page 1</strong>：<code>0x07 | (1&lt;&lt;16) | (1&lt;&lt;18) = 0x0005_0007</code>；<strong>停止回 Page 0</strong>：<code>0x07 | (1&lt;&lt;17) | (1&lt;&lt;18) = 0x0006_0007</code>。图 6-4 的时序图里写的正是这两个常数。
+    </p>
+
+    <h2 id="match-math">四、地址匹配公式、13 档 OMASK 全表与四道纸面手算</h2>
+    <p>
+      别被 <code>OTAR / OMASK / RABR</code> 吓住，硬件比较器干的其实就是几行位运算。当 CPU 发出数据访问地址 <code>Addr</code>（属于 PFlash 段 <code>0x8...</code>/<code>0xA...</code>、且该核该块 <code>OVEN = 1</code>）：
+    </p>
+    <div class="formula-box">
+      1. 块大小（Bytes） = (4096 - OMASK_12bit) × 32　　　　　　　　 〔OMASK=0x800 → 2048×32 = 64 KB〕<br>
+      2. 比较域掩码 M = 0x7FF000 | OMASK_12bit　　　　　　　　　　　 〔23 bit：高 11 位恒参与，低 12 位由 OMASK 决定〕<br>
+      3. 命中判定：((Addr &gt;&gt; 5) &amp; 0x7FFFFF &amp; M) == (TBASE &amp; M)<br>
+      4. 重定向地址：Addr_out = [缓存属性 0x8→0x9 / 0xA→0xB] : [OMEM 所选存储器空间基址] + (OBASE &lt;&lt; 5 的块对齐部分) + (Addr &amp; (BlockSize - 1))<br>
+      5. 合法性前提（软件必须保证）：Flash 基址与 RAM 基址都按 BlockSize 自然对齐
+    </div>
+    <p>
+      为什么第 2 步的“高 11 位恒参与”？因为 <code>TBASE</code> 共 23 位（地址 bit27..5），<code>OMASK</code> 只有 12 位（地址 bit16..5）。地址 bit27..17 共 11 位<strong>永远参与比较</strong>——这就是单块上限恰为 128 KB（2^17）的原因；要覆盖 4 MB，只能用 32 个块拼，没有“更大的块”。
+    </p>
+
+    <h3 id="omask-table">4.1 全部 13 档块大小与 OMASK 寄存器速查表（已逐项用公式复算）</h3>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead>
+          <tr><th>窗口大小</th><th>12-bit <code>OMASK</code> 值</th><th>写入寄存器值 (<code>&lt;&lt; 5</code>)</th><th>最低对齐要求（低 N 位全 0）</th><th>地址掩码 <code>~(size-1)</code>（28 位有效）</th><th>VZC-1 典型用途</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><strong>32 B</strong></td><td><code>0xFFF</code></td><td><code>0x0001FFE0</code></td><td><code>0x20</code> (5 位)</td><td><code>0x0FFFFFE0</code></td><td>单结构小标定块 / EPK 测试</td></tr>
+          <tr><td><strong>64 B</strong></td><td><code>0xFFE</code></td><td><code>0x0001FFC0</code></td><td><code>0x40</code> (6 位)</td><td><code>0x0FFFFFC0</code></td><td>小曲线/PID 参数簇</td></tr>
+          <tr><td><strong>128 B</strong></td><td><code>0xFFC</code></td><td><code>0x0001FF80</code></td><td><code>0x80</code> (7 位)</td><td><code>0x0FFFFF80</code></td><td>单模块常量表</td></tr>
+          <tr><td><strong>256 B</strong></td><td><code>0xFF8</code></td><td><code>0x0001FF00</code></td><td><code>0x100</code> (8 位)</td><td><code>0x0FFFFF00</code></td><td>8×8 float32 Map (256 B)</td></tr>
+          <tr><td><strong>512 B</strong></td><td><code>0xFF0</code></td><td><code>0x0001FE00</code></td><td><code>0x200</code> (9 位)</td><td><code>0x0FFFFE00</code></td><td>Infineon KBA 示例窗口（LMU 0xB00A0000）</td></tr>
+          <tr><td><strong>1 KB</strong></td><td><code>0xFE0</code></td><td><code>0x0001FC00</code></td><td><code>0x400</code> (10 位)</td><td><code>0x0FFFFC00</code></td><td>16×16 float32 Map <code>M_PedalTrq</code> (1024 B)</td></tr>
+          <tr><td><strong>2 KB</strong></td><td><code>0xFC0</code></td><td><code>0x0001F800</code></td><td><code>0x800</code> (11 位)</td><td><code>0x0FFFF800</code></td><td>轻量 SWC 标定段</td></tr>
+          <tr><td><strong>4 KB</strong></td><td><code>0xF80</code></td><td><code>0x0001F000</code></td><td><code>0x1000</code> (12 位)</td><td><code>0x0FFFF000</code></td><td>中型控制算法标定段</td></tr>
+          <tr><td><strong>8 KB</strong></td><td><code>0xF00</code></td><td><code>0x0001E000</code></td><td><code>0x2000</code> (13 位)</td><td><code>0x0FFFE000</code></td><td>电机/热管理综合标定段</td></tr>
+          <tr><td><strong>16 KB</strong></td><td><code>0xE00</code></td><td><code>0x0001C000</code></td><td><code>0x4000</code> (14 位)</td><td><code>0x0FFFC000</code></td><td>LMU 小窗口（PD 样件，手算 D）</td></tr>
+          <tr><td><strong>32 KB</strong></td><td><code>0xC00</code></td><td><code>0x00018000</code></td><td><code>0x8000</code> (15 位)</td><td><code>0x0FFF8000</code></td><td>大型域控分功能标定区</td></tr>
+          <tr><td><strong>64 KB</strong></td><td><code>0x800</code></td><td><code>0x00010000</code></td><td><code>0x10000</code> (16 位)</td><td><code>0x0FFF0000</code></td><td><strong>VZC-1 默认块大小</strong></td></tr>
+          <tr><td><strong>128 KB</strong></td><td><code>0x000</code></td><td><code>0x00000000</code></td><td><code>0x20000</code> (17 位)</td><td><code>0x0FFE0000</code></td><td>单块最大覆盖（32 块理论上限 = 4 MB）</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      规律：窗口每翻一倍，<code>OMASK</code> 的 12 位值就“最低一个 1 变 0”——<code>0xFFF → 0xFFE → 0xFFC → … → 0x800 → 0x000</code>；<code>OMASK 值 = 4096 - size/32</code>。这是一道典型的“位掩码即大小的补码”关系，记住它，你可以在示波器前心算出任意档位。
+    </p>
+
+    <figure class="puml-fig">
+      <div class="fig-head">
+        <span>图 6-3 · TC3xx OVC 上电初始化与单次数据访问匹配流程</span>
+        <span>diagrams/16_ovc_init_and_match_activity.svg</span>
+      </div>
+      <div class="fig-scroll">
+        <img src="diagrams/16_ovc_init_and_match_activity.svg" alt="OVC 初始化与地址匹配活动图">
+      </div>
+      <figcaption>读图要点：阶段 1 是“校验 → 清 ECC → 拷参考页 → 配每核 OTAR/OMASK/RABR/OSEL → 解 SE 写 OVCENABLE → 重锁”；阶段 2 里<strong>D-Cache Hit 优先于 OVC</strong>——这是后文 §八 一致性问题的全部根源；DMA/取指直接旁路。</figcaption>
+    </figure>
+
+    <h3 id="hand-calcs">4.2 纸面手算（笔和计算器都不需要，全部可在 L07 里复核）</h3>
+
+    <div class="callout ref">
+      <div class="callout-title">手算 A（正确配置·命中重映射）：64 KB 窗口 <code>0x8008_0000</code> → EMEM <code>0xB900_0000</code></div>
+      <div>
+        <ul style="margin:6px 0 0;padding-left:20px;">
+          <li><strong>Step 1 · OMASK</strong>：<code>4096 - 65536/32 = 4096 - 2048 = 2048 = 0x800</code>；寄存器值 <code>0x800 &lt;&lt; 5 = 0x0001_0000</code>。</li>
+          <li><strong>Step 2 · OTAR</strong>：<code>0x80080000 &amp; 0x0FFFFFE0 = 0x0008_0000</code>（<code>TBASE = 0x80080000 &gt;&gt; 5 = 0x4000</code>）。</li>
+          <li><strong>Step 3 · RABR</strong>：<code>OMEM=9h → 0x0900_0000</code>；<code>OBASE = 0xB9000000 &amp; 0x003FFFE0 = 0</code>；初始化时 <code>OVEN=0</code>，故 <code>RABR = 0x0900_0000</code>。<code>OVSTRT</code> 之后读回为 <code>0x8900_0000</code>（bit31 = OVEN 被硬件置位）。</li>
+          <li><strong>Step 4 · 访问 <code>VzcTorqueLim</code> <code>0x80081020</code></strong>：<code>Addr&gt;&gt;5 = 0x4081</code>；<code>M = 0x7FF000|0x800 = 0x7FF800</code>；<code>0x4081 &amp; M = 0x4000 == TBASE &amp; M = 0x4000</code> → <strong>命中</strong>。块内偏移 <code>0x80081020 &amp; 0xFFFF = 0x1020</code>。</li>
+          <li><strong>Step 5 · 输出</strong>：Non-Cached 访问 <code>0xA0081020</code> → <code>0xB9001020</code>；Cached 访问 <code>0x80081020</code>（且 D-Cache Miss）→ <code>0x99001020</code>。<strong>两种前缀都命中同一条 OTAR</strong>（高 4 位被忽略），重定向后缓存属性保持一致（KBA：访问 0xA 则目的转为 0xB，反之亦然）。</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="callout pitfall">
+      <div class="callout-title">手算 B（跨界/未对齐陷阱）：把 64 KB 窗口基址配成 <code>0x8008_8000</code>，以及 Map 跨 64 KB 边界</div>
+      <div>
+        <p style="margin:6px 0;"><strong>B-1 未对齐基址。</strong>设计者想覆盖 <code>0x80088000 ~ 0x80097FFF</code>（64 KB），写入 <code>OTAR = 0x80088000 &amp; 0x0FFFFFE0 = 0x0008_8000</code>（<code>TBASE=0x4400</code>），<code>OMASK=0x800</code>。硬件比较时 <code>M=0x7FF800</code> 把 <code>TBASE</code> 的低 11 位（即地址 bit15..5）屏蔽掉了：</p>
+        <ul style="margin:6px 0 0;padding-left:20px;">
+          <li><code>TBASE &amp; M = 0x4400 &amp; 0x7FF800 = 0x4000</code> → <strong>实际生效窗口是 <code>0x80080000 ~ 0x8008FFFF</code></strong>，而不是设计者以为的 <code>0x80088000 ~ 0x80097FFF</code>。</li>
+          <li>探针 <code>0x80083000</code>：<code>(&gt;&gt;5)=0x4180</code>，<code>&amp;M = 0x4000</code> == <code>0x4000</code> → <strong>被“劫持”命中</strong>，输出 <code>RAM + 0x3000</code>；但 RAM 工作页是从 <code>0x80088000</code> 开始拷的，RAM 偏移 <code>0x3000</code> 里装的其实是 Flash <code>0x8008B000</code> 的数据 → 低半窗读到<strong>错位的别家参数</strong>。</li>
+          <li>探针 <code>0x80090000</code>（设计范围内）：<code>(&gt;&gt;5)=0x4800</code>，<code>&amp;M = 0x4800 ≠ 0x4000</code> → <strong>未命中</strong>，仍读 Flash → 高半窗的标定<strong>永远改不动</strong>。</li>
+          <li>症状一句话：“有些参数乱跳，有些参数怎么改都不动”。根治：链接脚本 <code>ALIGN(size)</code> + 初始化时 <code>(base &amp; (size-1)) == 0</code> 断言（§六）。</li>
+        </ul>
+        <p style="margin:10px 0 6px;"><strong>B-2 数据结构跨窗口。</strong>设 16×16 Map <code>M_PedalTrq</code>（1024 B）被链接到 <code>0x8008FF00</code>，终点 <code>0x800902FF</code>：前 <code>0x100 = 256 B</code> 在窗口 0（<code>0x8008FF00 ~ 0x8008FFFF</code>），后 <code>768 B</code> 在窗口 1（<code>0x80090000 ~</code>）。若窗口 1 没配 Block → 这张表<strong>前 4 行读 RAM、后 12 行读 Flash</strong>，在线改了后 12 行“毫无反应”；若两窗口都配了但对 RAM 的拷贝顺序/大小不同，则可能“半新半旧”。XCP 端同理：<code>DOWNLOAD</code> 6 字节写 <code>0x8008FFFD</code> 会横跨 <code>0x8008FFFD ~ 0x80090002</code>，<strong>Slave 的地址翻译必须拒绝跨翻译区间的单次写</strong>（回 <code>ERR_OUT_OF_RANGE 0x22</code>），不能“前 3 字节写 RAM、后 3 字节写 Flash”。</p>
+      </div>
+    </div>
+
+    <div class="callout ref">
+      <div class="callout-title">手算 C（不命中 → 透明回退 Flash）：64 KB 窗口，探针 <code>0x800A_1020</code> 与 <code>0x8009_1020</code></div>
+      <div>
+        <ul style="margin:6px 0 0;padding-left:20px;">
+          <li><code>0x800A1020</code>：<code>&gt;&gt;5 = 0x5081</code>，<code>&amp;M(0x7FF800) = 0x5000 ≠ 0x4000</code> → <strong>未命中</strong>。</li>
+          <li><code>0x80091020</code>：<code>&gt;&gt;5 = 0x4881</code>，<code>&amp;M = 0x4800 ≠ 0x4000</code> → <strong>未命中</strong>（它属于相邻窗口 <code>0x80090000~0x8009FFFF</code>，若 Block 1 未配置则不会被映射）。</li>
+          <li>未命中<strong>不是错误</strong>：硬件把请求原封不动送往 PFlash，读到出厂值。这正是“标定窗口之外的代码常量永不受影响”的保障，也是“窗口配小了，边界外的参数改不动”的来由。</li>
+          <li>同理，<code>OVEN=0</code>（Page 0）时<strong>所有地址都不命中</strong>——整个 OVC 对总线“透明”。</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="callout ref">
+      <div class="callout-title">手算 D（量产 PD 样件）：16 KB 窗口 <code>0x8008_4000</code> → LMU0 <code>0xB004_4000</code></div>
+      <div>
+        <ul style="margin:6px 0 0;padding-left:20px;">
+          <li><code>OMASK = 4096 - 16384/32 = 4096 - 512 = 3584 = 0xE00</code>，寄存器值 <code>0xE00&lt;&lt;5 = 0x0001_C000</code>。</li>
+          <li><code>OTAR = 0x80084000 &amp; 0x0FFFFFE0 = 0x0008_4000</code>（<code>TBASE=0x4200</code>）。</li>
+          <li><code>OMEM = 8h</code>；<code>OBASE = 0xB0044000 &amp; 0x003FFFE0 = 0x0004_4000</code>（偏移 <code>0x44000</code>，位于 LMU0 内部）；<code>RABR = 0x0800_0000 | 0x0004_4000 = 0x0804_4000</code>。</li>
+          <li>探针 <code>0x80085ABC</code>：<code>&gt;&gt;5 = 0x42D5</code>，<code>M = 0x7FF000|0xE00 = 0x7FFE00</code>，<code>0x42D5 &amp; M = 0x4200 == 0x4200</code> → 命中；块内偏移 <code>0x80085ABC &amp; 0x3FFF = 0x1ABC</code>；输出 <code>0xB0044000 + 0x1ABC = 0xB0045ABC</code>（NC 访问）/ <code>0x90045ABC</code>（Cached 访问）。</li>
+        </ul>
+      </div>
+    </div>
+    <p>
+      以上四道题的数值全部可以在下面的 L07 里输入复核。注意 L07 的“RAM 基址”框填的是<strong>非缓存视图地址</strong>（<code>0xB...</code>），它会自动取 <code>&amp;0x003FFFE0</code> 得到 <code>OBASE</code>。
+    </p>
+
+    <h2 id="lab-l07">五、交互实验室 L07：OVC 寄存器与多核命中模拟器（含拆块规划与耗时账）</h2>
+    <section class="v3-stage" aria-label="L07 TC3xx OVC 寄存器与多核综合模拟器">
+      <div class="v3-stage-head">
+        <h3 class="v3-stage-title">L07 · 完整算出 OTAR/OMASK/RABR/SCU_OVCCON 32 位寄存器值并仿真多核命中</h3>
+        <span class="v3-stage-badge">硬件模拟器</span>
+      </div>
+      <div class="v3-controls">
+        <label>目标 Flash 基址 (OTAR):
+          <input id="l07Flash" type="text" value="0x80080000" style="width:125px;">
+        </label>
+        <label>Overlay RAM 基址 (RABR):
+          <input id="l07Ram" type="text" value="0xB9000000" style="width:125px;">
+        </label>
+        <label>源内存 (OMEM[27:24]):
+          <select id="l07Omem">
+            <option value="9" selected>9h · EMEM (仅 ED 仿真芯片)</option>
+            <option value="8">8h · LMU (量产芯片可用)</option>
+            <option value="0">0h · CPU0 DSPR</option>
+          </select>
+        </label>
+        <label>窗口大小 (OMASK):
+          <select id="l07Size">
+            <option value="32">32 B (0xFFF)</option>
+            <option value="512">512 B (0xFF0)</option>
+            <option value="16384">16 KB (0xE00)</option>
+            <option value="32768">32 KB (0xC00)</option>
+            <option value="65536" selected>64 KB (0x800)</option>
+            <option value="131072">128 KB (0x000)</option>
+          </select>
+        </label>
+      </div>
+      <div class="v3-controls">
+        <label>测试访问地址 <code>Addr</code>:
+          <input id="l07Probe" type="text" value="0x80081020" style="width:125px;">
+        </label>
+        <label>访问发起者:
+          <select id="l07Master">
+            <option value="cpu0" selected>CPU0 数据读 (控制算法)</option>
+            <option value="cpu1">CPU1 数据读 (XCP 核)</option>
+            <option value="cpu2">CPU2 数据读 (适配核)</option>
+            <option value="dma">DMA 通道搬运 (测试硬约束!)</option>
+            <option value="ifetch">CPU0 指令取指 (测试硬约束!)</option>
+          </select>
+        </label>
+        <label><input type="checkbox" id="l07C0" checked> CSEL0</label>
+        <label><input type="checkbox" id="l07C1" checked> CSEL1</label>
+        <label><input type="checkbox" id="l07C2" checked> CSEL2</label>
+        <label><input type="checkbox" id="l07Dcinval" checked> DCINVAL</label>
+        <button type="button" class="v3-btn primary" id="l07CalcBtn">计算并仿真</button>
+      </div>
+      <div class="v3-metrics">
+        <div class="v3-metric"><small>OTAR 32-bit 写入值</small><strong id="l07Otar">-</strong></div>
+        <div class="v3-metric"><small>OMASK 32-bit 写入值</small><strong id="l07Omask">-</strong></div>
+        <div class="v3-metric"><small>RABR 32-bit (含 OMEM[27:24])</small><strong id="l07Rabr">-</strong></div>
+        <div class="v3-metric"><small>SCU_OVCCON 启动值</small><strong id="l07Ovccon">-</strong></div>
+        <div class="v3-metric"><small>实际访问物理地址</small><strong id="l07Mapped">-</strong></div>
+      </div>
+      <div id="l07Verdict" class="v3-verdict">试试把 Flash 基址改成 0x80088000（未对齐）、或取消勾选 CSEL0、或把发起者切换成 DMA 观察结果！</div>
+    </section>
+
+    <section class="v3-stage" aria-label="L07-B 标定区拆块规划器">
+      <div class="v3-stage-head">
+        <h3 class="v3-stage-title">L07-B · 标定区拆块规划器：一段 Flash 区间需要几个 Block？</h3>
+        <span class="v3-stage-badge">容量规划</span>
+      </div>
+      <div class="v3-controls">
+        <label>区间起点：<input id="l7bStart" type="text" value="0x80081020" style="width:125px;"></label>
+        <label>区间长度（字节，十进制或 0x）：<input id="l7bLen" type="text" value="512" style="width:90px;"></label>
+        <button type="button" class="v3-btn primary" id="l7bRun">贪心拆块</button>
+        <button type="button" class="v3-btn" id="l7bFill">填入一个“碎片化”例子</button>
+      </div>
+      <div class="v3-metrics">
+        <div class="v3-metric"><small>精确拆分块数</small><strong id="l7bCnt">-</strong></div>
+        <div class="v3-metric"><small>占用 RAM</small><strong id="l7bRam">-</strong></div>
+        <div class="v3-metric"><small>单个包络块（过覆盖）</small><strong id="l7bEnv">-</strong></div>
+        <div class="v3-metric"><small>过覆盖浪费</small><strong id="l7bWaste">-</strong></div>
+      </div>
+      <pre class="codeblock" id="l7bList" style="min-height:48px;margin:8px 0;">点击“贪心拆块”查看每个块的基址/大小/OMASK</pre>
+      <div id="l7bVerdict" class="v3-verdict">规则：每个块必须按自身大小自然对齐，且 32 B ≤ 大小 ≤ 128 KB、同一核最多 32 块。</div>
+    </section>
+
+    <section class="v3-stage" aria-label="L07-C 切页耗时账">
+      <div class="v3-stage-head">
+        <h3 class="v3-stage-title">L07-C · 64 KB 工作页“灌满”要多久？CPU memcpy / DMA / 逐帧 DOWNLOAD</h3>
+        <span class="v3-stage-badge">耗时手算</span>
+      </div>
+      <div class="v3-controls">
+        <label>页大小(KB)：<input id="l7cKb" type="number" value="64" min="1" max="128" style="width:70px;"></label>
+        <label>CPU 频率(MHz)：<input id="l7cCpu" type="number" value="300" style="width:70px;"></label>
+        <label>CPU 每字周期：<input id="l7cCyc" type="number" value="8" style="width:60px;"></label>
+        <label>DMA 频率(MHz)：<input id="l7cDma" type="number" value="200" style="width:70px;"></label>
+        <label>DMA 每字周期：<input id="l7cDcyc" type="number" value="5" style="width:60px;"></label>
+        <label>CAN 波特率(kbit/s)：<input id="l7cBaud" type="number" value="500" style="width:70px;"></label>
+        <button type="button" class="v3-btn primary" id="l7cRun">计算</button>
+      </div>
+      <div class="v3-metrics">
+        <div class="v3-metric"><small>CPU 32 位 memcpy</small><strong id="l7cT1">-</strong></div>
+        <div class="v3-metric"><small>DMA 32 位搬运</small><strong id="l7cT2">-</strong></div>
+        <div class="v3-metric"><small>经典 CAN 逐帧 DOWNLOAD（最坏位填充）</small><strong id="l7cT3">-</strong></div>
+        <div class="v3-metric"><small>COPY_CAL_PAGE 相对提速</small><strong id="l7cT4">-</strong></div>
+      </div>
+      <div id="l7cVerdict" class="v3-verdict">每字周期是示例假设（取决于 SRI 仲裁与 Flash 等待周期），请用你板子上的实测值替换。</div>
+    </section>
+
+    <h2 id="xcp-mapping">六、XCP 协议如何映射到 OVC：命令 → 寄存器动作 → 字节级 Trace</h2>
+    <p>
+      XCP 协议完全不知道 <code>OTAR</code>、<code>OVCCON</code> 的存在。它只有“Segment（逻辑段）/ Page（页）/ Mode（ECU 与 XCP 各自访问哪一页）”这套抽象（ASAM XCP V1.3 §4.4.3~§4.4.8）。Slave 的 <code>CalAdapter</code> 要做的事，就是把这套抽象翻译成 OVC 寄存器动作。理解这层映射，是读懂任何 Overlay 现场 Trace 的前提：
+    </p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>XCP 命令</th><th>协议含义（V1.3 章节）</th><th>VZC-1 的 CalAdapter 动作</th><th>触及的寄存器 / 内存</th></tr></thead>
+        <tbody>
+          <tr><td><a href="x14.html#cmd-GET_PAG_PROCESSOR_INFO"><code>GET_PAG_PROCESSOR_INFO 0xE9</code></a></td><td>返回 MAX_SEGMENT 与 FREEZE_SUPPORTED（§7.5.3.3）</td><td>返回常量：1 段、支持 FREEZE</td><td>无</td></tr>
+          <tr><td><a href="x14.html#cmd-GET_SEGMENT_INFO"><code>GET_SEGMENT_INFO 0xE8</code></a></td><td>Mode 0 基址/长度；Mode 1 页数、地址扩展、映射数；Mode 2 映射区间（§7.5.3.4）</td><td>返回 <code>0x80080000</code> / <code>0x10000</code> / 2 页 / 0 个映射</td><td>无（读 <code>g_Vzc1CalBlocks[]</code> 配置表）</td></tr>
+          <tr><td><a href="x14.html#cmd-GET_PAGE_INFO"><code>GET_PAGE_INFO 0xE7</code></a></td><td>每页的 ECU/XCP 访问属性位与 INIT_SEGMENT（§7.5.3.5，表 99~102）</td><td>Page 0 → 0x0A；Page 1 → 0x2A；INIT_SEGMENT = 0</td><td>无（与 A2L <code>/begin PAGE</code> 一致）</td></tr>
+          <tr><td><a href="x14.html#cmd-COPY_CAL_PAGE"><code>COPY_CAL_PAGE 0xE4</code></a></td><td>Slave 内部把某段某页拷到另一段另一页（§7.5.3.8）</td><td><code>CalAdapter_CopyCalPage</code>：Flash(0xA008_0000) → RAM(0xB900_0000)；目的页为 Page 0 回 <code>0x23</code></td><td>数据拷贝 + 补页标签；<strong>不写</strong> OVC 寄存器</td></tr>
+          <tr><td><a href="x14.html#cmd-SET_CAL_PAGE"><code>SET_CAL_PAGE 0xEB</code></a></td><td>Mode：bit0 ECU / bit1 XCP / bit7 ALL；切指定页（§7.5.3.1）</td><td><code>CalAdapter_SetCalPage</code>：写 <code>SCU_OVCCON</code>、失效 D-Cache、读回校验</td><td><code>SCU_OVCCON</code>、各核 <code>RABR.OVEN</code>（只读校验）</td></tr>
+          <tr><td><a href="x14.html#cmd-GET_CAL_PAGE"><code>GET_CAL_PAGE 0xEA</code></a></td><td>返回当前 ECU 或 XCP 激活页（§7.5.3.2；Mode 只能 0x01 或 0x02）</td><td>返回软件镜像 <code>g_EcuPage / g_XcpPage</code>，并以 <code>RABR.OVEN</code> 做一致性断言</td><td>读各核 <code>RABR[0]</code></td></tr>
+          <tr><td><a href="x14.html#cmd-SET_SEGMENT_MODE"><code>SET_SEGMENT_MODE 0xE6</code></a></td><td>bit0 FREEZE：该段参与 STORE_CAL_REQ（§7.5.3.6）</td><td>置 <code>g_Freeze[seg]</code>；到 <code>SET_REQUEST(STORE_CAL_REQ)</code> 时才真正落盘</td><td>NvM 块（工程经验）</td></tr>
+          <tr><td><a href="x14.html#cmd-DOWNLOAD"><code>SET_MTA / DOWNLOAD / SHORT_UPLOAD</code></a></td><td>读写内存；XCP 地址 = A2L 地址（Flash 地址）</td><td>Page 1 时翻译到 <code>0xB900_xxxx</code> 或直接依赖 OVC 重定向；写后置 <code>g_CalDirty</code></td><td>EMEM/LMU、<code>SCU_OVCCON.DCINVAL</code>（5 ms 去抖）</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 id="mode-semantics">6.1 Mode 位在 OVC 上的真实含义：为什么 VZC-1 拒绝单独切 ECU 或 XCP</h3>
+    <p>
+      协议允许 <code>Mode = 0x01</code>（只切 ECU 页）、<code>0x02</code>（只切 XCP 页）、<code>0x03</code>（同切）、<code>0x80|…</code>（所有段）。“ECU 页”决定<strong>控制算法读到什么</strong>，“XCP 页”决定<strong>XCP 命令读写什么</strong>。但 OVC 是按“核”开关的：CPU1 既跑 <code>Xcp_MainFunction</code> 又跑 5 ms/10 ms 控制任务，只要 CPU1 的 <code>OVEN</code> 开着，<strong>它读 <code>0x8008xxxx</code> 就是读 RAM</strong>——无论是算法还是 XCP。所以：
+    </p>
+    <ul>
+      <li><strong>ECU 与 XCP 同切（<code>0x03</code> / <code>0x83</code>）</strong>：最自然，XCP 直接用 A2L 里的 Flash 地址读写，OVC 自动重定向。VZC-1 采用。</li>
+      <li><strong>只切 XCP 到 Page 1、ECU 仍留 Page 0（“离线编辑工作页”）</strong>：OVC 做不到“同一个核对两个主体给出两种视图”。必须由 Slave 在 XCP 读写回调里<em>显式翻译</em>：Page 1 → 直接访问 <code>0xB900_xxxx</code>；这需要额外代码（见 §十一）。VZC-1 默认<strong>不实现</strong>，回 <code>ERR_MODE_NOT_VALID (0x27)</code>，该错误码的语义恰是“所选模式不可用”（V1.3 §7.5.3.1）。</li>
+      <li><strong>只切 ECU 到 Page 1、XCP 留 Page 0</strong>：同样无法实现，且会让上位机看到的“XCP 读回值”与“ECU 实际使用值”不一致，是最危险的组合。</li>
+    </ul>
+    <div class="callout warn">
+      <div class="callout-title">A2L 属性要和这条策略一致</div>
+      <div>
+        在 <code>demo/vzc1_demo.a2l</code> 中两页都声明了 <code>ECU_ACCESS_WITH_XCP_ONLY</code>（ECU 只在 XCP 也访问同一页时才使用该页）与 <code>XCP_READ_ACCESS_WITH_ECU_ONLY</code>——这正是“两者必须同页”的协议级表达，对应 <code>GET_PAGE_INFO</code> 的 <code>PAGE_PROPERTIES</code> 位：bit1:0 = <code>10b</code>（with XCP only），bit3:2 = <code>10b</code>（with ECU only），Page 0 的 bit5:4 = <code>00b</code>（XCP 写禁止），Page 1 的 bit5:4 = <code>10b</code>（with ECU only）。于是 Page 0 = <code>0b00_10_10_10 = 0x0A</code>，Page 1 = <code>0b10_10_10_10 = 0x2A</code>。（x14 字典里 <code>0x3F</code> 是“全部 don't care”的通用示例，两者都合法，本工程以 A2L 为准。）
+      </div>
+    </div>
+
+    <h3 id="trace-a">6.2 Trace A：页信息发现（连接 + 解锁之后，ECU 处于 Page 0）</h3>
+    <p>
+      CANape 连接后会先“摸清家底”：有几个段、每段几页、每页能不能写。下面是 VZC-1 变体A（经典 CAN，<code>MAX_CTO=8</code>，Intel 字节序，AG=1）上的完整会话。CAN ID：Master→Slave <code>0x7A0</code>，Slave→Master <code>0x7A1</code>。前置状态：已 CONNECT，<code>CAL_PAG</code> 已解锁（保护掩码 <code>0x1C</code>，解锁过程见 Trace B 开头）；结果状态：只读查询，无状态改变。
+    </p>
+<pre class="codeblock"><code>#  方向   ID     DLC  数据                          逐字节解释
+1  M→S   0x7A0   1   E9                            PID=E9 GET_PAG_PROCESSOR_INFO（无参数）
+2  S→M   0x7A1   3   FF 01 01                      FF=RES；01=MAX_SEGMENT(共 1 段)；01=PAG_PROPERTIES.bit0 FREEZE_SUPPORTED=1
+
+3  M→S   0x7A0   5   E8 01 00 00 00                E8=GET_SEGMENT_INFO；01=Mode 1(标准信息)；00=SEGMENT_NUMBER；00=SEGMENT_INFO(忽略)；00=MAPPING_INDEX(忽略)
+4  S→M   0x7A1   6   FF 02 00 00 00 00             FF；02=MAX_PAGES(2 页)；00=ADDRESS_EXTENSION；00=MAX_MAPPING(0 个映射区间)；00=压缩方法；00=加密方法
+
+5  M→S   0x7A0   5   E8 00 00 00 00                Mode 0；Seg 0；SEGMENT_INFO=0 → 要“地址”
+6  S→M   0x7A1   8   FF 00 00 00 00 00 08 80       FF；Byte1 保留；Byte2-3 保留 WORD；Byte4-7 = 00 00 08 80 (LE) = 0x80080000
+7  M→S   0x7A0   5   E8 00 00 01 00                SEGMENT_INFO=1 → 要“长度”
+8  S→M   0x7A1   8   FF 00 00 00 00 00 01 00       Byte4-7 = 00 00 01 00 (LE) = 0x00010000 = 64 KB
+
+9  M→S   0x7A0   4   E7 00 00 00                   E7=GET_PAGE_INFO；Byte1 保留；Seg 0；Page 0
+10 S→M   0x7A1   3   FF 0A 00                      PAGE_PROPERTIES=0x0A (ECU with-XCP-only | XCP 读 with-ECU-only | XCP 写禁止)；INIT_SEGMENT=0
+11 M→S   0x7A0   4   E7 00 00 01                   Page 1
+12 S→M   0x7A1   3   FF 2A 00                      PAGE_PROPERTIES=0x2A (同上，但 XCP 写 with-ECU-only 允许)；INIT_SEGMENT=0 (由段 0 的 Page 0 初始化)
+
+13 M→S   0x7A0   5   E8 02 00 00 00                Mode 2(映射区间)，但 MAX_MAPPING=0
+14 S→M   0x7A1   2   FE 22                         FE=ERR；22=ERR_OUT_OF_RANGE（参数合法但超范围：没有第 0 个映射）</code></pre>
+    <ul>
+      <li><strong>为什么 MAX_MAPPING = 0？</strong>“地址映射”（<code>ADDRESS_MAPPING</code>）用来告诉工具“A2L 里的地址 A 在标定时应改用地址 B”（V1.3 §4.4.6 图 21）。OVC 是<strong>对软件透明的重定向</strong>，XCP 访问的地址与 A2L/HEX 地址完全相同，所以不需要映射。<em>若你的 Slave 选择“显式翻译”实现，则可返回 MAX_MAPPING=1，Mode 2 给出 源 <code>0x80080000</code> → 目的 <code>0xB9000000</code> 长度 <code>0x10000</code>，由工具端完成翻译</em>（x14 字典里的示例即为该风格）。</li>
+      <li><strong>Mode 0/2 的 DWORD 在 Byte4~7，不是 Byte1~4</strong>——Byte1~3 是保留位，这是 V1.3 表 94/96 明确规定的 4 字节对齐。</li>
+      <li><strong>字节序</strong>：VZC-1 声明 Intel，故 <code>0x80080000</code> 按 <code>00 00 08 80</code> 发送；Motorola 的 Slave 会是 <code>80 08 00 00</code>。</li>
+    </ul>
+
+    <h3 id="trace-b">6.3 Trace B：解锁 → COPY_CAL_PAGE → SET_CAL_PAGE → 在线改参 → 紧急回退（完整主线）</h3>
+    <p>
+      这是 CANape 点“切换到工作页（WP）→ 改 <code>VzcTorqueLim</code> 50.0→65.0 → 回参考页（RP）”时线上的真实序列。前置状态：已 CONNECT，<code>CAL_PAG</code> 被锁（<code>GET_STATUS</code> 显示保护掩码 <code>0x1D</code>），ECU 与 XCP 都在 Page 0，车速 0；结果状态：回到 Page 0，Flash 中的 <code>50.0</code> 未变。演示用 Seed&amp;Key 算法见 x03（逐字节取反再循环左移 1 位，<strong>仅教学</strong>）：Seed <code>12 34 56 78</code> → Key <code>DB 97 53 0F</code>（例如 <code>0x12 → ~=0xED → ROL1=0xDB</code>）。
+    </p>
+<pre class="codeblock"><code>#   方向  ID     数据                          解释 / ECU 内部动作
+-- 1. 解锁 CAL/PAG -------------------------------------------------------------------------------------
+1   M→S  0x7A0  F8 00 01                      GET_SEED：Mode0(首段)，Resource=0x01(CAL/PAG)
+2   S→M  0x7A1  FF 04 12 34 56 78             长度 4；Seed=12 34 56 78
+3   M→S  0x7A0  F7 04 DB 97 53 0F             UNLOCK：Key 长度 4；Key=DB 97 53 0F
+4   S→M  0x7A1  FF 1C                         解锁成功：保护掩码 0x1D→0x1C（bit0 CAL/PAG 已清零；DAQ/STIM/PGM 仍锁）
+-- 2. 参考页 → 工作页（切页前必须先灌满 RAM）---------------------------------------------------------------
+5   M→S  0x7A0  E4 00 00 00 01                COPY_CAL_PAGE：Src Seg0/Page0 → Dst Seg0/Page1
+6   S→M  0x7A1  FF                            ECU 动作：memcpy(0xB9000000, 0xA0080000, 64KB)；补页标签；此时 OVC 仍未启动，应用仍读 Flash
+-- 3. 切到 Page 1（ECU+XCP 同切、全部段）-------------------------------------------------------------------
+7   M→S  0x7A0  EB 83 00 01                   SET_CAL_PAGE：Mode=0x83(ALL|XCP|ECU)；Seg=00(被 ALL 忽略)；Page=01
+8   S→M  0x7A1  FF                            ECU 动作：写 SCU_OVCCON=0x00050007(CSEL0..2|OVSTRT|DCINVAL)；dsync/isync；读回各核 RABR0.OVEN=1
+9   M→S  0x7A0  EA 01 00                      GET_CAL_PAGE：Access Mode=0x01(ECU)，Seg 0
+10  S→M  0x7A1  FF 00 00 01                   Byte1-2 保留；Byte3=01 → ECU 在 Page 1
+11  M→S  0x7A0  EA 02 00                      Access Mode=0x02(XCP)
+12  S→M  0x7A1  FF 00 00 01                   XCP 也在 Page 1
+-- 4. 在线改 VzcTorqueLim = 65.0f（0x42820000，Intel：00 00 82 42）-----------------------------------------
+13  M→S  0x7A0  F6 00 00 00 20 10 08 80       SET_MTA：Byte3=地址扩展 00；Byte4-7=20 10 08 80(LE)=0x80081020
+14  S→M  0x7A1  FF
+15  M→S  0x7A0  F0 04 00 00 82 42             DOWNLOAD：n=4 个元素；数据 00 00 82 42 = 65.0f
+16  S→M  0x7A1  FF                            ECU 动作：CPU1 写 0xA0081020 → OVC 命中 → 落到 0xB9001020；置 g_CalDirty
+17  M→S  0x7A0  F4 04 00 00 20 10 08 80       SHORT_UPLOAD：n=4；Byte2 保留；Byte3=ext；Byte4-7=地址
+18  S→M  0x7A1  FF 00 00 82 42                回读 = 00 00 82 42 = 65.0f ✔（此时 Flash 里仍是 00 00 48 42 = 50.0f）
+-- 5. 紧急回退 Page 0 ---------------------------------------------------------------------------------
+19  M→S  0x7A0  EB 83 00 00                   SET_CAL_PAGE：Page=00
+20  S→M  0x7A1  FF                            ECU 动作：写 SCU_OVCCON=0x00060007(CSEL0..2|OVSTP|DCINVAL)；各核 OVEN=0
+21  M→S  0x7A0  F4 04 00 00 20 10 08 80       再读同一地址
+22  S→M  0x7A1  FF 00 00 48 42                回到 00 00 48 42 = 50.0f ✔  RAM 里的 65.0f 依旧保留，下次切回 Page 1 无需重灌</code></pre>
+    <ul>
+      <li><strong>第 5 步为什么必须在第 7 步之前？</strong>V1.3 §4.4.3：“Slave 必须初始化它所有段的所有页”。VZC-1 把 Page 1 的初始化推迟到 <code>COPY_CAL_PAGE</code>；若跳过，RAM 是随机/全零，切页后 ECU 读到全零标定，常表现为扭矩限幅为 0、PI 参数全 0 的“飞车/瘫痪”。</li>
+      <li><strong>第 8 步写入值 <code>0x00050007</code> 的拆分</strong>：<code>0x07</code>=CSEL0|CSEL1|CSEL2；<code>0x10000</code>=OVSTRT(bit16)；<code>0x40000</code>=DCINVAL(bit18)。回退时 <code>0x20000</code>=OVSTP(bit17) 替代 OVSTRT → <code>0x00060007</code>。</li>
+      <li><strong>浮点字节序</strong>：<code>65.0f = 0x42820000</code>，Intel 序 <code>00 00 82 42</code>；<code>50.0f = 0x42480000</code> → <code>00 00 48 42</code>；<code>88.0f = 0x42B00000</code> → <code>00 00 B0 42</code>。读 Trace 时先把这三组记下来。</li>
+    </ul>
+
+    <h3 id="trace-c">6.4 Trace C：FREEZE 标志、保存请求与按页 BUILD_CHECKSUM</h3>
+    <p>
+      标定员“满意了想存下来”时，XCP 的流程是：<code>SET_SEGMENT_MODE(FREEZE=1)</code> 选中要冻结的段 → <code>SET_REQUEST(STORE_CAL_REQ)</code> 发起保存 → 轮询 <code>GET_STATUS</code>（或等 <code>EV_STORE_CAL</code> 事件）确认完成。协议规定：对处于 FREEZE 的每个段，Slave 要把“当前 XCP 激活页”存入该段 INIT_SEGMENT 的 Page 0（V1.3 §4.4.5）。<strong>PFlash 作为 Page 0 当然不能运行时擦写，所以 VZC-1 的做法是存入 NvM（Fee）块，下次上电 <code>CalAdapter_OvcInit</code> 用该块覆盖灌入 RAM 的初值</strong>（工程经验，非标准要求；量产关闭，见 §十一）。随后用 <code>BUILD_CHECKSUM</code> 验证页内容。前置：ECU/XCP 均在 Page 1 且 <code>VzcTorqueLim=65.0</code>；本例镜像除 <code>VzcTorqueLim</code> 外全零，校验范围 <code>0x80080020..0x8008FFFF</code>（前 32 B 为 EPK+页标签，不计入）。
+    </p>
+<pre class="codeblock"><code>#   方向  ID     数据                          解释
+1   M→S  0x7A0  E6 01 00                      SET_SEGMENT_MODE：Mode=01(FREEZE=1)；Seg=00
+2   S→M  0x7A1  FF
+3   M→S  0x7A0  E5 00 00                      GET_SEGMENT_MODE：Byte1 保留；Seg=00
+4   S→M  0x7A1  FF 00 01                      Byte1 保留；Byte2=Mode=01 → FREEZE 已置位（注意 Mode 在 Byte2！）
+5   M→S  0x7A0  F9 01 00 00                   SET_REQUEST：Mode=01(STORE_CAL_REQ)；Session Config ID=0000
+6   S→M  0x7A1  FF                            仅表示“已受理”，并不代表已写完
+7   M→S  0x7A0  FD                            GET_STATUS
+8   S→M  0x7A1  FF 01 1C 00 00 00             Byte1=Session Status.bit0 STORE_CAL_REQ=1（仍在存）；Byte2=保护掩码 0x1C；Byte3=STATE_NUMBER 0；Byte4-5=Config ID 0
+9   S→M  0x7A1  FD 03                         （稍后）EV_STORE_CAL 事件包：PID=FD(事件)；03=EV_STORE_CAL，表示已落盘；Slave 同时复位 STORE_CAL_REQ 位
+10  M→S  0x7A0  F6 00 00 00 20 00 08 80       SET_MTA = 0x80080020（Byte4-7=20 00 08 80）
+11  S→M  0x7A1  FF
+12  M→S  0x7A0  F3 00 00 00 E0 FF 00 00       BUILD_CHECKSUM：Byte1-3 保留；Byte4-7=E0 FF 00 00=0x0000FFE0=65504 字节
+13  S→M  0x7A1  FF 09 00 00 3B E3 E1 06       Byte1=09 XCP_CRC_32；Byte2-3 保留；Byte4-7=3B E3 E1 06 → 0x06E1E33B（本例镜像 Page 1 的 CRC-32）
+-- 切回 Page 0 后，同一请求得到参考页 CRC：
+14  M→S  0x7A0  EB 83 00 00                   回 Page 0（略去应答）
+15  M→S  0x7A0  F6 00 00 00 20 00 08 80  /  F3 00 00 00 E0 FF 00 00
+16  S→M  0x7A1  FF 09 00 00 4D 72 C3 8E       0x8EC3724D = Page 0（50.0f）的 CRC-32；两页 CRC 不同 → 证明校验看的是“当前 XCP 页”</code></pre>
+    <ul>
+      <li><strong>CRC-32 参数</strong>：V1.3 表 73 的 <code>XCP_CRC_32</code>：Poly <code>0x04C11DB7</code>、Init <code>0xFFFFFFFF</code>、RefIn/RefOut = TRUE、XorOut <code>0xFFFFFFFF</code>，与 zlib/IEEE 802.3 的 CRC-32 一致（<code>"123456789"</code> 校验值 <code>0xCBF43926</code>）。本章示例值已用 Python <code>zlib.crc32</code> 复算。</li>
+      <li><strong>BUILD_CHECKSUM 后 MTA 会被后移</strong>（V1.3：“The MTA will be post-incremented by the block size”）；再次校验必须重新 <code>SET_MTA</code>。</li>
+      <li><strong>Slave 对 DWORD 的返回总是 Byte4~7</strong>，与 <code>GET_SEGMENT_INFO</code> 同理；<a href="x14.html#cmd-BUILD_CHECKSUM">命令字典</a>里还有 <code>MTA_BLOCK_SIZE_ALIGN</code>（块大小/对齐越界时负响应 <code>FE 22</code> 的附加字段）。</li>
+    </ul>
+
+    <h3 id="trace-d">6.5 Trace D：四种典型负响应（读码速成）</h3>
+<pre class="codeblock"><code>场景                                   请求                    负响应     含义 / 根因
+未解锁就切页                           EB 83 00 01             FE 25     ERR_ACCESS_LOCKED：CAL/PAG 仍受 Seed&amp;Key 保护 → 先 GET_SEED/UNLOCK
+页号不存在                             EB 83 00 02             FE 26     ERR_PAGE_NOT_VALID：本段只有 Page 0/1
+单独切 ECU 页（VZC-1 不支持）          EB 01 00 01             FE 27     ERR_MODE_NOT_VALID：OVC 无法让同核两主体看不同页（§6.1）
+未用 ALL 且段号越界                    EB 03 05 01             FE 28     ERR_SEGMENT_NOT_VALID：只有 Segment 0
+Flash 页做拷贝目的                     E4 00 01 00 00          FE 23     ERR_WRITE_PROTECTED：Page 1 → Page 0 等于改 Flash，走 PGM 流程
+ECU 已在 Page 1 时再灌 Page 1          E4 00 00 00 01          FE 24     ERR_ACCESS_DENIED（本工程选择）：灌页期间 ECU 正在读该页，会读到“半灌”数据；V1.3 未规定此情形的码，属工程选择</code></pre>
+    <p>
+      超时与重试规则见 <a href="x03.html#t1-t7-table">x03 · t1~t7 表</a>：<code>SET_CAL_PAGE</code> 超时 <code>t1</code> 后先发 <a href="x14.html#cmd-SYNCH"><code>SYNCH (0xFC)</code></a> 再重试（V1.3 表 219 规定“SYNCH、重试 2 次”）；<code>ERR_CMD_BUSY</code> 则等待 <code>t7</code> 无限重试；<code>ERR_ACCESS_LOCKED</code> 要先解锁。
+    </p>
+
+    <h3 id="pyxcp-verify">6.6 pyXCP 切页验证脚本（Master 侧，可直接对 VZC-1 或离线模拟器跑）</h3>
+    <p>
+      脚本分五步自检并给出 PASS/FAIL：①发现页信息；②解锁并灌页；③切 Page 1 改参并回读；④按页 CRC 对比；⑤回退并确认 Flash 值未变；最后做两条负向测试。API 名称与签名已对照 pyXCP 主线 <code>pyxcp/master/master.py</code>：<code>getPagProcessorInfo()</code>、<code>getSegmentInfo(mode, segment_number, segment_info, mapping_index)</code>、<code>getPageInfo(segment_number, page_number)</code>、<code>copyCalPage(src_segment, src_page, dst_segment, dst_page)</code>、<code>setCalPage(mode, logical_data_segment, logical_data_page)</code>、<code>getCalPage(mode, logical_data_segment)</code>、<code>setMta / download / shortUpload / buildChecksum(blocksize)</code>、<code>cond_unlock(resources, seed_n_key_function)</code>（回调签名 <code>(transport:str, resource:int, seed:bytes) -&gt; bytes</code>）。连接参数（CAN 接口、<code>0x7A0/0x7A1</code>、波特率）放在 pyXCP 配置文件里，见 <a href="x11.html#python-pyxcp">x11 · pyXCP 实战</a>。
+    </p>
+<pre class="codeblock"><code>#!/usr/bin/env python3
+"""VZC-1 Overlay 切页验证（pyXCP）。运行：python vzc1_overlay_verify.py -c pyxcp_conf.py"""
+import struct, sys
+from pyxcp.cmdline import ArgumentParser
+
+SEG, TORQ = 0, 0x80081020          # Segment 0；VzcTorqueLim (float32)
+CRC_START, CRC_LEN = 0x80080020, 0xFFE0   # 跳过前 32B(EPK+页标签)
+
+def demo_key(transport, resource, seed):           # 教学 Seed&amp;Key：取反后循环左移 1 位（量产禁用）
+    return bytes((((~b) &amp; 0xFF) &lt;&lt; 1 | ((~b) &amp; 0xFF) &gt;&gt; 7) &amp; 0xFF for b in seed)
+
+def f32(x):    return struct.unpack("&lt;f", x.shortUpload(4, TORQ, 0))[0]
+def crc(x):
+    x.setMta(CRC_START, 0)                         # BUILD_CHECKSUM 后 MTA 会后移，每次重设
+    r = x.buildChecksum(CRC_LEN)
+    return getattr(r, "checksum", r)
+
+def expect_fail(name, fn):
+    try: fn()
+    except Exception as e: print(f"  [OK ] {name} → 被拒绝：{e}"); return True
+    print(f"  [BAD] {name} → 竟然成功了"); return False
+
+def main():
+    ap = ArgumentParser(description="VZC-1 overlay verify")
+    ok = True
+    with ap.run() as x:
+        x.connect()
+        x.cond_unlock(resources="calpag", seed_n_key_function=demo_key)
+        print("PAG processor:", x.getPagProcessorInfo())
+        print("Seg0 basic   :", x.getSegmentInfo(1, SEG, 0, 0))
+        for pg in (0, 1): print(f"Page{pg} info  :", x.getPageInfo(SEG, pg))
+
+        ref_val, ref_crc = f32(x), crc(x)                      # Page 0 基线
+        x.copyCalPage(SEG, 0, SEG, 1)                          # 灌页
+        x.setCalPage(0x83, 0, 1)                               # ALL|XCP|ECU → Page 1
+        ok &amp;= (x.getCalPage(0x01, SEG) == 1 and x.getCalPage(0x02, SEG) == 1)
+        x.setMta(TORQ, 0); x.download(struct.pack("&lt;f", 65.0))
+        wrk_val, wrk_crc = f32(x), crc(x)
+        ok &amp;= (abs(wrk_val - 65.0) &lt; 1e-6 and wrk_crc != ref_crc)
+        x.setCalPage(0x83, 0, 0)                               # 回 Page 0
+        ok &amp;= (abs(f32(x) - ref_val) &lt; 1e-6 and crc(x) == ref_crc)
+        print(f"ref={ref_val} crc={ref_crc:#010x} | wrk={wrk_val} crc={wrk_crc:#010x}")
+
+        ok &amp;= expect_fail("只切 ECU 页(0x01)", lambda: x.setCalPage(0x01, SEG, 1))
+        ok &amp;= expect_fail("Page1→Page0 拷贝", lambda: x.copyCalPage(SEG, 1, SEG, 0))
+        x.disconnect()
+    print("RESULT:", "PASS" if ok else "FAIL"); return 0 if ok else 1
+
+if __name__ == "__main__":
+    sys.exit(main())</code></pre>
+    <p>
+      想在没有板子的情况下先练手？下载 <a href="demo/vzc1_pag_offline_selftest.py" download><code>demo/vzc1_pag_offline_selftest.py</code></a>：它是一个约 130 行的<strong>纯 Python VZC-1 Slave 行为模型</strong>（无第三方依赖），本节所有 Trace 与负响应都是它的输出，可用来对照自己写的 Master/Slave。
+    </p>
+
+    <h2 id="driver">七、Slave 侧 C 驱动实战：CalAdapter_OvcInit / CopyCalPage / SetCalPage</h2>
+    <p>
+      先对照两个已有的教学文件：<a href="demo/vzc1_cal_linker_snippet.lsl" download><code>demo/vzc1_cal_linker_snippet.lsl</code></a>（链接脚本）与 <a href="demo/vzc1_overlay_demo.c" download><code>demo/vzc1_overlay_demo.c</code></a>（驱动骨架）。本节在它们基础上补齐生产级驱动必需的 5 件事：<strong>区间重叠断言、EMEM ECC 预清零、读回校验、页标签、XCP 访问翻译</strong>，并解释每一行的“为什么”。
+    </p>
+
+    <h3 id="linker">7.1 链接脚本：对齐是 Overlay 的生命线</h3>
+    <p>
+      <code>vzc1_cal_linker_snippet.lsl</code> 的三个关键点：① <code>.cal_rom 0x80080000 : ALIGN(65536)</code> 让标定常量落在<strong>64 KB 自然对齐</strong>的 Flash 上，匹配 <code>OMASK=0x800</code>；② <code>KEEP(*(.cal_epk))</code> 把 EPK 指纹钉在段首 <code>0x80080000</code>（CANape 用它判定 A2L 与 HEX 是否匹配）；③ <code>.cal_ram_overlay (NOLOAD)</code> 在 <code>EMEM_CAL (0xB9000000)</code> 预留<strong>等长且同样对齐</strong>的区域，并用 <code>ASSERT(... &lt;= 131072)</code> 阻止标定区超过 128 KB 时静默越界。量产 PD 样件只需把内存区域改成 LMU：
+    </p>
+<pre class="codeblock"><code>MEMORY
+{
+    PFLASH_CAL (r)  : ORIGIN = 0x80080000, LENGTH = 128K     /* 与 OTAR 一致：64KB 自然对齐 */
+#if defined(VZC_CHIP_ED)
+    CAL_RAM    (rw) : ORIGIN = 0xB9000000, LENGTH = 128K     /* OMEM=9h EMEM，仅 ED */
+#else
+    CAL_RAM    (rw) : ORIGIN = 0xB0020000, LENGTH = 128K     /* OMEM=8h LMU0 前 128KB，PD 可用 */
+#endif
+}
+SECTIONS
+{
+    .cal_rom 0x80080000 : ALIGN(65536)
+    {
+        __CAL_ROM_START = .;
+        KEEP(*(.cal_epk))                  /* 32B：EPK 字符串 + 页标签(偏移 0x1C) */
+        . = ALIGN(32);  KEEP(*(.cal_const*))
+        . = ALIGN(65536);
+        __CAL_ROM_END = .;
+    } &gt; PFLASH_CAL
+    .cal_ram_overlay (NOLOAD) : ALIGN(65536)
+    { __CAL_RAM_START = .;  . += (__CAL_ROM_END - __CAL_ROM_START);  __CAL_RAM_END = .; } &gt; CAL_RAM
+    ASSERT((__CAL_ROM_END - __CAL_ROM_START) &lt;= 131072, ".cal_rom exceeds 128KB OVC window")
+    ASSERT((__CAL_RAM_START &amp; 0xFFFF) == 0,           "CAL RAM not 64KB aligned")
+}</code></pre>
+    <p>
+      注意 <code>ALIGN(65536)</code> 后段<strong>总长也被补齐到 64 KB 倍数</strong>（<code>. = ALIGN(65536)</code>），这样即使标定常量只有 20 KB，覆盖窗口依然是整整 64 KB，后续新增参数不会悄悄落到窗口外（同时也不会因为“窗口比内容大”而出问题——多出的部分只是被镜像的 0 或其它常量）。
+    </p>
+
+    <h3 id="driver-regs">7.2 寄存器访问层（可直接移植到任何 TriCore 工程）</h3>
+<pre class="codeblock"><code>#include &lt;stdint.h&gt;
+#include &lt;string.h&gt;
+#include "IfxScuWdt.h"           /* iLLD: clear/setSafetyEndinit, getSafetyWatchdogPassword */
+
+#define VZC_NUM_CORES      3u                         /* CPU0/1/2 */
+#define VZC_CORE_MASK      0x07u
+#define CPU_SFR_BASE(c)    (0xF8800000u + (uint32_t)(c) * 0x20000u)   /* UM 内存映射：CPUx 核 SFR 窗口 */
+#define OVC_OSEL(c)        (*(volatile uint32_t *)(CPU_SFR_BASE(c) + 0xFB00u))
+#define OVC_RABR(c, k)     (*(volatile uint32_t *)(CPU_SFR_BASE(c) + 0xFB10u + 12u * (k)))
+#define OVC_OTAR(c, k)     (*(volatile uint32_t *)(CPU_SFR_BASE(c) + 0xFB14u + 12u * (k)))
+#define OVC_OMASK(c, k)    (*(volatile uint32_t *)(CPU_SFR_BASE(c) + 0xFB18u + 12u * (k)))
+#define SCU_OVCENABLE      (*(volatile uint32_t *)0xF00361E0u)       /* SV,SE,P0 */
+#define SCU_OVCCON         (*(volatile uint32_t *)0xF00361E4u)       /* SV,P0    */
+
+#define OVCCON_OVSTRT      (1u &lt;&lt; 16)
+#define OVCCON_OVSTP       (1u &lt;&lt; 17)
+#define OVCCON_DCINVAL     (1u &lt;&lt; 18)
+#define RABR_OVEN          (1u &lt;&lt; 31)
+
+#define CAL_SEG_BASE       0x80080000u                /* A2L 地址（Cached Flash） */
+#define CAL_SEG_NC         0xA0080000u                /* 同一 Flash 的 Non-Cached 视图 */
+#define CAL_SEG_LEN        0x00010000u                /* 64 KB = 单块 */
+#define CAL_TAG_OFF        0x1Cu                      /* EPK 末 4 字节：Flash='PAG0'，RAM='PAG1' */
+#define TAG_PAG0           0x30474150u                /* 'P''A''G''0' 小端 */
+#define TAG_PAG1           0x31474150u
+#ifdef VZC_CHIP_ED
+  #define CAL_RAM_NC       0xB9000000u                /* EMEM 非缓存视图 */
+  #define CAL_OMEM         0x9u
+#else
+  #define CAL_RAM_NC       0xB0020000u                /* LMU0 非缓存视图（PD 样件） */
+  #define CAL_OMEM         0x8u
+#endif
+
+static uint8_t g_EcuPage, g_XcpPage, g_CalDirty;      /* g_*Page 仅在 CPU2(CalAdapter) 上读写 */
+
+static inline uint32_t Vzc_OmaskReg(uint32_t size)    { return ((4096u - (size &gt;&gt; 5)) &amp; 0xFFFu) &lt;&lt; 5; }
+static inline uint32_t Vzc_OtarReg (uint32_t flash)   { return flash &amp; 0x0FFFFFE0u; }
+static inline uint32_t Vzc_RabrReg (uint32_t nc_ram, uint32_t omem)
+{   /* OVEN 初始化为 0，由 OVSTRT 置位 */
+    return (omem &lt;&lt; 24) | (nc_ram &amp; 0x003FFFE0u);
+}</code></pre>
+    <p>
+      这 40 行把所有“位运算魔法”收口到三个 <code>inline</code> 函数里：<code>Vzc_OmaskReg(65536)=0x00010000</code>、<code>Vzc_OtarReg(0x80080000)=0x00080000</code>、<code>Vzc_RabrReg(0xB9000000,9)=0x09000000</code>，与手算 A 逐位相同。<code>CPU_SFR_BASE</code> 的基址与每核 0x2_0000 步长来自 UM 内存映射表中“Overlay Block Control registers (CPUx)”所在窗口；跨核写这些 SFR（例如 CPU0 代 CPU1/CPU2 配置）在 iLLD 的 <code>IfxCpu_enableOverlayBlock()</code> 和 KBA 示例里都是标准做法。
+    </p>
+
+    <h3 id="driver-init">7.3 CalAdapter_OvcInit：对齐校验、ECC 预清零、灌页、配块、使能</h3>
+<pre class="codeblock"><code>/* 区间合法性：2 的幂、32B~128KB、Flash/RAM 双自然对齐 */
+static int Vzc_BlkOk(uint32_t flash, uint32_t ram, uint32_t size)
+{
+    if (size &lt; 32u || size &gt; 131072u)        return -1;
+    if (size &amp; (size - 1u))                 return -2;   /* 非 2 的幂 */
+    if (flash &amp; (size - 1u))                return -3;   /* 手算 B-1 的灾难 */
+    if (ram   &amp; (size - 1u))                return -4;
+    if ((flash &amp; 0xF0000000u) != 0x80000000u &amp;&amp; (flash &amp; 0xF0000000u) != 0xA0000000u) return -5;
+    return 0;
+}
+
+int CalAdapter_OvcInit(void)             /* 在 Xcp_Init 之前、CPU0 上电初始化阶段调用一次 */
+{
+    uint32_t c, rc = Vzc_BlkOk(CAL_SEG_BASE, CAL_RAM_NC, CAL_SEG_LEN);
+    if (rc != 0) return (int)rc;                          /* 拒绝带病配置，OVC 保持关闭 */
+
+    /* 1) EMEM/LMU 的 ECC 必须先“写”过再“读”：整块写零，否则首次读到未初始化 ECC 位 → 总线错误 Trap */
+    memset((void *)CAL_RAM_NC, 0, CAL_SEG_LEN);
+    CalAdapter_CopyCalPage(0u, 0u, 0u, 1u);               /* 2) Flash→RAM 灌入出厂值并补 'PAG1' 标签 */
+
+    for (c = 0; c &lt; VZC_NUM_CORES; c++) {                /* 3) 三核各配一份（每核 OVC 私有）*/
+        OVC_OTAR (c, 0) = Vzc_OtarReg (CAL_SEG_BASE);
+        OVC_OMASK(c, 0) = Vzc_OmaskReg(CAL_SEG_LEN);
+        OVC_RABR (c, 0) = Vzc_RabrReg (CAL_RAM_NC, CAL_OMEM);
+        OVC_OSEL (c)    = 0x00000001u;                    /* 仅选 Block 0；OVSTRT 时才真正激活 */
+    }
+    {   /* 4) 唯一需要 Safety Endinit 的写：OVCENABLE（≈ 微秒级窗口，关中断以免 ISR 乱序访问 Endinit）*/
+        uint16_t pw = IfxScuWdt_getSafetyWatchdogPassword();
+        uint32_t ie = Cal_DisableInterrupts();            /* 项目封装：返回旧 ICR.IE */
+        IfxScuWdt_clearSafetyEndinit(pw);
+        SCU_OVCENABLE = VZC_CORE_MASK;                    /* OVEN0|OVEN1|OVEN2 */
+        IfxScuWdt_setSafetyEndinit(pw);
+        Cal_RestoreInterrupts(ie);
+    }
+    if ((SCU_OVCENABLE &amp; VZC_CORE_MASK) != VZC_CORE_MASK) return -10;   /* 读回校验：写丢了就报故障 */
+    g_EcuPage = g_XcpPage = 0u;                           /* 上电默认 Page 0（OVEN 仍为 0）*/
+    return 0;
+}</code></pre>
+    <p><strong>逐段解读与对照 demo</strong>：</p>
+    <ul>
+      <li><strong>demo 已有</strong>：对齐校验 <code>Cal_ValidateBlock</code>、先灌页再配块、三核循环配置、<code>OVCENABLE</code> 外包 Endinit。<strong>本章补强</strong>：<code>Vzc_BlkOk</code> 额外校验地址段；<code>memset</code> 清 ECC；读回校验；关中断（见 §十一 的 Endinit 窗口风险）。</li>
+      <li><strong>为什么 <code>OVC_OSEL = 0x1</code> 而不是直接写 <code>RABR.OVEN</code>？</strong><code>OVEN</code> 是 <code>OVSTRT/OVSTP</code> 的结果；<code>OSEL</code> 才是你的“意图”。后面所有切页都是对 <code>SCU_OVCCON</code> 的一次写。若要多块，<code>OSEL = (1&lt;&lt;n)-1</code>。</li>
+      <li><strong>为什么这里没有 <code>OVSTRT</code>？</strong>初始化阶段 ECU 必须在 Page 0（读 Flash），否则 RAM 里的内容还没人确认。切页是 XCP 的事。</li>
+      <li><strong>应用复位</strong>：<code>SCU_OVCENABLE</code> 与 <code>SCU_OVCCON</code> 均为 Application Reset 类型（UM 寄存器表）。发生应用复位后 OVC 回到关闭，必须再次执行 <code>CalAdapter_OvcInit</code>——因此该函数必须放在上电与复位后都会执行的启动序列里，而且是<strong>幂等</strong>的。</li>
+    </ul>
+
+    <h3 id="driver-copy">7.4 CalAdapter_CopyCalPage：非缓存源 → 非缓存目的 + 页标签 + CRC</h3>
+<pre class="codeblock"><code>/* XCP COPY_CAL_PAGE 后端。只支持 (Seg0,Page0)→(Seg0,Page1)；返回 XCP 错误码（0=OK）*/
+uint8_t CalAdapter_CopyCalPage(uint8_t sSeg, uint8_t sPg, uint8_t dSeg, uint8_t dPg)
+{
+    volatile uint32_t *src = (volatile uint32_t *)CAL_SEG_NC;        /* 0xA008_0000：绕过 D-Cache */
+    volatile uint32_t *dst = (volatile uint32_t *)CAL_RAM_NC;        /* 0xB900_0000 / 0xB004_0000 */
+    uint32_t i;
+
+    if (sSeg != 0u || dSeg != 0u) return 0x28u;      /* ERR_SEGMENT_NOT_VALID */
+    if (sPg &gt; 1u || dPg &gt; 1u)       return 0x26u;      /* ERR_PAGE_NOT_VALID    */
+    if (dPg == 0u)                return 0x23u;      /* ERR_WRITE_PROTECTED：目的是 Flash */
+    if (sPg == 1u)                return 0x00u;      /* 1→1 无意义，视为成功 */
+    if (g_EcuPage == 1u)          return 0x24u;      /* ERR_ACCESS_DENIED：ECU 正在读这一页，禁止“半灌” */
+
+    /* 注意：此刻本核若 OVEN=1 会读到 RAM 本身 → 上面的 g_EcuPage 检查正是为避免 RAM→RAM 自拷贝 */
+    for (i = 0; i &lt; CAL_SEG_LEN / 4u; i++) dst[i] = src[i];   /* 32 位拷贝；大页请切片，见 §八 */
+    dst[CAL_TAG_OFF / 4u] = TAG_PAG1;                           /* 工作页标签 */
+    __dsync();                                                  /* 保证写完成再允许后续切页 */
+    g_CalDirty = 1u;                                            /* 让 5ms 钩子做一次 DCINVAL */
+    return 0x00u;
+}
+
+uint32_t CalAdapter_PageCrc32(void)   /* 当前 XCP 页的 CRC-32（跳过前 32B），供 BUILD_CHECKSUM / ASIL 巡检 */
+{
+    const volatile uint8_t *p = (const volatile uint8_t *)(CAL_SEG_NC + 32u);   /* OVEN=1 时自动读到 RAM */
+    uint32_t crc = 0xFFFFFFFFu, n = CAL_SEG_LEN - 32u;
+    while (n--) { crc ^= *p++; for (int b = 0; b &lt; 8; b++) crc = (crc &gt;&gt; 1) ^ (0xEDB88320u &amp; (0u - (crc &amp; 1u))); }
+    return ~crc;                      /* 反射实现 = XCP_CRC_32，"123456789" → 0xCBF43926 */
+}</code></pre>
+    <ul>
+      <li><strong>读源用 <code>0xA...</code>、写目的用 <code>0xB...</code></strong>：两者都不经过 D-Cache，彻底避开“拷贝过程把旧行留在缓存里”的问题；这也是 KBA 给出的推荐写法（“use the address 0xA0… instead of disabling the cache”）。</li>
+      <li><strong>CRC 的位循环实现仅为可读性</strong>；生产中用查表（1 KB 表，约 6 周期/字节）或 FCE。<strong>FCE 若由 DMA 供数，读到的是真 Flash 而非 Overlay RAM</strong>（红线 1），做 Page 1 校验必须由 CPU 供数。</li>
+    </ul>
+
+    <h3 id="driver-set">7.5 CalAdapter_SetCalPage：原子切页 + D-Cache 失效 + 读回校验</h3>
+<pre class="codeblock"><code>#define VZC_SW_TMO_US 200u           /* 读回等待上限：单次寄存器写 + 同步通常远小于 10μs，200μs 为故障判据 */
+
+static void Vzc_DcInvalAll(void)     /* 仅失效 D-Cache，不改 OVC 状态：OVCCON 只带 CSEL+DCINVAL */
+{
+    SCU_OVCCON = VZC_CORE_MASK | OVCCON_DCINVAL;
+    __dsync();  __isync();
+}
+
+uint8_t CalAdapter_SetCalPage(uint8_t mode, uint8_t seg, uint8_t page)   /* 返回 XCP 错误码 */
+{
+    uint32_t want = (page == 1u) ? RABR_OVEN : 0u, c, t0;
+    if (page &gt; 1u)                                   return 0x26u;     /* ERR_PAGE_NOT_VALID    */
+    if (!(mode &amp; 0x80u) &amp;&amp; seg != 0u)                 return 0x28u;     /* ERR_SEGMENT_NOT_VALID */
+    if ((mode &amp; 0x03u) != 0x03u)                      return 0x27u;     /* ERR_MODE_NOT_VALID：必须 ECU+XCP 同切 */
+    if (page == g_EcuPage)                           return 0x00u;     /* 幂等 */
+
+    /* 切到 Page 1 的前提：工作页已被灌过（页标签可证明） */
+    if (page == 1u &amp;&amp; *(volatile uint32_t *)(CAL_RAM_NC + CAL_TAG_OFF) != TAG_PAG1) return 0x26u;
+
+    /* 单次写：三核同时选中；Page1 用 OVSTRT，Page0 用 OVSTP；同一写里带 DCINVAL */
+    SCU_OVCCON = VZC_CORE_MASK | OVCCON_DCINVAL | ((page == 1u) ? OVCCON_OVSTRT : OVCCON_OVSTP);
+    __dsync();  __isync();
+
+    t0 = Cal_NowUs();                                /* 读回校验：每核 Block0 的 OVEN 必须等于期望 */
+    for (c = 0; c &lt; VZC_NUM_CORES; c++)
+        while ((OVC_RABR(c, 0) &amp; RABR_OVEN) != want)
+            if ((uint32_t)(Cal_NowUs() - t0) &gt; VZC_SW_TMO_US) { Cal_ReportFault(0x31u /*GENERIC*/); return 0x31u; }
+
+    /* 终极验证：页标签是否随之翻转（NC 读，穿过 OVC；Page0 读到 Flash 'PAG0'，Page1 读到 RAM 'PAG1'）*/
+    if (*(volatile uint32_t *)(CAL_SEG_NC + CAL_TAG_OFF) != ((page == 1u) ? TAG_PAG1 : TAG_PAG0)) {
+        SCU_OVCCON = VZC_CORE_MASK | OVCCON_OVSTP | OVCCON_DCINVAL;     /* 失败则强制回 Page 0 */
+        g_EcuPage = g_XcpPage = 0u;  return 0x31u;
+    }
+    g_EcuPage = g_XcpPage = page;
+    return 0x00u;
+}
+
+void CalAdapter_MainFunction5ms(void)   /* 在线改参的去抖失效：DOWNLOAD 后 ≤5ms 内让各核看到新值 */
+{
+    if (g_CalDirty &amp;&amp; g_EcuPage == 1u) { g_CalDirty = 0u; Vzc_DcInvalAll(); }
+}</code></pre>
+    <p><strong>这段代码里 7 个“不可省”的点</strong>：</p>
+    <ol>
+      <li><strong>不解锁 Endinit</strong>：<code>SCU_OVCCON</code> 的写权限是 <code>SV,P0</code>（UM 寄存器表），运行时切页不需要也不应该去动 Safety Endinit——这既减少一次看门狗密码序列，也减少被中断打断的风险。<strong>解锁只出现在 §7.3 的 <code>OVCENABLE</code> 写</strong>。</li>
+      <li><strong>单次写同时带 <code>CSEL0|1|2</code></strong>：三核在同一次总线事务中被选中；不要写三次分别切，那会产生“CPU0 已是 Page 1、CPU2 仍是 Page 0”的数十纳秒~微秒窗口。</li>
+      <li><strong><code>OVSTRT</code> 与 <code>OVSTP</code> 不能同时置位</strong>：UM 描述同时为 1 时 <code>OVSTRT</code> 不生效，所以回退必须只带 <code>OVSTP</code>。</li>
+      <li><strong><code>DCINVAL</code> 随切页一起写</strong>：否则旧页数据还躺在缓存里（§九 的 L08 实验）。</li>
+      <li><strong><code>__dsync(); __isync();</code></strong>：保证 SFR 写已完成、后续指令不再沿用旧的取数假设。</li>
+      <li><strong>读回 <code>RABR.OVEN</code></strong>：<code>OVEN</code> 是硬件在 <code>OVSTRT/OVSTP</code> 后置/清的结果位，用它做“写生效”的证据。</li>
+      <li><strong>页标签验证</strong>：<code>OVEN</code> 对了不等于数据对了（例如 <code>OMEM</code> 配错存储器）；读回标签才证明“读到的确实是工作页”。失败立即强制回 Page 0 并上报，宁可失去标定也不能让算法读到垃圾。</li>
+    </ol>
+
+    <h3 id="driver-xcp-glue">7.6 XCP 访问翻译：为什么 DOWNLOAD 走 <code>0xA...</code>，以及“XCP 看 Flash”的后门</h3>
+<pre class="codeblock"><code>/* XCP 内存访问回调（CPU1）：addr 是 A2L 地址。返回可直接 memcpy 的指针；NULL = 拒绝（ERR_ACCESS_DENIED/WRITE_PROTECTED）*/
+volatile uint8_t *CalAdapter_XcpPtr(uint32_t addr, uint32_t len, int isWrite, uint8_t *errOut)
+{
+    uint32_t off = addr - CAL_SEG_BASE;
+    if (addr &lt; CAL_SEG_BASE || off &gt;= CAL_SEG_LEN) { return (volatile uint8_t *)addr; }   /* 段外：普通内存 */
+    if (len == 0u || len &gt; CAL_SEG_LEN - off)       { *errOut = 0x22u; return 0; }         /* 跨段尾：ERR_OUT_OF_RANGE */
+
+    if (isWrite) {
+        if (g_XcpPage != 1u) { *errOut = 0x23u; return 0; }          /* Page 0 写保护 → ERR_WRITE_PROTECTED */
+        g_CalDirty = 1u;
+        return (volatile uint8_t *)(CAL_RAM_NC + off);               /* 方式 A：显式直写 RAM（不依赖 CPU1 的 OVEN） */
+    }
+    /* 读：ECU=XCP 同页（VZC-1 约束）。Page 1 → 读 RAM；Page 0 → 读 0xA... 的真 Flash（此时 OVEN=0） */
+    return (volatile uint8_t *)((g_XcpPage == 1u) ? (CAL_RAM_NC + off) : (CAL_SEG_NC + off));
+}</code></pre>
+    <p>
+      这里体现了一个重要的设计选择：<strong>XCP 路径用“显式翻译”（直接访问 <code>0xB900_xxxx</code>），而不依赖 CPU1 的 OVEN 状态</strong>。好处：① 即使将来要支持“XCP=Page 1、ECU=Page 0”的离线编辑模式，XCP 路径无需改动；② 写 <code>0xB...</code> 非缓存地址，保证新值直达 RAM，不被 CPU1 的写回缓存吞掉；③ 越界与跨段尾在这里被集中拒绝。老版教程也强调了“<code>Xcp_ApplWriteMemory</code> 须翻译”，本章把该论断精确化为：<strong>“可依赖 OVC 自动重定向，也可显式翻译；显式翻译更稳，但要保证与 OVC 窗口完全一致”</strong>（地址表来自同一份 <code>CalBlock_t</code> 配置，避免双份真值）。
+    </p>
+    <div class="callout ref">
+      <div class="callout-title">与 A2L 的最后一次对账（<code>MEMORY_SEGMENT</code> + <code>PAGE</code>）</div>
+      <div>
+        A2L 中 <code>/begin MEMORY_SEGMENT CAL_SEG_0 ... DATA FLASH INTERN 0x80080000 0x00010000</code> 与上面 <code>CAL_SEG_BASE / CAL_SEG_LEN</code> 必须逐字相等；<code>SEGMENT 0x00 0x02 0x00 0x00 0x00</code> 的第 1/2 个参数是“逻辑段号 0、页数 2”，必须与 <code>GET_SEGMENT_INFO Mode 1</code> 的 <code>02</code> 一致；<code>CHECKSUM XCP_CRC_32 0x00010000</code> 是“可校验的最大块”，而本章示例实际校验 <code>0xFFE0</code> 字节（跳过前 32 B）——两者不矛盾，但<strong>A2L 的校验长度须 ≥ 实际请求长度</strong>，否则 <code>BUILD_CHECKSUM</code> 回 <code>ERR_OUT_OF_RANGE</code> 并在 Byte4~7 返回最大块大小（V1.3 表 72）。A2L 全语法见 <a href="x08.html#a2l-blocks">x08</a>。
+      </div>
+    </div>
+
+    <h2 id="dcache-deep">八、D-Cache 一致性深水区：三种工程解法与代价对比</h2>
+    <p>
+      “我明明看到 CANape 发 <code>DOWNLOAD</code> 回了 <code>0xFF</code>，内存窗口回读也是新值 <code>88.0</code>，可示波器里电机扭矩就是纹丝不动！”——在带 Data Cache 的多核芯片上，这是标定调试排名第一的灵异事件。根源在于<strong>CPU 读路径的层级顺序</strong>（图 6-3 阶段 2 的第一个判断框）：
+    </p>
+    <div class="formula-box">
+      CPU 发出读 0x8008_1020 → 先查本地 D-Cache！<br>
+      • 若 Cache Hit（命中缓存行）→ 直接返回旧值 50.0，请求根本不会发往 OVC / EMEM！<br>
+      • 仅当 Cache Miss（或访问 0xA008_1020 非缓存段）→ 才经过 OVC 重定向到 EMEM 读出 88.0！<br>
+      ⇒ 重定向只在“请求离开核”之后发生；缓存里的旧行是 OVC 看不见的“影子副本”。
+    </div>
+    <p>
+      为什么 XCP 回读是新值？因为 XCP 走的是显式翻译后的 <code>0xB...</code>（非缓存）地址，直接读到 RAM，与 CPU0 控制算法走 <code>0x8...</code>（缓存）地址的路径<strong>不是同一条</strong>。这也解释了一个常见误判：<em>“XCP 读回正确 ≠ 控制算法读到正确”</em>。
+    </p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>一致性策略</th><th>具体做法</th><th>优点</th><th>缺点 / 代价（含量化）</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><strong>方案 A：按需失效 D-Cache</strong>（VZC-1 采用）</td>
+            <td>切页时 <code>SCU_OVCCON.DCINVAL=1</code>（随 <code>OVSTRT/OVSTP</code> 同写）；在线 <code>DOWNLOAD</code> 后置脏标志，由 <code>CalAdapter_MainFunction5ms</code> 再发一次“仅 CSEL+DCINVAL”写（§7.5 的 <code>Vzc_DcInvalAll</code>）</td>
+            <td>应用代码零改动；平时不牺牲缓存加速</td>
+            <td>① 在线改参到“各核看到新值”最长延迟 = 去抖周期 5 ms；② 每次失效后缓存冷启动：假设 16 KB D-Cache、32 B 行共 512 行、重填每行 20 周期、300 MHz → 约 <strong>34 μs</strong> 额外停顿（<em>示例假设，请以实测替换</em>）；③ <strong>仅失效不回写</strong>，若某核 cached 可写数据正脏则会丢失——因此 VZC-1 约定可写数据只放 DSPR/非缓存区</td>
+          </tr>
+          <tr>
+            <td><strong>方案 B：标定常量统一走 <code>0xA...</code> 非缓存段</strong></td>
+            <td>链接脚本/访问宏把标定量地址放到 <code>0xA008_0000</code>；或仅对少数热点表用 <code>*(const float *)(addr | 0x20000000u)</code> 读取</td>
+            <td>彻底免疫陈旧缓存；零维护（<code>OTAR</code> 忽略高 4 位，<code>0xA</code> 照样命中）；这是 KBA 推荐的“不关缓存”做法</td>
+            <td>每次访问多 Flash/总线等待：假设一个 5 ms 任务读 400 个标定量、每次多 6 周期 → 2400 周期 = <strong>8 μs ≈ 0.16 %</strong> 任务周期（可忽略）；但<strong>高频大表（插值循环）</strong>或 50 μs 电流环需单独实测；且<strong>所有访问点都要改地址</strong>，漏一处就复发</td>
+          </tr>
+          <tr>
+            <td><strong>方案 C：标定期间关闭相关核 D-Cache</strong></td>
+            <td>CalAdapter 进入标定模式时关闭 D-Cache，退出时恢复</td>
+            <td>实现最简单，能快速排除一切缓存疑云（<strong>排障首选的“二分法”</strong>）</td>
+            <td>CPU 负载可能上升 15%~35%（工程经验，因算法而异）；关闭/恢复缓存本身有一致性窗口，且量产代码里残留“关缓存”开关是安全隐患</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 id="dcache-kba">8.1 KBA 对 DSPR/DLMU 作为 Overlay 存储的额外提醒</h3>
+    <p>
+      Infineon KBA（[R9]）指出：若用 <strong>DSPR 或 DLMU</strong> 做 Overlay 存储器，需特别留意 D-Cache 是否开启——本地 DSPR/DLMU 对属核本身不被缓存，但<strong>启用 D-Cache 后，其它核访问该数据是以缓存形式进行的</strong>；KBA 同时明确在 D-Cache 打开时用这类存储作为 Overlay 目标会让重定向行为失效。这与上文的“Hit 优先于 OVC”是同一类问题的另一个侧面。<strong>VZC-1 的结论</strong>：ED 用 EMEM、PD 用 <strong>LMU 的非缓存视图 <code>0xB0xx_xxxx</code></strong>（OMEM=8h，永远通过 <code>0xB</code> 前缀访问），避免 DSPR/DLMU 的跨核缓存歧义。
+    </p>
+
+    <section class="v3-stage" aria-label="L08 Overlay 与 D-Cache 交互演示">
+      <div class="v3-stage-head">
+        <h3 class="v3-stage-title">L08-A · 亲手复现“改了 EMEM 却读出老缓存”的经典现场 Bug</h3>
+        <span class="v3-stage-badge">踩坑复现</span>
+      </div>
+      <div class="v3-controls">
+        <button type="button" class="v3-btn" id="l08Step1">1. CPU0 经 0x80081020 读 (Cache Fill)</button>
+        <button type="button" class="v3-btn" id="l08Step2">2. XCP 写 0xB9001020=88.0 + 开 OVC</button>
+        <button type="button" class="v3-btn primary" id="l08Step3Bad">3a. 忘了 DCINVAL 直接再读</button>
+        <button type="button" class="v3-btn primary" id="l08Step3Good">3b. 先触发 DCINVAL 再读</button>
+        <button type="button" class="v3-btn" id="l08Step3Nc">3c. 改用非缓存 0xA0081020 读</button>
+      </div>
+      <div class="v3-metrics">
+        <div class="v3-metric"><small>PFlash (0x80081020)</small><strong>50.0 Nm</strong></div>
+        <div class="v3-metric"><small>EMEM RAM (0xB9001020)</small><strong id="l08Ram">50.0 Nm</strong></div>
+        <div class="v3-metric"><small>CPU0 D-Cache Line</small><strong id="l08Cache">Empty (Miss)</strong></div>
+        <div class="v3-metric"><small>CPU0 算法实际拿到</small><strong id="l08Got">-</strong></div>
+      </div>
+      <div id="l08Verdict" class="v3-verdict">按 1 → 2 → 3a 走一遍复现 Bug，再点 3b 或 3c 验证两种标准解法。</div>
+    </section>
+
+    <section class="v3-stage" aria-label="L08-B Overlay 驱动代码逐行审计器">
+      <div class="v3-stage-head">
+        <h3 class="v3-stage-title">L08-B · 逐行审计一段带暗坑的 Overlay 初始化代码（点击每行看体检报告）</h3>
+        <span class="v3-stage-badge">代码审计</span>
+      </div>
+      <div id="l08AuditList" class="v3-audit-list"></div>
+      <div id="l08AuditVerdict" class="v3-verdict" style="margin-top:10px;"></div>
+    </section>
+
+    <h2 id="multicore">九、多核原子切页：CSEL0..2 同步、“半新半旧”与屏障协议</h2>
+    <p>
+      VZC-1 的 CPU0 跑 20/50 ms 与 1 s 任务，CPU1 跑 5/10 ms 控制与 XCP，CPU2 跑 100 ms 与 CalAdapter。三核都会读标定量，所以必须让三核的 OVC 同时翻转。
+    </p>
+    <figure class="puml-fig">
+      <div class="fig-head">
+        <span>图 6-4 · VZC-1 多核原子切页与在线修改时序</span>
+        <span>diagrams/17_multicore_overlay_switch.svg</span>
+      </div>
+      <div class="fig-scroll">
+        <img src="diagrams/17_multicore_overlay_switch.svg" alt="多核同步切页时序图">
+      </div>
+      <figcaption>读图要点：第 1 段先 COPY 再 SET_CAL_PAGE，写入 <code>0x00050007</code>；第 2 段在线 DOWNLOAD 经翻译落入 EMEM 并失效缓存行；第 3 段回退只改成 <code>OVSTP</code>（<code>0x00060007</code>），Flash 里的 <code>50.0</code> 从未被触碰。</figcaption>
+    </figure>
+
+    <h3 id="multicore-atomic">9.1 “原子”到底原子到什么程度？</h3>
+    <ul>
+      <li><strong>硬件保证的</strong>：一次 <code>SCU_OVCCON</code> 写同时选中多个核（<code>CSEL0|1|2</code>），并让每个被选核按各自 <code>OSEL</code> 激活或停止块；比“三次分别写三个核”快得多，也避免了软件在两次写之间被中断。UM/KBA 描述的是“对每个被选 CPU 执行动作”，<strong>没有承诺三核在同一个时钟周期、同一个指令边界生效</strong>。</li>
+      <li><strong>硬件不保证的</strong>：某一核<em>正在执行中</em>的读序列。例如 CPU1 的 5 ms 控制任务先读 <code>Kp</code>（Page 0 的 Flash）、紧接着读 <code>Ki</code>（此时已切到 Page 1 的 RAM），得到“Kp 旧 + Ki 新”——<strong>半新半旧</strong>。若新旧页差异只是单个增益微调，影响通常有限；但当一组参数存在<strong>耦合约束</strong>（如 PI 的 Kp/Ki 比例、限幅上下界 <code>Min &lt; Max</code>、查表的 X 轴与 Z 值），半新半旧可能产生一帧非法组合。</li>
+    </ul>
+    <h3 id="multicore-barrier">9.2 三种规避手段与取舍</h3>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>手段</th><th>做法</th><th>优点</th><th>代价</th></tr></thead>
+        <tbody>
+          <tr><td><strong>① 任务边界屏障（推荐）</strong></td><td>切页前由 CalAdapter 发起“暂停请求”，各核在控制任务<strong>两次调度之间</strong>确认；全部确认后一次写 <code>OVCCON</code>，随后放行</td><td>任何任务看到的是“整页旧”或“整页新”；与参数相关性无关</td><td>切页延迟≤一个最长任务周期（VZC-1 为 5 ms 级，小于 XCP <code>t1</code> 1000 ms）；需要 OS 钩子</td></tr>
+          <tr><td>② 任务入口快照</td><td>每个控制任务入口把用到的参数拷贝到本地结构，再用本地副本计算</td><td>应用层自主，不依赖切页协议</td><td>拷贝期间仍可能被切页打断，需配合“双读一致性校验”；占栈、增加每周期开销</td></tr>
+          <tr><td>③ 接受半新半旧</td><td>什么都不做</td><td>零成本</td><td>仅适用于参数互相独立、且有输出限幅与斜率保护的场景；<strong>ASIL 路径不推荐</strong></td></tr>
+        </tbody>
+      </table>
+    </div>
+<pre class="codeblock"><code>/* 手段①：切页屏障（CPU2 上的 CalAdapter 发起；CPU0/CPU1 在各自任务末尾调用 CalAdapter_CoreSafePoint）*/
+static volatile uint32_t g_SwReq;        /* 1：请求暂停；0：放行 */
+static volatile uint32_t g_SwAck;        /* 每核一位：已到达安全点 */
+static volatile uint32_t g_SwDone;       /* 切页完成计数（单调递增，防 ABA）*/
+
+void CalAdapter_CoreSafePoint(uint8_t core)           /* 约定：在每个控制任务之间调用，耗时 &lt; 1 μs */
+{
+    if (g_SwReq) {
+        uint32_t done = g_SwDone;
+        __sync_fetch_and_or(&amp;g_SwAck, 1u &lt;&lt; core);             /* TriCore 上用 SWAP/CMPSWAP 或 iLLD 原子封装 */
+        while (g_SwDone == done) { __nop(); }             /* 自旋等待：持续时间 = 另一个核走到安全点 + 一次 SFR 写 */
+    }
+}
+
+uint8_t CalAdapter_SwitchPageAtomic(uint8_t page)     /* 在 CPU2 调用；总时限用 OS 计时器兜底 */
+{
+    uint32_t t0 = Cal_NowUs(), others = 0x03u;        /* 需要 CPU0、CPU1 到达安全点；CPU2 自己不是控制核 */
+    uint8_t  rc;
+    g_SwAck = 0u;  g_SwReq = 1u;
+    while ((g_SwAck &amp; others) != others) {
+        if ((uint32_t)(Cal_NowUs() - t0) &gt; 8000u) {      /* 8 ms &gt; 最长控制周期 5 ms 的余量 */
+            g_SwReq = 0u;  g_SwDone++;                 /* 放行并报错：宁可不切也不能卡死控制核 */
+            return 0x10u;                              /* ERR_CMD_BUSY：上位机按 V1.3 表 219 等 t7 后重试 */
+        }
+    }
+    rc = CalAdapter_SetCalPage(0x83u, 0u, page);       /* §7.5 的单次 OVCCON 写 */
+    g_SwReq = 0u;  g_SwDone++;                         /* 放行 */
+    return rc;
+}</code></pre>
+    <ul>
+      <li><strong>自旋有风险</strong>：安全点调用一定要放在<strong>周期任务之间</strong>而非任务中间，否则 8 ms 超时窗口内高优先级任务可能被饿死；自旋最多持续“对方核到达安全点 + 一次寄存器写”，实测应在几十微秒量级（以板上实测为准）。</li>
+      <li><strong>失败路径</strong>用 <code>ERR_CMD_BUSY (0x10)</code> 而非 <code>GENERIC</code>：V1.3 表 219 对 <code>SET_CAL_PAGE</code> 的 <code>ERR_CMD_BUSY</code> 定义为“等 <code>t7</code> 后无限重试”，上位机行为最友好；若屏障可能超过 <code>t1</code>，应先发 <code>EV_CMD_PENDING (0x05)</code> 事件让主站重启超时计时（V1.3 §7.6.x 事件表，PID=<code>0xFD</code>）。</li>
+      <li><strong>屏障参与核的选择</strong>：只有<em>会读标定量的核</em>才需要参与。若 CPU2 仅运行 CalAdapter 而不读标定常量，它可以不选 <code>CSEL2</code>——但 VZC-1 的 100 ms 任务读热管理参数，所以三核全选。</li>
+    </ul>
+
+    <h2 id="expert">十、专家专题：Trap 风险、MPU 配合、Block 拆分、ASIL CRC、耗时账与量产关闭</h2>
+
+    <h3 id="expert-trap">10.1 切页过程中的中断与 Trap 风险</h3>
+    <ul>
+      <li><strong>Endinit 窗口内的中断（仅 §7.3 的 <code>OVCENABLE</code> 写）</strong>：<code>clearSafetyEndinit</code> 到 <code>setSafetyEndinit</code> 之间若发生中断，ISR 里再有人操作 Endinit 保护寄存器（或看门狗服务）会破坏密码序列，导致 Safety Endinit 超时或 Trap。解法：关中断包住该窗口；窗口只做一次写，必须极短（微秒级）。</li>
+      <li><strong>特权等级</strong>：<code>SCU_OVCCON</code> 要求 Supervisor（<code>SV</code>）；若从 User-0/1 任务里写，会产生特权违规 Trap。XCP 栈所在任务必须以 Supervisor 或经 OS 服务调用封装（OS-Application 的 trusted function）。</li>
+      <li><strong>ISR 在切页瞬间读标定</strong>：与 §九 同一类问题；用屏障或让 ISR 读快照。</li>
+      <li><strong>PD 误用 EMEM</strong>：访问不存在的 <code>0xB900_xxxx</code> 得到总线错误类 Trap（红线 2）。预防：编译宏 <code>VZC_CHIP_ED</code> 与读芯片标识（<code>SCU_CHIPID</code>，UM 寄存器 <code>0140H</code>）双重确认，不一致则拒绝初始化。</li>
+      <li><strong>EMEM/LMU 的 ECC 初始化</strong>：整块写零之前读取会触发 ECC/总线错误；<code>memset</code> 必须用<strong>非缓存视图</strong>以保证写真正发到存储器。</li>
+      <li><strong>Trap 现场取证</strong>：Trap 向量里至少保存 <code>PC、PSW、DEADD/DATR</code>（TriCore 的数据异常地址/原因寄存器）与 <code>g_EcuPage/g_XcpPage</code>，判定“是页面切换中还是稳态”。</li>
+    </ul>
+
+    <h3 id="expert-mpu">10.2 与 MPU 内存保护的配合：保护工作页，也保护 Flash 假象</h3>
+    <p>
+      OVC 会把“写 Flash 地址”<strong>透明地变成写 RAM</strong>——这对安全是双刃剑：<strong>一个野指针对 <code>0x8008xxxx</code> 的写，在没有保护时会悄悄改写工作页</strong>（真实 Flash 当然不会被写入，所以平时“写 Flash 地址”本该产生总线错误，在 OVC 激活窗口内反而“成功”了）。TriCore 的数据保护区（DPR）是在核内对访问地址做检查（工程经验：先于 DMI 的重定向，细节以 UM 保护章节为准），因此 VZC-1 的建议：
+    </p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>保护域</th><th>地址范围</th><th>控制任务（读）</th><th>XCP/CalAdapter 任务（写）</th><th>目的</th></tr></thead>
+        <tbody>
+          <tr><td>标定 Flash 视图</td><td><code>0x8008_0000 ~ 0x8009_FFFF</code> / <code>0xA008...</code></td><td>只读</td><td>只读</td><td>野指针写 Flash 地址立即产生 MPU Trap，而不是被 OVC 悄悄写进 RAM</td></tr>
+          <tr><td>标定 RAM 视图</td><td><code>0xB900_0000 ~ 0xB901_FFFF</code>（ED）/ <code>0xB004_0000 ~</code>（PD）</td><td>只读（若算法经 Overlay 读 Flash 地址则不需要此项）</td><td><strong>读写</strong></td><td>只有 XCP 任务能改工作页；算法任务的野指针写 RAM 被拦截</td></tr>
+          <tr><td>OVC/SCU SFR</td><td><code>SCU_OVCCON/OVCENABLE</code>、各核 <code>0xFB00~</code></td><td>禁止</td><td>CalAdapter 专用 trusted 区</td><td>防止应用误改块配置</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      这也是 §7.6 选择“<strong>XCP 路径显式写 <code>0xB...</code></strong>”的又一个理由：XCP 任务只需对 RAM 视图拥有写权限，不需要对 Flash 视图开写，保护策略保持“Flash 视图永远只读”的干净语义。
+    </p>
+
+    <h3 id="expert-blocks">10.3 Block 不足 / 标定区碎片化：拆分策略</h3>
+    <p>
+      每核 32 个块、每块 ≤ 128 KB，对 VZC-1 的 64 KB 单块绰绰有余；但当标定量散落在多个小段时，块数会迅速消耗。两种思路：
+    </p>
+    <ul>
+      <li><strong>思路一：链接器归拢（首选）</strong>——所有可标定常量放进 <code>.cal_rom</code> 一个对齐段，从根源上只需 1~2 个块。这要求代码规范（统一用 <code>CAL_CONST</code> 宏放段），属于“用代码约束省硬件”。</li>
+      <li><strong>思路二：精确贪心拆分 vs 过覆盖包络</strong>。设需覆盖区间 <code>[0x80081020, +0x200)</code>（512 B，起点只 32 B 对齐）：
+        <ul>
+          <li><strong>精确拆分</strong>（L07-B 的算法：每步取“基址按大小自然对齐且不越过终点”的最大块）：<code>32 B@0x80081020</code> + <code>64 B@0x80081040</code> + <code>128 B@0x80081080</code> + <code>256 B@0x80081100</code> + <code>32 B@0x80081200</code> = 5 块、共 512 B RAM。</li>
+          <li><strong>过覆盖包络</strong>：取最小的包住整段的 2 的幂对齐窗口 <code>1 KB @ 0x80081000</code>（覆盖 <code>0x80081000~0x800813FF</code>）= 1 块、1024 B RAM，浪费 512 B。<strong>过覆盖是安全的前提是：RAM 窗口要从 Flash 完整镜像整个 1 KB</strong>（不只是目标区间），否则窗口内的邻居常量会读到未初始化 RAM（正是手算 B-1 的症状）。</li>
+        </ul>
+        经验法则：<strong>块是稀缺资源、RAM 往往不是</strong>（LMU/EMEM 以 KB~MB 计），所以优先选“过覆盖 + 完整镜像”以省块数；块数富余但 RAM 紧时才精确拆分。
+      </li>
+      <li><strong>思路三：分级窗口</strong>——给热点小表（如 <code>M_PedalTrq</code> 1 KB）单独 1 个 1 KB 块以便将来独立切换，大块（64 KB）作兜底；但注意<strong>块之间不得重叠</strong>（红线 3），初始化时做区间两两比较。</li>
+    </ul>
+
+    <h3 id="expert-crc">10.4 ASIL 场景：Overlay 激活时如何做 Flash/参数 CRC 校验</h3>
+    <p>
+      ISO 26262 的 ASIL-B/D 项目通常要求运行期校验标定数据（防 Flash 位翻转或 RAM 踩踏）。Overlay 带来两个新问题：
+    </p>
+    <ul>
+      <li><strong>CPU 读 Flash 地址 = 读到工作页</strong>：在 Page 1 期间，用 CPU 做的“Flash CRC”实际校验的是 RAM。要校验<strong>真 Flash</strong>，只能 <strong>OVEN=0</strong>（回 Page 0）或用 <strong>DMA/FCE 供数</strong>（红线 1 的“好处”：它不被重定向）。要校验<strong>工作页</strong>，则用 CPU 读，并拿“上次 <code>STORE_CAL</code> 时记录的 CRC”或 XCP <code>BUILD_CHECKSUM</code> 的结果对比。</li>
+      <li><strong>量产（Page 0 恒定）</strong>：CRC 校验保持原样（CPU 读 Flash 即读真 Flash，因为 <code>OVCENABLE=0</code>）。这正是“量产关闭 Overlay”对 ASIL 的好处：校验路径没有第二种语义。</li>
+      <li><strong>切片预算（手算）</strong>：64 KB、查表 CRC-32 按每字节 6 周期、300 MHz：整页 <code>65536×6 = 393216</code> 周期 ≈ <strong>1.31 ms</strong>；若每个 5 ms 任务只处理 4 KB 切片：<code>4096×6 = 24576</code> 周期 ≈ <strong>81.9 μs</strong>（占 5 ms 的 1.6 %），<code>65536/4096 = 16</code> 片，整页轮转 <code>16×5 ms = 80 ms</code> 完成一次。示例数值取决于实现与总线等待，请以实测为准。</li>
+      <li><strong>XCP 侧</strong>：<code>BUILD_CHECKSUM</code> 通常在 CPU1 的 XCP 任务里同步计算；校验 64 KB 约 1.3 ms，会让 XCP 响应延迟，应遵循 V1.3 对 <code>BUILD_CHECKSUM</code> 的“块大小上限与对齐”协商或返回 <code>EV_CMD_PENDING</code>。</li>
+    </ul>
+
+    <h3 id="expert-time">10.5 手算：64 KB 工作页的灌页耗时（CPU memcpy vs DMA vs 逐帧 DOWNLOAD）</h3>
+    <p>
+      “我能不能在一个 5 ms 任务里把 <code>COPY_CAL_PAGE</code> 做完？”先算账。假设（<em>示例假设，须以实测替换</em>）：CPU 300 MHz；32 位 <code>LD.W/ST.W</code> 拷贝，含 Flash 等待与 SRI 仲裁，每字平均 8 周期；DMA 200 MHz，每 32 位传输平均 5 周期。
+    </p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>方式</th><th>步骤</th><th>周期数</th><th>耗时</th><th>备注</th></tr></thead>
+        <tbody>
+          <tr><td>CPU 32 位拷贝</td><td><code>65536/4 = 16384</code> 字 × 8 周期</td><td>131 072</td><td><code>131072 / 300e6 = 436.9 μs</code></td><td>占用控制核，期间不可被打断读该页</td></tr>
+          <tr><td>CPU 64 位拷贝</td><td><code>65536/8 = 8192</code> 双字 × 10 周期（<code>LD.D/ST.D</code>）</td><td>81 920</td><td><code>273.1 μs</code></td><td>需 8 字节对齐</td></tr>
+          <tr><td>DMA 32 位</td><td><code>16384</code> × 5 周期</td><td>81 920</td><td><code>81920 / 200e6 = 409.6 μs</code></td><td><strong>不占核</strong>；且<strong>读到真 Flash</strong>（不被 OVC 拦截）；需等完成中断</td></tr>
+          <tr><td>DMA 64 位</td><td><code>8192</code> × 5 周期</td><td>40 960</td><td><code>204.8 μs</code></td><td>需配置 64 位传输宽度</td></tr>
+          <tr><td>经典 CAN 逐帧 <code>DOWNLOAD</code></td><td><code>MAX_CTO=8</code> 每帧带 6 B；<code>⌈65536/6⌉ = 10 923</code> 帧；每帧“请求 135 位 + 响应 65 位”（最坏位填充：<code>47+8n+⌊(34+8n−1)/4⌋</code>）= 200 位</td><td>—</td><td><code>10923 × 200 / 500 kbit/s = 4.37 s</code></td><td>用 <code>COPY_CAL_PAGE</code> 在 ECU 内灌页比逐帧下发快约 <strong>10 000×</strong>（4.37 s ÷ 436.9 μs ≈ 10 000）</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      结论：<strong>灌页用 CPU 或 DMA 都在 0.5 ms 内</strong>，远小于 XCP <code>t1</code>。真正的风险不在速度而在<strong>一致性</strong>：灌页期间若 ECU 已在 Page 1，应用会读到“半灌”的 RAM——所以 §7.4 在 <code>g_EcuPage==1</code> 时直接拒绝灌页（<code>ERR_ACCESS_DENIED</code>）。大页若要避免长时间占用控制核，可切成 4 KB 片（<code>1024×8 = 8192</code> 周期 ≈ 27.3 μs/片）分散在多个 5 ms 任务中，再用一个“完成标志”配合屏障切页。
+    </p>
+
+    <h3 id="expert-prod">10.6 量产关闭清单</h3>
+    <ol>
+      <li><strong>编译期</strong>：<code>VZC_CAL_OVERLAY=0</code> 时 <code>CalAdapter_OvcInit</code>、<code>XcpPtr</code> 的 RAM 分支、<code>.cal_ram_overlay</code> 段全部不编入；<code>.cal_rom</code> 仍保留（它就是量产标定常量）。</li>
+      <li><strong>上电显式关闭</strong>：解 Safety Endinit 写 <code>SCU_OVCENABLE = 0</code>，读回确认并写入故障位。复位后的默认值以 Family Spec 为准，<strong>不要依赖默认值</strong>。</li>
+      <li><strong>协议层</strong>：CONNECT 的 <code>RESOURCE</code> 不再声明 CAL/PAG，或 <code>Xcp_Control</code> 默认 <code>DISABLE</code>（门控见 <a href="x12.html#prod-boundary">x12 · 量产边界</a>）。</li>
+      <li><strong>PD 芯片</strong>：任何残留的 <code>0xB900_xxxx</code> 访问都会触发总线错误——利用它做“误带调试代码”的实机验证用例。</li>
+      <li><strong>ASIL 周期巡检</strong>：每个 ASIL 巡检周期读回 <code>SCU_OVCENABLE</code>，非 0 即上报；Flash CRC 校验路径不需要特殊处理（见 §10.4）。</li>
+      <li><strong>A2L 与交付</strong>：量产 A2L 若随 ECU 外发，需去掉 <code>MEMORY_SEGMENT</code> 的 Page 1 与 Overlay 相关注释；公开材料中不出现真实地址表。</li>
+    </ol>
+
+    <h2 id="vzc1-map">十一、VZC-1 工程映射表：参数 → 取值 → 理由 → 改错后的现场症状</h2>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>参数 / 对象</th><th>VZC-1 取值</th><th>理由</th><th>改错后的现场症状</th></tr></thead>
+        <tbody>
+          <tr><td>标定段 <code>CAL_SEG_0</code></td><td><code>0x80080000</code> 起 64 KB</td><td>64 KB 自然对齐，匹配单块 <code>OMASK=0x800</code></td><td>改成 <code>0x80088000</code>：手算 B-1，窗口劫持、高半窗改不动</td></tr>
+          <tr><td><code>OTAR / OMASK / RABR</code>（Block 0）</td><td><code>0x0008_0000 / 0x0001_0000 / 0x0900_0000</code>（ED）；PD 为 <code>…/…/0x0804_0000</code>（LMU0 偏移 <code>0x40000</code>）</td><td>与链接脚本和 A2L 同源配置</td><td><code>OMEM</code> 写成 <code>&lt;&lt;28</code>：落到 CPU0 DSPR，随机数据；PD 用 9h：Bus Trap</td></tr>
+          <tr><td><code>OSEL</code></td><td>三核均 <code>0x1</code></td><td>每核私有，需各配一份</td><td>漏配 CPU2：100 ms 任务永远读 Flash 值</td></tr>
+          <tr><td><code>SCU_OVCENABLE</code></td><td><code>0x07</code>，Safety Endinit 包住</td><td>写保护 <code>SV,SE,P0</code></td><td>未解锁：读回 0、OVSTRT 无效；解锁时被中断打断：Endinit 超时 Trap</td></tr>
+          <tr><td><code>SCU_OVCCON</code> 启动 / 停止</td><td><code>0x0005_0007</code> / <code>0x0006_0007</code></td><td>CSEL0..2 + OVSTRT/OVSTP + DCINVAL；无需 SE</td><td>漏 <code>DCINVAL</code>：回读新值、算法不变；<code>OVSTRT|OVSTP</code> 同写：<code>OVSTRT</code> 不生效</td></tr>
+          <tr><td>Page 属性（A2L ↔ <code>GET_PAGE_INFO</code>）</td><td>Page 0 = <code>0x0A</code>，Page 1 = <code>0x2A</code></td><td>XCP 与 ECU 同页访问；Page 0 写保护</td><td>Page 0 误给 XCP 写：<code>DOWNLOAD</code> 命中 Flash，需回 <code>0x23</code></td></tr>
+          <tr><td><code>SET_CAL_PAGE</code> Mode</td><td>仅接受 <code>0x03 / 0x83</code></td><td>OVC 按核开关，无法给同一核两种视图</td><td>单切 ECU/XCP：回 <code>0x27</code>；若误实现：读回值与算法实际值分裂</td></tr>
+          <tr><td>灌页方式</td><td>CPU 读 <code>0xA...</code> → 写 <code>0xB...</code>，64 位或 32 位拷贝</td><td>两端都绕过 D-Cache，约 0.27~0.44 ms</td><td>用 <code>0x8...</code> 缓存地址读源：Flash 缓存行拷出旧数据</td></tr>
+          <tr><td>D-Cache 策略</td><td>方案 A（切页 DCINVAL）+ 5 ms 去抖失效</td><td>不损失性能，延迟 ≤ 5 ms</td><td>去抖任务停摆：在线改参“要等很久才生效”</td></tr>
+          <tr><td>切页屏障</td><td>CPU0/CPU1 任务边界安全点，8 ms 超时</td><td>防半新半旧</td><td>无屏障：PI 增益相关参数偶发“一帧非法组合”；超时过长：控制核被拖住</td></tr>
+          <tr><td>MPU 分域</td><td>Flash 视图只读，RAM 视图仅 XCP 任务可写</td><td>野指针不会悄悄改写工作页</td><td>全开读写：野指针写 <code>0x8008xxxx</code> 在 Page 1 “静默成功”</td></tr>
+          <tr><td>Xcp_Control 门控</td><td>上电 <code>DISABLE</code>，UDS 解锁 + 车速 0 才放通（见 <a href="x10.html#boot-deploy">x10</a>）</td><td>防未授权改标定</td><td>上电无条件开：任意工具可切页改扭矩限值</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="pitfalls-table">十二、Overlay 失败模式全矩阵（14 条：触发 → 现象（含十六进制）→ 根因 → 恢复/预防）</h2>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>#</th><th>触发条件</th><th>总线 / 调试器现象</th><th>根因</th><th>恢复与预防</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td>PD 样件 / 误带 ED 配置，上电使能 OVC 或灌页</td><td>启动阶段进 Bus Error 类 Trap，Trap 地址 <code>0xB900_xxxx</code></td><td>PD 无 EMEM（红线 2）</td><td><code>VZC_CHIP_ED</code> 与 <code>SCU_CHIPID</code> 双校验；PD 用 OMEM=8h LMU</td></tr>
+          <tr><td>2</td><td>写 <code>SCU_OVCENABLE</code> 前未解 Safety Endinit</td><td>读回 <code>0</code>；或 Safety Trap</td><td>寄存器写保护 <code>SV,SE,P0</code></td><td>初始化读回校验，失败即故障位；解锁窗口关中断</td></tr>
+          <tr><td>3</td><td>Endinit 窗口内被 ISR 打断</td><td>Endinit 超时 Trap，偶发、与中断负载相关</td><td>密码序列被破坏</td><td>仅此一处解锁；窗口内关中断；缩短到单次写</td></tr>
+          <tr><td>4</td><td>只配/只选 XCP 所在核（漏 <code>CSEL0</code>/<code>CSEL2</code>、漏 <code>OSEL</code>）</td><td><code>0x7A1: FF</code> 正常、回读新值，控制波形不变</td><td>OVC 每核私有；算法核 <code>OVEN=0</code></td><td>三核配置循环 + <code>OVCCON=0x…07</code>；读回各核 <code>RABR.OVEN</code></td></tr>
+          <tr><td>5</td><td>切页漏 <code>DCINVAL</code> 或算法走缓存地址</td><td>XCP 读回 <code>00 00 B0 42</code>(88.0)，算法仍用 <code>00 00 48 42</code>(50.0)</td><td>D-Cache Hit 先于 OVC</td><td>方案 A/B；用 L08-A 复现；排障先用方案 C 二分</td></tr>
+          <tr><td>6</td><td>窗口基址未按窗口大小对齐</td><td>一部分参数乱跳、另一部分改不动；读 <code>0x80083000</code> 得错位数据</td><td>OMASK 屏蔽低位，窗口被“拉”回对齐边界（手算 B-1）</td><td>链接脚本 <code>ALIGN</code> + <code>Vzc_BlkOk</code> 断言</td></tr>
+          <tr><td>7</td><td>数据结构跨窗口边界</td><td>Map 前几行可改、后几行不动；<code>DOWNLOAD</code> 6 B 横跨边界</td><td>后半未被任何块覆盖，或 XCP 翻译未检查跨界</td><td>统一归拢；XCP 翻译对跨界回 <code>FE 22</code></td></tr>
+          <tr><td>8</td><td>DMA 搬运的标定表在 Overlay 窗口内</td><td>CPU 读新值，DMA 目的缓冲是旧值</td><td>OVC 不拦截 DMA（红线 1）</td><td>此类表放普通共享 RAM；或由 CPU 拷贝</td></tr>
+          <tr><td>9</td><td>用 FCE+DMA 校验“工作页”</td><td>CRC 恒等于出厂值，不随 DOWNLOAD 变化</td><td>DMA 读真 Flash</td><td>工作页校验用 CPU 读；Flash 校验才用 DMA（§10.4）</td></tr>
+          <tr><td>10</td><td>未 <code>COPY_CAL_PAGE</code> 就 <code>SET_CAL_PAGE</code></td><td>切页后 <code>VzcTorqueLim=0</code>、增益为 0，控制失效</td><td>工作页 RAM 未初始化</td><td>页标签校验：未灌页回 <code>FE 26</code>；初始化即灌页</td></tr>
+          <tr><td>11</td><td>切页写 <code>OVSTRT|OVSTP</code> 同时置位，或回退漏 <code>OVSTP</code></td><td>回退后仍读到 RAM 值 <code>00 00 82 42</code></td><td><code>OVSTP</code> 才清 <code>OVEN</code>；同时置位 <code>OVSTRT</code> 不生效</td><td>回退只带 <code>OVSTP</code>；读回 <code>OVEN</code> 校验</td></tr>
+          <tr><td>12</td><td>多核非屏障切页</td><td>偶发一帧“半新半旧”导致限幅 <code>Min&gt;Max</code>，波形毛刺</td><td>核内读序列被切页打断（§九）</td><td>任务边界屏障；ASIL 路径加参数组一致性检查</td></tr>
+          <tr><td>13</td><td>应用复位后继续在 Page 1 期望值</td><td>复位后扭矩限值回到 <code>50.0</code>，工具显示在 WP</td><td><code>OVCENABLE/OVCCON</code> 复位类型为 Application Reset；OVC 回关闭</td><td>初始化幂等且在复位后重执行；<code>g_*Page</code> 复位清零；上位机重连后再查 <code>GET_CAL_PAGE</code></td></tr>
+          <tr><td>14</td><td>回读/校验返回旧 CRC</td><td><code>BUILD_CHECKSUM</code> 总等于 <code>0x8EC3724D</code>（Page 0 值）</td><td>校验回调读了 <code>0xA...</code> 但此核 OVEN=0，或由 DMA 供数</td><td>校验必须由 OVEN=1 的核用 CPU 读；按“当前 XCP 页”计算</td></tr>
+          <tr><td>15</td><td>下电重启后调好的参数没了</td><td>重启回到 <code>50.0 Nm</code></td><td>正常特性：RAM 易失；未执行 FREEZE+STORE_CAL_REQ</td><td>导出 <code>.dcm/.hex</code> 合入基线，或 <code>SET_SEGMENT_MODE</code> + <code>SET_REQUEST</code> 落 NvM</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="callout pitfall">
+      <div class="callout-title">三条“现场第一反应”二分法</div>
+      <div>
+        ① <strong>XCP 回读对、算法不对</strong> → 先怀疑 D-Cache（方案 C 临时关缓存二分）→ 再怀疑算法核没配 OVC。② <strong>开 Overlay 就 Trap</strong> → 先怀疑 EMEM/PD、ECC 未初始化、Endinit。③ <strong>改了没反应</strong> → 地址是否落在窗口内（手算 C）、是否对齐（手算 B）、该表是否被 DMA 读。
+      </div>
+    </div>
+
+    <h2 id="other-mcus">十三、其他车规 MCU 怎么玩？无 OVC 时的替代方案</h2>
+    <ul>
+      <li><strong>具备类似“地址重映射”硬件的 MCU</strong>：部分 PowerPC 类 MCU 通过 MMU/TLB 页重映射实现标定页切换（按 4 KB~1 MB 页映射）；各家名称与寄存器不同，思想与 OVC 相同——“用硬件比较器替换地址高位”。具体产品请以芯片手册为准，本章不展开。</li>
+      <li><strong>没有硬件 Overlay 的 Cortex-M/R 类 MCU</strong>：工程上采用 <strong>AUTOSAR 双指针法</strong>（每个 SWC 通过指针表访问常量，切页在任务间原子切换指针）或“RAM 常驻标定”（§一方案 1、2）；XCP 侧 <code>GET_SEGMENT_INFO</code> 往往需要返回 <code>MAX_MAPPING &gt; 0</code>，让工具端把 A2L 地址翻译到 RAM 副本（V1.3 §4.4.6 地址映射）。</li>
+      <li><strong>共同点</strong>：无论哪种实现，XCP 协议层对外呈现的都是 Segment/Page/Mode；差别只在 CalAdapter 把它翻译成什么硬件动作——这就是“适配层”存在的意义。</li>
+    </ul>
+
+    <section class="quiz-box" aria-label="第 6 章深度自测">
+      <h3>第 6 章自测（12 题，含现场排障与手算）</h3>
+      <div class="quiz-q" data-answer="B">
+        <p><strong>1.</strong> 为一个 8 KB 的 PID 参数簇配置 OVC 窗口（块已按 8 KB 自然对齐），应写入 <code>OMASK</code> 寄存器的 12 位值与 32 位寄存器值分别是？</p>
+        <label class="quiz-opt"><input type="radio" name="q6_1" value="A"> A. <code>0xF80</code> / <code>0x0001F000</code></label>
+        <label class="quiz-opt"><input type="radio" name="q6_1" value="B"> B. <code>0xF00</code> / <code>0x0001E000</code></label>
+        <label class="quiz-opt"><input type="radio" name="q6_1" value="C"> C. <code>0xE00</code> / <code>0x0001C000</code></label>
+        <label class="quiz-opt"><input type="radio" name="q6_1" value="D"> D. <code>0x100</code> / <code>0x00002000</code></label>
+        <div class="quiz-exp">12 位值 = 4096 − size/32 = 4096 − 256 = 3840 = <code>0xF00</code>；寄存器值 = <code>0xF00 &lt;&lt; 5 = 0x0001E000</code>。A 是 4 KB，C 是 16 KB，D 把“大小”直接当成了掩码。</div>
+      </div>
+      <div class="quiz-q" data-answer="D">
+        <p><strong>2.</strong> 同事为“保险起见”，在 <code>CalAdapter_SetCalPage</code> 里每次写 <code>SCU_OVCCON</code> 前都 <code>clearSafetyEndinit</code>。关于两个 SCU 寄存器写保护，哪个判断正确？</p>
+        <label class="quiz-opt"><input type="radio" name="q6_2" value="A"> A. 两者都需要 Safety Endinit，所以这样写是对的</label>
+        <label class="quiz-opt"><input type="radio" name="q6_2" value="B"> B. 两者都不需要，只需 User 权限</label>
+        <label class="quiz-opt"><input type="radio" name="q6_2" value="C"> C. <code>OVCCON</code> 需要 SE，<code>OVCENABLE</code> 不需要</label>
+        <label class="quiz-opt"><input type="radio" name="q6_2" value="D"> D. 只有 <code>SCU_OVCENABLE</code> 要 <code>SV,SE,P0</code>；<code>SCU_OVCCON</code> 只要 <code>SV,P0</code>，运行时切页无需解锁，多余的解锁还会增加被中断打断的风险</label>
+        <div class="quiz-exp">按 TC39xB UM 寄存器表：<code>OVCENABLE (01E0H)</code> 写权限 SV,SE,P0；<code>OVCCON (01E4H)</code> 写权限 SV,P0。解锁窗口越多，与 ISR 冲突的概率越大，应只在初始化写 <code>OVCENABLE</code> 时解锁一次。</div>
+      </div>
+      <div class="quiz-q" data-answer="A">
+        <p><strong>3.</strong> 64 KB 窗口 <code>OTAR=0x80080000</code>、<code>OVEN=1</code>。CPU 读 <code>0x80091020</code> 会得到什么？</p>
+        <label class="quiz-opt"><input type="radio" name="q6_3" value="A"> A. 不命中：<code>(0x80091020&gt;&gt;5)&amp;0x7FF800 = 0x4800 ≠ 0x4000</code>，读 PFlash 原值，不报错</label>
+        <label class="quiz-opt"><input type="radio" name="q6_3" value="B"> B. 命中，重定向到 <code>0xB9011020</code></label>
+        <label class="quiz-opt"><input type="radio" name="q6_3" value="C"> C. 触发 Bus Error，因为超出窗口</label>
+        <label class="quiz-opt"><input type="radio" name="q6_3" value="D"> D. 命中，重定向到 <code>0xB9001020</code>（取低 16 位）</label>
+        <div class="quiz-exp">命中判定要比较地址 bit27..16。<code>0x80091020</code> 的 bit19..16=<code>9</code> 与窗口的 <code>8</code> 不同，未命中；未命中是正常行为，请求透明送往 Flash。B、D 误把“只看低 16 位偏移”当成命中条件。</div>
+      </div>
+      <div class="quiz-q" data-answer="C">
+        <p><strong>4.</strong> 一张 PWM 死区补偿表由 DMA 周期读取送给外设，被放在 Overlay 窗口内。切到 Page 1 后用 CANape 改数，示波器看不到任何变化，而 CPU 软件读该表却是新值。最合理的结论与处理？</p>
+        <label class="quiz-opt"><input type="radio" name="q6_4" value="A"> A. <code>DCINVAL</code> 没写，补上即可</label>
+        <label class="quiz-opt"><input type="radio" name="q6_4" value="B"> B. DMA 通道优先级太低，调高优先级</label>
+        <label class="quiz-opt"><input type="radio" name="q6_4" value="C"> C. OVC 只拦截 CPU 数据访问，DMA 读到的永远是真 Flash；应把此表放进普通共享 RAM，或改由 CPU 搬运</label>
+        <label class="quiz-opt"><input type="radio" name="q6_4" value="D"> D. 需要把 <code>OMEM</code> 从 EMEM 改成 DSPR</label>
+        <div class="quiz-exp">“CPU 看到新值、DMA 看到旧值”是红线 1 的标准症状。DCINVAL 只影响 CPU 的数据缓存；优先级与 OMEM 都无法让 DMA 被重定向。</div>
+      </div>
+      <div class="quiz-q" data-answer="B">
+        <p><strong>5.</strong> <code>SET_CAL_PAGE EB 83 00 01</code> 返回 <code>FF</code>，随后 XCP <code>SHORT_UPLOAD</code> 读回 <code>00 00 B0 42</code>（88.0），但 CPU0 的控制输出仍按 50.0 计算。最可能漏了什么？</p>
+        <label class="quiz-opt"><input type="radio" name="q6_5" value="A"> A. <code>Seed&amp;Key</code> 解锁</label>
+        <label class="quiz-opt"><input type="radio" name="q6_5" value="B"> B. 切页时的 <code>DCINVAL</code>（或算法读取地址仍走缓存、CPU0 D-Cache 命中旧行）</label>
+        <label class="quiz-opt"><input type="radio" name="q6_5" value="C"> C. <code>SET_SEGMENT_MODE</code></label>
+        <label class="quiz-opt"><input type="radio" name="q6_5" value="D"> D. <code>BUILD_CHECKSUM</code></label>
+        <div class="quiz-exp">XCP 走显式翻译后的非缓存 <code>0xB...</code> 地址，所以读回新值；CPU0 走 <code>0x8...</code> 缓存地址，缓存命中旧行就绕过 OVC。解锁/FREEZE/校验都不会改变 CPU 读路径。</div>
+      </div>
+      <div class="quiz-q" data-answer="A">
+        <p><strong>6.</strong> 用 <code>CSEL0|CSEL1 = 0x03</code> 写 <code>SCU_OVCCON</code> 启动 Overlay，CPU0、CPU1 读到 RAM 新值，CPU2 上 100 ms 任务仍读 Flash 旧值。原因？</p>
+        <label class="quiz-opt"><input type="radio" name="q6_6" value="A"> A. 没选中 <code>CSEL2</code>（或 CPU2 的 <code>OSEL/块寄存器</code>/<code>OVCENABLE.OVEN2</code> 未配），CPU2 的 <code>OVEN</code> 仍为 0</label>
+        <label class="quiz-opt"><input type="radio" name="q6_6" value="B"> B. CPU2 没有 D-Cache</label>
+        <label class="quiz-opt"><input type="radio" name="q6_6" value="C"> C. 100 ms 任务优先级太低</label>
+        <label class="quiz-opt"><input type="radio" name="q6_6" value="D"> D. OVC 只支持前两个核</label>
+        <div class="quiz-exp">OVC 每核私有、按 <code>CSELx</code> 逐核启动。TC3xx 各核都有 OVC（最多 6 核），问题出在配置而非硬件能力。</div>
+      </div>
+      <div class="quiz-q" data-answer="D">
+        <p><strong>7.</strong> 链接脚本把标定段放到 <code>0x80088000</code>，却沿用 64 KB 的 <code>OMASK=0x800</code>。以下哪项后果描述正确？</p>
+        <label class="quiz-opt"><input type="radio" name="q6_7" value="A"> A. 窗口正确覆盖 <code>0x80088000~0x80097FFF</code>，无影响</label>
+        <label class="quiz-opt"><input type="radio" name="q6_7" value="B"> B. 硬件自动按 <code>0x80088000</code> 向上取整对齐</label>
+        <label class="quiz-opt"><input type="radio" name="q6_7" value="C"> C. 写 <code>OTAR</code> 时硬件返回总线错误</label>
+        <label class="quiz-opt"><input type="radio" name="q6_7" value="D"> D. 实际生效窗口变为 <code>0x80080000~0x8008FFFF</code>：低邻居区被“劫持”到错位的 RAM，而设计范围内 <code>0x80090000</code> 以上不命中、改不动</label>
+        <div class="quiz-exp"><code>OMASK=0x800</code> 令比较屏蔽地址 bit15..5，<code>OTAR</code> 的这些位被忽略，窗口被拉回 64 KB 边界。无硬件报错，所以必须靠链接器 ALIGN 与软件断言发现。</div>
+      </div>
+      <div class="quiz-q" data-answer="C">
+        <p><strong>8.</strong> VZC-1 只实现“ECU 与 XCP 同切”。CANape 发 <code>EB 01 00 01</code>（只切 ECU 到 Page 1），Slave 应回？</p>
+        <label class="quiz-opt"><input type="radio" name="q6_8" value="A"> A. <code>FE 25</code>（ERR_ACCESS_LOCKED）</label>
+        <label class="quiz-opt"><input type="radio" name="q6_8" value="B"> B. <code>FF</code> 并忽略 Mode</label>
+        <label class="quiz-opt"><input type="radio" name="q6_8" value="C"> C. <code>FE 27</code>（ERR_MODE_NOT_VALID：所选模式不可用，V1.3 §7.5.3.1）</label>
+        <label class="quiz-opt"><input type="radio" name="q6_8" value="D"> D. <code>FE 26</code>（ERR_PAGE_NOT_VALID）</label>
+        <div class="quiz-exp">页 1 存在（不是 <code>0x26</code>），已解锁（不是 <code>0x25</code>），只是“不能给同核两个主体不同视图”，属模式不可用。B 会让上位机误以为单切 ECU 成功，导致读回与实际值分裂。</div>
+      </div>
+      <div class="quiz-q" data-answer="B">
+        <p><strong>9.</strong> 解析 <code>GET_SEGMENT_INFO(Mode 0, SEGMENT_INFO=1)</code> 的响应 <code>FF 00 00 00 00 00 01 00</code>（Intel 字节序），正确结论是？</p>
+        <label class="quiz-opt"><input type="radio" name="q6_9" value="A"> A. 长度 <code>0x00000000</code>，因为 Byte1~4 都是 0</label>
+        <label class="quiz-opt"><input type="radio" name="q6_9" value="B"> B. DWORD 在 Byte4~7：<code>00 00 01 00</code> → <code>0x00010000</code> = 64 KB</label>
+        <label class="quiz-opt"><input type="radio" name="q6_9" value="C"> C. 长度 <code>0x00010000</code> 但字节序是 Motorola</label>
+        <label class="quiz-opt"><input type="radio" name="q6_9" value="D"> D. 该响应非法，Mode 0 只能返回地址</label>
+        <div class="quiz-exp">V1.3 表 94：Byte1 保留，Byte2~3 保留 WORD，Byte4~7 为 BASIC_INFO。Intel 序下 <code>00 00 01 00</code> 即 <code>0x00010000</code>。</div>
+      </div>
+      <div class="quiz-q" data-answer="D">
+        <p><strong>10.</strong> 项目在 Page 1 期间想做“Flash 完整性”巡检，用 DMA+FCE 校验 <code>0x80080000</code> 起 64 KB，结果 CRC 始终是出厂值，即使工作页已被大量修改。这个现象说明？</p>
+        <label class="quiz-opt"><input type="radio" name="q6_10" value="A"> A. FCE 有硬件缺陷</label>
+        <label class="quiz-opt"><input type="radio" name="q6_10" value="B"> B. 校验被 D-Cache 污染</label>
+        <label class="quiz-opt"><input type="radio" name="q6_10" value="C"> C. Overlay 没有启动成功</label>
+        <label class="quiz-opt"><input type="radio" name="q6_10" value="D"> D. 一切正常：DMA 不被 OVC 重定向，所以它校验的是真 Flash；要校验工作页必须用 CPU 读</label>
+        <div class="quiz-exp">红线 1 的好处：DMA 是“看真 Flash”的后门，适合 Flash 完整性巡检；工作页校验则需 CPU 读（OVEN=1 的核）。</div>
+      </div>
+      <div class="quiz-q" data-answer="A">
+        <p><strong>11.</strong> 在 300 MHz、CPU 32 位拷贝每字平均 8 周期的假设下，COPY_CAL_PAGE 灌 64 KB 工作页大约需要？</p>
+        <label class="quiz-opt"><input type="radio" name="q6_11" value="A"> A. 约 0.44 ms（16384 字 × 8 周期 ÷ 300 MHz ≈ 436.9 μs）</label>
+        <label class="quiz-opt"><input type="radio" name="q6_11" value="B"> B. 约 4.4 s</label>
+        <label class="quiz-opt"><input type="radio" name="q6_11" value="C"> C. 约 44 μs</label>
+        <label class="quiz-opt"><input type="radio" name="q6_11" value="D"> D. 约 4.4 ms</label>
+        <div class="quiz-exp">65536/4 = 16384 字；×8 = 131072 周期；÷300e6 = 436.9 μs。4.37 s 是经典 CAN 逐帧 <code>DOWNLOAD</code> 的耗时（约慢 10000 倍）。</div>
+      </div>
+      <div class="quiz-q" data-answer="C">
+        <p><strong>12.</strong> 台架上发生了一次应用复位，复位后 CANape 仍显示“在 WP”，但扭矩限值回到了 <code>50.0 Nm</code>。最合理的解释与对策？</p>
+        <label class="quiz-opt"><input type="radio" name="q6_12" value="A"> A. 属于 Flash 擦写失败，需要重新刷写</label>
+        <label class="quiz-opt"><input type="radio" name="q6_12" value="B"> B. <code>DOWNLOAD</code> 没有真正生效，改用 <code>SHORT_DOWNLOAD</code></label>
+        <label class="quiz-opt"><input type="radio" name="q6_12" value="C"> C. <code>SCU_OVCENABLE/OVCCON</code> 的复位类型为 Application Reset，OVC 回到关闭；应让 <code>CalAdapter_OvcInit</code> 在每次复位后幂等重跑，并让主站重连后重新 <code>GET_CAL_PAGE</code> 同步状态</label>
+        <label class="quiz-opt"><input type="radio" name="q6_12" value="D"> D. 需要把 <code>OSEL</code> 写成 <code>0xFFFFFFFF</code></label>
+        <div class="quiz-exp">应用复位后 OVC 关闭，ECU 读 Flash 出厂值；不应假设 RAM 内容仍可信，因此需要重新灌页。主站的“WP 灯”是缓存状态，重连后必须重新查询。</div>
+      </div>
+      <button type="button" class="v3-btn primary" data-quiz-submit>提交批改</button>
+      <div class="v3-verdict" data-quiz-result style="margin-top:10px;">选好 12 题答案后点击提交批改。</div>
+    </section>
+
+    <h2 id="summary">十四、本章小结：必须记住的 5 条</h2>
+    <ol>
+      <li><strong>OVC 是“按地址范围替换高位”的数据访问重定向</strong>：每核 32 块、块 32 B~128 KB、<code>OMASK=4096−size/32</code>，Flash/RAM 基址必须按窗口大小自然对齐；不命中就透明回退 Flash。</li>
+      <li><strong>三条红线</strong>：不拦 DMA 与取指；EMEM 只在 ED；块间不重叠。D-Cache Hit 先于 OVC，必须 <code>DCINVAL</code> 或走 <code>0xA...</code>。</li>
+      <li><strong>写保护差异</strong>：<code>SCU_OVCENABLE</code>（SV,SE,P0）需 Safety Endinit，只在初始化写一次；<code>SCU_OVCCON</code>（SV,P0）运行时单次写完成多核切页，启动 <code>0x00050007</code>、停止 <code>0x00060007</code>。</li>
+      <li><strong>XCP 映射</strong>：<code>COPY_CAL_PAGE</code> 灌页 → <code>SET_CAL_PAGE(0x83)</code> 触发 OVCCON → <code>GET_CAL_PAGE</code> 验证；Mode 必须 ECU+XCP 同切；Mode 0/2 的 DWORD 在 Byte4~7；SET_SEGMENT_MODE 只是 FREEZE 标志。</li>
+      <li><strong>驱动与量产</strong>：切页要“单次写、读回 <code>OVEN</code>、读页标签”三重确认；多核用屏障防半新半旧；MPU 分域；ASIL 校验区分“真 Flash（DMA）”与“工作页（CPU）”；量产显式关闭 OVC 并读回。</li>
+    </ol>
+
+    <div class="callout ref" style="margin-top:24px;">
+      <div class="callout-title">本章权威参考来源与边界</div>
+      <div>
+        • <strong>[R8]</strong> <a href="https://community.infineon.com/t5/Knowledge-Base-Articles/The-Usage-of-Overlay-Function-on-TC3xx/ta-p/770259" target="_blank" rel="noopener">Infineon KBA: The Usage of Overlay Function on TC3xx</a>（源自 TC3xx UM v2.0 §5.3.9）<br>
+        • <strong>[R9]</strong> <a href="https://community.infineon.com/t5/Knowledge-Base-Articles/AURIX-MCU-Data-Access-Overlay-OVC-for-cached-memory/ta-p/450551" target="_blank" rel="noopener">Infineon KBA238009: Data Access Overlay (OVC) for Cached Memory</a><br>
+        • <strong>[R10]</strong> <a href="https://community.infineon.com/t5/Knowledge-Base-Articles/Data-Access-Overlay-OVC-AURIX-MCU/ta-p/448019" target="_blank" rel="noopener">Infineon KBA: Data Access Overlay (OVC)</a><br>
+        • ASAM MCD-1 XCP Protocol Layer V1.3：§4.4.3~§4.4.8（页/段/冻结/地址/页间动作）、§7.5.3.1~§7.5.3.8（PAG 命令）、§7.5.1.x（GET_STATUS/SET_REQUEST/BUILD_CHECKSUM）、表 219（PAG 错误处理）<br>
+        • pyXCP 主线 <code>pyxcp/master/master.py</code> API（<code>setCalPage / getCalPage / copyCalPage / getSegmentInfo / getPageInfo / buildChecksum</code> 等）<br>
+        • <strong>边界声明</strong>：本章寄存器位、权限与内存映射引自 TC39xB UM v2.0 寄存器索引/内存映射与上述 KBA；“核内 MPU 先于 OVC 检查”“灌页/CRC 每字周期数”“重叠块行为”“Page 属性值 0x0A/0x2A”等为工程经验或按协议位域推导，已在正文逐处标注，量产前须以芯片勘误表与实测为准。<br>
+        • 关联命令字典：<a href="x14.html#cmd-SET_CAL_PAGE">SET_CAL_PAGE (0xEB)</a> · <a href="x14.html#cmd-GET_CAL_PAGE">GET_CAL_PAGE (0xEA)</a> · <a href="x14.html#cmd-COPY_CAL_PAGE">COPY_CAL_PAGE (0xE4)</a> · <a href="x14.html#cmd-GET_SEGMENT_INFO">GET_SEGMENT_INFO (0xE8)</a> · <a href="x14.html#cmd-GET_PAGE_INFO">GET_PAGE_INFO (0xE7)</a> · <a href="x14.html#cmd-GET_PAG_PROCESSOR_INFO">GET_PAG_PROCESSOR_INFO (0xE9)</a> · <a href="x14.html#cmd-SET_SEGMENT_MODE">SET_SEGMENT_MODE (0xE6)</a> · <a href="x14.html#cmd-GET_SEGMENT_MODE">GET_SEGMENT_MODE (0xE5)</a> · <a href="x14.html#cmd-SET_REQUEST">SET_REQUEST (0xF9)</a> · <a href="x14.html#cmd-GET_STATUS">GET_STATUS (0xFD)</a> · <a href="x14.html#cmd-BUILD_CHECKSUM">BUILD_CHECKSUM (0xF3)</a> · <a href="x14.html#cmd-SET_MTA">SET_MTA (0xF6)</a> · <a href="x14.html#cmd-SHORT_UPLOAD">SHORT_UPLOAD (0xF4)</a> · <a href="x14.html#cmd-DOWNLOAD">DOWNLOAD (0xF0)</a> · <a href="x14.html#cmd-SYNCH">SYNCH (0xFC)</a>
+      </div>
+    </div>
+
+    <div class="pager">
+      <a href="x05.html"><small>← 上一章</small><strong>x05 · 在线标定与页切换 CAL / PAG</strong></a>
+      <a href="x07.html"><small>下一章 →</small><strong>x07 · ECU 刷写 PGM 与内存布局</strong></a>
+    </div>
+  </main>
+</div>
+
+<script>
+(function () {
+  function parseHex(s) {
+    var t = String(s).trim();
+    var v = /^0x/i.test(t) ? parseInt(t, 16) : (/^[0-9]+$/.test(t) ? parseInt(t, 10) : parseInt(t, 16));
+    return isNaN(v) ? 0 : (v >>> 0);
+  }
+  function hex32(n) { return '0x' + (n >>> 0).toString(16).toUpperCase().padStart(8, '0'); }
+  function fmtSize(n) { return n >= 1024 ? (n / 1024) + ' KB' : n + ' B'; }
+
+  function runL07() {
+    var flashBase = parseHex(document.getElementById('l07Flash').value);
+    var ramBase = parseHex(document.getElementById('l07Ram').value);
+    var omem = parseInt(document.getElementById('l07Omem').value, 10) & 0xF;
+    var size = parseInt(document.getElementById('l07Size').value, 10);
+    var probe = parseHex(document.getElementById('l07Probe').value);
+    var master = document.getElementById('l07Master').value;
+    var c0 = document.getElementById('l07C0').checked;
+    var c1 = document.getElementById('l07C1').checked;
+    var c2 = document.getElementById('l07C2').checked;
+    var dci = document.getElementById('l07Dcinval').checked;
+
+    var omask12 = (4096 - (size / 32)) & 0xFFF;
+    var otarReg = (flashBase & 0x0FFFFFE0) >>> 0;
+    var omaskReg = (omask12 << 5) >>> 0;
+    var rabrReg = (((omem & 0xF) << 24) | (ramBase & 0x003FFFE0)) >>> 0;
+    var ovccon = ((c0 ? 1 : 0) | (c1 ? 2 : 0) | (c2 ? 4 : 0) | (1 << 16) | (dci ? (1 << 18) : 0)) >>> 0;
+
+    document.getElementById('l07Otar').textContent = hex32(otarReg);
+    document.getElementById('l07Omask').textContent = hex32(omaskReg) + ' (0x' + omask12.toString(16).toUpperCase().padStart(3, '0') + ')';
+    document.getElementById('l07Rabr').textContent = hex32(rabrReg) + ' (OMEM=' + omem + 'h)';
+    document.getElementById('l07Ovccon').textContent = hex32(ovccon);
+
+    var aligned = ((flashBase & (size - 1)) === 0) && ((ramBase & (size - 1)) === 0);
+    var vEl = document.getElementById('l07Verdict');
+
+    if (master === 'dma' || master === 'ifetch') {
+      document.getElementById('l07Mapped').textContent = hex32(probe) + ' (绕过 OVC!)';
+      vEl.className = 'v3-verdict danger';
+      vEl.textContent = (master === 'dma'
+        ? '硬件约束触发！DMA 绕过 CPU DMI，OVC 永远不会拦截 DMA 请求，直接读回原始 Flash！'
+        : '硬件约束触发！OVC 仅支持 Data Access Overlay，指令取指不会被重定向！');
+      return;
+    }
+
+    var coreEnabled = (master === 'cpu0' && c0) || (master === 'cpu1' && c1) || (master === 'cpu2' && c2);
+    if (!coreEnabled) {
+      document.getElementById('l07Mapped').textContent = hex32(probe) + ' (本核 OVC 未激活!)';
+      vEl.className = 'v3-verdict warn';
+      vEl.textContent = '多核踩坑复现！你取消勾选了 ' + master.toUpperCase() + ' 的 CSEL 位，该核的 OVEN 仍为 0，读到的是老 Flash 数据！';
+      return;
+    }
+
+    var isPFlash = ((probe >>> 28) === 0x8 || (probe >>> 28) === 0xA);
+    var probe27_5 = (probe >>> 5) & 0x7FFFFF;
+    var tbase23 = (flashBase >>> 5) & 0x7FFFFF;
+    var fullMask = 0x7FF000 | omask12;
+    var hit = isPFlash && ((probe27_5 & fullMask) === (tbase23 & fullMask));
+
+    if (hit) {
+      var offset = probe & (size - 1);
+      var nc = (probe >>> 28) === 0xA;               /* 保留缓存属性：0xA→0xB / 0x8→0x9 */
+      var base = (ramBase & ~(size - 1)) >>> 0;
+      var mapped = ((base + offset) >>> 0);
+      if (!nc) mapped = ((mapped & 0x0FFFFFFF) | 0x90000000) >>> 0; else mapped = ((mapped & 0x0FFFFFFF) | 0xB0000000) >>> 0;
+      document.getElementById('l07Mapped').textContent = hex32(mapped) + ' (命中! ' + (nc ? 'NC' : 'Cached') + ')';
+      vEl.className = aligned ? (dci ? 'v3-verdict' : 'v3-verdict warn') : 'v3-verdict danger';
+      vEl.textContent = (!aligned
+        ? '严重告警：基址未按 ' + fmtSize(size) + ' 自然对齐！硬件只比较被 OMASK 选中的位，实际生效窗口被拉回对齐边界 ' + hex32((flashBase & ~(size - 1)) >>> 0) + '，可能误覆盖相邻常量段！'
+        : (dci
+            ? '完美命中！' + master.toUpperCase() + ' 访问 ' + hex32(probe) + ' 重定向到 ' + hex32(mapped) + '，且已同步触发 DCINVAL 清空旧缓存。'
+            : '地址命中 ' + hex32(mapped) + '，但你关掉了 DCINVAL：若该核 D-Cache 已有旧行，CPU 仍会读到旧 Flash 值！'));
+    } else {
+      document.getElementById('l07Mapped').textContent = hex32(probe) + ' (未命中→原 Flash)';
+      vEl.className = 'v3-verdict warn';
+      vEl.textContent = '测试地址 ' + hex32(probe) + ' 未落入该 Overlay 窗口（或不在 0x8/0xA PFlash 段），CPU 直接访问原始 Flash——这是正常的透明回退，不是错误。';
+    }
+  }
+
+  document.getElementById('l07CalcBtn').addEventListener('click', runL07);
+  ['l07Omem', 'l07Size', 'l07Master', 'l07C0', 'l07C1', 'l07C2', 'l07Dcinval'].forEach(function (id) {
+    document.getElementById(id).addEventListener('change', runL07);
+  });
+  runL07();
+
+  // L07-B 拆块规划器
+  function planBlocks(start, len) {
+    var s = Math.floor(start / 32) * 32, e = Math.ceil((start + len) / 32) * 32, out = [], cur = s;
+    while (cur < e) {
+      var sz = 131072;
+      while (sz >= 32) { if (cur % sz === 0 && cur + sz <= e) break; sz = sz / 2; }
+      out.push({ base: cur >>> 0, size: sz });
+      cur += sz;
+    }
+    return { s: s, e: e, blocks: out };
+  }
+  function runL07B() {
+    var start = parseHex(document.getElementById('l7bStart').value);
+    var lenRaw = document.getElementById('l7bLen').value.trim();
+    var len = /^0x/i.test(lenRaw) ? parseInt(lenRaw, 16) : parseInt(lenRaw, 10);
+    var v = document.getElementById('l7bVerdict'), lst = document.getElementById('l7bList');
+    if (!(len > 0) || len > 4 * 1024 * 1024) { v.className = 'v3-verdict danger'; v.textContent = '长度需为 1 ~ 4194304（32 块 × 128 KB 的理论上限）。'; return; }
+    var p = planBlocks(start, len), ram = 0, lines = [];
+    p.blocks.forEach(function (b, i) {
+      ram += b.size;
+      var om = (4096 - b.size / 32) & 0xFFF;
+      lines.push('Block ' + i + ': ' + hex32(b.base) + '  ' + fmtSize(b.size).padEnd(7) + ' OMASK=0x' + om.toString(16).toUpperCase().padStart(3, '0') + ' (reg 0x' + ((om << 5) >>> 0).toString(16).toUpperCase().padStart(8, '0') + ')  OTAR=' + hex32((b.base & 0x0FFFFFE0) >>> 0));
+    });
+    var span = p.e - p.s, env = 32;
+    while (env < span || (Math.floor(p.s / env) * env + env < p.e)) env *= 2;
+    var envOk = env <= 131072;
+    document.getElementById('l7bCnt').textContent = p.blocks.length + ' 块';
+    document.getElementById('l7bRam').textContent = fmtSize(ram);
+    document.getElementById('l7bEnv').textContent = envOk ? (hex32((Math.floor(p.s / env) * env) >>> 0) + ' / ' + fmtSize(env)) : '> 128 KB：单块放不下';
+    document.getElementById('l7bWaste').textContent = envOk ? fmtSize(env - span) : '—';
+    lst.textContent = lines.join('\n');
+    if (p.blocks.length > 32) { v.className = 'v3-verdict danger'; v.textContent = '需要 ' + p.blocks.length + ' 块，超过每核 32 块上限！请改用链接器归拢或更大的对齐窗口。'; }
+    else if (envOk) { v.className = 'v3-verdict'; v.textContent = '精确拆分 ' + p.blocks.length + ' 块（RAM ' + fmtSize(ram) + '）；若块数紧张，可用 1 个 ' + fmtSize(env) + ' 包络块，代价是多占 ' + fmtSize(env - span) + ' RAM，且必须把整个包络窗口从 Flash 完整镜像到 RAM，否则邻居常量会读到垃圾。'; }
+    else { v.className = 'v3-verdict warn'; v.textContent = '区间跨度超过单块上限 128 KB，只能多块拼接：共 ' + p.blocks.length + ' 块。'; }
+  }
+  document.getElementById('l7bRun').addEventListener('click', runL07B);
+  document.getElementById('l7bFill').addEventListener('click', function () {
+    document.getElementById('l7bStart').value = '0x80081020'; document.getElementById('l7bLen').value = '512'; runL07B();
+  });
+  runL07B();
+
+  // L07-C 耗时账
+  function runL07C() {
+    var kb = Math.max(1, parseFloat(document.getElementById('l7cKb').value) || 64);
+    var cpu = Math.max(1, parseFloat(document.getElementById('l7cCpu').value) || 300);
+    var cyc = Math.max(1, parseFloat(document.getElementById('l7cCyc').value) || 8);
+    var dma = Math.max(1, parseFloat(document.getElementById('l7cDma').value) || 200);
+    var dcyc = Math.max(1, parseFloat(document.getElementById('l7cDcyc').value) || 5);
+    var baud = Math.max(1, parseFloat(document.getElementById('l7cBaud').value) || 500);
+    var bytes = kb * 1024, words = bytes / 4;
+    var t1 = words * cyc / (cpu * 1e6), t2 = words * dcyc / (dma * 1e6);
+    var frames = Math.ceil(bytes / 6), bitsPerPair = (47 + 8 * 8 + Math.floor((34 + 64 - 1) / 4)) + (47 + 8 * 1 + Math.floor((34 + 8 - 1) / 4));
+    var t3 = frames * bitsPerPair / (baud * 1e3);
+    function f(t) { return t < 1e-3 ? (t * 1e6).toFixed(1) + ' μs' : t < 1 ? (t * 1e3).toFixed(2) + ' ms' : t.toFixed(2) + ' s'; }
+    document.getElementById('l7cT1').textContent = f(t1);
+    document.getElementById('l7cT2').textContent = f(t2);
+    document.getElementById('l7cT3').textContent = f(t3) + ' (' + frames + ' 帧×' + bitsPerPair + ' 位)';
+    document.getElementById('l7cT4').textContent = '≈ ' + Math.round(t3 / t1).toLocaleString('en-US') + ' ×';
+    var v = document.getElementById('l7cVerdict');
+    v.className = t1 > 0.005 ? 'v3-verdict warn' : 'v3-verdict';
+    v.textContent = (t1 > 0.005 ? '注意：CPU 拷贝超过 5 ms 任务周期，需切片/改用 DMA。' : 'CPU 拷贝在一个 5 ms 任务周期内可完成。') + ' 每字周期为示例假设；DMA 的价值在于不占控制核、且读到真 Flash。';
+  }
+  document.getElementById('l7cRun').addEventListener('click', runL07C);
+  runL07C();
+
+  // L08-A Cache 剧场
+  var cVal = null, rVal = 50.0, ovcOn = false;
+  var rEl = document.getElementById('l08Ram');
+  var cEl = document.getElementById('l08Cache');
+  var gEl = document.getElementById('l08Got');
+  var v8 = document.getElementById('l08Verdict');
+  document.getElementById('l08Step1').addEventListener('click', function () {
+    cVal = 50.0;
+    cEl.textContent = 'Valid [50.0 Nm]';
+    gEl.textContent = '50.0 Nm';
+    v8.className = 'v3-verdict';
+    v8.textContent = 'CPU0 首次通过 0x80081020（Cached）读取：Cache Miss，硬件从 Flash 加载 50.0 Nm 并驻留进 D-Cache。';
+  });
+  document.getElementById('l08Step2').addEventListener('click', function () {
+    rVal = 88.0; ovcOn = true;
+    rEl.textContent = '88.0 Nm';
+    v8.className = 'v3-verdict warn';
+    v8.textContent = 'XCP 已通过非缓存地址 0xB9001020 写入 88.0 Nm 并开启了 OVC！注意：此时 CPU0 的 D-Cache 里还留着旧值 50.0 Nm。';
+  });
+  document.getElementById('l08Step3Bad').addEventListener('click', function () {
+    if (!ovcOn || cVal === null) { v8.textContent = '请先按顺序点击步骤 1 和步骤 2。'; return; }
+    gEl.textContent = cVal.toFixed(1) + ' Nm (旧缓存!)';
+    v8.className = 'v3-verdict danger';
+    v8.textContent = 'BUG 复现！CPU0 读 0x80081020 直接命中了 D-Cache，请求根本没下发到 OVC，算法死守旧值 50.0 Nm！（XCP 回读 0xB9001020 却是 88.0，两者分裂）';
+  });
+  document.getElementById('l08Step3Good').addEventListener('click', function () {
+    if (!ovcOn) { v8.textContent = '请先点击步骤 2 改写 EMEM 并开启 OVC。'; return; }
+    cVal = rVal;
+    cEl.textContent = 'Invalidated → Reload [88.0 Nm]';
+    gEl.textContent = '88.0 Nm (新值!)';
+    v8.className = 'v3-verdict';
+    v8.textContent = '解法 A 生效！通过 SCU_OVCCON.DCINVAL 失效旧 Cache Line 后再读，总线请求穿过 OVC 命中 EMEM，立即读到 88.0 Nm！';
+  });
+  document.getElementById('l08Step3Nc').addEventListener('click', function () {
+    if (!ovcOn) { v8.textContent = '请先点击步骤 2 改写 EMEM 并开启 OVC。'; return; }
+    gEl.textContent = rVal.toFixed(1) + ' Nm (绕过 Cache 直命中 OVC!)';
+    v8.className = 'v3-verdict';
+    v8.textContent = '解法 B 生效！0xA0081020 属于 Non-Cached PFlash 段，直接绕过 D-Cache 进入 OVC（OTAR 忽略高 4 位 0x8/0xA），无视旧缓存直接读到 88.0 Nm！';
+  });
+
+  // L08-B 逐行驱动审计
+  var auditLines = [
+    { code: 'memcpy((void*)0xB9000000, (void*)0xA0080000, 65536);', tag: '先拷参考页 (良好)', level: 'ok',
+      explain: '<strong>正确做法</strong>：切页前先用非缓存源 <code>0xA0080000</code> 拷到非缓存目标 <code>0xB9000000</code>，确保工作页初值与出厂 Flash 一致，避免脏数据飞车。前提是已提前初始化 EMEM 时钟与 ECC（整块写零）。' },
+    { code: 'CPU0_BLK0_OTAR = 0x80088000;  /* 64KB 窗口 */', tag: '严重对齐错误!', level: 'bad',
+      explain: '<strong>未自然对齐！</strong>64 KB 窗口（<code>OMASK=0x800</code>）要求起始地址低 16 位全 0（必须是 <code>0x80080000</code> 或 <code>0x80090000</code>）。写 <code>0x80088000</code> 会导致窗口被拉回 <code>0x80080000~0x8008FFFF</code>，相邻区段被意外重映射！' },
+    { code: 'CPU0_BLK0_RABR = (0x9u << 28) | 0x00000000; /* 想选 EMEM */', tag: '位域写错!', level: 'bad',
+      explain: '<strong>致命笔误！</strong><code>OMEM</code> 在 <code>RABR[27:24]</code> 而不是 <code>[31:28]</code>！左移 28 位会写到 bit31（<code>OVEN</code>）与保留位，且 <code>OMEM</code> 变成 <code>1h</code>（选成了 CPU1 DSPR 而不是 EMEM）。正确写法是 <code>(0x9u &lt;&lt; 24)</code>。' },
+    { code: 'SCU_OVCENABLE = 0x01; /* 未解锁 Safety Endinit，且只开了 CPU0 */', tag: '双坑警告!', level: 'bad',
+      explain: '<strong>连踩两坑！</strong>① <code>SCU_OVCENABLE</code> 权限为 <code>SV,SE,P0</code>，不解锁 Safety Endinit 会触发 Trap 或写入无效；② 只写 <code>0x01</code> 漏掉了 CPU1/CPU2，多核读取参数将发生分裂！' },
+    { code: 'CPU1_OSEL = 0;  /* “先清空再配置”，随后 OVSTRT */', tag: '选择集为空', level: 'bad',
+      explain: '<strong>OSEL 是“全集”语义</strong>：<code>OVSTRT</code> 会激活 <code>OSEL</code> 选中的块并去激活未选中的块。把 <code>OSEL</code> 写 0 再 <code>OVSTRT</code> 等于什么都没激活——页是切了，但读到的还是 Flash。' },
+    { code: 'IfxScuWdt_clearSafetyEndinit(pw); SCU_OVCCON = 0x07u | (1u<<16); IfxScuWdt_setSafetyEndinit(pw);', tag: '多余的解锁 + 漏 DCINVAL', level: 'warn',
+      explain: '<strong>两个问题</strong>：① <code>SCU_OVCCON</code> 写权限是 <code>SV,P0</code>，运行时不需要解 Safety Endinit，白白增加与 ISR 冲突的风险；② 没带 <code>DCINVAL</code>（bit18），旧缓存行会让算法读到旧值。' },
+    { code: 'SCU_OVCCON = 0x07u | (1u<<16) | (1u<<17);  /* “保险起见”同时 OVSTRT+OVSTP */', tag: '互斥位同写', level: 'bad',
+      explain: '<strong>UM：同一次写若 <code>OVSTP</code> 为 1，则 <code>OVSTRT</code> 不生效。</strong>这行实际执行的是“停止”，Overlay 永远起不来；排障时会看到 <code>RABR.OVEN</code> 始终为 0。' },
+    { code: 'SCU_OVCCON = 0x00000007u | (1u << 16) | (1u << 18); /* CSEL0..2|OVSTRT|DCINVAL */ __dsync(); __isync();', tag: '规范多核原子切页', level: 'ok',
+      explain: '<strong>教科书级写法！</strong>单次写入 <code>SCU_OVCCON</code>（<code>SV,P0</code> 无需 SE）同步选中三核、拉起 <code>OVSTRT</code> 并触发 <code>DCINVAL</code>，随后配 <code>__dsync()/__isync()</code>；再读回各核 <code>RABR.OVEN</code> 与页标签即可完成三重确认。' }
+  ];
+  XcpLabs.mountAuditor(document.getElementById('l08AuditList'), document.getElementById('l08AuditVerdict'), auditLines);
+})();
+</script>
+</body>
+</html>

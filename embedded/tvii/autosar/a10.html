@@ -1,0 +1,439 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="驱动、总线仲裁和硬件时钟、引脚如何衔接？"><title>a10 SPI、串行外设与片选 | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="deep.css"><script src="a10.js" defer></script><link rel="stylesheet" href="../shared/v3-stage.css"><script src="../shared/v3-stage.js" defer></script><script src="wave3c-v3.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script></head>
+<body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录"><header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ AUTOSAR 专题</a><a class="home" href="../index.html">⌂ 全书总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell"><aside id="sidebar" aria-label="AUTOSAR 与芯片专题"><div class="vol-h">AUTOSAR 与芯片 · 16 章</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li><li><a href="a00.html"><span class="no">a00</span><span>AUTOSAR 是什么</span></a></li><li><a href="a01.html"><span class="no">a01</span><span>配置与初始化</span></a></li><li><a href="a02.html"><span class="no">a02</span><span>时钟与引脚</span></a></li><li><a href="a03.html"><span class="no">a03</span><span>CAN 通信栈</span></a></li><li><a href="a04.html"><span class="no">a04</span><span>定时、PWM 和模拟输入</span></a></li><li><a href="a05.html"><span class="no">a05</span><span>非易失存储与看门狗</span></a></li><li><a href="a06.html"><span class="no">a06</span><span>诊断与通信</span></a></li><li><a href="a07.html"><span class="no">a07</span><span>密码与 HSM</span></a></li><li><a href="a08.html"><span class="no">a08</span><span>内存分段与 MemMap</span></a></li><li><a href="a09.html"><span class="no">a09</span><span>OS、中断与临界区</span></a></li><li><a href="a10.html" class="active" aria-current="page"><span class="no">a10</span><span>SPI、串行外设与片选</span></a></li><li><a href="a11.html"><span class="no">a11</span><span>CAN 网络状态与收发器</span></a></li><li><a href="a12.html"><span class="no">a12</span><span>LIN 和其他通信</span></a></li><li><a href="a13.html"><span class="no">a13</span><span>诊断、错误与运行监测</span></a></li><li><a href="a14.html"><span class="no">a14</span><span>电源模式、唤醒和看门狗</span></a></li><li><a href="a15.html"><span class="no">a15</span><span>硬件相关扩展与测试</span></a></li></ol><div class="vol-nav"><a href="../index.html">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">AUTOSAR 与芯片 · a10</div>
+<h1>SPI、串行外设与片选：Spi Handler/Driver 怎样排队、仲裁和落到 SCB</h1>
+<p class="lede">AUTOSAR 的 Spi 模块不按“外设”组织，而按“通道、作业、序列”三层抽象组织；它还分三个功能等级，同步和异步两种传输方式，以及 0–3 四级作业优先级。本章逐条对照 R22-11 SWS SPI Handler/Driver，讲清这些概念各自约束什么，再把它们落到 CYT2BL 的 SCB 上，用课堂板 HB-1 一条总线三个从设备的 SCB4 设计一套作业与序列，并用时间线算清“外部 Flash 长读时 SBC 要等多久”。最后说明 UART 和 I²C 为什么不在标准 MCAL 里，以及它们通常怎样实现。</p>
+<div class="notice"><strong>证据范围：</strong>服务签名、Service ID、同步性、可重入性、状态、错误码与配置参数取自 AUTOSAR CP R22-11 SWS SPI Handler/Driver（文档 ID 38，128 页），PDF 页码；MCAL 驱动分组取自 EXP Layered Software Architecture（页脚页码）。芯片侧引用本站 <a href="../chip/c09.html">c09 SCB</a> 与 <a href="../chip/c13.html">c13 DMA</a> 的结论，其原始出处为 Datasheet 002-28876 Rev.*J（D1）、Architecture TRM 002-19314 Rev.*J（D3）与 Registers TRM 002-29852 Rev.*E（D2）。HB-1 的作业划分、优先级、速率、帧长与时间都是<span class="ev hyp">假想示例</span>；供应商对标准参数的映射方式和扩展参数一律标为供应商实现。</div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#v3-a10-microscope">🔬 00 V3 显微镜：Spi Sequence/Job/Channel 排队与 SBC+外部 NOR 片选仲裁</a></li>
+<li><a href="#problem">SBC 看门狗被一次 Flash 读拖过了窗口</a></li>
+<li><a href="#concept">一句话概念与规范入口</a></li>
+<li><a href="#model">通道、作业、序列与硬件单元</a></li>
+<li><a href="#levels">三个功能等级：同步、异步与混合</a></li>
+<li><a href="#buffers">内部缓冲与外部缓冲</a></li>
+<li><a href="#sched">优先级、可中断序列与拒绝规则</a></li>
+<li><a href="#state">状态、结果与通知</a></li>
+<li><a href="#api">服务一览</a></li>
+<li><a href="#ecuc">配置参数：外部设备、通道、作业、序列</a></li>
+<li><a href="#chip">落到 SCB：参数与寄存器的对应</a></li>
+<li><a href="#hb1">课堂板 HB-1：SCB4 三从设备与 SCB0 单设备</a></li>
+<li><a href="#uart">UART 与 I²C：标准 MCAL 之外</a></li>
+<li><a href="#vendor">标准与供应商实现的边界</a></li>
+<li><a href="#lab">动手：作业调度时间线</a></li>
+<li><a href="#calc">纸面算例</a></li>
+<li><a href="#debug">排障：症状、证据、下一步</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#sources">来源与边界</a></li>
+</ol></nav>
+
+
+<h2 id="v3-a10-microscope">零、SPI 共享总线显微镜：三级队列排队、片选防撞车与 EB 生命周期剧场</h2>
+<div class="v3-hero-badges">
+  <span class="v3-pill">🔬 Sequence→Job→Channel 显微镜</span>
+  <span class="v3-pill">⚡ 4 套高优插队/双CS打架/栈EB悬空/同步卡死剧本</span>
+  <span class="v3-pill">📐 UML 图解（可放大）</span>
+  <span class="v3-pill warn">🛡 SPI 配置与缓冲逐行审计器</span>
+</div>
+<div class="v3-analogy-grid">
+  <div class="v3-card"><strong>1. 三级嵌套秒记口诀</strong><span>Channel = 装数据的水桶(缓冲)；Job = 拉一次 CS 片选+切一次速率；Sequence = 一整套串联动作+完成回调！</span></div>
+  <div class="v3-card"><strong>2. 共享 SCB4 唯一大管家</strong><span>HB-1 上 SBC 喂狗和片外 64 Mbit SPI NOR 挂在同一条 SCB4！必须全归 MCAL Spi 排队，高优 SBC 可优先插队！</span></div>
+  <div class="v3-card"><strong>3. 外部缓冲 EB 严禁放栈上</strong><span>Spi_SetupEB + Spi_AsyncTransmit 是异步 DMA/中断搬运！传局部栈数组函数一返回即踩爆栈帧！</span></div>
+  <div class="v3-card"><strong>4. Level 2 兼顾启动与运行</strong><span>Level 0 纯同步、Level 1 纯异步；HB-1 首选 Level 2：PreOS 同步首喂 SBC，运行期全切异步不卡 CPU！</span></div>
+</div>
+
+<div id="a10-spi-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ① · SBC 喂狗 + 片外 SPI NOR 共享 SCB4 的 Sequence/Job 仲裁显微镜</h3>
+    <span class="ev ds">AUTOSAR R22-11 Spi SWS · CYT2BL SCB4 · 64Mbit SPI NOR</span>
+  </div>
+  <div class="v3-controls">
+    <label for="a10-sc" style="color:#9cb8d4;font-size:.88rem">共享 SPI 剧本：</label>
+    <select id="a10-sc">
+      <option value="ok">✅ 正常仲裁：SBC(高优) 与 NOR(低优) 共享 SCB4 → Job 级自动切换 CS 与 CPOL/CPHA 无冲突</option>
+      <option value="cs_clash">💥 惨案 1：CDD 绕开 Spi 私用 Dio 拉低 NOR_CS → 两片选同时拉低，MISO 总线打架数据全废！</option>
+      <option value="eb_reuse">💥 惨案 2：Spi_SetupEB 传局部栈数组给异步传输 → 函数返回后 DMA 把垃圾字节发给了 SBC！</option>
+      <option value="sync_in_task">💥 惨案 3：周期任务里用 Spi_SyncTransmit 读 4KB NOR → CPU 原地死等 4ms 拖爆实时调度！</option>
+    </select>
+    <button type="button" id="a10-auto" class="v3-btn primary">▶ 自动慢放 SPI 排队</button>
+    <button type="button" id="a10-next" class="v3-btn">下一拍 →</button>
+    <button type="button" id="a10-reset" class="v3-btn">重置</button>
+  </div>
+  <div class="v3-svg-stage" aria-label="🔬 实验 ① · SBC 喂狗 + 片外 SPI NOR 共享 SCB4 的 Sequence/Job 仲裁显微镜">
+    <svg viewBox="0 -8 680 180" width="680" height="180" role="img" aria-label="🔬 实验 ① · SBC 喂狗 + 片外 SPI NOR 共享 SCB4 的 Sequence/Job 仲裁显微镜">
+      <defs><marker id="a10m-cy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#3DDBD9"/></marker></defs>
+      <path id="w-a10-1" d="M 186 86 L 246 86" fill="none" stroke="#60A5FA" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a10m-cy)"/>
+      <path id="w-a10-2" d="M 436 86 L 494 86" fill="none" stroke="#3DDBD9" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a10m-cy)"/>
+      <path id="w-a10-3" d="M 580 130 L 580 154 L 100 154 L 100 130" fill="none" stroke="#34D399" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a10m-cy)"/>
+      <g id="b-a10-seq"><rect x="14" y="36" width="172" height="94" rx="10" fill="#13253A" stroke="#60A5FA" stroke-width="1.6"/><text x="100" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#93C5FD">Sequence / Job</text><text x="100" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">高优 SBC + 低优 NOR</text><text x="100" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">Job 边界按优仲裁</text></g>
+      <g id="b-a10-eb"><rect x="248" y="36" width="188" height="94" rx="10" fill="#102C32" stroke="#3DDBD9" stroke-width="1.6"/><text x="342" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#3DDBD9">Channel (IB/EB)</text><text x="342" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">静态全局缓冲 + DMA</text><text x="342" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">SeqOK 前禁修改!</text></g>
+      <g id="b-a10-bus"><rect x="496" y="36" width="170" height="94" rx="10" fill="#132F26" stroke="#34D399" stroke-width="1.6"/><text x="581" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#6EE7B7">SCB4 共享总线</text><text x="581" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">独占切换 CS0 / CS1</text><text x="581" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">SBC + 64Mbit NOR</text></g>
+      <g id="a10-orb" class="v3-orb" style="opacity:0">
+        <rect x="-56" y="-13" width="112" height="26" rx="13" fill="#156B70" stroke="#8FE3C5" stroke-width="2"/>
+        <text id="a10-orb-txt" x="0" y="4" text-anchor="middle" font-size="10.5" font-weight="700" font-family="Consolas,monospace" fill="#FFFFFF">待命</text>
+      </g>
+    </svg>
+    <small id="a10-svg-cap" class="v3-svg-caption">待命</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="a10-m-seq"><small>队列 / 优先级</small><strong>—</strong></div>
+    <div class="v3-metric" id="a10-m-cs"><small>片选与模式</small><strong>—</strong></div>
+    <div class="v3-metric" id="a10-m-bus"><small>SCB4 总线态</small><strong>—</strong></div>
+    <div class="v3-metric" id="a10-m-mode"><small>传输模式</small><strong>—</strong></div>
+  </div>
+  <div id="a10-verdict" class="v3-verdict"></div>
+</div>
+
+<div id="a10-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🛡 实验 ② · Spi Sequence/Job、静态 EB 与 Level 2 逐行审计器</h3>
+    <div style="display:flex;gap:.4rem;flex-wrap:wrap">
+      <button type="button" class="v3-btn primary" data-audit-mode="good">✅ 合规标杆配置</button>
+      <button type="button" class="v3-btn danger" data-audit-mode="bad">💥 高危排雷反例</button>
+    </div>
+  </div>
+  <div class="v3-audit-grid">
+    <div class="v3-audit-list" data-audit-list></div>
+    <div class="v3-verdict" data-audit-detail>点击左侧任一行配置/代码，查看逐行工程裁决。</div>
+  </div>
+</div>
+
+<div class="v3-diagram-grid">
+  <figure class="v3-diagram-card">
+    <img src="diagrams/v3-a10-spi-queue.svg" alt="HB-1 共享 SCB4 总线的 AUTOSAR Spi 三级结构与片选仲裁图" loading="lazy">
+    <figcaption>
+      <span><strong>高清 PlantUML 图解：</strong>HB-1 共享 SCB4 总线的 AUTOSAR Spi 三级结构与片选仲裁图</span>
+      <span class="v3-diagram-actions">
+        <button type="button" class="v3-btn primary" data-v3-zoom-src="diagrams/v3-a10-spi-queue.svg" data-v3-zoom-title="HB-1 共享 SCB4 总线的 AUTOSAR Spi 三级结构与片选仲裁图">🔍 180% 放大查看</button>
+        <a class="v3-btn" href="diagrams/v3-a10-spi-queue.puml" download style="text-decoration:none">⬇ .puml 源码</a>
+      </span>
+    </figcaption>
+  </figure>
+</div>
+
+
+<h2 id="problem">一、本篇解决什么问题：SBC 看门狗被一次 Flash 读拖过了窗口</h2>
+<p>课堂板 HB-1 的 SCB4 是一条带三个片选的 SPI 总线：片选 0 接 SBC，片选 1 接外部 SPI NOR Flash，片选 2 接安全元件（<a href="../chip/c09.html#board">c09 HB-1 一节</a>）。<span class="ev board">假想板卡</span>设想软件里有三类请求：</p>
+<ul>
+<li>SBC：周期性地读状态、刷新 SBC 内部的看门狗，每次只有两个字节，但对时间敏感，必须在看门狗窗口内完成；</li>
+<li>外部 Flash：偶尔读一大块数据，例如 4 KB 的标定表；</li>
+<li>安全元件：按需发一帧命令，等它处理，再读回一帧响应，帧长不定。</li>
+</ul>
+<p>第一版设计把 Flash 的 4 KB 读写成一个序列、一个作业，一次 <code>Spi_AsyncTransmit</code> 发出去。在 4 MHz 时钟下这需要约 8.2 ms 的纯传输时间（c09 算例），期间 SBC 的请求只能排队。若所用 SBC 的服务窗口更紧（这里为演示假设“每 10 ms 内必须刷新一次”，比 b07 的 40 ms 上限严格得多）、而刷新请求恰好在 Flash 读开始后 1 ms 到来，SBC 就要等约 7 ms；再叠加任务调度抖动，偶尔就会超出窗口，SBC 复位整个 ECU。<span class="ev hyp">假想示例</span></p>
+<p>这个问题的答案不在“把 SPI 跑快一点”，而在 Spi 模块的调度规则：作业优先级只在作业边界起作用；一个序列一旦开始，默认不允许被别的序列打断；可中断序列需要专门的配置开关，而且会带来数据被覆盖的风险。本章把这些规则一条条讲清楚，再回到这个例子给出三种改法并计算等待时间。</p>
+
+<h2 id="concept">二、一句话概念与规范入口</h2>
+<p><strong>一句话：</strong>Spi Handler/Driver 是一个“单体”模块：它既是驱动（直接操作 SPI 硬件），又是处理器（负责多个用户请求的排队和优先级）。它的接口以<strong>序列</strong>为传输请求单位、以<strong>作业</strong>为调度和片选单位、以<strong>通道</strong>为数据缓冲单位（SWS SPI §7，第 22–25 页）。</p>
+<p>在分层说明文档（LSA 页脚第 38 页）里，“SPI Handler Driver”与 CAN、LIN、Ethernet、FlexRay 驱动并列，属于 MCAL 的“通信驱动”组，用于 ECU 板内通信。同一页列出的 MCAL 驱动里没有通用的 UART 驱动或 I²C 驱动。<span class="ev ds">原厂手册</span>（此处指 AUTOSAR 规范）</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">资料</th><th scope="col">本章用到的部分</th><th scope="col">PDF 页</th></tr></thead><tbody>
+<tr><td>AUTOSAR_SWS_SPIHandlerDriver（R22-11）</td><td>§7.1 三个等级；§7.2 通道/作业/序列、缓冲、片选、等级行为、可中断序列；§7.3 调度建议；§7.4 错误；§8.2 类型；§8.3 服务；§8.5 主函数；§10 配置参数</td><td>22–35、40–66、93–116</td></tr>
+<tr><td>AUTOSAR_EXP_LayeredSoftwareArchitecture</td><td>MCAL 驱动分组</td><td>页脚 38</td></tr>
+<tr><td>本站芯片卷</td><td>SCB 时钟、OVS、SPI 模式、片选时序、FIFO（c09）；P-DMA 与 SCB 触发（c13）</td><td><a href="../chip/c09.html#spi">c09</a>、<a href="../chip/c13.html#spi-dma">c13</a></td></tr>
+</tbody></table></div>
+<p>先修：<a href="../chip/c09.html">c09 SCB</a>、<a href="a02.html">a02 时钟与引脚</a>（SCB 引脚复用由 Port 完成，片选若用 GPIO 则由 Dio 驱动）、<a href="a09.html">a09 OS 与中断</a>（异步传输的完成中断与通知运行在什么上下文）。</p>
+
+<h2 id="model">三、通道、作业、序列与硬件单元</h2>
+<figure class="diagram inline-svg" role="img" aria-label="Spi 的三层抽象：序列由一个或多个作业组成，作业由一个或多个通道组成并绑定一个外部设备；外部设备决定片选、速率和模式，并指向一个硬件单元；在 HB-1 上硬件单元是 SCB4 与 SCB0">
+<svg viewBox="0 0 760 360" xmlns="http://www.w3.org/2000/svg" width="100%">
+<rect width="760" height="360" fill="#0d1726"/>
+<g font-size="12.5" fill="#cfe3f5">
+<text x="20" y="24" font-size="14">序列（传输请求的单位）→ 作业（调度与片选的单位）→ 通道（数据缓冲的单位）</text>
+<rect x="20" y="40" width="200" height="120" rx="8" fill="#1b2d45" stroke="#8fb3d9"/><text x="120" y="60" text-anchor="middle">序列 Seq_FlashRead</text>
+<rect x="36" y="72" width="168" height="76" rx="6" fill="#203a2c" stroke="#8fe3c5"/><text x="120" y="90" text-anchor="middle">作业 Job_FlashRead</text><text x="120" y="106" text-anchor="middle" font-size="11" fill="#b8e8d6">优先级 1，设备 DevFlash</text>
+<rect x="46" y="114" width="70" height="26" rx="4" fill="#2b2a1d" stroke="#f2c18b"/><text x="81" y="131" text-anchor="middle" font-size="11">Ch_FlCmd</text>
+<rect x="124" y="114" width="70" height="26" rx="4" fill="#2b2a1d" stroke="#f2c18b"/><text x="159" y="131" text-anchor="middle" font-size="11">Ch_FlData</text>
+<rect x="250" y="40" width="200" height="120" rx="8" fill="#1b2d45" stroke="#8fb3d9"/><text x="350" y="60" text-anchor="middle">序列 Seq_SbcWdg</text>
+<rect x="266" y="72" width="168" height="76" rx="6" fill="#203a2c" stroke="#8fe3c5"/><text x="350" y="90" text-anchor="middle">作业 Job_SbcAccess</text><text x="350" y="106" text-anchor="middle" font-size="11" fill="#b8e8d6">优先级 3，设备 DevSbc</text>
+<rect x="315" y="114" width="70" height="26" rx="4" fill="#2b2a1d" stroke="#f2c18b"/><text x="350" y="131" text-anchor="middle" font-size="11">Ch_SbcFrm</text>
+<rect x="480" y="40" width="260" height="120" rx="8" fill="#1b2d45" stroke="#8fb3d9"/><text x="610" y="60" text-anchor="middle">序列 Seq_SeCmd（两个作业）</text>
+<rect x="492" y="72" width="116" height="76" rx="6" fill="#203a2c" stroke="#8fe3c5"/><text x="550" y="90" text-anchor="middle">Job_SeTx</text><text x="550" y="106" text-anchor="middle" font-size="11" fill="#b8e8d6">优先级 2</text>
+<rect x="508" y="114" width="84" height="26" rx="4" fill="#2b2a1d" stroke="#f2c18b"/><text x="550" y="131" text-anchor="middle" font-size="11">Ch_SeTx</text>
+<rect x="616" y="72" width="116" height="76" rx="6" fill="#203a2c" stroke="#8fe3c5"/><text x="674" y="90" text-anchor="middle">Job_SeRx</text><text x="674" y="106" text-anchor="middle" font-size="11" fill="#b8e8d6">优先级 2</text>
+<rect x="632" y="114" width="84" height="26" rx="4" fill="#2b2a1d" stroke="#f2c18b"/><text x="674" y="131" text-anchor="middle" font-size="11">Ch_SeRx</text>
+<rect x="20" y="200" width="200" height="54" rx="6" fill="#16263a" stroke="#b9c8ff"/><text x="120" y="220" text-anchor="middle">外部设备 DevFlash</text><text x="120" y="240" text-anchor="middle" font-size="11" fill="#b9c8ff">CS1、模式 0、4 MHz</text>
+<rect x="250" y="200" width="200" height="54" rx="6" fill="#16263a" stroke="#b9c8ff"/><text x="350" y="220" text-anchor="middle">外部设备 DevSbc</text><text x="350" y="240" text-anchor="middle" font-size="11" fill="#b9c8ff">CS0、模式 1、4 MHz</text>
+<rect x="480" y="200" width="260" height="54" rx="6" fill="#16263a" stroke="#b9c8ff"/><text x="610" y="220" text-anchor="middle">外部设备 DevSe</text><text x="610" y="240" text-anchor="middle" font-size="11" fill="#b9c8ff">CS2、模式 0、1 MHz、帧间 ≥ 500 ns</text>
+<line x1="120" y1="160" x2="120" y2="200" stroke="#8fe3c5"/><line x1="350" y1="160" x2="350" y2="200" stroke="#8fe3c5"/><line x1="610" y1="160" x2="610" y2="200" stroke="#8fe3c5"/>
+<rect x="150" y="290" width="460" height="50" rx="8" fill="#2b2a1d" stroke="#f2c18b"/><text x="380" y="311" text-anchor="middle">硬件单元 SpiHwUnit = SCB4（P6.0–P6.5）</text><text x="380" y="330" text-anchor="middle" font-size="11" fill="#e8d3b0">同一时刻只能有一个作业占用；切换设备时可能要改 CPOL/CPHA 与 OVS</text>
+<line x1="120" y1="254" x2="250" y2="290" stroke="#b9c8ff"/><line x1="350" y1="254" x2="370" y2="290" stroke="#b9c8ff"/><line x1="610" y1="254" x2="500" y2="290" stroke="#b9c8ff"/>
+</g></svg>
+<figcaption>图 1：Spi 三层抽象在 HB-1 SCB4 上的一种假想划分。名称、优先级、模式和速率都是假想示例；“外部设备”是标准容器 SpiExternalDevice。</figcaption>
+</figure>
+<p>三层的规则都来自 SWS SPI 第 24–25 页：</p>
+<ul>
+<li><strong>通道</strong>是一段要发送和接收的数据缓冲。一个通道可以属于多个作业。每个通道在作业内有一个序号，决定传输顺序（SWS_Spi_00368）。</li>
+<li><strong>作业</strong>至少包含一个通道（SWS_Spi_00065）。片选附着在作业上（SWS_Spi_00066）：作业开始时片选有效，作业结束时释放（SWS_Spi_00263）。同一作业内的所有通道共享作业的属性（速率、模式、片选），并被静态地串在一起（SWS_Spi_00262）。规范的示意图说明：作业内一个通道传完，紧接着传下一个通道，<strong>不释放总线</strong>；作业结束才释放总线，再按优先级调度下一个作业（第 25 页）。</li>
+<li><strong>序列</strong>至少包含一个作业（SWS_Spi_00003），是一次传输请求的单位。一个作业也可以属于多个序列。多个作业在同一序列中按静态顺序排列（SWS_Spi_00236）。</li>
+<li><strong>总线（硬件单元）分配给作业，而不是序列</strong>（SWS_Spi_00294 前后的说明）。所以同一个序列里的作业可以落在不同的 SPI 总线上。</li>
+</ul>
+<p>“外部设备”（<code>SpiExternalDevice</code>）是把作业和硬件连起来的那一层：它规定速率、片选标识与极性、时钟空闲电平、数据移位沿、片选时序，以及用哪个硬件单元。作业通过 <code>SpiDeviceAssignment</code> 引用一个外部设备。理解这一点很重要：<strong>同一条总线上的不同从设备是不同的外部设备</strong>，它们的 SPI 模式和速率可以不同，驱动在切换作业时负责重新配置硬件。</p>
+<p>数据宽度属于通道（<code>SpiDataWidth</code>）。应用侧按 8、16 或 32 位访问缓冲：宽度小于 9 位按 uint8，9–16 位按 uint16，17 位以上按 uint32（SWS_Spi_00437，第 26 页）。若宽度是 12 位而访问类型是 16 位，发送只发低位、忽略高位，接收时高位补零（SWS_Spi_00290）。</p>
+
+<h2 id="levels">四、三个功能等级：同步、异步与混合</h2>
+<p>Spi 模块的功能等级由预编译参数 <code>SpiLevelDelivered</code> 选定，取值 0、1、2（SWS_Spi_00109/00110，第 23 页），决定了哪些服务存在：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">等级</th><th scope="col">传输方式</th><th scope="col">多请求的处理</th><th scope="col">可用的发送服务</th><th scope="col">典型场景（规范原文的意思）</th></tr></thead><tbody>
+<tr><td>LEVEL 0 简单同步</td><td>同步：调用者阻塞到传输结束；用轮询</td><td>先进先出</td><td><code>Spi_SyncTransmit</code></td><td>简单 SPI 网络，或高速外部设备</td></tr>
+<tr><td>LEVEL 1 基本异步</td><td>异步：调用立即返回，结束时可通知；中断或轮询，运行期可切换</td><td>按作业优先级</td><td><code>Spi_AsyncTransmit</code></td><td>多个功能、不同优先级、低速外部设备</td></tr>
+<tr><td>LEVEL 2 增强</td><td>同步与异步都有</td><td>按作业优先级</td><td>两者都有</td><td>功能多、优先级不同、外部设备速度差异大</td></tr>
+</tbody></table></div>
+<p>出处为 SWS SPI 第 22–23、28–33 页。有几条细则值得单独记住：</p>
+<ul>
+<li>LEVEL 0 中即使给作业或序列配置了结束通知，也<strong>不会被调用</strong>（第 23 页）。</li>
+<li>LEVEL 0 默认拒绝并发的 <code>Spi_SyncTransmit</code>：一个序列在传输时，另一个序列的请求被拒绝。只有在参数 <code>SpiSupportConcurrentSyncTransmit</code> 打开、且两个序列用的是不同总线时才允许并发（SWS_Spi_00114，第 29 页）。被拒绝时返回 E_NOT_OK 并报运行时错误 SPI_E_SEQ_IN_PROCESS（SWS_Spi_00135，第 59 页）。</li>
+<li>LEVEL 1 的轮询与中断两种方式可以在运行期用 <code>Spi_SetAsyncMode</code> 切换（SWS_Spi_00156）。正在进行异步传输时切换会被拒绝，返回 E_NOT_OK；但在同步传输进行中切换是允许的（SWS_Spi_00171/00172，第 63 页）。</li>
+<li>LEVEL 1 可以同时传输多个序列：每个新请求都要按其首个作业评估，决定接受还是拒绝（SWS_Spi_00116，第 31 页）。在不同硬件单元上的序列自然可以并行。</li>
+<li>LEVEL 2 的同步行为沿用 LEVEL 0 的要求，异步行为沿用 LEVEL 1 的要求（第 33 页）。</li>
+</ul>
+<p>轮询方式下需要周期调用 <code>Spi_MainFunction_Handling</code>（第 63 页，Service ID 0x10），调用周期由 <code>SpiMainFunctionPeriod</code> 声明。注意轮询方式下，作业之间的切换要等下一次主函数调用，作业间隙至少是一个主函数周期；中断方式下切换在完成中断里进行，间隙取决于中断延迟。这对时间线的影响见算例。</p>
+<h3>选哪个等级</h3>
+<p>对 HB-1 来说，SBC 在启动早期就需要访问（例如在 OS 启动前设置看门狗或读复位原因），此时还没有任务和中断调度可用，只能同步传输；运行期则希望 Flash 长读不阻塞调用者，需要异步传输。两者兼得只能选 LEVEL 2。<span class="ev hyp">假想示例</span>代价是代码量更大，而且同步传输和异步传输在同一总线上会相互排斥：同步请求在总线忙时被拒绝（SWS_Spi_00135），需要调用者自己重试或在设计上保证时机错开。若系统没有“OS 前访问”的需要，LEVEL 1 更简单。</p>
+
+<h2 id="buffers">五、内部缓冲与外部缓冲</h2>
+<p>每个通道的数据缓冲要么由驱动内部提供（IB），要么由用户提供（EB）。全局参数 <code>SpiChannelBuffersAllowed</code> 取 0（只用 IB）、1（只用 EB）或 2（两者都用）（SWS_Spi_00111，第 26 页）；每个通道再用 <code>SpiChannelType</code> 选自己的类型。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col"></th><th scope="col">IB 通道</th><th scope="col">EB 通道</th></tr></thead><tbody>
+<tr><td>缓冲在哪里</td><td>驱动内部，长度由 <code>SpiIbNBuffers</code> 配置</td><td>用户提供，最大长度由 <code>SpiEbMaxLength</code> 配置</td></tr>
+<tr><td>怎么写</td><td>传输前 <code>Spi_WriteIB(Channel, DataBufferPtr)</code> 拷入驱动缓冲</td><td>传输前 <code>Spi_SetupEB(Channel, Src, Des, Length)</code> 交出指针和长度</td></tr>
+<tr><td>怎么读</td><td>传输后 <code>Spi_ReadIB(Channel, DataBufferPointer)</code> 拷出</td><td>传输后直接读用户自己的接收缓冲</td></tr>
+<tr><td>规范建议的用途（第 28 页）</td><td>小数据（规范举例最多约 10 字节）、菊花链，隐藏缓冲细节</td><td>大数据流、从 ROM 表发常量、EEPROM 通信、复杂芯片控制</td></tr>
+</tbody></table></div>
+<p>两个细节：</p>
+<ul>
+<li>发送指针可以传 NULL。此时驱动发送通道配置的默认值 <code>SpiDefaultData</code>（ECUC_Spi_00203，第 102 页）。读 Flash 时只需要产生时钟、发什么无所谓，这正好省去一块全 0xFF 的发送缓冲。接收指针也可以为 NULL，表示丢弃收到的数据（第 25 页“dummy transmission”）。</li>
+<li>传输进行中，读写函数不能保证数据完整性；若多个作业共享通道，由调用者保证传输期间不去读写这些通道（SWS_Spi_00084，第 29 页）。EB 通道尤其要注意：<code>Spi_SetupEB</code> 给通道设的是<strong>一个</strong>指针，多个作业共用同一个 EB 通道时，它们会写到同一块接收缓冲。</li>
+</ul>
+
+<h2 id="sched">六、优先级、可中断序列与拒绝规则</h2>
+<h3>作业优先级</h3>
+<p>作业优先级取 0–3，<strong>数值越大优先级越高</strong>（SWS_Spi_00093，第 30 页）。驱动按“最高优先级作业先发”调度（SWS_Spi_00059）。同一序列中的作业优先级必须相同或递减，即首个作业的优先级最高（SWS_Spi_00002）。优先级只在<strong>作业边界</strong>起作用：正在传输的作业不会被更高优先级的作业打断，因为打断就意味着中途释放片选。</p>
+<h3>可中断序列</h3>
+<p>默认情况下，一个已经开始的序列不能被其他序列挂起（SWS_Spi_00124）。只有当全局参数 <code>SpiInterruptibleSeqAllowed</code> 打开、并且该序列的 <code>SpiInterruptibleSequence</code> 为 TRUE 时，驱动才可以在这个序列的两个作业之间暂停它，转而发送另一个序列中优先级更高的作业（SWS_Spi_00125/00126/00014，第 33 页）。规范同时警告：若多个序列访问同一通道，这些通道的数据可能被访问它们的最高优先级作业覆盖（SWS_Spi_00080）。</p>
+<p>这给“把长读拆开”带来一个实际约束：要让一个 Flash 长读在中途让出总线，就得把它拆成多个作业；而对 SPI NOR 来说，片选一拉高读命令就结束了，所以<strong>每个作业都要重新发送读命令和地址</strong>，每个作业的接收数据也要落到不同位置。用同一对通道做四个作业行不通（同一个 EB 指针），只能配置四组通道。拆得越细，通道越多，配置越臃肿。另一种做法是不用可中断序列，而是由上层把长读拆成多次独立的短序列请求，每两次之间自然让出总线。两种做法的等待时间在算例里比较。</p>
+<h3>拒绝规则：共享作业的序列</h3>
+<p>调用 <code>Spi_AsyncTransmit</code> 时，如果请求的序列与另一个处于 SPI_SEQ_PENDING 状态的序列共享作业，驱动不接受这个新请求，返回 E_NOT_OK（SWS_Spi_00086，第 50 页）；同一序列在挂起状态再次被请求，报运行时错误 SPI_E_SEQ_PENDING（第 49 页）。所以“两个模块各自请求一个包含 Job_SbcAccess 的序列”会互相挡住，设计时要么让每个作业只属于一个序列，要么由一个模块统一管理该设备的访问。</p>
+<p>规范还给了一条执行顺序：若结束通知和重新调度都由软件完成，必须<strong>先调度、再调用结束通知</strong>（SWS_Spi_00270，第 34 页）。这样在通知函数里发起新请求时，总线已经交给了下一个作业，新请求只是进入队列，不会插队。</p>
+
+<h2 id="state">七、状态、结果与通知</h2>
+<p>Spi 有三套状态，分别回答不同的问题：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">服务</th><th scope="col">返回类型与取值</th><th scope="col">回答的问题</th></tr></thead><tbody>
+<tr><td><code>Spi_GetStatus</code></td><td><code>Spi_StatusType</code>：SPI_UNINIT / SPI_IDLE / SPI_BUSY</td><td>驱动整体是否有序列在传输</td></tr>
+<tr><td><code>Spi_GetHWUnitStatus</code></td><td><code>Spi_StatusType</code>：SPI_IDLE / SPI_BUSY</td><td>某个硬件单元是否忙（需 <code>SpiHwStatusApi</code>）</td></tr>
+<tr><td><code>Spi_GetJobResult</code></td><td><code>Spi_JobResultType</code>：SPI_JOB_OK / SPI_JOB_PENDING / SPI_JOB_FAILED / SPI_JOB_QUEUED</td><td>某个作业的最近结果；异步请求接受后作业先为 QUEUED（第 49 页）</td></tr>
+<tr><td><code>Spi_GetSequenceResult</code></td><td><code>Spi_SeqResultType</code>：SPI_SEQ_OK / SPI_SEQ_PENDING / SPI_SEQ_FAILED / SPI_SEQ_CANCELED</td><td>某个序列的最近结果</td></tr>
+</tbody></table></div>
+<p>检测到硬件错误时，驱动停止当前序列，向 Dem 报告（扩展生产错误 SPI_E_HARDWARE_ERROR，第 35 页），并把作业结果置为 SPI_JOB_FAILED、序列结果置为 SPI_SEQ_FAILED（SWS_Spi_00267/00384）。</p>
+<p>作业结束通知和序列结束通知的调用<strong>与结果无关</strong>：作业失败也会调用作业通知；序列失败或被取消也会调用序列通知。规范给出的理由是避免死锁和无限等待（SWS_Spi_00119/00120，第 31 页）。所以通知函数里必须先查结果，不能把“被通知”当成“成功”。</p>
+<p><code>Spi_Cancel</code> 取消一个正在进行的序列，但<strong>不取消正在传输的作业</strong>：当前作业照常传完，之后不再启动该序列的下一个作业，序列结果置为 SPI_SEQ_CANCELED，并调用序列通知（SWS_Spi_00144/00145，第 61–62 页）。这个枚举值在类型定义（第 39 页）里拼作 SPI_SEQ_CANCELED，在 SWS_Spi_00120、00144 的正文里拼作 SPI_SEQ_CANCELLED，属于规范内部的拼写不一致；写代码以类型定义和供应商头文件为准。规范还提醒：驱动不对因取消导致的外部设备异常状态负责（第 62 页）。对 Flash 来说，取消一个多作业序列可能留下一个“写使能已置位但没有写入”的状态，调用者要自己收拾。</p>
+
+<h2 id="api">八、服务一览</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">服务（签名）</th><th scope="col">ID</th><th scope="col">同步性 / 可重入</th><th scope="col">等级</th></tr></thead><tbody>
+<tr><td><code>void Spi_Init(const Spi_ConfigType* ConfigPtr)</code></td><td>0x00</td><td>同步 / 不可重入</td><td>全部</td></tr>
+<tr><td><code>Std_ReturnType Spi_DeInit(void)</code></td><td>0x01</td><td>同步 / 不可重入</td><td>全部；驱动忙时返回 E_NOT_OK</td></tr>
+<tr><td><code>Std_ReturnType Spi_WriteIB(Spi_ChannelType Channel, const Spi_DataBufferType* DataBufferPtr)</code></td><td>0x02</td><td>同步 / 可重入</td><td>IB 通道</td></tr>
+<tr><td><code>Std_ReturnType Spi_AsyncTransmit(Spi_SequenceType Sequence)</code></td><td>0x03</td><td>异步 / 可重入</td><td>1、2</td></tr>
+<tr><td><code>Std_ReturnType Spi_ReadIB(Spi_ChannelType Channel, Spi_DataBufferType* DataBufferPointer)</code></td><td>0x04</td><td>同步 / 可重入</td><td>IB 通道</td></tr>
+<tr><td><code>Std_ReturnType Spi_SetupEB(Spi_ChannelType Channel, const Spi_DataBufferType* SrcDataBufferPtr, Spi_DataBufferType* DesDataBufferPtr, Spi_NumberOfDataType Length)</code></td><td>0x05</td><td>同步 / 可重入</td><td>EB 通道；Length 为 1 到配置的最大值</td></tr>
+<tr><td><code>Spi_StatusType Spi_GetStatus(void)</code></td><td>0x06</td><td>同步 / 可重入</td><td>全部</td></tr>
+<tr><td><code>Spi_JobResultType Spi_GetJobResult(Spi_JobType Job)</code></td><td>0x07</td><td>同步 / 可重入</td><td>全部</td></tr>
+<tr><td><code>Spi_SeqResultType Spi_GetSequenceResult(Spi_SequenceType Sequence)</code></td><td>0x08</td><td>同步 / 可重入</td><td>全部</td></tr>
+<tr><td><code>void Spi_GetVersionInfo(Std_VersionInfoType* versioninfo)</code></td><td>0x09</td><td>同步 / 可重入</td><td>全部</td></tr>
+<tr><td><code>Std_ReturnType Spi_SyncTransmit(Spi_SequenceType Sequence)</code></td><td>0x0a</td><td>同步 / 可重入</td><td>0、2</td></tr>
+<tr><td><code>Spi_StatusType Spi_GetHWUnitStatus(Spi_HWUnitType HWUnit)</code></td><td>0x0b</td><td>同步 / 可重入</td><td>可选</td></tr>
+<tr><td><code>void Spi_Cancel(Spi_SequenceType Sequence)</code></td><td>0x0c</td><td>异步 / 可重入</td><td>可选（<code>SpiCancelApi</code>）</td></tr>
+<tr><td><code>Std_ReturnType Spi_SetAsyncMode(Spi_AsyncModeType Mode)</code></td><td>0x0d</td><td>同步 / 不可重入</td><td>1、2；SPI_POLLING_MODE / SPI_INTERRUPT_MODE</td></tr>
+<tr><td><code>void Spi_MainFunction_Handling(void)</code></td><td>0x10</td><td>由调度器周期调用</td><td>轮询方式</td></tr>
+<tr><td>作业结束通知 <code>void (*Spi_JobEndNotification)(void)</code>、序列结束通知 <code>void (*Spi_SeqEndNotification)(void)</code></td><td>—</td><td>同步 / 可重入</td><td>1、2</td></tr>
+</tbody></table></div>
+<p>签名与 ID 逐条取自 SWS SPI §8.3（第 44–66 页）。开发错误：SPI_E_PARAM_CHANNEL（0x0A）、SPI_E_PARAM_JOB（0x0B）、SPI_E_PARAM_SEQ（0x0C）、SPI_E_PARAM_LENGTH（0x0D）、SPI_E_PARAM_UNIT（0x0E）、SPI_E_PARAM_POINTER（0x10）、SPI_E_UNINIT（0x1A）、SPI_E_ALREADY_INITIALIZED（0x4A）；运行时错误：SPI_E_SEQ_PENDING（0x2A）、SPI_E_SEQ_IN_PROCESS（0x3A）（第 34–35 页）。</p>
+<p>注意 <code>Spi_AsyncTransmit</code> 返回 E_OK 只表示“请求被接受、作业已排队”，不表示数据已经发出；<code>Spi_SyncTransmit</code> 返回 E_OK 才表示传输完成。Spi 模块没有为下层模块提供回调（第 63 页），它本身就在最底层。</p>
+
+<h2 id="ecuc">九、配置参数：外部设备、通道、作业、序列</h2>
+<p>标准配置分四个主要容器，下面列出和硬件、时序、调度直接相关的标准参数（SWS SPI §10，第 93–116 页）。参数名可以在任何符合 R22-11 的配置里找到；取值范围和默认值以规范和供应商手册为准。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">容器</th><th scope="col">参数</th><th scope="col">含义</th></tr></thead><tbody>
+<tr><td rowspan="3"><code>SpiGeneral</code></td><td><code>SpiLevelDelivered</code></td><td>功能等级 0/1/2</td></tr>
+<tr><td><code>SpiChannelBuffersAllowed</code>、<code>SpiInterruptibleSeqAllowed</code>、<code>SpiSupportConcurrentSyncTransmit</code></td><td>缓冲用法、是否允许可中断序列、是否允许并发同步传输</td></tr>
+<tr><td><code>SpiCancelApi</code>、<code>SpiHwStatusApi</code>、<code>SpiMainFunctionPeriod</code></td><td>可选服务与轮询主函数周期</td></tr>
+<tr><td rowspan="6"><code>SpiExternalDevice</code></td><td><code>SpiHwUnit</code></td><td>用哪个 SPI 硬件单元</td></tr>
+<tr><td><code>SpiBaudrate</code></td><td>通信速率</td></tr>
+<tr><td><code>SpiCsIdentifier</code>、<code>SpiCsPolarity</code>、<code>SpiEnableCs</code></td><td>片选标识、有效极性、是否使用片选</td></tr>
+<tr><td><code>SpiCsSelection</code>、<code>SpiCsBehavior</code></td><td>片选由外设硬件控制（CS_VIA_PERIPHERAL_ENGINE，默认）还是由驱动当 GPIO 控制（CS_VIA_GPIO）；片选在作业期间保持（CS_KEEP_ASSERTED）还是每帧翻转（CS_TOGGLE）</td></tr>
+<tr><td><code>SpiShiftClockIdleLevel</code>、<code>SpiDataShiftEdge</code></td><td>时钟空闲电平（HIGH/LOW）；数据移位沿（LEADING/TRAILING）</td></tr>
+<tr><td><code>SpiTimeCs2Clk</code>、<code>SpiTimeClk2Cs</code>、<code>SpiTimeCs2Cs</code></td><td>片选有效到第一个时钟沿、最后一个时钟沿到片选无效、两次片选之间的时间（秒）</td></tr>
+<tr><td rowspan="3"><code>SpiChannel</code></td><td><code>SpiChannelId</code>、<code>SpiChannelType</code></td><td>编号；IB 或 EB</td></tr>
+<tr><td><code>SpiDataWidth</code>、<code>SpiTransferStart</code></td><td>每帧位数；先发 MSB 还是 LSB</td></tr>
+<tr><td><code>SpiDefaultData</code>、<code>SpiIbNBuffers</code>、<code>SpiEbMaxLength</code></td><td>发送指针为 NULL 时的发送值；IB 长度；EB 最大长度</td></tr>
+<tr><td rowspan="2"><code>SpiJob</code></td><td><code>SpiJobId</code>、<code>SpiJobPriority</code></td><td>编号；优先级 0–3</td></tr>
+<tr><td><code>SpiDeviceAssignment</code>、<code>SpiChannelList</code>（含 <code>SpiChannelIndex</code>、<code>SpiChannelAssignment</code>）、<code>SpiJobEndNotification</code></td><td>引用的外部设备；通道及其顺序；作业结束通知</td></tr>
+<tr><td><code>SpiSequence</code></td><td><code>SpiSequenceId</code>、<code>SpiInterruptibleSequence</code>、<code>SpiJobAssignment</code>、<code>SpiSeqEndNotification</code></td><td>编号；是否可中断；包含的作业；序列结束通知</td></tr>
+</tbody></table></div>
+<p>标准参数里有两处值得注意：一是 <code>SpiHwUnit</code> 只是“符号名”，具体对应哪个外设由供应商定义；二是标准没有“DMA 通道”“FIFO 触发水位”“硬件片选编号映射”这类参数，这些都以供应商扩展参数出现。</p>
+
+<h2 id="chip">十、落到 SCB：参数与寄存器的对应</h2>
+<p>下表把标准参数和 <a href="../chip/c09.html">c09</a> 讲过的 SCB 寄存器位逐项对齐。表中寄存器与位名取自 c09（出处为 D2/D3）；“对应方式”是一般规律，具体映射以供应商驱动为准。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">标准参数</th><th scope="col">SCB 上的对应</th><th scope="col">需要注意的硬件约束</th></tr></thead><tbody>
+<tr><td><code>SpiHwUnit</code></td><td>SCB 实例</td><td>64-LQFP 上能做硬件片选 SPI 的只有 SCB0/3/4（D1 Table 2，c09）</td></tr>
+<tr><td><code>SpiBaudrate</code></td><td>外设分频器（整数）× SCB_CTRL.OVS（N = OVS + 1，SPI 主机 N 为 4–16）</td><td>SCLK = CLK_SCB ÷ N；fSPI 上限 12.5 MHz（SID190）；N 为偶数时高低电平对称</td></tr>
+<tr><td><code>SpiShiftClockIdleLevel</code></td><td>SPI_CTRL 的 CPOL</td><td>使能状态下不能改控制位，切换设备时要先关 SCB</td></tr>
+<tr><td><code>SpiDataShiftEdge</code></td><td>SPI_CTRL 的 CPHA</td><td>行业高频踩坑点：部分栈按“采样沿”映射（CPHA=0 → LEADING），而部分 MCAL（如 NXP / 部分 Infineon 实现）严格按字面“移位/变化沿”映射（CPHA=0 前沿采样、后沿移位 → TRAILING）；务必查目标 MCAL 手册并用逻辑分析仪核对波形 <span class="ev ds">公开标准</span></td></tr>
+<tr><td><code>SpiCsSelection</code> = CS_VIA_PERIPHERAL_ENGINE</td><td>SPI_CTRL.SSEL 选择 SELECT0–3，SSEL_POLARITYx 设极性</td><td>每个 SCB 最多 4 个硬件片选；引脚要选到 SCBx_SELy 列</td></tr>
+<tr><td><code>SpiCsSelection</code> = CS_VIA_GPIO</td><td>普通 GPIO，由驱动直接写端口</td><td>拉高片选前要等移位寄存器真正发空，FIFO 空不等于发完（c09）</td></tr>
+<tr><td><code>SpiCsBehavior</code></td><td>SPI_CTRL.SSEL_CONTINUOUS</td><td>保持片选要求 FIFO 不断流；中断响应慢或 DMA 断续都会让片选意外拉高</td></tr>
+<tr><td><code>SpiTimeCs2Clk</code> / <code>SpiTimeClk2Cs</code> / <code>SpiTimeCs2Cs</code></td><td>SSEL_SETUP_DEL / SSEL_HOLD_DEL / SSEL_INTER_FRAME_DEL</td><td>硬件只有两档（以 SCLK 周期计，例如帧间 1.5 或 2.5 个周期），秒值会被量化或需软件延时</td></tr>
+<tr><td><code>SpiDataWidth</code>、<code>SpiTransferStart</code></td><td>TX_CTRL/RX_CTRL 的数据宽度与 MSB_FIRST</td><td>Infineon AN218629 与 CYT2BL Datasheet 明确 T2G SCB 支持 <strong>4–16 位</strong>可编程帧宽（早期 T1G 才限 5–9 位）<span class="ev ds">原厂手册</span></td></tr>
+<tr><td><code>SpiDefaultData</code></td><td>驱动向 TX FIFO 写的常量</td><td>DMA 搬运时可用“源地址不递增”的描述符发常量（c13）</td></tr>
+<tr><td>（无标准参数）FIFO 水位、DMA 使用</td><td>TX/RX_FIFO_CTRL.TRIGGER_LEVEL；SCB 触发到 P-DMA</td><td>8 位宽时 FIFO 各 128 项；是否用 DMA 由供应商扩展决定</td></tr>
+</tbody></table></div>
+<p>这张表解释了一个常被忽略的成本：<strong>同一硬件单元上不同外部设备的 SPI 模式或速率不同时，每次作业切换都要关掉 SCB、改 CPOL/CPHA 或 OVS、再使能</strong>。这段重配置时间由驱动实现决定，通常是微秒级，但它出现在每一次设备切换上。若外部设备的速率都能由同一个 CLK_SCB 只改 OVS 得到（例如 CLK_SCB = 16 MHz 时，N = 4 得 4 MHz、N = 16 得 1 MHz），就不需要重新分配外设分频器，切换更快。<span class="ev hyp">假想示例</span></p>
+<p>SCB 的 FIFO 深度也影响驱动的中断频率：8 位宽时 TX/RX 各 128 项，4 MHz 下 128 字节约 256 µs。一个 260 字节的 Flash 页读，若不用 DMA，至少需要在中途补一次 FIFO；若用 DMA（<a href="../chip/c13.html#spi-dma">c13 例一</a>），CPU 只在整页完成时被打扰一次。DMA 是否被使用、用哪条通道，属于供应商扩展。</p>
+
+<h2 id="hb1">十一、课堂板 HB-1：SCB4 三从设备与 SCB0 单设备</h2>
+<div class="board-card">
+<h3>硬件事实</h3>
+<p><span class="ev board">假想板卡</span>SCB4 的 MISO/MOSI/CLK 在 P6.0/P6.1/P6.2（第 9–11 脚），三个片选 P6.3/P6.4/P6.5（第 12–14 脚）恰好是 SCB4_SEL0/1/2，可以用硬件片选；MISO 上有一个 100 kΩ 上拉的装配位置，保证三个从设备都不选中时 MISO 不浮空。外部 Flash 的写保护由 P18.3（FLASH_WP_N）控制，安全元件的复位由 P11.0（SE_RST_N）控制，这两根线都是普通 GPIO，归 Dio 管，不归 Spi 管。SCB0 在 P0.0–P0.3（第 1–4 脚）只接射频协处理器 A 一个从设备。详见 <a href="../chip/c09.html#board">c09</a>。</p>
+<h3>一套假想的配置</h3>
+<p>以下设计使用 LEVEL 2、中断方式、IB 与 EB 混用、不启用可中断序列；速率、模式和优先级都是为讲解构造的假想值。<span class="ev hyp">假想示例</span></p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">外部设备</th><th scope="col">硬件单元 / 片选</th><th scope="col">模式与速率</th><th scope="col">片选行为与时序</th></tr></thead><tbody>
+<tr><td>DevSbc</td><td>SCB4 / SEL0，外设引擎</td><td>CPOL 0、CPHA 1；4 MHz</td><td>作业内保持；帧间按 SBC 手册</td></tr>
+<tr><td>DevFlash</td><td>SCB4 / SEL1，外设引擎</td><td>CPOL 0、CPHA 0；4 MHz</td><td>作业内保持（读命令要求整个事务片选有效）</td></tr>
+<tr><td>DevSe</td><td>SCB4 / SEL2，外设引擎</td><td>CPOL 0、CPHA 0；1 MHz</td><td>帧间 ≥ 500 ns，需要 SSEL_INTER_FRAME_DEL 选长档（c09 算例）</td></tr>
+<tr><td>DevCopa</td><td>SCB0 / SEL0，外设引擎</td><td>按协处理器手册</td><td>独立总线，与 SCB4 并行</td></tr>
+</tbody></table></div>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">作业</th><th scope="col">优先级</th><th scope="col">通道（类型、长度）</th><th scope="col">所属序列</th></tr></thead><tbody>
+<tr><td>Job_SbcAccess</td><td>3</td><td>Ch_SbcFrm（IB，2 字节）</td><td>Seq_SbcAccess</td></tr>
+<tr><td>Job_SeTx</td><td>2</td><td>Ch_SeTx（EB，最长 260 字节）</td><td>Seq_SeTx</td></tr>
+<tr><td>Job_SeRx</td><td>2</td><td>Ch_SeRx（EB，最长 260 字节）</td><td>Seq_SeRx</td></tr>
+<tr><td>Job_FlashStatus</td><td>1</td><td>Ch_FlStat（IB，2 字节）</td><td>Seq_FlashStatus</td></tr>
+<tr><td>Job_FlashRead</td><td>1</td><td>Ch_FlCmd（IB，4 字节）+ Ch_FlData（EB，最长 256 字节，发送指针 NULL，默认数据 0xFF）</td><td>Seq_FlashRead</td></tr>
+<tr><td>Job_Copa</td><td>2</td><td>Ch_CopaTx / Ch_CopaRx（EB）</td><td>Seq_Copa（在 SCB0 上）</td></tr>
+</tbody></table></div>
+<h3>三个设计决定和它们的理由</h3>
+<ol>
+<li><strong>Flash 长读由上层拆成多次短序列。</strong>每次 Seq_FlashRead 只读最多 256 字节（命令 4 字节 + 数据 256 字节 = 260 字节，4 MHz 下 520 µs）。上层在序列结束通知（或轮询序列结果）后再发起下一段。因为规范要求先调度后通知（SWS_Spi_00270），若这期间 SBC 请求已经排队，SBC 的作业会先得到总线。这样 SBC 的最坏等待从“整块读完”缩短到“一段读完”，见算例 1。代价是 4 KB 读要发起 16 次请求，每次都重发命令和地址，额外开销 16 × 4 = 64 字节，约 128 µs。</li>
+<li><strong>安全元件的“发—等—收”拆成两个序列。</strong>图 1 里 Seq_SeCmd 把发送和接收放在一个序列的两个作业中，这是一个陷阱：序列内作业之间<strong>没有“等待”这个概念</strong>，第一个作业结束后驱动会立刻启动第二个作业，而安全元件可能还在处理命令，回的是忙标志或无效数据。正确的做法是 Seq_SeTx 发完后，由上层按安全元件手册规定的处理时间等待（或轮询它的就绪状态），再请求 Seq_SeRx。</li>
+<li><strong>SBC 有两个入口，但只有一个作业。</strong>启动早期（OS 前）用 <code>Spi_SyncTransmit(Seq_SbcAccess)</code> 读复位原因、设置看门狗；运行期用 <code>Spi_AsyncTransmit(Seq_SbcAccess)</code>。两条路径共享同一作业，所以必须保证它们不会同时出现：同步调用在总线忙时会被拒绝（SWS_Spi_00135），异步请求遇到同一序列挂起会报 SPI_E_SEQ_PENDING。最简单的保证是“OS 启动后不再用同步路径”。</li>
+</ol>
+<h3>调用序列（运行期读 Flash 一段）</h3>
+<div class="calc">上层：Spi_WriteIB(Ch_FlCmd, {读命令, 地址高, 地址中, 地址低})
+上层：Spi_SetupEB(Ch_FlData, NULL, 目的缓冲 + 偏移, 256)   ← 发送指针 NULL，发默认数据
+上层：Spi_AsyncTransmit(Seq_FlashRead)                     ← E_OK 只表示已排队
+驱动：Job_FlashRead 得到 SCB4 → 片选 SEL1 有效 → 发 4 + 256 字节 → 片选释放
+驱动：若有更高优先级作业排队，先调度它；再调用 Seq_FlashRead 的结束通知
+上层（通知里）：Spi_GetSequenceResult(Seq_FlashRead) == SPI_SEQ_OK ? → 请求下一段 : 记录失败</div>
+<h3>SCB0：一条总线一个设备，反而要想清楚“谁来排队”</h3>
+<p>SCB0 只接协处理器 A，看起来不需要优先级。但协处理器 A 的通信通常有两类请求：周期性的状态查询和偶发的大块数据交换。若两类请求由两个软件组件各自发起，又共用同一个作业，就会撞上“共享作业的序列互相拒绝”的规则（SWS_Spi_00086）。两种解法：一是给两类请求配两个作业、两个序列，让 Spi 按作业优先级排队；二是由一个复杂驱动统一持有对协处理器 A 的访问，对上提供自己的队列。前者把排队交给标准模块，后者把协议语义（例如“状态查询必须在数据交换的间隙里做”）留在自己手里。由于 SCB0 与 SCB4 是不同的硬件单元，它们的异步传输可以真正并行（SWS_Spi_00116）；但两个硬件单元的完成中断若在同一个核上、优先级相同，处理仍是串行的，这一点要在 OS 中断配置里核对（见 <a href="a09.html#hb1">a09</a>）。</p>
+<h3>启动早期的同步访问</h3>
+<p>EcuM 在 OS 启动之前的初始化阶段就要和 SBC 对话时（见 <a href="a01.html#preos">a01 StartPreOS</a>），只能用同步传输，因为此时没有任务也没有可用的二类中断。LEVEL 2 下同步传输在本模块内部是轮询完成的，调用者阻塞到传输结束。这一段时间应尽可能短：SBC 的看门狗可能已经在计时，而 MCU 侧的片内看门狗也可能已经启动。若发现启动早期必须读写 SBC 的寄存器很多，可以考虑只在 OS 前做最少的几次访问（读复位原因、刷新一次看门狗），其余留到 OS 启动后用异步传输完成。</p>
+<h3>写保护和复位不在 Spi 里</h3>
+<p>“写不进 Flash”的排查顺序应该是：FLASH_WP_N 的 Dio 输出电平 → Flash 的写使能命令是否成功（读状态寄存器）→ Spi 作业结果。“安全元件不回应”则先看 SE_RST_N 是否已释放、复位后等待时间是否足够，再看 Spi。这些 GPIO 与 Spi 作业的先后关系，要由上层（复杂驱动或存储/安全相关的抽象层）保证，Spi 模块不知道它们的存在。</p>
+</div>
+
+<h2 id="uart">十二、UART 与 I²C：标准 MCAL 之外</h2>
+<p>LSA 页脚第 38 页列出的 MCAL 驱动里，通信驱动只有 Ethernet、FlexRay、CAN、LIN 和 SPI Handler，没有通用 UART 驱动，也没有 I²C 驱动。<span class="ev ds">原厂手册</span>（AUTOSAR 规范）这意味着 SCB 的另外两种协议在 AUTOSAR Classic 里没有标准接口：</p>
+<ul>
+<li><strong>UART</strong>：HB-1 的 SCB5 调试串口（P7.0/P7.1）和 SCB3 在 UART 装配选项下与协处理器 B 的链路，都不能用标准 MCAL 驱动。常见实现是供应商提供的非标准串口驱动，或项目自己写的复杂设备驱动（CDD），上层通过 RTE 或直接调用访问。其接口、缓冲策略和错误处理由供应商或项目定义。<span class="ev todo">待核实</span>（所用 MCAL 包是否带串口驱动、接口形式如何，以供应商资料为准。）</li>
+<li><strong>I²C</strong>：HB-1 没有 I²C 设备。若将来需要，同样只能用供应商扩展或 CDD。</li>
+<li><strong>LIN</strong>：LIN 有标准驱动，LSA 第 57 页（页脚）还提到 LIN 驱动可以建立在“简单 UART”或“基于帧的 LIN 硬件”之上。CYT2BL 有独立的 LIN 控制器，所以 LIN 不需要占用 SCB，见 <a href="a12.html">a12</a>。</li>
+</ul>
+<p>SCB3 的装配选项因此不只是硬件问题：焊成 SPI 方案时，SCB3 是 Spi 的一个硬件单元，配置在 Spi 模块里；焊成 UART 方案时，SCB3 归非标准串口驱动或 CDD，Spi 配置里不应再出现它，Port 也要切到 UART 的 HSIOM 列（ACT#5）。<span class="ev board">假想板卡</span>同一份软件若要支持两种装配，至少要有两套 Port 配置和两套驱动配置，并在启动时根据某种硬件识别信息选择，这通常用配置变体（post-build 选择）实现。</p>
+
+<h2 id="vendor">十三、标准与供应商实现的边界</h2>
+<p>拿到一个 MCAL 包时，下面这些问题标准都不回答，要在供应商手册里逐项找：</p>
+<ol>
+<li><code>SpiHwUnit</code> 的符号名对应哪个 SCB；某个 SCB 能否同时被同步和异步传输使用。</li>
+<li>CS_VIA_PERIPHERAL_ENGINE 时片选编号如何映射到 SELECT0–3；CS_VIA_GPIO 时用哪个 Dio 通道，片选在什么时刻翻转。</li>
+<li><code>SpiTimeCs2Clk</code> 等时间参数如何量化到 SSEL_SETUP_DEL 等两档硬件时延，不够时是否插软件延时。</li>
+<li>作业切换时重新配置 SCB 的时间、是否检查设备之间的模式差异。</li>
+<li>是否使用 DMA、用哪些 P-DMA 通道、DMA 描述符放在哪里；FIFO 触发水位如何设置。</li>
+<li>中断方式下 ISR 归哪个核、是否为二类中断、多个 SCB 是否共用中断入口。</li>
+<li>结束通知在中断上下文还是在主函数上下文中调用。</li>
+<li>是否支持并发同步传输、可中断序列、<code>Spi_Cancel</code>、<code>Spi_GetHWUnitStatus</code>。</li>
+<li>是否另外提供串口或 I²C 驱动，以及它们与 Spi 是否共享 SCB 管理代码。</li>
+</ol>
+
+<h2 id="lab">十四、动手：作业调度时间线</h2>
+<div class="lab" id="a10-lab">
+<p>模拟 HB-1 的 SCB4：外部 Flash 正在读一大块数据时，SBC 来了一个 2 字节的高优先级请求。选择 Flash 读的组织方式，看 SBC 要等多久、Flash 总共用多久。调度规则按 SWS SPI：优先级只在作业边界生效；不可中断序列开始后不让出总线；先调度、后通知。数值均为假想。</p>
+<div class="lab-row">
+<label for="a10-total">Flash 读总长（字节）</label><select id="a10-total"><option>1024</option><option selected>4096</option><option>8192</option></select>
+<label for="a10-mode">组织方式</label><select id="a10-mode">
+<option value="A">A：一个序列、一个作业</option>
+<option value="B" selected>B：上层拆成多次短序列</option>
+<option value="C">C：一个可中断序列、多个作业</option>
+</select>
+<label for="a10-seg">每段数据（字节）</label><select id="a10-seg"><option>64</option><option selected>256</option><option>512</option><option>1024</option></select>
+</div>
+<div class="lab-row">
+<label for="a10-clk">SCLK（MHz）</label><select id="a10-clk"><option>1</option><option>2</option><option selected>4</option><option>8</option></select>
+<label for="a10-ovh">每作业切换开销（µs）</label><input id="a10-ovh" type="number" min="0" max="200" value="10" style="width:5em">
+<label for="a10-rr">B 方式上层再请求延迟（µs）</label><input id="a10-rr" type="number" min="0" max="5000" value="20" style="width:6em">
+<label for="a10-tr">SBC 请求时刻（µs，Flash 开始后）</label><input id="a10-tr" type="number" min="0" max="20000" value="1000" style="width:6em">
+</div>
+<output id="a10-out" class="lab-out" aria-live="polite">（需要启用 JavaScript；纸面版见下）</output>
+<noscript><div class="calc">纸面版：4 096 字节，方式 B（每段 256），SCLK 4 MHz，开销 10 µs，再请求 20 µs，SBC 在 1 000 µs 请求
+每字节 2 µs；每段作业 = (4 + 256) × 2 + 10 = 530 µs；SBC 作业 = 2 × 2 + 10 = 14 µs
+段 0：0–530；空闲 530–550；段 1：550–1080 ← SBC 在 1000 到达，等到 1080
+SBC：1080–1094，等待 80 µs；段 2 在 1100（= 1080 + 20 与 1094 取大）开始
+共 16 段，总时长 16 × 530 + 15 × 20 = 8 780 µs（SBC 恰好落在一个 20 µs 空隙里，不增加总时长）
+对比方式 A：一个作业 (4 + 4096) × 2 + 10 = 8 210 µs，SBC 等待 7 210 µs</div></noscript>
+</div>
+
+<h2 id="calc">十五、纸面算例</h2>
+<h3>算例 1：三种组织方式下 SBC 的最坏等待</h3>
+<p>条件同上：SCLK 4 MHz（每字节 2 µs），每次作业切换开销 10 µs，Flash 读 4 096 字节。<span class="ev hyp">假想示例</span></p>
+<div class="calc">A：一个作业 = (4 + 4 096) × 2 + 10 = 8 210 µs → SBC 最坏等待 ≈ 8.2 ms
+B：每段 256 字节，一个作业 = (4 + 256) × 2 + 10 = 530 µs → SBC 最坏等待 ≈ 0.53 ms
+   额外代价：16 段 × 4 字节命令 = 64 字节 ≈ 128 µs，外加 15 次再请求延迟
+C：可中断序列 4 个作业，每作业 1 024 字节 → 每作业 (4 + 1 024) × 2 + 10 = 2 066 µs
+   SBC 最坏等待 ≈ 2.07 ms；需要 4 组命令通道和 4 个数据通道（EB 指针不能共用）
+若 SBC 看门狗要求请求后 1 ms 内完成：A 不满足；C 不满足；B 满足（0.53 + 0.014 ms）</div>
+<h3>算例 2：同一总线两个速率能否只改 OVS</h3>
+<div class="calc">设 CLK_SCB = 16 MHz（外设分频器输出）
+DevSbc / DevFlash 4 MHz：N = 16 ÷ 4 = 4 → OVS = 3（N 偶数，占空比对称）
+DevSe 1 MHz：N = 16 ÷ 1 = 16 → OVS = 15
+两者都落在 SPI 主机允许的 N = 4–16 内 → 切换设备只改 OVS 和 CPOL/CPHA，不动分频器
+若 DevSe 要 500 kHz：N = 32 超出范围 → 必须改外设分频器，或接受更高速率</div>
+<h3>算例 3：片选帧间时间的量化</h3>
+<div class="calc">DevSe 要求 SpiTimeCs2Cs ≥ 500 ns，SCLK 1 MHz（周期 1 000 ns）
+SSEL_INTER_FRAME_DEL 两档：1.5 × 1 000 = 1 500 ns 或 2.5 × 1 000 = 2 500 ns → 短档已满足
+若 DevSe 改为 4 MHz（周期 250 ns）：1.5 × 250 = 375 ns 不够，需长档 625 ns（c09 算例）
+结论：时间参数写的是秒，硬件只有两档周期倍数，驱动必须向上取整</div>
+<h3>算例 4：FIFO 与中断频率</h3>
+<div class="calc">8 位宽 TX/RX FIFO 各 128 项；4 MHz 下 1 字节 2 µs
+260 字节页读不用 DMA：先填 128 字节，约 256 µs 后要补发；接收端同样每 ≤ 256 µs 要取一次
+若 RX 触发水位设为 64：中断间隔约 128 µs；中断响应超过约 128 µs 就可能溢出
+用 DMA（c13）：整页一次完成中断，CPU 负担与页长无关</div>
+
+<h2 id="debug">十六、排障：症状、证据、下一步</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">症状</th><th scope="col">先看的证据</th><th scope="col">下一步</th></tr></thead><tbody>
+<tr><td><code>Spi_AsyncTransmit</code> 返回 E_NOT_OK</td><td>该序列或共享作业的序列是否处于 PENDING；DET 是否有 SPI_E_SEQ_PENDING</td><td>检查是否有两个模块请求共享作业的序列（SWS_Spi_00086）</td></tr>
+<tr><td><code>Spi_SyncTransmit</code> 偶尔返回 E_NOT_OK</td><td>DET 的 SPI_E_SEQ_IN_PROCESS；同一总线上是否有异步传输</td><td>同步与异步错开；或改用异步加等待</td></tr>
+<tr><td>结束通知来了，数据却是错的</td><td><code>Spi_GetJobResult</code> / <code>Spi_GetSequenceResult</code></td><td>通知与结果无关（SWS_Spi_00119/00120），通知里先查结果</td></tr>
+<tr><td>Flash 读回的数据前 4 字节是垃圾</td><td>接收缓冲是否包含了命令阶段收到的字节</td><td>把命令和数据分成两个通道，命令通道的接收指针给 NULL</td></tr>
+<tr><td>Flash 读到一半数据错位</td><td>示波器看片选是否在中途拉高</td><td>CS_KEEP_ASSERTED 下 FIFO 断流会让 SCB 拉高片选；检查中断延迟或改用 DMA、GPIO 片选</td></tr>
+<tr><td>安全元件偶尔回忙或无效数据</td><td>发送和接收是否在同一序列中背靠背执行</td><td>拆成两个序列，中间按手册等待</td></tr>
+<tr><td>切换到 SBC 后读回全是移位一位的数据</td><td>DevSbc 与 DevFlash 的 CPHA 配置；驱动是否在作业切换时改了 CPHA</td><td>核对 <code>SpiDataShiftEdge</code> 的映射方向；示波器看采样沿</td></tr>
+<tr><td>SBC 看门狗偶发复位</td><td>SBC 请求到完成的最长时间；正在传输的最长作业</td><td>按算例 1 把长作业拆短；必要时提高 SBC 作业优先级并检查是否有不可中断的长序列</td></tr>
+<tr><td>三个从设备都不选中时 MISO 读数随机</td><td>MISO 上拉是否装配</td><td>板级问题，不是驱动问题；见 c09</td></tr>
+<tr><td>切成轮询方式后吞吐明显下降</td><td><code>SpiMainFunctionPeriod</code> 与作业数</td><td>轮询方式下作业切换要等下一次主函数，作业多时间隙累积</td></tr>
+</tbody></table></div>
+
+<h2 id="quiz">十七、自测</h2>
+<div class="quiz">
+<details><summary>1. 作业优先级 3 和 0，哪个更高？</summary><p>3 更高。SWS_Spi_00093 规定数值越大优先级越高，范围 0–3。</p></details>
+<details><summary>2. 一个高优先级作业能否打断正在传输的低优先级作业？</summary><p>不能。片选附着在作业上，作业传完才释放总线，调度只在作业边界进行。可中断序列也只是允许在序列的两个作业之间让出总线，而不是在作业中途。</p></details>
+<details><summary>3. 为什么安全元件的“发命令”和“读响应”不宜放在同一序列里？</summary><p>序列内作业之间没有等待，第一个作业结束后驱动立刻启动下一个作业，而安全元件可能还在处理命令。应拆成两个序列，由上层按手册等待或轮询就绪后再读。</p></details>
+<details><summary>4. 作业失败时，作业结束通知会被调用吗？</summary><p>会。SWS_Spi_00119 规定无论结果是 OK 还是 FAILED 都调用，目的是避免死锁或无限等待。通知里必须先查 <code>Spi_GetJobResult</code>。</p></details>
+<details><summary>5. LEVEL 0 下配置了序列结束通知，它会被调用吗？</summary><p>不会。规范第 23 页说明 LEVEL 0 即使配置了作业或序列通知也不调用。</p></details>
+<details><summary>6. HB-1 的调试串口能否配进 Spi 模块或用某个标准 MCAL 驱动驱动？</summary><p>不能。R22-11 的 MCAL 驱动里没有通用 UART 驱动（LSA 页脚第 38 页），调试串口要用供应商的非标准驱动或复杂设备驱动实现。</p></details>
+</div>
+
+<h2 id="sources">十八、来源与边界</h2>
+<ul class="source">
+<li>AUTOSAR CP R22-11 <a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_SPIHandlerDriver.pdf">SWS SPI Handler/Driver</a>：§7.1 第 22–23 页（等级），§7.2 第 23–33 页（通道/作业/序列、缓冲、片选、各等级行为、可中断序列），§7.3 第 34 页（调度建议），§7.4 第 34–35 页（错误），§8.2 第 36–43 页（类型），§8.3 第 44–63 页（服务），§8.5–8.6 第 63–66 页（主函数与通知），§10 第 93–116 页（配置参数）。</li>
+<li><a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_EXP_LayeredSoftwareArchitecture.pdf">EXP Layered Software Architecture</a>：页脚第 38 页（MCAL 驱动分组）、第 57 页（LIN 通信栈）。</li>
+<li>芯片侧：本站 <a href="../chip/c09.html">c09 SCB</a>（OVS、SPI 模式、片选时序、FIFO、HB-1 连接；出处 D1 Table 1/2/38、D3 §24、D2 SCB 寄存器）、<a href="../chip/c13.html">c13 DMA</a>（SCB 触发与描述符）。</li>
+</ul>
+<p><strong>假想的内容：</strong>HB-1 的外部设备、通道、作业、序列划分与名称，优先级、SPI 模式与速率，作业切换开销、再请求延迟、SBC 看门狗时间要求，以及所有算例数值。<strong>待核实：</strong>目标 MCAL 对 <code>SpiDataShiftEdge</code> 与 CPHA 的映射方向（需查手册并示波器复核）；供应商是否提供串口驱动及其接口；同一 SCB 能否同时承担同步与异步传输；时间参数如何量化到 SCB 的两档时延。本章不涉及任何实板测量。</p>
+
+<div class="pager"><a href="a09.html">← OS、中断与临界区</a><a class="nx" href="a11.html">CAN 网络状态与收发器 →</a></div></main></div></body></html>

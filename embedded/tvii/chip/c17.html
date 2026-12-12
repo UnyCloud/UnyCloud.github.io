@@ -1,0 +1,493 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="MPU、SMPU、PPU、生命周期、加密引擎与 HSM 的边界"><title>c17 安全与保护 | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="deep.css"><link rel="stylesheet" href="../ota/ota.css"><link rel="stylesheet" href="../shared/v3-stage.css"><script src="../shared/v3-stage.js" defer></script><script src="wave2c-v3.js" defer></script><script src="c17.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script></head>
+<body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录"><header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ 芯片专题</a><a class="home" href="../index.html">⌂ 总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell"><aside id="sidebar" aria-label="芯片与模块原理"><div class="vol-h">芯片与模块原理 · 18 章</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li>
+<li><a href="c01.html"><span class="no">c01</span><span>芯片总览与框图</span></a></li>
+<li><a href="c02.html"><span class="no">c02</span><span>双核与核间通信</span></a></li>
+<li><a href="c03.html"><span class="no">c03</span><span>内存和地址空间</span></a></li>
+<li><a href="c04.html"><span class="no">c04</span><span>复位与启动</span></a></li>
+<li><a href="c05.html"><span class="no">c05</span><span>时钟树</span></a></li>
+<li><a href="c06.html"><span class="no">c06</span><span>GPIO 和 HSIOM</span></a></li>
+<li><a href="c07.html"><span class="no">c07</span><span>中断与异常</span></a></li>
+<li><a href="c08.html"><span class="no">c08</span><span>CAN FD</span></a></li>
+<li><a href="c09.html"><span class="no">c09</span><span>SCB：UART / SPI / I²C</span></a></li>
+<li><a href="c10.html"><span class="no">c10</span><span>LIN 与 CXPI</span></a></li>
+<li><a href="c11.html"><span class="no">c11</span><span>TCPWM</span></a></li>
+<li><a href="c12.html"><span class="no">c12</span><span>SAR ADC</span></a></li>
+<li><a href="c13.html"><span class="no">c13</span><span>DMA 与触发</span></a></li>
+<li><a href="c14.html"><span class="no">c14</span><span>电源和低功耗</span></a></li>
+<li><a href="c15.html"><span class="no">c15</span><span>看门狗与故障</span></a></li>
+<li><a href="c16.html"><span class="no">c16</span><span>Flash 编程和 OTA 基础</span></a></li>
+<li><a href="c17.html" class="active" aria-current="page"><span class="no">c17</span><span>安全与保护</span></a></li>
+<li><a href="c18.html"><span class="no">c18</span><span>RTC、Smart I/O、eFuse、其他资源</span></a></li>
+</ol><div class="vol-nav"><a href="../index.html">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">芯片与模块原理 · c17</div><h1>c17 · 安全与保护：谁能访问什么，怎样被拦下，由谁来证明</h1><p class="lede">CYT2BL 的“安全”可以拆成四件互相独立的事：总线访问控制（MPU / SMPU / PPU / SWPU）、保护上下文（PC）、生命周期与保护状态，以及加密引擎和 HSM 固件。本章分别讲清每件事管什么、怎么查、出问题时现象是什么，最后用课堂板 HB-1 讨论片内 HSM 和片外安全元件该怎样分工。</p>
+<div class="notice"><strong>证据范围：</strong>器件事实来自公开的 Datasheet、Architecture TRM 和 Registers TRM，并在文中标出章节和 PDF 页码。课堂板 HB-1 是据一份真实原理图改写的假想板卡；保护结构的编号、地址区间和任务划分都是<span class="ev hyp">假想示例</span>。本章<strong>不提供</strong>任何生命周期迁移、保护配置写入、密钥注入或 eFuse 烧写的可执行步骤：这些操作不可逆，必须按原厂受控流程和项目的安全流程进行。</div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#v3-c17-microscope">🔬 00 V3 显微镜：PC / MPU / SMPU / PPU 四道硬件安检门剧场</a></li>
+<li><a href="#problem">本篇解决什么问题</a></li>
+<li><a href="#concept">一句话概念与资料</a></li>
+<li><a href="#units">四类保护单元：MPU、SMPU、PPU、SWPU</a></li>
+<li><a href="#pc">保护上下文 PC：同一个主机换一套身份</a></li>
+<li><a href="#eval">一次访问是怎样被判定的</a></li>
+<li><a href="#lifecycle">生命周期阶段与保护状态</a></li>
+<li><a href="#crypto">加密引擎、eSHE/HSM 与软件栈的边界</a></li>
+<li><a href="#hsm-ota-chain">实战串联：HSM 在双 Bank 安全 OTA 中的 4 个关键动作（UML 时序）</a></li>
+<li><a href="#params">关键参数速查</a></li>
+<li><a href="#regs">寄存器入口（只读讲解）</a></li>
+<li><a href="#board">课堂板 HB-1：片内 HSM 与片外安全元件</a></li>
+<li><a href="#autosar">AUTOSAR 对照</a></li>
+<li><a href="#lab">动手：保护判定器</a></li>
+<li><a href="#calc">纸面算例</a></li>
+<li><a href="#checklist">保护设计检查清单</a></li>
+<li><a href="#debug">症状与证据</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#source">来源与边界</a></li>
+</ol></nav>
+
+<h2 id="v3-c17-microscope">零、安全显微镜：PC / MPU / SMPU / PPU 四道硬件安检门剧场</h2>
+<div class="v3-hero-badges">
+  <span class="v3-pill">🔬 PC 身份徽章 → MPU → SMPU → PPU 硬件安检</span>
+  <span class="v3-pill">⚡ 3 套特权放行 / 用户态读 SCB5 炸 Fault / HSM 密钥隔离剧本</span>
+  <span class="v3-pill">📐 深色 PlantUML 安检流 (180%放大)</span>
+  <span class="v3-pill warn">🛡 权限隔离与生命周期审计器</span>
+</div>
+
+<div id="c17-sec-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ① · 总线访问四道硬件安检门（PC / MPU / SMPU / PPU）显微镜</h3>
+    <span class="ev ds">Datasheet §3.1.6 · TRM §8 Protection Units</span>
+  </div>
+  <div class="v3-controls">
+    <label for="c17-sc" style="color:#9cb8d4;font-size:.88rem">权限剧本：</label>
+    <select id="c17-sc">
+      <option value="ok">✅ 特权合规：OS Init 钩子(Privileged) 访问 SCB5 → 三道安检门全绿灯放行</option>
+      <option value="user_scb5">💥 惨案 1：应用任务(User 态) 顺手读 SCB5 状态寄存器 → 被 PPU 当场拦截炸 BusFault！</option>
+      <option value="hsm_wall">🛡 防御 2：CM4 试图直接偷窥 CM0+/HSM 密钥 SRAM → 被 SMPU 按 PC 拒之门外！</option>
+    </select>
+    <button type="button" id="c17-auto" class="v3-btn primary">▶ 自动慢放安检门</button>
+    <button type="button" id="c17-next" class="v3-btn">下一关 →</button>
+    <button type="button" id="c17-reset" class="v3-btn">重置</button>
+  </div>
+  <div class="v3-svg-stage" aria-label="MPU、SMPU、PPU 硬件安检门动画">
+    <svg viewBox="0 -6 680 178" width="680" height="178" role="img" aria-label="CYT2BL 保护上下文 PC、MPU、SMPU 与 PPU 四道安检门显微镜">
+      <defs><marker id="c17m-cy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#3DDBD9"/></marker></defs>
+      <path id="w-c17-1" d="M 156 84 L 190 84" fill="none" stroke="#60A5FA" stroke-width="3" class="v3-wire idle" marker-end="url(#c17m-cy)"/>
+      <path id="w-c17-2" d="M 330 84 L 364 84" fill="none" stroke="#3DDBD9" stroke-width="3" class="v3-wire idle" marker-end="url(#c17m-cy)"/>
+      <path id="w-c17-3" d="M 502 84 L 536 84" fill="none" stroke="#34D399" stroke-width="3" class="v3-wire idle" marker-end="url(#c17m-cy)"/>
+      <rect x="14"  y="38" width="142" height="90" rx="9" fill="#13253A" stroke="#60A5FA" stroke-width="1.6"/>
+      <text x="85"  y="66" text-anchor="middle" font-size="12.5" font-weight="700" fill="#93C5FD">主机身份标签</text>
+      <text x="85"  y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">PC(0..7)+Priv</text>
+      <text x="85"  y="108" text-anchor="middle" font-size="10" fill="#8FE3C5">每次总线必带</text>
+      <rect x="192" y="38" width="138" height="90" rx="9" fill="#102C32" stroke="#3DDBD9" stroke-width="1.6"/>
+      <text x="261" y="66" text-anchor="middle" font-size="12.5" font-weight="700" fill="#3DDBD9">MPU + SMPU</text>
+      <text x="261" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">核级+跨核内存墙</text>
+      <text x="261" y="108" text-anchor="middle" font-size="10" fill="#F2C18B">隔离 HSM 私密区</text>
+      <g id="b-c17-ppu"><rect x="366" y="38" width="136" height="90" rx="9" fill="#251E15" stroke="#F2C18B" stroke-width="1.6"/>
+        <text x="434" y="66" text-anchor="middle" font-size="12.5" font-weight="700" fill="#F2C18B">外设门卫 PPU</text>
+        <text x="434" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">SCB/CAN 槽级锁</text>
+        <text x="434" y="108" text-anchor="middle" font-size="10" fill="#FF9F9F">拦 User 偷摸外设</text></g>
+      <rect x="538" y="38" width="128" height="90" rx="9" fill="#132F26" stroke="#34D399" stroke-width="1.6"/>
+      <text x="602" y="66" text-anchor="middle" font-size="12.5" font-weight="700" fill="#6EE7B7">硬件裁决</text>
+      <text x="602" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">放行 / BusFault</text>
+      <text x="602" y="108" text-anchor="middle" font-size="10" fill="#8FE3C5">记入 Fault 黑匣</text>
+      <g id="c17-orb" class="v3-orb" style="opacity:0">
+        <rect x="-52" y="-13" width="104" height="26" rx="13" fill="#156B70" stroke="#8FE3C5" stroke-width="2"/>
+        <text id="c17-orb-txt" x="0" y="4" text-anchor="middle" font-size="10.5" font-weight="700" font-family="Consolas,monospace" fill="#FFFFFF">待命</text>
+      </g>
+    </svg>
+    <small id="c17-svg-cap" class="v3-svg-caption">待命</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="c17-m-pc"><small>主机身份 (PC/态)</small><strong>—</strong></div>
+    <div class="v3-metric" id="c17-m-mpu"><small>MPU / SMPU</small><strong>—</strong></div>
+    <div class="v3-metric" id="c17-m-ppu"><small>外设 PPU</small><strong>—</strong></div>
+    <div class="v3-metric" id="c17-m-res"><small>访问裁决</small><strong>—</strong></div>
+  </div>
+  <div id="c17-verdict" class="v3-verdict"></div>
+</div>
+
+<div id="c17-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ② · 安全隔离与生命周期逐行审计器</h3>
+    <div class="v3-chip-row" style="margin:0">
+      <button type="button" class="v3-chip danger active" data-audit-mode="broken">❌ 问题设计原稿</button>
+      <button type="button" class="v3-chip" data-audit-mode="fixed">✅ 车规纵深防御版</button>
+    </div>
+  </div>
+  <div data-audit-list class="v3-audit-list"></div>
+  <div data-audit-detail class="v3-verdict"></div>
+</div>
+
+<div class="v3-diagram-grid">
+  <article class="v3-diagram-card">
+    <header><strong>PlantUML 架构图 · PC / MPU / SMPU / PPU 四道安检门</strong><small>点击 180% 高清放大</small></header>
+    <button type="button" class="v3-diagram-preview" data-v3-zoom-src="diagrams/c17-prot-pipeline.svg" data-v3-zoom-title="CYT2BL 保护上下文 PC、MPU、SMPU 与 PPU 四级总线安检门">
+      <img src="diagrams/c17-prot-pipeline.svg" width="940" height="280" alt="CYT2BL 四道安全安检门架构图">
+      <span class="v3-zoom-hint">🔍 点击 180% 放大预览</span>
+    </button>
+    <div class="v3-diagram-foot">秒懂为什么同句代码在 Init 好使、在任务里触发 BusFault。<a href="diagrams/c17-prot-pipeline.puml">下载 .puml 源码</a></div>
+  </article>
+</div>
+
+<h2 id="problem">本篇解决什么问题</h2>
+<p>设想在课堂板 HB-1 上发生了两件事。第一件：CM4 上的一个应用任务想“顺手”读一下调试串口 SCB5 的状态寄存器，结果进入了 BusFault；同一行代码放进 OS 的初始化钩子里却一切正常。第二件：评审会上有人问，“这颗 MCU 已经带 HSM，板上为什么还要挂一颗片外安全元件？二者存的东西会不会重复？”</p>
+<p>两个问题看似无关，其实都在问同一件事：<strong>某段代码、某个总线主机，凭什么身份访问某块资源；这条规则由谁设置、在哪里生效、谁能改它</strong>。第一个问题的答案在 MPU、PPU 和 OS 的用户/特权模式里；第二个问题的答案在生命周期、HSM 固件和系统架构里。本章先把芯片提供的机制拆开讲，再回到这两个问题。</p>
+<div class="tipbox"><strong>读前提示：</strong>本章假设你已读过 <a href="c02.html">c02 双核与 IPC</a>（知道 CM0+ 和 CM4 的分工）与 <a href="c03.html">c03 内存和地址空间</a>（知道 SRAM、Flash、SFlash 的区别）。启动时谁设置这些保护，见 <a href="c04.html">c04 复位与启动</a>。</div>
+
+<h2 id="concept">一句话概念与资料</h2>
+<p><strong>一句话：</strong>CYT2BL 的每一次总线访问都带着一组“身份属性”（读/写/取指、用户/特权、安全/非安全、保护上下文编号），保护单元把这些属性和事先配置的“区域 + 允许属性”逐一比对，不允许就让这次访问以总线错误结束；而谁有资格修改这些规则，又由同一套机制、生命周期阶段和启动代码共同决定。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">资料</th><th scope="col">本章用到的部分</th><th scope="col">PDF 页码</th></tr></thead><tbody>
+<tr><td>CYT2BL Datasheet 002-28876 Rev. *J <span class="ev ds">原厂手册</span></td><td>特性列表（安全、功能安全）、§2 框图、§3.1.6 加密加速器、§3.3.9 eFuse、§6 外设地址表、§8 启动顺序、§25 表 27 杂项配置、外设保护单元表、表 59 订货信息、表 60/61 型号命名、启动时间参数</td><td>1–2、11–12、18、23–24、26、107–132、134、146–147、203–207</td></tr>
+<tr><td>Body Entry Architecture TRM 002-19314 Rev. *J <span class="ev ds">原厂手册</span></td><td>§6 Protection unit、§11 BootROM（生命周期、保护设置）、§13 Device security、§14 Chip operational modes、§27 Cryptography block</td><td>49–60、164–167、195–197、566–568</td></tr>
+<tr><td>TVII-B-E-4M Registers TRM 002-29852 Rev. *E <span class="ev ds">原厂手册</span></td><td>CPUSS_CM0_PC_CTL、CPUSS_CM0_PC0_HANDLER、CPUSS_PROTECTION、PROT_SMPU_MSx_CTL、SMPU_STRUCT、MPU_MS_CTL</td><td>750–751、755、1327–1338</td></tr>
+<tr><td>AUTOSAR CP R22-11 SWS OS</td><td>OS-Application 的可信/非可信、内存保护违规与 ProtectionHook</td><td>62–66、78–82、119–120</td></tr>
+</tbody></table></div>
+<p>先修知识：Arm Cortex-M 的特权级（Thread 模式可以是特权或非特权，Handler 模式总是特权）、MPU 的“区域 + 属性”概念、总线主机（master）与从设备（slave）的区别。</p>
+
+<h2 id="units">四类保护单元：MPU、SMPU、PPU、SWPU</h2>
+<p>Architecture TRM §6.1（第 49 页）把保护功能分成四类。它们的共同点是“按地址区域 + 访问属性放行或拦截”，区别在于<strong>装在哪、对谁生效、能区分哪些属性</strong>。</p>
+<figure class="diagram inline-svg" role="img" aria-label="保护单元在总线上的位置简化图：CM4 和 CM0+ 各自带 MPU；所有主机的访问经过共享的 SMPU 结构；访问外设寄存器还要经过外设组上的 PPU；Flash 写和 eFuse 读写另由 SWPU 在系统调用中检查。">
+<svg viewBox="0 0 860 400" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="a17" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#70d5d0"/></marker></defs>
+<g font-size="14" fill="#e2eaf2">
+<rect x="20" y="20" width="150" height="56" rx="8" fill="#13253a" stroke="#70d5d0"/><text x="95" y="44" text-anchor="middle">CM4 CPU</text><text x="95" y="64" text-anchor="middle" font-size="12" fill="#aabbd0">自带 MPU · 8 区域</text>
+<rect x="190" y="20" width="150" height="56" rx="8" fill="#13253a" stroke="#70d5d0"/><text x="265" y="44" text-anchor="middle">CM0+ CPU</text><text x="265" y="64" text-anchor="middle" font-size="12" fill="#aabbd0">自带 MPU · 8 区域</text>
+<rect x="360" y="20" width="150" height="56" rx="8" fill="#13253a" stroke="#f2c18b"/><text x="435" y="44" text-anchor="middle">P-DMA / M-DMA</text><text x="435" y="64" text-anchor="middle" font-size="12" fill="#aabbd0">无 MPU · 继承属性</text>
+<rect x="530" y="20" width="150" height="56" rx="8" fill="#13253a" stroke="#f2c18b"/><text x="605" y="44" text-anchor="middle">Crypto</text><text x="605" y="64" text-anchor="middle" font-size="12" fill="#aabbd0">无 MPU · 继承属性</text>
+<rect x="700" y="20" width="140" height="56" rx="8" fill="#13253a" stroke="#70d5d0"/><text x="770" y="44" text-anchor="middle">调试 / 测试</text><text x="770" y="64" text-anchor="middle" font-size="12" fill="#aabbd0">总线侧 MPU</text>
+<path d="M95,76V120M265,76V120M435,76V120M605,76V120M770,76V120" stroke="#70d5d0" marker-end="url(#a17)"/>
+<rect x="20" y="124" width="820" height="60" rx="8" fill="#10201a" stroke="#8fe3c5"/><text x="430" y="150" text-anchor="middle">SMPU：16 组共享保护结构对（所有主机共用同一份规则，按保护上下文 PC、安全属性、特权级判断）</text><text x="430" y="172" text-anchor="middle" font-size="12" fill="#aabbd0">每个主机各有一个 PROT_SMPU_MSx_CTL，提供它“缺的”属性：PC 可设范围、P、NS、仲裁优先级</text>
+<path d="M200,184V224M640,184V224" stroke="#70d5d0" marker-end="url(#a17)"/>
+<rect x="20" y="228" width="370" height="70" rx="8" fill="#13253a" stroke="#b9c8ff"/><text x="205" y="254" text-anchor="middle">存储器：ROM、Code/Work Flash、SRAM</text><text x="205" y="278" text-anchor="middle" font-size="12" fill="#aabbd0">只经过 MPU + SMPU</text>
+<rect x="430" y="228" width="410" height="70" rx="8" fill="#13253a" stroke="#b9c8ff"/><text x="635" y="254" text-anchor="middle">PPU：按外设组；固定结构 487 个 + 可编程 6 个</text><text x="635" y="278" text-anchor="middle" font-size="12" fill="#aabbd0">再到外设寄存器（SCB、CAN、GPIO、CPUSS……）</text>
+<rect x="20" y="322" width="820" height="56" rx="8" fill="#2a1a12" stroke="#f2c18b"/><text x="430" y="346" text-anchor="middle">SWPU（软件保护单元）：不在总线上，而在系统调用里检查 Flash 写/擦除与 eFuse 读写的权限</text><text x="430" y="366" text-anchor="middle" font-size="12" fill="#aabbd0">配置保存在 SFlash，启动时由 ROM/Flash boot 读入 RAM</text>
+</g></svg>
+<figcaption>图 1：保护单元的位置（简化图）。来源：Architecture TRM 图 6-1（第 50 页）与 §11.3.4（第 165 页）；数量来自 Datasheet 表 12（第 23 页）与表 27（第 134 页）。</figcaption></figure>
+
+<h3>MPU：一个主机自己的“私人规则”</h3>
+<p>MPU 属于单个总线主机。CM4 和 CM0+ 的 MPU 是 Arm 内核自带的那一种，各有 <strong>8 个区域</strong>（Datasheet 表 27 第 7、8 行；Architecture TRM 第 50 页）；调试/测试控制器之类没有内核 MPU 的主机，在总线基础设施里另放了一个同格式的 MPU。MPU 能区分用户和特权访问，也能按 NS 属性检查，但<strong>不认识保护上下文</strong>。典型用途是 OS 在任务切换时改 MPU，让非可信任务只能碰自己的栈和数据。</p>
+<p>有一个容易漏的事实：<strong>P-DMA、M-DMA 和 Crypto 没有自己的 MPU</strong>，它们沿用“设置这个通道或这次操作的那次总线访问”所带的属性（第 50–51 页）。换句话说，DMA 通道是谁配置的，它搬数据时就带着谁的身份。如果 CM4 的非特权任务能配置一个 DMA 通道，就可能借 DMA 读到 MPU 不让它直接读的区域——除非 SMPU/PPU 以保护上下文为单位再拦一道。</p>
+
+<h3>SMPU：所有主机共用的一份规则</h3>
+<p>SMPU 的结构只有一份（CYT2BL 有 16 组，Datasheet 表 27 第 13 行），但在系统里多个位置同时生效，所以每个主机看到的规则是一样的。它在 MPU 的属性之外，还能按<strong>保护上下文</strong>和<strong>安全/非安全</strong>区分。每组是“从结构 + 主结构”一对：从结构保护目标存储区，主结构保护“这组规则本身的寄存器”，从而防止权限不够的代码去改规则（第 55 页，“protection pair”）。</p>
+<p>启动时 ROM boot 会占用最高编号的两组：SMPU15 保护 SRAM 的前 2 KB，只让 PC0 和 PC1 访问；SMPU14 保护 ROM 的系统分区（第 165–166 页）。这就是 <a href="c03.html">c03</a> 里说的“SRAM 前 2 KB 保留”的硬件原因。</p>
+
+<h3>PPU：外设寄存器的门禁</h3>
+<p>PPU 位于外设互连上，按外设组提供保护，也认保护上下文、安全属性和特权级，但没有“执行”属性——外设地址不允许取指（第 58 页）。CYT2BL 有 <strong>487 个固定 PPU 结构</strong>和 <strong>6 个可编程 PPU 结构</strong>（Datasheet 表 12，第 23 页；表注说明这 6 个可编程 PPU 由 Boot ROM 配置，用户按访问权使用）。固定结构的地址范围出厂已定，覆盖一个具体外设（例如“SCB5 的寄存器块”），只能改它的访问属性；可编程结构的地址范围可设，用来保护没有现成固定结构覆盖的区间。</p>
+<p>PPU 的优先级：主结构 &gt; 可编程从结构 &gt; 固定从结构（第 58 页）。所有 PPU 结构对 PC0 都是完全放行的——PC0 是启动代码的身份。</p>
+<div class="warnbox"><strong>写缓冲陷阱：</strong>当 <code>CPUSS_BUFF_CTL.WRITE_BUFF = 1</code> 时，总线桥会先回“写成功”再把写操作送出去；若这次写被 PPU 拦下，<strong>CPU 看不到总线错误</strong>，只能靠 PPU 的故障上报发现（Architecture TRM §6.4.3，第 55 页）。修改 PPU 属性本身时也有类似问题：手册要求要么关掉写缓冲再改，要么改完读回一次再访问对应区域（第 58 页）。调试时如果“写了没效果，也没进异常”，先想到这一条。</div>
+
+<h3>SWPU：管 Flash 写和 eFuse 读写的“软件门禁”</h3>
+<p>Flash 编程和 eFuse 操作都要通过 ROM 里的系统调用完成，所以总线上的保护单元管不到“这次调用想写哪个扇区”。SWPU 就是为此准备的：它分三组——Flash 写保护（FWPU）、eFuse 读保护（ERPU）、eFuse 写保护（EWPU），配置存于 SFlash，启动时读入 RAM，地址范围存进 SFlash 后不能在 RAM 里改；完整性在安全启动时由 SECURE_HASH 校验（Architecture TRM §11.3.4.2，第 166 页）。手册给出的上限是 Flash 写保护不超过 32 个、eFuse 读写保护各不超过 8 个；其中原厂预留的第一部分固定占 eFuse 写保护 1 个、eFuse 读保护 1 个、Flash 写保护 0 个。</p>
+
+<h2 id="pc">保护上下文 PC：同一个主机换一套身份</h2>
+<p>SMPU 和 PPU 认的是“保护上下文编号”而不是“哪个 CPU”。CYT2BL 有 <strong>8 个保护上下文</strong>（Datasheet 表 27 第 2 行 PERI_PC_NR = 8；Architecture TRM 第 52 页）。每个主机在 <code>PROT_MPUx_MS_CTL.PC[3:0]</code> 里有一个当前 PC，它发出的每次访问都带这个编号。这样做的好处是：同一个 CPU 可以在不同时刻扮演不同角色，切换角色时只改 PC 字段，不用重写整套 SMPU/PPU 规则（第 52 页）。</p>
+<p>但“想换成哪个 PC 就换成哪个”显然不行。所以每个主机还有一个掩码 <code>PROT_SMPU_MSx_CTL.PC_MASK_15_TO_1</code>：第 i 位为 1，才允许把 PC 写成 i+1；为 0 时写入被忽略，PC 保持原值。掩码寄存器归 SMPU 管辖，通常只有安全一侧能改。</p>
+<h3>PC0 和 PC1 为什么特殊</h3>
+<ul>
+<li><strong>PC0</strong>：DeepSleep 复位后的默认值，<strong>不受限制</strong>。原厂启动代码总在 PC0 中开始执行，在这里初始化所有保护结构和 PC 处理程序地址，然后把对保护信息本身的访问收紧（第 53 页）。</li>
+<li><strong>PC1</strong>：只有 CM0+ 能进入，且只能通过“硬件识别的异常入口”进入：当 CM0+ 取到的异常处理程序地址恰好等于 <code>CPUSS_CM0_PCx_HANDLER.ADDR</code>（且 <code>CPUSS_CM0_PC_CTL.VALID[x]</code> 置位）时，硬件把 PC 切到 x（第 52 页）。ROM 里的可信子程序（系统调用）只能在 PC1 中执行（Architecture TRM §14.3，第 197 页）。</li>
+<li>处于 PC0 或 PC1 时，不会被另一个特殊 PC 抢占；硬件用“当前 PC + 保存的 PC”两级栈记录。从特殊处理程序里再进另一个特殊处理程序会产生总线错误——这意味着 PC0/PC1 之间只能协作式切换（第 52 页）。</li>
+<li>一旦 VALID[i] 置位，写 <code>PC_MASK_15_TO_1[i-1]</code> 总是写 0（Registers TRM 第 1338 页）：软件不能自己“走后门”切进由硬件入口保护的 PC 1–3。</li>
+</ul>
+<p>普通 PC（2–7）留给应用自己分配。一个常见的安全架构是：CM0+ 上的 HSM 固件占用一个专用 PC，CM4 上的应用占另一个；SMPU 把 HSM 的工作 RAM 和密钥相关的 Flash 区只开放给前者，PPU 把 Crypto 的寄存器只开放给前者。Architecture TRM 第 55 页明确建议：<strong>给安全 CPU 分配一个独占的保护上下文</strong>。</p>
+
+<h2 id="eval">一次访问是怎样被判定的</h2>
+<p>保护单元的判定分两个独立过程：<strong>匹配</strong>（地址落在哪些已启用结构的已启用子区域里）和<strong>访问评估</strong>（属性是否满足）。评估又分三个子过程：读/写/执行与用户/特权、安全/非安全、保护上下文；三项都通过才放行（第 54 页）。</p>
+<figure class="manual-figure"><div class="figure-scroll" tabindex="0" role="region" aria-label="一次总线访问经过 MPU、SMPU、PPU 与 SWPU 的判定流程"><img class="flow-diagram" src="diagrams/protection-eval.svg" alt="流程图：总线主机发起带属性的访问。CPU 先经过本核 MPU，DMA 与 Crypto 继承编程者属性；然后在 SMPU 中从高编号向低编号找第一个命中的结构，不满足则总线错误；访问外设时再经 PPU；Flash 写与 eFuse 读写还由 SWPU 在系统调用中检查；全部通过才到达目标。没有任何结构命中时默认放行。"></div><figcaption>图 2：访问判定顺序（简化图）。来源：Architecture TRM §6.2–6.4（第 50–58 页）。<a href="diagrams/protection-eval.puml">下载 PlantUML 源图</a></figcaption></figure>
+<p>下面四条规则决定了几乎所有“为什么被拦 / 为什么没拦住”的问题：</p>
+<ol>
+<li><strong>高编号优先。</strong>保护单元按编号从大到小检查，<strong>第一个命中的结构</strong>决定属性；编号更高的结构覆盖低编号的（第 54 页）。因此安全系统必须保证非安全一侧无法在更高编号上添加“放行”结构。</li>
+<li><strong>没命中就放行。</strong>“If no protection structure provides a match, access is allowed.”（第 54 页）。漏掉一块区域，比把一块区域配错更隐蔽。</li>
+<li><strong>先拦先止。</strong>MPU 或 SMPU 已拦下的访问不会到达 PPU（第 51 页）。所以同一个现象可能由两层中任何一层造成，故障结构里的信息才是判断依据。</li>
+<li><strong>执行和读是正交的。</strong>允许用户模式取指要同时置 UR 与 UX；只置 UR 只能读数据（第 54 页）。</li>
+</ol>
+<h3>区域大小与子区域</h3>
+<p>区域大小由 <code>ATT.REGION_SIZE</code> 给出，是 2 的幂，范围 256 B 到 4 GB；基地址必须按区域大小对齐；每个区域等分成 8 个子区域，可用 <code>ADDR.SUBREGION_DISABLE</code> 逐个关掉（第 53 页）。手册的例子：REGION_SIZE = 8 表示 512 B；起始地址 0x1000_5400 时区域为 0x1000_5400–0x1000_55FF，每个子区域 64 B；SUBREGION_DISABLE = 0x82 关掉子区域 1 和 7。</p>
+<p>Registers TRM 第 1347 页给出 SMPU 结构 <code>REGION_SIZE</code> 的编码：7 表示 256 B，8 表示 512 B……31 表示 4 GB，即<strong>区域大小 = 2<sup>REGION_SIZE+1</sup> 字节</strong>。结合 Infineon TRAVEO™ T2G 保护单元实测说明与勘误：<strong>SMPU 主区域最小 256 B，经 8 等分子区域禁用后最小可控粒度为 32 字节</strong>（Architecture TRM 某处印成“10 bytes”为明显印刷误植）；<strong>PPU（外设保护单元）最小保护粒度可细至 4 字节（单 32 位寄存器）</strong>，以各自结构寄存器 <code>REGION_SIZE</code> 编码为准<span class="ev ds">原厂手册</span>。</p>
+
+<h2 id="lifecycle">生命周期阶段与保护状态</h2>
+<p>生命周期（life-cycle stage）由 eFuse 记录，<strong>只能单向前进，不能回退</strong>；上电后芯片还有一个<strong>易失的保护状态</strong>（protection state），由启动代码根据生命周期算出来并写进 <code>CPUSS_PROTECTION</code>（Architecture TRM §11.3.1，第 164 页）。两者的对应关系如下：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">生命周期阶段（eFuse，不可逆）</th><th scope="col">保护状态（每次启动算出）</th><th scope="col">要点</th></tr></thead><tbody>
+<tr><td>VIRGIN、SORT、PROVISIONED（不适用于量产样品）、RMA</td><td>VIRGIN</td><td>工厂与返修分析阶段。进入 RMA 前应擦除敏感数据；RMA 中外部只能执行带器件专属证书的“Open for RMA”调用</td></tr>
+<tr><td>NORMAL（不适用于量产样品）、NORMAL_PROVISIONED</td><td>NORMAL</td><td>客户收到芯片时处于 NORMAL_PROVISIONED；开发、调试、编程都可进行</td></tr>
+<tr><td>SECURE、SECURE_WITH_DEBUG</td><td>SECURE</td><td>启动时要认证 Flash boot 和应用；SECURE_WITH_DEBUG 认证失败时仍施加 NORMAL 的访问限制，以便调试，只给开发和测试人员使用</td></tr>
+<tr><td>任何阶段（特定条件下）、CORRUPTED</td><td>DEAD</td><td>例如安全启动校验失败，或读不出合法的生命周期组合</td></tr>
+</tbody></table></div>
+<p class="source">来源：Architecture TRM 表 13-1 与 §13.2.1（第 195–196 页）、§11.3.3（第 165 页）。</p>
+<p>几点必须读懂的细节：</p>
+<ul>
+<li><strong>安全启动的信任根。</strong>ROM boot 不可修改，是信任根；在 SECURE 和 SECURE_WITH_DEBUG 中，CM0+ 执行 SFlash 里的 Flash boot 之前，先把 eFuse 里预存的 SECURE_HASH 与计算值比较，不一致就进入 DEAD（Architecture TRM §11.3.3，第 165 页；§14.1，第 197 页）。</li>
+<li><strong>时间代价。</strong>Datasheet 给出 ROM boot 启动时间最大值：NORMAL 状态 1800 µs（SID80A），SECURE 状态 2740 µs（SID80B）；Flash boot 不做应用认证时最大 80 µs（SID81A），对 64 KB 应用做 RSA-2048 签名认证时最大 5000 µs（SID81B）。条件都是 CM0+ 100 MHz、监听窗口 0 ms、指定 Flash boot 版本（第 146–147 页）。<strong>启动认证的应用越大，时间越长</strong>，这会直接影响上电到第一帧 CAN 报文的时间预算。</li>
+<li><strong>保护状态寄存器的转换规则由硬件强制。</strong><code>CPUSS_PROTECTION.STATE</code> 只允许 UNKNOWN→VIRGIN/NORMAL/SECURE/DEAD、NORMAL→DEAD、SECURE→DEAD；其他写入不生效（Registers TRM 第 755 页）。也就是说，软件只能把当前会话“降级到 DEAD”，不能“升级”。</li>
+<li><strong>“最大安全”会关掉所有外部接口。</strong>Datasheet §2.1（第 11 页）：启用最大器件安全时，所有编程、调试和测试接口都被禁用。上板前务必确认生产与返修流程能接受这一点。</li>
+</ul>
+<div class="warnbox"><strong>不可逆操作红线：</strong>生命周期迁移、SECURE_HASH 写入、SFlash 中保护配置的修改、eFuse 烧写都无法撤销，误操作会让芯片永久无法调试甚至无法启动。本章只解释机制；任何此类操作必须使用原厂提供的受控工具和流程，在明确授权、可追溯的环境里执行，并预先演练恢复路径（大多数情况下没有恢复路径）。</div>
+
+<h2 id="crypto">加密引擎、eSHE/HSM 与软件栈的边界</h2>
+<p>“芯片支持 AES”和“我的应用能用 AES”之间隔着好几层。先看最底层的硬件：</p>
+<h3>加密引擎（Crypto block）</h3>
+<p>Datasheet §3.1.6（第 12 页）列出：(3)DES、AES、SHA、CRC、伪随机数、真随机数、GCM，以及支持 RSA、ECC 的向量单元。Architecture TRM §27.1（第 566 页）还提到 CHACHA20、字符串操作、两把只能被特定功能使用而软件读不到的“器件密钥”。它通过 AHB 从接口接受命令、通过 AHB 主接口直接取操作数，有一个完成中断；只在 Active/Sleep/LPActive/LPSleep 下工作，DeepSleep 只保留部分寄存器和可选的内部 SRAM（第 567–568 页）。内部存储缓冲大小为 2048 个 32 位字，即 8 KB（Datasheet 表 27 第 9 行）。</p>
+<p>关键一句在第 566 页：<strong>在安全系统实现中，加密引擎只能由安全主机 CM0+ 访问；其他主机要用加密服务，需通过 IPC 发系统调用请求 CM0+。</strong>大部分操作也是“由 CM0+ 经 IPC 发起指令”（第 568 页）。</p>
+<h3>eSHE / HSM 是固件，不是另一块硅</h3>
+<p>Datasheet 表 1（第 9 页）写的是“eSHE/HSM：By separate firmware”——由单独的固件提供。也就是说，HSM 是运行在 CM0+ 上、受保护上下文与 SMPU/PPU 隔离的一套软件，加上底层的加密引擎硬件。具体型号带不带这些能力，看订货信息：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">型号字段</th><th scope="col">含义（据表 60/61，第 206–207 页）</th><th scope="col">对 CYT2BL3CAS 的解读</th></tr></thead><tbody>
+<tr><td>L</td><td>4160 KB Code Flash / 128 KB Work Flash / 512 KB SRAM</td><td>存储容量</td></tr>
+<tr><td>3</td><td>64-LQFP</td><td>封装</td></tr>
+<tr><td>C（硬件选项）</td><td>eSHE 开、HSM 开、RSA-2048</td><td>B 选项是“eSHE 开、HSM 关”，且表 59 脚注 2 说明 B 型不支持 3DES/SHA/CRC/向量单元</td></tr>
+<tr><td>A（市场选项）</td><td>无选项（X 为 AUTOSAR 包）</td><td>—</td></tr>
+<tr><td>S（温度）</td><td>S 级，−40 至 105 °C</td><td>—</td></tr>
+</tbody></table></div>
+<p class="source">表 59（第 203 页）中 CYT2BL3CAS 一行对应 eSHE/HSM 列为 “HSM”、JTAG ID 0x1EA020。特性页脚注还提醒：加密引擎特性只在部分料号上提供（第 1 页）。实际采购的完整订货号须逐字核对。</p>
+<h3>四层边界</h3>
+<figure class="diagram inline-svg" role="img" aria-label="加密能力分层简化图：CM4 上的应用和 AUTOSAR 加密服务栈通过 IPC 请求 CM0+ 上的 HSM 固件，HSM 固件在独占的保护上下文中驱动加密引擎硬件；另有一条并行的软件加密路径，以及经 SPI 访问的片外安全元件。">
+<svg viewBox="0 0 860 380" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="b17" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#70d5d0"/></marker></defs>
+<g font-size="14" fill="#e2eaf2">
+<rect x="20" y="16" width="520" height="210" rx="10" fill="none" stroke="#5a6f88" stroke-dasharray="6 4"/><text x="30" y="36" font-size="12" fill="#aabbd0">CM4（应用侧，普通保护上下文）</text>
+<rect x="40" y="46" width="200" height="40" rx="6" fill="#13253a" stroke="#70d5d0"/><text x="140" y="71" text-anchor="middle">应用 / SWC</text>
+<rect x="40" y="100" width="200" height="40" rx="6" fill="#13253a" stroke="#70d5d0"/><text x="140" y="125" text-anchor="middle">Csm（作业、密钥引用）</text>
+<rect x="40" y="154" width="200" height="40" rx="6" fill="#13253a" stroke="#70d5d0"/><text x="140" y="179" text-anchor="middle">CryIf（通道 → 驱动对象）</text>
+<rect x="290" y="100" width="230" height="40" rx="6" fill="#13253a" stroke="#f2c18b"/><text x="405" y="125" text-anchor="middle">软件加密驱动（纯算法库）</text>
+<rect x="290" y="166" width="230" height="40" rx="6" fill="#13253a" stroke="#b9c8ff"/><text x="405" y="191" text-anchor="middle">硬件加密驱动（IPC 客户端）</text>
+<path d="M140,86V100M140,140V154" stroke="#70d5d0" marker-end="url(#b17)"/>
+<path d="M240,170H270V120H290" fill="none" stroke="#70d5d0" marker-end="url(#b17)"/>
+<path d="M240,180H290" stroke="#70d5d0" marker-end="url(#b17)"/>
+<rect x="20" y="244" width="520" height="120" rx="10" fill="none" stroke="#8fe3c5" stroke-dasharray="6 4"/><text x="30" y="264" font-size="12" fill="#8fe3c5">CM0+（安全侧，独占保护上下文）</text>
+<rect x="290" y="272" width="230" height="40" rx="6" fill="#10201a" stroke="#8fe3c5"/><text x="405" y="297" text-anchor="middle">HSM / eSHE 固件</text>
+<rect x="40" y="272" width="200" height="76" rx="6" fill="#10201a" stroke="#8fe3c5"/><text x="140" y="300" text-anchor="middle">加密引擎硬件</text><text x="140" y="322" text-anchor="middle" font-size="12" fill="#aabbd0">AES/SHA/TRNG/向量单元</text><text x="140" y="340" text-anchor="middle" font-size="12" fill="#aabbd0">PPU 只对安全 PC 开放</text>
+<path d="M405,206V272" stroke="#70d5d0" marker-end="url(#b17)"/><text x="415" y="244" font-size="12" fill="#aabbd0">IPC 请求 / 完成通知</text>
+<path d="M290,300H240" stroke="#70d5d0" marker-end="url(#b17)"/>
+<rect x="590" y="100" width="250" height="60" rx="6" fill="#13253a" stroke="#f2c18b"/><text x="715" y="125" text-anchor="middle">SPI 驱动 / 复杂驱动</text><text x="715" y="147" text-anchor="middle" font-size="12" fill="#aabbd0">片外器件的命令协议</text>
+<rect x="590" y="244" width="250" height="60" rx="6" fill="#2a1a12" stroke="#f2c18b"/><text x="715" y="269" text-anchor="middle">片外安全元件</text><text x="715" y="291" text-anchor="middle" font-size="12" fill="#aabbd0">独立芯片，独立的信任边界</text>
+<path d="M240,64H560V130H590" fill="none" stroke="#f2c18b" stroke-dasharray="5 4" marker-end="url(#b17)"/>
+<path d="M715,160V244" stroke="#f2c18b" marker-end="url(#b17)"/>
+</g></svg>
+<figcaption>图 3：加密能力分层（简化图，<span class="ev hyp">假想示例</span>）。硬件事实来自 Architecture TRM §27.2（第 566 页）与 Datasheet 表 1（第 9 页）；软件分层是常见做法，具体模块和接口按所用 AUTOSAR 版本与供应商资料核实。</figcaption></figure>
+<p>从下往上：<strong>加密引擎</strong>是硬件；<strong>HSM 固件</strong>决定提供哪些服务、密钥存在哪里、哪段代码能使用哪个密钥；<strong>CM4 上的硬件加密驱动</strong>通常只是 IPC 客户端，把作业打包发给 CM0+ 并等待完成；<strong>Csm/CryIf</strong> 决定某个作业走软件实现还是硬件实现。真实项目里常见的做法是两条路径并存：对时延敏感、需要受保护密钥的操作（如报文认证码）走 HSM，非敏感的校验类运算可以走软件库。一个常见坑是：以为在 MCAL 配置里“看到了密钥”，其实那里只有<strong>密钥的引用和槽位编号</strong>，真正的密钥材料在 HSM 的受保护存储里，从未出现在应用可读的地址空间。</p>
+
+<h2 id="params">关键参数速查</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">项目</th><th scope="col">CYT2BL 数值</th><th scope="col">来源</th></tr></thead><tbody>
+<tr><td>保护上下文数量</td><td>8（PC0–PC7；寄存器掩码字段按 15 个预留）</td><td>Datasheet 表 27，第 134 页</td></tr>
+<tr><td>CM0+ / CM4 MPU 区域</td><td>各 8 个</td><td>同上；Architecture TRM 第 50 页</td></tr>
+<tr><td>SMPU 结构</td><td>16 组（每组主/从两套 ADDR+ATT）</td><td>Datasheet 表 12、27；Registers TRM 第 1327 页</td></tr>
+<tr><td>PPU 结构</td><td>固定 487 个、可编程 6 个，每个 0x40 字节</td><td>Datasheet 表 12，第 23 页</td></tr>
+<tr><td>故障结构</td><td>4 个，系统中断 8–11</td><td>Datasheet 表 27、表 18（第 70 页）</td></tr>
+<tr><td>Crypto 内部缓冲</td><td>2048 × 32 位字（8 KB）</td><td>Datasheet 表 27</td></tr>
+<tr><td>IPC 结构</td><td>8 个；0 给 CM0+、1 给 CM4、2 给 DAP，其余用户可用</td><td>Datasheet 表 27</td></tr>
+<tr><td>SRAM 保留</td><td>前 2 KB 只对 PC0/PC1 开放（SMPU15）</td><td>Architecture TRM 第 166 页</td></tr>
+<tr><td>ROM boot 时间（最大）</td><td>NORMAL 1800 µs；SECURE 2740 µs</td><td>Datasheet SID80A/B，第 146 页</td></tr>
+<tr><td>Flash boot 时间（最大）</td><td>不认证 80 µs；认证 64 KB RSA-2048 应用 5000 µs</td><td>Datasheet SID81A/B，第 147 页</td></tr>
+<tr><td>JTAG ID（3CA 系列 64-LQFP）</td><td>0x1EA020</td><td>Datasheet 表 59，第 203 页</td></tr>
+</tbody></table></div>
+
+<h2 id="regs">寄存器入口（只读讲解）</h2>
+<p>下表只用于“读懂现场”：调试时读出这些寄存器，能判断当前身份和规则。<strong>表中所有寄存器都不应由应用随意写</strong>；它们大多由启动代码设置，并受自身的保护结构保护。地址以 Registers TRM 002-29852 Rev. *E 为准，访问一律 32 位。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">寄存器</th><th scope="col">地址</th><th scope="col">关键字段</th><th scope="col">复位值 / 访问</th><th scope="col">读出来能说明什么</th></tr></thead><tbody>
+<tr><td>CPUSS_PROTECTION</td><td>0x4020_20C4</td><td>STATE[2:0]：0 UNKNOWN、1 VIRGIN、2 NORMAL、3 SECURE、4 DEAD</td><td>0；转换由硬件限定</td><td>当前保护状态。开发板读到 2 是常态</td></tr>
+<tr><td>CPUSS_CM0_PC_CTL</td><td>0x4020_2000</td><td>VALID[3:0]：PC0–PC3 处理程序地址是否有效</td><td>0；通常由启动代码写</td><td>哪些特殊 PC 已由硬件入口保护</td></tr>
+<tr><td>CPUSS_CM0_PC0_HANDLER</td><td>0x4020_2040（PC1–3 依次 +4）</td><td>ADDR[31:0]</td><td>0</td><td>CM0+ 取到这个处理程序地址时硬件切换 PC</td></tr>
+<tr><td>PROT_SMPU_MSx_CTL</td><td>0x4023_0000 + 4·x</td><td>P[0]、NS[1]、PRIO[9:8]、PC_MASK_0[16]、PC_MASK_15_TO_1[23:17]</td><td>0x303：特权、非安全、最低优先级</td><td>主机 x 可被设成哪些 PC。x=0 为 CM0+，1 为 Crypto，2/3 为 DMA，14 为 CM4，15 为测试控制器</td></tr>
+<tr><td>PROT_SMPU_SMPU_STRUCTn_ADDR0 / ATT0</td><td>0x4023_2000 + 0x40·n（ATT0 再 +4）</td><td>ADDR、SUBREGION_DISABLE；ATT 的 UR/UW/UX/PR/PW/PX/NS/PC_MASK/REGION_SIZE/PC_MATCH/ENABLED</td><td>n=14、15 标为“SECURE-READ”</td><td>从结构（受保护的区域）。ADDR1/ATT1 在 +0x20 处，是主结构</td></tr>
+<tr><td>PROT_MPUx_MS_CTL</td><td>0x4023_4000 + 0x400·x</td><td>PC[3:0]；CM0+ 另有 PC_SAVED</td><td>—</td><td>主机 x 当前的保护上下文</td></tr>
+<tr><td>PERI_MS_PPU_PRx / FXx</td><td>可编程 0x4001_0000 起；固定 0x4001_0800 起，各 0x40</td><td>SL/MS 的 ADDR、ATT0–ATT3（每个 ATT 管 4 个 PC 的 NS/PW/PR/UW/UR）</td><td>—</td><td>某外设对每个 PC 开放了什么</td></tr>
+</tbody></table></div>
+<p class="source">来源：Registers TRM 第 750、751、755、1327–1338 页；Datasheet 表 12（第 23 页）、外设保护单元表（第 107–132 页，例如 PERI_MS_PPU_FX_PROT_SMPU_MAIN 位于该表第 41 行）。主机编号对照引自 PROT_SMPU_MS0_CTL 的说明（第 1337 页）。</p>
+<h3>读 ATT 的一个手册例子</h3>
+<p>Architecture TRM 第 54 页给了一个完整例子：“只允许 PC2 以特权、安全方式读写某区域”，字段取值为 UR=0、UW=0、UX=0、PR=1、PW=1、PX=0、NS=0、PC_MASK_15_TO_1[1]=1（加上恒为 1 的 PC_MASK_0），PC_MATCH=0。注意：<strong>PC_MASK_15_TO_1 的第 i 位对应 PC i+1</strong>，所以“PC2”对应第 1 位；ATT 寄存器里 PC_MASK_15_TO_1 位于 [15:9]，第 1 位就是寄存器位 10——手册原文写的“[10]”指的是寄存器位号。这种“字段内位号”和“寄存器位号”的换算，是读保护寄存器时最常见的错误来源。</p>
+<p>SMPU 从结构 ATT0 的位域（Registers TRM 第 1346–1347 页）：UR[0]、UW[1]、UX[2]、PR[3]、PW[4]、PX[5]、NS[6]、PC_MASK_0[8]（只读，恒为 1）、PC_MASK_15_TO_1[15:9]、REGION_SIZE[28:24]、PC_MATCH[30]、ENABLED[31]。复位值未定义——没有被启动代码写过的结构，内容不可信，以 ENABLED 位为准。</p>
+<pre class="calc">/* 概念伪代码 —— 不可直接执行，只说明怎样“读懂”一个 ATT0 读数 */
+att        = 读32位(SMPU_STRUCTn_ATT0)
+enabled    = 位(att, 31)
+size_bytes = 2 ^ (字段(att, 28, 24) + 1)        /* 7 → 256 B */
+pc_ok(k)   = (k == 0) ? 1 : 位(att, 9 + (k - 1)) /* PC_MASK_15_TO_1[k-1] */
+user_read  = 位(att, 0)                          /* UR */
+priv_write = 位(att, 4)                          /* PW */
+secure_only= (位(att, 6) == 0)                   /* NS=0：只允许安全访问 */</pre>
+<p>用它读手册的例子：只允许 PC2、特权读写、安全访问、区域 512 B、启用，则 ATT0 = 1&lt;&lt;31 | 8&lt;&lt;24 | 1&lt;&lt;10 | 1&lt;&lt;8 | 1&lt;&lt;4 | 1&lt;&lt;3 = 0x8800_0518（PC_MASK_0 位只读，读出总是 1）。这个数字只用于练习读法 <span class="ev hyp">假想示例</span>。</p>
+<p>再读一个手册里的<strong>真实值</strong>：启动代码给 SMPU15 从结构写入 ATT0 = 0x8A00_037F（Architecture TRM 第 166 页）。拆开：位 31 = 1 启用；位 28:24 = 0x0A = 10 → 2<sup>11</sup> = 2 KB；低 7 位全为 1，读/写/执行、用户/特权、非安全访问都不再额外限制；位 8 的 PC_MASK_0 = 1、位 9 的 PC_MASK_15_TO_1[0] = 1，其余 PC 位为 0 → <strong>只有 PC0 和 PC1 能访问</strong>。配合它的地址就是 SRAM 起始的 2 KB——这正是 Datasheet 图 2 注 13 “SRAM 前 2 KB 保留”的硬件实现。</p>
+
+<h2 id="hsm-ota-chain">实战串联：HSM 在双 Bank 安全 OTA 中的 4 个关键动作（UML 时序）</h2>
+<p>上面讲了保护单元、保护上下文 PC 与加密引擎，那在真实的双 Bank 安全 OTA 里，跑在 CM4 上的应用和跑在 CM0+ 上的 HSM 究竟怎么打配合？用“金库安检员”一句话秒懂 <span class="ev hyp">假想示例</span>：</p>
+<div class="ota-analogy">
+  <span class="tag">大白话秒懂：CM0+ HSM 是握着公章的铁面安检员</span>
+  <p>CM4 应用哪怕被攻破，也没有权力自己给新程序盖“安全启动封印”，也无权擅自切 Bank！它必须老老实实通过 IPC 给 CM0+ HSM 递交 4 张申请单：① <strong>先签字确认当前 Bank 可靠（CommitBank）</strong>解锁非活动 Bank 擦写权 → ② 写完镜像后请 HSM <strong>全镜像验签</strong> → ③ 验签通过后由 HSM 亲手往首页空出的 <strong>16 B 封印槽盖章</strong> → ④ 最后请 HSM 执行 <strong>切 Bank（失败必查实时标记并 Revert）</strong>！</p>
+</div>
+<figure class="diagram inline-svg" role="img" aria-label="CM4 应用与 CM0+ HSM 在双 Bank 安全 OTA 中的 4 步 UML 时序图：1 CommitBank 解锁非活动 Bank 擦写权；2 擦写完成后释放 Flash 锁请 HSM 执行 ECDSA 全镜像验签；3 验签 PASS 后重新持锁请 HSM 往首页 16B 空槽写入启动封印；4 激活时调用 SwitchBankVerify，若超时或失败则读实时 Bank 标记并在已翻转时调用 SwitchBankRevert 撤回">
+<svg viewBox="0 0 880 280" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="c17hA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#70d5d0"/></marker>
+    <marker id="c17hG" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#8fe3c5"/></marker>
+    <marker id="c17hW" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#f2c18b"/></marker>
+  </defs>
+  <rect width="880" height="280" fill="#0d1726" rx="8"/>
+  <g font-size="11.5" fill="#e6f0f8">
+    <rect x="34" y="14" width="184" height="30" rx="6" fill="#183049" stroke="#72c8ff"/><text x="126" y="33" text-anchor="middle" font-weight="700">CM4 主应用（OTA 驱动）</text>
+    <rect x="348" y="14" width="184" height="30" rx="6" fill="#2c241b" stroke="#f2c18b"/><text x="440" y="33" text-anchor="middle" font-weight="700" fill="#ffe1bd">IPC / Crypto 通道</text>
+    <rect x="650" y="14" width="196" height="30" rx="6" fill="#173a3c" stroke="#8fe3c5"/><text x="748" y="33" text-anchor="middle" font-weight="700" fill="#a8f5f0">CM0+ HSM（安全核）</text>
+    <g stroke="#2a405d" stroke-dasharray="4 4">
+      <line x1="126" y1="44" x2="126" y2="266"/><line x1="440" y1="44" x2="440" y2="266"/><line x1="748" y1="44" x2="748" y2="266"/>
+    </g>
+    <line x1="126" y1="74" x2="746" y2="74" stroke="#70d5d0" stroke-width="1.8" marker-end="url(#c17hA)"/><text x="436" y="66" text-anchor="middle">① FF00 阶段：CommitBank() — 确认当前 Bank 正常，解锁非活动 Bank 擦写权限</text>
+    <line x1="748" y1="100" x2="128" y2="100" stroke="#8fe3c5" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#c17hG)"/><text x="436" y="94" text-anchor="middle" font-size="10.5" fill="#8fe3c5">返回 OK → CM4 逐扇区擦除 + 512B 绕 16B 槽写入整包 + 64B 签名</text>
+
+    <line x1="126" y1="132" x2="746" y2="132" stroke="#70d5d0" stroke-width="1.8" marker-end="url(#c17hA)"/><text x="436" y="124" text-anchor="middle">② FF01 阶段（★先释放 Flash 锁）：VerifyImage(非活动 Bank, 64B ECDSA 签名)</text>
+    <line x1="748" y1="158" x2="128" y2="158" stroke="#8fe3c5" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#c17hG)"/><text x="436" y="152" text-anchor="middle" font-size="10.5" fill="#8fe3c5">验签 PASS（若篡改则直接拒签，绝不进入第③步！）</text>
+
+    <line x1="126" y1="190" x2="746" y2="190" stroke="#f2c18b" stroke-width="1.8" marker-end="url(#c17hW)"/><text x="436" y="182" text-anchor="middle" fill="#ffe1bd">③ 重新短时持锁：WriteBootSeal() — HSM 亲手往首页空出的 16 B 槽盖下启动封印</text>
+
+    <line x1="126" y1="224" x2="746" y2="224" stroke="#70d5d0" stroke-width="1.8" marker-end="url(#c17hA)"/><text x="436" y="216" text-anchor="middle">④ $11 01 激活阶段：SwitchBankVerify() — 翻转启动 Bank 映射（单次上电限一次！）</text>
+    <line x1="748" y1="252" x2="128" y2="252" stroke="#f2c18b" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#c17hW)"/><text x="436" y="246" text-anchor="middle" font-size="10.5" fill="#ffe1bd">若超时/报错：立即读实时 Bank 标记，已翻转则调 SwitchBankRevert() 吃后悔药！</text>
+  </g>
+</svg>
+<figcaption>图 3：CM4 应用与 CM0+ HSM 在双 Bank 安全 OTA 中的 4 步交互 UML 时序图 <span class="ev hyp">假想示例</span>。把这一节与 <a href="c16.html#lab-dualbank">c16 双 Bank 交互动画沙盒</a> 连起来玩，就能亲眼看到每一步如何对应物理 Flash 扇区与保护机制。</figcaption>
+</figure>
+
+<h2 id="board">课堂板 HB-1：片内 HSM 与片外安全元件</h2>
+<div class="board-card">
+<h3>板上和安全相关的连接 <span class="ev board">假想板卡</span></h3>
+<p>课堂板 HB-1 据一份真实原理图改写，只保留与本章有关的连接：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">64-LQFP 脚</th><th scope="col">端口 / 功能</th><th scope="col">通用信号名</th><th scope="col">与安全的关系</th></tr></thead><tbody>
+<tr><td>9–12、14</td><td>P6.0–P6.3、P6.5（SCB4 MISO/MOSI/CLK/SEL0/SEL2）</td><td>SPI4_*，CS2 = 安全元件</td><td>安全元件与 SBC（CS0）、外部 Flash（CS1）共用一条 SPI 总线</td></tr>
+<tr><td>23</td><td>P11.0</td><td>SE_RST_N</td><td>MCU 可以复位安全元件</td></tr>
+<tr><td>43</td><td>P18.3</td><td>FLASH_WP_N</td><td>外部 Flash 的写保护脚</td></tr>
+<tr><td>5、61–64</td><td>P2.0/TRSTN、P23.4–P23.7</td><td>调试接口（8 针连接器）</td><td>生命周期和保护状态决定这些脚在启动后是否还能调试</td></tr>
+<tr><td>18、19</td><td>P7.0、P7.1（SCB5）</td><td>DBG_UART_RX/TX</td><td>调试串口：只在测试点引出</td></tr>
+</tbody></table></div>
+</div>
+<h3>两类安全器件为什么会同时出现</h3>
+<p>片内 HSM 与片外安全元件不是“重复”，它们解决不同的问题。下面的分工是<span class="ev hyp">假想示例</span>，用来说明思考方法，不描述任何真实产品：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">问题</th><th scope="col">更适合片内 HSM</th><th scope="col">更适合片外安全元件</th></tr></thead><tbody>
+<tr><td>车内网络报文认证（每个周期都要算）</td><td>✓ 时延短，不占 SPI 总线；密钥不出芯片</td><td>经 SPI 往返时延长，频繁调用会挤占总线</td></tr>
+<tr><td>安全启动、固件更新验签</td><td>✓ 与 ROM boot 的信任链在同一颗芯片里</td><td>—</td></tr>
+<tr><td>由第三方在其产线写入、需要独立安全认证的长期身份凭证</td><td>需要 MCU 侧配合产线流程</td><td>✓ 器件可以在别处预先个性化，凭证与 MCU 固件更新解耦</td></tr>
+<tr><td>与外部生态（例如手机或云端服务）做端到端认证</td><td>可以，但要自己完成认证体系</td><td>✓ 常用现成的认证体系和证书链</td></tr>
+<tr><td>MCU 被更换或返修时凭证是否跟着走</td><td>随 MCU</td><td>随安全元件</td></tr>
+</tbody></table></div>
+<h3>从芯片保护机制看这条 SPI 总线</h3>
+<p>SPI4 同时连着 SBC、外部 Flash 和安全元件，这对保护设计有三个直接含义：</p>
+<ol>
+<li><strong>SCB4 的寄存器应只开放给“拥有这条总线”的那个保护上下文。</strong>SCB 有固定 PPU 结构（每个 SCB 实例一个），用它把 SCB4 限制给负责总线调度的软件。否则任何能写 SCB4 的任务都能插入一次到安全元件的传输。</li>
+<li><strong>如果 SPI 用 DMA 搬数据，DMA 通道继承配置者的 PC。</strong>所以 DMA 描述符和缓冲区所在的 RAM，也要对“非拥有者”关闭；只保护 SCB4 寄存器而不管 DMA 配置，等于留了侧门。</li>
+<li><strong>安全元件的复位脚 SE_RST_N（P11.0）也是攻击面。</strong>能翻转 P11.0 的代码可以随时复位安全元件、打断会话。GPIO 端口同样有 PPU 结构，粒度通常是“整个端口”，于是 P11 上其他引脚的属主会和 SE_RST_N 绑在一起——这是板级引脚分配阶段就该考虑的问题。</li>
+</ol>
+<p>回到开头的第一个问题：CM4 应用任务读 SCB5 寄存器进入 BusFault，而在 OS 初始化钩子里却正常。最可能的解释是：OS 在任务里运行非特权代码，并用 CM4 MPU 只给任务开放了它自己的区域，SCB5 的地址不在其中；初始化钩子以特权运行，不受同一套 MPU 规则限制。证据要看 CM4 的 MemManage/BusFault 状态寄存器和故障结构记录；修复方式是通过 OS 提供的可信服务或驱动接口访问外设，而不是给任务直接开放外设地址。</p>
+
+<h2 id="autosar">AUTOSAR 对照</h2>
+<h3>OS 的内存保护</h3>
+<p>AUTOSAR OS 把任务、ISR 等对象分组成 OS-Application，并区分可信和非可信（SWS_Os_00445、SWS_Os_00446，R22-11 SWS OS 第 62 页）；内存保护属于可扩展等级 SC3/SC4 的能力（第 119–120 页）。检测到内存访问违规时，OS 调用 ProtectionHook，状态码为 E_OS_PROTECTION_MEMORY（SWS_Os_00044，第 66 页）；ProtectionHook 可以返回 PRO_IGNORE、PRO_TERMINATETASKISR、PRO_TERMINATEAPPL、PRO_TERMINATEAPPL_RESTART 或 PRO_SHUTDOWN，未配置 ProtectionHook 时 OS 调用 ShutdownOS（SWS_Os_00107 等，第 80–82 页）。</p>
+<p>标准只规定“要检测、要通知”，<strong>不规定用 MPU 还是 SMPU、用几个区域</strong>。在 CYT2BL 上，OS 通常用 CM4 自带的 8 区域 MPU 做任务级隔离；SMPU 与 PPU 往往由启动代码和安全固件按保护上下文配置，与 OS 的任务切换无关。两套机制共存时要分清：任务越权被 MPU 拦下 → OS 的 ProtectionHook；HSM 区域被 SMPU 拦下 → 总线错误 + 故障结构，由谁处理取决于故障上报的路由。</p>
+<h3>加密服务栈</h3>
+<p>Csm 向上提供作业式接口（作业引用一个密钥和一个算法原语，可同步或异步完成），CryIf 把作业通道映射到某个加密驱动对象，加密驱动把作业交给软件实现或硬件后端。上述职责划分已对照 R22-11 Csm、CryIf、Crypto Driver SWS 原文（CsmJob、同步/异步处理、CryIfChannel、Crypto Driver Object 均能在规范中找到）；本章不列 API，逐条接口签名、作业状态机和回调语义见 <a href="../autosar/a07.html">a07 密码与 HSM</a>。</p>
+<h3>和芯片保护的接缝</h3>
+<ul>
+<li><strong>Det / Dem：</strong>开发错误（参数错）和诊断事件（安全相关故障）是两回事；保护违规是否转换成诊断事件由集成决定，标准不自动映射。见 <a href="../autosar/a13.html">a13</a>。</li>
+<li><strong>MemMap：</strong>想让 SMPU/MPU 保护某些数据，先要通过 MemMap 和链接脚本把它们放进对齐的独立段。区域大小是 2 的幂且必须对齐，所以“保护 3 KB 数据”往往要占 4 KB 区域。见 <a href="../autosar/a08.html">a08</a> 与 <a href="../minimum/s03.html">s03</a>。</li>
+<li><strong>中断：</strong>故障结构的中断、Crypto 完成中断都需要正确路由到负责的核，见 <a href="c07.html">c07</a> 与 <a href="../minimum/s04.html">s04</a>。</li>
+</ul>
+
+<h2 id="lab">动手：保护判定器</h2>
+<p>下面的小实验模拟“高编号优先、第一个命中决定属性、没命中放行”的规则。结构表是<span class="ev hyp">假想示例</span>，地址落在 CYT2BL 的 SRAM 和外设地址段，但区间划分与任何真实配置无关。选一个访问，看它经过哪些结构、在哪里被放行或拦下。</p>
+<div class="lab" id="prot-lab" hidden>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">结构</th><th scope="col">区域</th><th scope="col">允许</th></tr></thead><tbody>
+<tr><td>S7</td><td>0x0800_0000–0x0800_07FF（SRAM 前 2 KB）</td><td>仅 PC0、PC1</td></tr>
+<tr><td>S6</td><td>0x0801_0000–0x0801_3FFF（假想“安全侧工作区”）</td><td>仅 PC0、PC2，特权读写，不可执行</td></tr>
+<tr><td>S5</td><td>0x0801_0000–0x0801_FFFF（假想“共享缓冲大区”）</td><td>所有 PC 读写</td></tr>
+<tr><td>P1</td><td>0x4064_0000–0x4064_0FFF（SCB4 寄存器块的前 4 KB，假想划分）</td><td>仅 PC0、PC3（假想“SPI 总线拥有者”）</td></tr>
+</tbody></table></div>
+<div class="lab-row"><label for="pl-who">谁在访问</label><select id="pl-who"><option value="cm4-3">CM4，PC3，特权</option><option value="cm4-4">CM4，PC4，特权</option><option value="cm0-2">CM0+，PC2，特权</option><option value="dma-4">P-DMA 通道（由 PC4 的代码配置）</option></select>
+<label for="pl-addr">访问地址</label><select id="pl-addr"><option value="0x08000400">0x0800_0400</option><option value="0x08011000">0x0801_1000</option><option value="0x08018000">0x0801_8000</option><option value="0x40640010">0x4064_0010</option><option value="0x08030000">0x0803_0000</option></select>
+<label for="pl-op">操作</label><select id="pl-op"><option value="r">读</option><option value="w">写</option><option value="x">取指</option></select>
+<button type="button" id="pl-run">判定</button></div>
+<output id="pl-out" aria-live="polite">选好条件后按“判定”。</output>
+</div>
+<noscript><p>脚本已关闭时的纸面版本：CM4 以 PC4 读 0x0801_1000，S7 不命中，S6 命中且只允许 PC0/PC2，因此被拦下——尽管编号更低的 S5 允许所有 PC 读写，也轮不到它。以 PC4 读 0x0801_8000 时 S6 不命中、S5 命中，放行。访问 0x0803_0000 时没有任何结构命中，默认放行。</p></noscript>
+<p>做完后思考：S5 和 S6 区间重叠，若把编号对调（安全区用 S5、大区用 S6），会发生什么？答案见自测第 2 题。</p>
+
+<h2 id="calc">纸面算例</h2>
+<div class="worked-example">
+<h3>算例 1：给 3 KB 的数据找一个能用的区域 <span class="ev hyp">假想示例</span></h3>
+<p>需求：一块 3 KB（0xC00 字节）的密钥相关缓冲要只对某个 PC 开放，链接器把它放在 0x0801_2000 起。</p>
+<ol>
+<li>区域大小只能取 2 的幂，≥ 3 KB 的最小值是 4 KB（0x1000）。</li>
+<li>基地址必须按 4 KB 对齐：0x0801_2000 ÷ 0x1000 = 0x8012，整除，可用。区域 = 0x0801_2000–0x0801_2FFF。</li>
+<li>4 KB 分 8 个子区域，每个 512 B。数据只占前 6 个（3 KB = 6 × 512 B），后 2 个子区域（6、7，即 0x0801_2C00–0x0801_2FFF）不属于这块数据。</li>
+<li>如果这 1 KB 里放了别的变量，就要么在 SUBREGION_DISABLE 里关掉子区域 6、7（写 0xC0，让它们“不被这个结构匹配”，交给更低编号的结构决定），要么在链接脚本里把这 1 KB 留空。</li>
+<li>如果链接器把起始地址放到 0x0801_2400，则 4 KB 区域无法对齐覆盖它，只能改用 8 KB 区域（0x0801_2000–0x0801_3FFF）并禁用不属于它的子区域——每个子区域 1 KB，数据占子区域 1–3（0x0801_2400–0x0801_2FFF），其余 5 个都要禁用。</li>
+</ol>
+<p>结论：<strong>保护区域的对齐要求要在链接布局阶段就满足</strong>，事后补救会浪费结构和内存。</p>
+</div>
+<div class="worked-example">
+<h3>算例 2：读懂 PC 掩码 <span class="ev hyp">假想示例</span></h3>
+<p>某主机的 PROT_SMPU_MSx_CTL 读出 0x0018_0303（假想值）。拆开：</p>
+<pre class="calc">位 0  P   = 1        特权
+位 1  NS  = 1        非安全
+位 9:8 PRIO = 3      最低仲裁优先级
+位 16 PC_MASK_0 = 0  （该字段恒为 0：PC 不能被软件设回 0）
+位 23:17 PC_MASK_15_TO_1 = (0x0018_0303 >> 17) & 0x7F = 0x0C = 0b000_1100
+        → 第 2、3 位为 1 → 允许设置 PC3、PC4</pre>
+<p>结论：这个主机的代码可以把自己的 PC 改成 3 或 4，改成 2 会被忽略（PC 不变，没有报错）。“写了 PC 却没变”时，先读这个掩码。</p>
+</div>
+<div class="worked-example">
+<h3>算例 3：安全启动对上电时序的影响 <span class="ev hyp">假想示例</span></h3>
+<p>假设某节点要求上电后 50 ms 内发出第一帧网络报文，应用镜像 512 KB。手册给的认证时间（SID81B）是 64 KB 应用 5000 µs 最大值。若粗略按大小线性估算：512 ÷ 64 × 5 ms = 40 ms，再加 ROM boot 最大 2.74 ms，启动认证就可能吃掉 42.7 ms。</p>
+<p>这只是数量级估算：签名认证中哈希部分随镜像大小增长、签名验证部分大致固定，线性外推偏保守；实际时间取决于 Flash boot 版本、CM0+ 时钟、认证范围配置。结论是<strong>“认证哪些区域、认证多大”是需要早期决定的系统参数</strong>，必须在目标板上实测，而不是等到切换 SECURE 前夜才发现超时。</p>
+</div>
+
+<h2 id="checklist">保护设计检查清单</h2>
+<p>把本章内容压缩成一张设计评审时可以逐项打钩的清单。它不规定“应该怎么配”，只规定“必须回答的问题”：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">问题</th><th scope="col">回答不了时的风险</th><th scope="col">相关机制</th></tr></thead><tbody>
+<tr><td>系统里有几个保护上下文，各自代表谁（安全固件、OS 内核、可信应用、非可信应用……）？</td><td>规则无法表达“谁能访问什么”</td><td>PC、PROT_MPUx_MS_CTL</td></tr>
+<tr><td>每个主机允许切换到哪些 PC？谁有权修改这个掩码？</td><td>低权限代码给自己“升级”</td><td>PROT_SMPU_MSx_CTL.PC_MASK</td></tr>
+<tr><td>每块敏感存储（密钥工作区、安全固件的 RAM、更新暂存区）由哪个 SMPU 结构保护？编号是否高于所有可能重叠的放行结构？</td><td>高编号放行结构覆盖了保护</td><td>SMPU、高编号优先</td></tr>
+<tr><td>保护区域是否满足 2 的幂大小和对齐？链接脚本是否保证了这一点？</td><td>区域被迫放大，误伤相邻数据</td><td>REGION_SIZE、MemMap、链接脚本</td></tr>
+<tr><td>每个 DMA 通道由谁配置？描述符所在 RAM 对谁可写？</td><td>借 DMA 绕过 MPU</td><td>DMA 属性继承</td></tr>
+<tr><td>关键外设（Crypto、Flash 控制器、SPI 总线、复位控制引脚所在端口）的 PPU 属主是谁？</td><td>任何任务都能操作关键外设</td><td>PPU 固定 / 可编程结构</td></tr>
+<tr><td>保护违规由谁接收、怎么记录、如何恢复？写缓冲下的 PPU 违规如何被发现？</td><td>违规被静默吞掉，现场无证据</td><td>故障结构、ProtectionHook、WRITE_BUFF</td></tr>
+<tr><td>量产时处于哪个生命周期阶段？调试接口在售后如何处理？RMA 流程是否演练过？</td><td>产品无法返修分析，或调试口在量产中敞开</td><td>生命周期、DAP 限制</td></tr>
+<tr><td>启动认证覆盖哪些区域？最坏启动时间是否满足网络唤醒和首帧时间要求？</td><td>切换到安全阶段后启动超时</td><td>安全启动、SID80/81</td></tr>
+</tbody></table></div>
+<p>真实项目里常见的分工是：启动代码与安全固件在早期一次性设定 SMPU/PPU 和各主机的 PC 掩码，之后不再改动；OS 只管理本核 MPU，在任务切换时更新；应用开发者通常感知不到 SMPU/PPU 的存在，直到某次访问被拦下。正因为如此，<strong>保护配置要作为独立的设计产物评审和版本管理</strong>，而不是散落在各模块的初始化代码里。</p>
+
+<h2 id="debug">症状与证据</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">现象</th><th scope="col">优先查的证据</th><th scope="col">为什么</th></tr></thead><tbody>
+<tr><td>任务里访问外设进入 BusFault / MemManage，特权代码里正常</td><td>CM4 故障状态寄存器、OS 的 ProtectionHook 记录、MPU 区域表</td><td>多半是 OS 的任务级 MPU 规则，而不是 PPU</td></tr>
+<tr><td>写外设寄存器“没效果”，也没进异常</td><td>PPU 故障结构记录；CPUSS_BUFF_CTL.WRITE_BUFF</td><td>写缓冲打开时 PPU 拦截对 CPU 不可见</td></tr>
+<tr><td>DMA 传输中途停止，CPU 直接访问同一地址正常</td><td>配置该 DMA 通道的代码处于哪个 PC；SMPU/PPU 对该 PC 的属性</td><td>DMA 继承配置者属性，与“CPU 能访问”无关</td></tr>
+<tr><td>把 PC 写成某值，读回没变</td><td>PROT_SMPU_MSx_CTL.PC_MASK_15_TO_1；CPUSS_CM0_PC_CTL.VALID</td><td>掩码不允许或该 PC 已由硬件入口保护</td></tr>
+<tr><td>加密作业一直“忙”，没有完成回调</td><td>IPC 结构状态、CM0+ 侧固件是否在运行、Crypto 中断是否路由到 CM0+</td><td>CM4 侧驱动只是客户端，真正执行在 CM0+</td></tr>
+<tr><td>切换到 SECURE 阶段后不启动</td><td>CPUSS_PROTECTION 是否为 DEAD；启动状态码</td><td>认证失败进入 DEAD；此时外部访问受限，必须按原厂流程处理</td></tr>
+<tr><td>上电时间比开发阶段明显变长</td><td>启动认证范围与镜像大小</td><td>SECURE 下 ROM boot 与应用认证都会增加时间</td></tr>
+</tbody></table></div>
+
+<h2 id="quiz">自测</h2>
+<div class="quiz">
+<details><summary>1. CM4 的 MPU 已经禁止任务访问某段 RAM，为什么还需要 SMPU？</summary><p>MPU 只管 CM4 自己的访问，而且不认保护上下文；DMA 和 Crypto 没有 MPU，会继承配置者的属性去访问。SMPU 对所有主机生效、按保护上下文区分，才能挡住“借 DMA 读”这类侧门，也能把 CM0+ 上安全固件的区域与 CM4 整体隔开。</p></details>
+<details><summary>2. 实验里把安全区（PC0/PC2 专用）放到 S5、大共享区放到 S6，会怎样？</summary><p>高编号优先。地址落在两者重叠部分时，先命中 S6（共享区，所有 PC 读写），安全区的限制被覆盖，任何 PC 都能读写。所以“更严格的规则必须用更高编号”，并且要防止非安全一侧在更高编号添加放行结构。</p></details>
+<details><summary>3. 软件能不能把 CPUSS_PROTECTION 从 NORMAL 改成 SECURE？</summary><p>不能。硬件只允许 UNKNOWN 到其他状态、NORMAL 或 SECURE 到 DEAD 的转换。保护状态由启动代码根据 eFuse 中的生命周期算出；生命周期迁移要走原厂系统调用，且不可逆。</p></details>
+<details><summary>4. “芯片带 HSM”是否意味着项目已经有了安全启动和密钥保护？</summary><p>不意味着。HSM 是单独的固件；是否启用安全启动取决于生命周期阶段和启动配置；密钥是否受保护取决于 HSM 固件、SMPU/PPU 分区和产线注入流程。这些都要逐项核实，器件能力不等于产品已实现。</p></details>
+<details><summary>5. 为什么在课堂板上要关心 SE_RST_N 所在端口的 PPU？</summary><p>能写这个 GPIO 的代码就能复位安全元件、打断会话；GPIO 的 PPU 粒度通常是整个端口，同一端口其他引脚的使用者会获得同样的能力。所以引脚分配阶段就要考虑把安全相关控制线和普通功能分开。</p></details>
+</div>
+
+<h2 id="source">来源与边界</h2>
+<p class="source"><strong>原厂资料：</strong>Infineon CYT2BL Datasheet 002-28876 Rev. *J（2026-03-10）第 1–2、9、11–12、18、23–24、26、70、107–132、134、146–147、203–207 页；TRAVEO T2G Body Entry Architecture TRM 002-19314 Rev. *J（2024-09-18）§6（第 49–60 页）、§11（第 164–167 页）、§13（第 195–196 页）、§14（第 197 页）、§27（第 566–568 页）；TVII-B-E-4M Registers TRM 002-29852 Rev. *E（2026-08-11）第 750–755、1327–1338 页。<strong>AUTOSAR：</strong>CP R22-11 SWS OS 第 62–66、78–82、119–120 页。</p>
+<p class="source"><strong>假想内容：</strong>课堂板 HB-1 据一份真实原理图改写，只保留引脚和功能；安全元件与 HSM 的分工表、实验中的保护结构、算例中的地址与寄存器值都是为教学构造的，不代表任何产品配置。</p>
+<p class="source"><strong>待核实：</strong>SMPU ATT 各字段的确切位号；CYT2BL3CAS 实际料号对应的 HSM 固件版本与服务范围；Csm/CryIf/Crypto Driver 的接口须按项目所用 AUTOSAR 版本与供应商资料核实。本章未做任何板级验证。</p>
+<div class="pager"><a href="c16.html">← Flash 编程和 OTA 基础</a><a class="nx" href="c18.html">RTC、Smart I/O、eFuse、其他资源 →</a></div>
+<section class="v4-reg-card" id="v4-reg-c17">
+  <h3><span class="v4-badge">工位速查卡</span> 安全保护（SMPU / PPU / HSM / eFuse）高频寄存器 <span class="ev ds">原厂手册</span></h3>
+  <p class="v4-lead">上板排障时无需临时翻千页 Registers TRM：先按这张速查卡核对 4 个核心寄存器与第一取证动作。</p>
+  <div class="table-wrap"><table class="regtbl">
+    <thead><tr><th>寄存器</th><th>基址 / 偏移</th><th>关键位域</th><th>正常预期与含义</th><th>异常排障第一动作</th></tr></thead>
+    <tbody>
+<tr><td><code>PROT_SMPU_SMPU_STRUCTx_ADDR0 / ATT0</code></td><td><code>0x4023_2000+0x40*x</code></td><td>ADDR24 / REGION_SIZE / PC_MASK / ENABLED</td><td>按总线地址区间做跨核内存隔离（避开 4-GB 溢出 Errata）</td><td>绝不把 REGION_SIZE 设为 4 GB 整空间以免保护失效</td></tr>
+<tr><td><code>PROT_MPU_MSx_CTL</code></td><td><code>0x4023_0000+0x200*x</code></td><td>PC[3:0] / PC_MASK_15_TO_1</td><td>限定指定总线主站允许切换的 Protection Context</td><td>DMA/加密引擎报保护错先核对主站 PC 与 PPU 掩码</td></tr>
+<tr><td><code>CPUSS_AP_CTL</code></td><td><code>0x4020_1000</code></td><td>CM0_ENABLE / CM4_ENABLE / SYS_ENABLE / DISABLE</td><td>控制三个调试访问端口（DISABLE 位一旦置位不可清除）</td><td>产线封口前务必确认 SECURE 生命周期调试策略</td></tr>
+<tr><td><code>EFUSE_CTL / LIFECYCLE</code></td><td><code>0x402C_0000</code></td><td>NORMAL / NORMAL_PROVISIONED / SECURE / RMA</td><td>芯片一次性不可逆生命周期熔丝状态</td><td>任何烧写 eFuse 操作前须做二次复核，烧错不可逆</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+</main></div></body></html>

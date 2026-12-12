@@ -1,0 +1,137 @@
+<!doctype html><html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>文件 IO 与 mmap：从 read 到直接映射寄存器 · 卷 10 | i.MX6ULL 学习手册</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/viz.css">
+<link rel="stylesheet" href="../assets/iviz.css">
+<link rel="stylesheet" href="../assets/anim2.css">
+<link rel="stylesheet" href="../assets/anim.css">
+<link rel="stylesheet" href="../assets/cpu3.css">
+<link rel="stylesheet" href="../assets/ikit.css">
+<link rel="stylesheet" href="../assets/doc-compat.css">
+<link rel="stylesheet" href="../assets/mobile.css">
+<script src="../assets/readmode.js"></script>
+<script src="../assets/ikit.js" defer></script>
+<script src="../assets/anime.iife.min.js" defer></script>
+<script src="../assets/viz.js" defer></script>
+<script src="../assets/iviz.js" defer></script>
+<script src="../assets/anim2.js" defer></script>
+<script src="../assets/cpu3.js" defer></script>
+<script src="../assets/cpu-cycle.js" defer></script>
+<script src="../assets/catalog.js" defer></script>
+<script src="../assets/sidebar.js" defer></script>
+</head><body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+    <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+    <div class="spacer"></div>
+    <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home hide-sm" href="../juan/j10.html">☰ 本卷目录</a>
+  <a class="home" href="../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+<aside id="sidebar" data-root="../" data-page="docs/d10-01.html"></aside>
+<main class="doc">
+  <div class="doc-kicker">卷 10<span>·</span>用户态<span>·</span>10.01</div>
+  <h1>文件 IO 与 mmap：从 read 到直接映射寄存器</h1>
+  
+  <div class="doc-chips">
+    <span class="hot">★ 一读</span>
+    <span>纯读约 2 小时</span>
+    <span>左侧是本卷目录</span>
+    <span>理论为主 · 实作可跳</span>
+  </div>
+
+<p class="lead"><code>read</code> 是「把数据从内核拷到你的缓冲」；<code>mmap</code> 是「把你的页表改一下，让同一块物理页同时出现在内核和你的地址空间里」。一字之差，代价差一次拷贝。</p>
+
+<p>理解了这句，两个看起来神奇的事就有解释了：为什么用户态可以不写驱动去点灯（映射 <code>/dev/mem</code>），以及为什么 mmap 用错会 SIGBUS。</p>
+
+<h2 id="s1">先玩一下：read 与 mmap 的路径差</h2>
+
+<p>看这两条路径在第 3 步分叉。read 多了一次拷贝，mmap 多了一次缺页。</p>
+
+<div class="ikit" data-type="hop" data-json='{"title":"读 1 MB 文件：read vs mmap","badge":"hop","packet":"1 MB",
+"nodes":[{"n":"应用","s":"read/mmap"},{"n":"VFS","s":"file"},{"n":"页缓存","s":"page cache"},{"n":"页表","s":"映射"},{"n":"用户缓冲","s":"访问"}],
+"hops":[
+{"at":"应用","pkt":"read()","label":"read 路径：拷贝","note":"内核把页缓存里的内容 copy_to_user 到你的缓冲。多一次 1 MB 的内存带宽。"},
+{"at":"VFS","pkt":"file","label":"按 fd 找 inode 与地址空间","note":"两条路径在这里还是同一条。"},
+{"at":"页缓存","pkt":"page","label":"文件页在内存里","note":"若未读入，先触发一次磁盘 IO（或预读）。"},
+{"at":"页表","pkt":"PTE","label":"mmap 路径：改页表","note":"把你的 VMA 指向这些页，不拷贝；第一次访问才缺页建立 PTE。"},
+{"at":"用户缓冲","pkt":"指针","label":"直接读写","note":"读写就是读写内存，零拷贝。代价是缺页与 SIGBUS 风险。"}]}'></div>
+
+<p>所以小文件、一次性读，用 <code>read</code> 更简单；大文件、随机访问、多次读同一段，<code>mmap</code> 明显更省。<strong>但 mmap 不是「更快」，它是「换一种代价」</strong>。</p>
+
+<h2 id="s2">一、mmap 在内核里做了什么</h2>
+
+<div class="ikit" data-type="code" data-json='{"title":"用户态与驱动侧各写一半","badge":"code",
+"regs":[{"n":"addr","v":"0x76F00000"},{"n":"len","v":"4096"},{"n":"ret","v":"0"}],
+"lines":[
+{"c":"fd = open(\"/dev/mydev\", O_RDWR);","set":{"ret":"3"},"note":"先有 fd，mmap 才有「映射谁」的依据。"},
+{"c":"addr = mmap(NULL, 4096, PROT_READ|PROT_WRITE, MAP_SHARED, fd, 0);","set":{"addr":"0x76F00000"},"note":"内核建立 VMA，调用驱动的 mmap。"},
+{"c":"/* 驱动侧 */ static int my_mmap(struct file *f, struct vm_area_struct *vma)","set":{"ret":"0"},"note":"入参 vma 描述「用户要哪一段、什么权限」。"},
+{"c":"  remap_pfn_range(vma, vma->vm_start, pfn, size, vma->vm_page_prot);","set":{"ret":"0"},"note":"把物理页帧号直接塞进用户页表——这一步就是「不拷贝」的秘密。"},
+{"c":"*addr = 1;  /* 直接写硬件寄存器 */","set":{"addr":"0x76F00000"},"note":"写内存即写寄存器，无需 ioctl。"},
+{"c":"munmap(addr, 4096);","set":{"ret":"0"},"note":"解除映射。若设备已拔出，之前的访问会 SIGBUS。"}]}'></div>
+
+<p>驱动侧的核心是 <code>remap_pfn_range</code>：它把一段物理地址（或 IO 内存）映射进用户空间。这也是 <code>/dev/mem</code> 的原理——把物理地址空间整个暴露出去。代价是完全没有保护：写错一个地址就是总线错误或死机。</p>
+
+<div class="cal warn"><span class="h">为什么现在 /dev/mem 常常用不了</span><code>CONFIG_STRICT_DEVMEM</code> 会禁止映射普通 RAM 区域，只允许 IO 区域。这是安全设计，不是 bug。产品里正确的做法是写一个小驱动，只映射你需要的那一段寄存器。</div>
+
+<h2 id="s3">二、MAP_SHARED 与 MAP_PRIVATE</h2>
+
+<table>
+<thead><tr><th>标志</th><th>写时发生什么</th><th>别人能看到吗</th><th>典型用途</th></tr></thead>
+<tbody>
+<tr><td><code>MAP_SHARED</code></td><td>直接改页缓存/物理页</td><td>能，且会回写文件</td><td>共享内存、寄存器映射、帧缓冲</td></tr>
+<tr><td><code>MAP_PRIVATE</code></td><td>写时复制（COW），产生私有副本</td><td>不能</td><td>只读加载可执行文件、进程私有数据</td></tr>
+<tr><td><code>MAP_ANONYMOUS</code></td><td>不对应文件，映射零页</td><td>看是否 shared</td><td>大块内存分配、父子进程共享</td></tr>
+</tbody></table>
+
+<p>文件 mmap 还有一个容易忽略的点：映射长度不必是页大小的整数倍，但内核按页映射，最后一页的尾部字节属于「同一页里的别人」——所以写超出文件末尾的部分不会立刻报错，直到你触碰了文件长度之外的整页，才收到 <code>SIGBUS</code>。这是 mmap 最经典的崩溃原因。</p>
+
+<h2 id="s4">三、用 mmap 点灯：可行，但要克制</h2>
+
+<p>i.MX6ULL 的 GPIO1 数据寄存器在 <code>0x0209C000</code> 附近，方向寄存器在 <code>0x0209C004</code>。理论上：映射这一页，往方向寄存器写 1，往数据寄存器写 0/1，就能点亮 LED。</p>
+
+<pre data-lang="c"><code>int fd = open("/dev/mem", O_RDWR|O_SYNC);
+void *base = mmap(NULL, 0x1000, PROT_READ|PROT_WRITE, MAP_SHARED, fd, 0x0209C000);
+*(volatile uint32_t *)(base + 0x00) = 1 &lt;&lt; 3;   /* 方向：输出 */
+*(volatile uint32_t *)(base + 0x04) ^= 1 &lt;&lt; 3;   /* 翻转电平 */</code></pre>
+
+<p>能跑，但要知道代价：绕过了 pinctrl（引脚可能还没复用成 GPIO）、绕过了时钟门控（时钟没开就写不进去）、绕过了内核驱动（两个使用者会互相踩）。<strong>调试可以用，产品不要用</strong>。这也是为什么「用户态点灯」的教程在板子上常常第一步就失败。</p>
+
+<div class="cal tip"><span class="h">什么时候 mmap 是正解</span>大帧缓冲、共享内存、只读大文件、把一段预分配的 DMA 缓冲给用户态直接填。判断标准是「数据量大、访问频繁、生命周期长」。反之用 read/ioctl 更安全。</div>
+
+<h2 id="s5">动手（可选）：量一次拷贝的代价</h2>
+
+<div class="cal q"><span class="h">只在 🔧 实作模式展开</span>PC 上即可。</div>
+
+<ol>
+  <li>造一个 512 MB 文件，用 <code>read</code> 全量读到内存，计时。</li>
+  <li>用 <code>mmap</code> 映射后逐页求和，计时；第二次再跑一遍（页缓存已热）。</li>
+  <li>用 <code>/usr/bin/time -v</code> 对比最大 RSS 与 page fault 次数——mmap 的缺页会计入 minor fault。</li>
+  <li>把映射长度设成「文件长度 + 1 页」，往最后一页写一个字节，观察 SIGBUS（这是故意制造，不是 bug）。</li>
+</ol>
+
+<h2 id="s6">离开这一篇，你应该能</h2>
+
+<ul class="qa">
+  <li>说清 read 与 mmap 各自多出的一次开销是什么。</li>
+  <li>解释 <code>remap_pfn_range</code> 的作用，以及 <code>/dev/mem</code> 为什么常被限制。</li>
+  <li>说明 MAP_SHARED 与 MAP_PRIVATE 的差别，以及 mmap 写越界为什么是 SIGBUS。</li>
+</ul>
+
+<p>用户态的另一半是并发。下一篇讲线程、锁与那些「跑一万次才崩一次」的问题。</p>
+
+
+<nav class="pager">
+  <a href="d09-05.html"><span>← 上一篇</span><b>DMA 与 Cache 一致性：谁负责 flush，谁负责 invalidate</b></a>
+  <a class="nx" href="d10-02.html"><span>下一篇 →</span><b>多线程与锁：pthread、条件变量、常见死锁</b></a>
+</nav>
+<footer class="doc-foot">本篇属于《i.MX6ULL · 从比特到产品》十四卷主线，共 113 篇。左侧是本卷篇目；「动手 / 实作」段落默认折叠，右下角可一键展开。</footer>
+</main>
+</div>
+</body></html>

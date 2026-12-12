@@ -1,0 +1,34 @@
+@startuml
+!include _style.puml
+title 图 6-4 · VZC-1 多核原子切页与在线修改时序
+
+actor "Master\n(CANape)" as M
+participant "XCP 栈\n(CPU1)" as XCP
+participant "CalAdapter\n& SCU" as SCU
+participant "CPU0/1/2\nOVC/Cache" as CORES
+
+== 1. 复制参考页并原子切 Working Page ==
+M -> XCP : COPY_CAL_PAGE\n[E4 00 00 00 01]
+XCP -> SCU : 0xA0080000->0xB9000000\n拷 64KB + __dsync()
+XCP --> M : [FF]
+
+M -> XCP : SET_CAL_PAGE\n[EB 83 00 01] (Seg0,P1)
+XCP -> SCU : 安全切页窗校验
+SCU -> CORES : 写 SCU_OVCCON=0x00050007\n(CSEL0..2|OVSTRT|DCINVAL)
+CORES -> CORES : 三核同拍 OVEN=1\n清 D-Cache + __dsync()
+XCP --> M : [FF] 三核已切 Page 1
+
+== 2. 在线改 VzcTorqueLim = 65.0f ==
+M -> XCP : SET_MTA [F6 00 00 00\n20 10 08 80]
+XCP --> M : [FF]
+M -> XCP : DOWNLOAD 4B\n[F0 04 00 00 82 42]
+XCP -> SCU : 翻译 -> 0xB9001020\n写非缓存 EMEM
+SCU -> CORES : 失效 32B Cache 行\n(或算法读 0xA...)
+XCP --> M : [FF] 立即可见 65.0f
+
+== 3. 紧急回退 Flash 参考页 (Page 0) ==
+M -> XCP : SET_CAL_PAGE\n[EB 83 00 00]
+SCU -> CORES : 写 SCU_OVCCON=0x00060007\n(CSEL0..2|OVSTP|DCINVAL)
+CORES -> CORES : 三核 OVEN=0 + 清缓存
+XCP --> M : [FF] 瞬回 50.0f
+@enduml

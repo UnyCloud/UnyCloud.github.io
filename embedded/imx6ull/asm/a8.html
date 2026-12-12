@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>第 08 章 · 裸机第一条：在这块板子上点灯 | i.MX6ULL 学习手册</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/doc-compat.css">
+<link rel="stylesheet" href="../assets/mobile.css">
+<link rel="stylesheet" href="../assets/asm.css">
+</head><body style="--acc:#03d6b4">
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+    <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+    <div class="spacer"></div>
+    <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home hide-sm" href="index.html">☰ 汇编目录</a>
+  <a class="home" href="../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+  <aside id="sidebar">
+    <div class="vol-h">手写 ARM 汇编 · 10 篇</div>
+    <ol>
+      <li><a href="index.html"><span class="no">⌂</span><span>路口目录<span class="sub">篇目总览与读法</span></span></a></li>
+      <li><a href="a0.html"><span class="no">00</span><span>为什么非写不可<span class="sub">三个真实场景，和一笔成本账</span></span></a></li>
+      <li><a href="a1.html"><span class="no">01</span><span>最小可跑：工具链与第一条指令<span class="sub">编、链接、反汇编，看到自己写的字节</span></span></a></li>
+      <li><a href="a2.html"><span class="no">02</span><span>寄存器与立即数：那道 8 位旋转墙<span class="sub">16 个寄存器、APSR、4096 种立即数</span></span></a></li>
+      <li><a href="a3.html"><span class="no">03</span><span>寻址与栈：地址是怎么算出来的<span class="sub">四种寻址、批量搬运、满递减栈</span></span></a></li>
+      <li><a href="a4.html"><span class="no">04</span><span>函数调用与 AAPCS：lr 为什么必须保<span class="sub">传参、返回、保存责任、栈帧布局</span></span></a></li>
+      <li><a href="a5.html"><span class="no">05</span><span>条件码与分支：两套门，别走错<span class="sub">cmp 的本质、14 个条件、IT 块</span></span></a></li>
+      <li><a href="a6.html"><span class="no">06</span><span>位操作：配置一个寄存器的标准三行<span class="sub">bic/orr/bfi，掩码怎么造出来</span></span></a></li>
+      <li><a href="a7.html"><span class="no">07</span><span>C 与汇编互调：四条约束和两个别省<span class="sub">内联汇编、volatile、memory clobber</span></span></a></li>
+      <li><a href="a8.html" class="active"><span class="no">08</span><span>裸机第一条：在这块板子上点灯<span class="sub">关狗、开钟、配脚、定方向</span></span></a></li>
+      <li><a href="a9.html"><span class="no">09</span><span>二十道练习清单<span class="sub">A/B/C 三档，每题都写了验收法</span></span></a></li>
+    </ol>
+    <div class="vol-nav"><a href="../hardware/index.html">硬件入口</a><a href="../juan/index.html">十四卷总览</a></div>
+  </aside>
+  <main class="doc">
+    <div class="doc-kicker">汇编练习 · i.MX6ULL / Cortex-A7 <span>·</span> 第 08 章</div>
+    <div class="ch-head">
+      <h1>裸机第一条：在这块板子上点灯</h1>
+      <div class="ch-meta"><span class="hot">第 08 章</span><span>约 30 分钟</span><span>🔌 需板子</span></div>
+    </div>
+<h2 id="s1">先摆地址（用之前请按 RM 的 Memory Map 复核一遍）</h2>
+<table class="regtbl"><thead><tr><th>模块</th><th>基地址</th><th>要碰的寄存器</th></tr></thead><tbody><tr><td class="nm"><code>WDOG1</code></td><td class="nm"><code>0x020BC000</code></td><td>控制寄存器（偏移 <code>0x00</code>），清看门狗使能位</td></tr><tr><td class="nm"><code>CCM</code></td><td class="nm"><code>0x020C4000</code></td><td class="nm"><code>CCGR1</code>（偏移 <code>0x6C</code>）里的 GPIO1 门控两位</td></tr><tr><td class="nm"><code>IOMUXC</code></td><td class="nm"><code>0x020E0000</code></td><td class="nm"><code>SW_MUX_CTL_PAD_GPIO1_IO03</code>（<code>0x68</code>）、<code>SW_PAD_CTL_PAD_GPIO1_IO03</code>（<code>0x2F4</code>）</td></tr><tr><td class="nm"><code>GPIO1</code></td><td class="nm"><code>0x0209C000</code></td><td class="nm"><code>DR</code> <code>0x00</code>、<code>GDIR</code> <code>0x04</code>、<code>PSR</code> <code>0x08</code></td></tr></tbody></table>
+<p>不同开发板（正点原子 MINI/ALPHA、野火、米尔）的 LED 挂在不同 GPIO 上，先看原理图确认「哪个脚、串了多大电阻、是高电平亮还是低电平亮」。下面按「GPIO1_IO03 上的 LED」写，逻辑与脚号无关。</p>
+<h2 id="s2">顺序为什么不能乱</h2>
+<pre class="asm"><code>关看门狗 → 开模块时钟 → 配引脚复用与电气属性 → 定方向 → 输出</code></pre>
+<ul>
+<li><b>不关狗</b>：上电后看门狗默认可能已使能，代码跑不到几秒就被复位，表现是「灯闪一下就重来」。</li>
+<li><b>不开时钟</b>：模块时钟没开，写它的寄存器<b>不会报错，只是静默无效</b>（读回全 0）。i.MX6 上访问未开时钟的模块还可能触发总线 abort。</li>
+<li><b>不配 MUX</b>：脚上的信号还连着别的功能（UART、I2C…），你写的 GPIO 寄存器根本影响不到它。</li>
+<li><b>不配 PAD_CTL</b>：驱动能力/上拉没设，可能推不动 LED 或读不到按键。</li>
+</ul>
+<p>这四步的顺序，跟你在 u-boot 里看到的 <code>board_init_f</code> 一模一样——外设初始化永远是「先电后钟再引脚」。</p>
+<h2 id="s3">完整代码：纯汇编点灯</h2>
+<pre class="asm"><code>.text
+.global _start
+_start:
+/* ① 关看门狗：清控制寄存器里的使能位 */
+    <span class="k">ldr</span>  r0, =0x020BC000
+    <span class="k">ldr</span>  r1, [r0]
+    <span class="k">bic</span>  r1, r1, <span class="hl">#0x4</span><span class="c">                  @ 使能位（位 2）清 0</span>
+    <span class="k">str</span>  r1, [r0]
+
+/* ② 开 GPIO1 时钟：CCGR1 里对应两位写 11 */
+    <span class="k">ldr</span>  r0, =0x020C406C
+    <span class="k">ldr</span>  r1, [r0]
+    <span class="k">mov</span>  r2, <span class="hl">#3</span>
+    <span class="k">lsl</span>  r2, r2, <span class="hl">#26</span><span class="c">                   @ 3 → bit[27:26]</span>
+    <span class="k">bic</span>  r1, r1, r2
+    <span class="k">orr</span>  r1, r1, r2
+    <span class="k">str</span>  r1, [r0]
+
+/* ③ 配引脚：MUX 与 PAD 两组都要写 */
+    <span class="k">ldr</span>  r0, =0x020E0068<span class="c">               @ SW_MUX_CTL_PAD_GPIO1_IO03</span>
+    <span class="k">mov</span>  r1, <span class="hl">#5</span><span class="c">                        @ ALT5 = GPIO</span>
+    <span class="k">str</span>  r1, [r0]
+
+    <span class="k">ldr</span>  r0, =0x020E02F4<span class="c">               @ SW_PAD_CTL_PAD_GPIO1_IO03</span>
+    <span class="k">ldr</span>  r1, =0x10B0<span class="c">                   @ 驱动强度/速率/上下拉组合，按参考板取值</span>
+    <span class="k">str</span>  r1, [r0]
+
+/* ④ 方向：GDIR 的 bit3 置 1 → 输出 */
+    <span class="k">ldr</span>  r0, =0x0209C004
+    <span class="k">ldr</span>  r1, [r0]
+    <span class="k">orr</span>  r1, r1, <span class="hl">#0x8</span>
+    <span class="k">str</span>  r1, [r0]
+
+/* ⑤ 翻转：异或就是翻转 */
+    <span class="k">ldr</span>  r0, =0x0209C000<span class="c">               @ GPIO1_DR</span>
+loop:
+    <span class="k">ldr</span>  r1, [r0]
+    <span class="k">eor</span>  r1, r1, <span class="hl">#0x8</span>
+    <span class="k">str</span>  r1, [r0]
+    <span class="k">bl</span>   delay
+    b    loop
+
+/* 一个粗延时：r0 从 0x400000 往下数 */
+delay:
+    <span class="k">ldr</span>  r0, =0x400000
+1:  subs r0, r0, <span class="hl">#1</span>
+    <span class="k">bne</span>  1b
+    <span class="k">bx</span>   lr</code></pre>
+<p>几个刻意的细节：</p>
+<ul>
+<li><code>①</code> 用读改写而不是直接 <code>mov r1,#0; str</code>，因为那个寄存器里除了使能位还有其它字段（超时值）。<b>手写时也不要图省事整写</b>。</li>
+<li><code>②</code> 里 <code>bic</code> 与 <code>orr</code> 用同一个 <code>r2</code>，写成「先清后置」——顺序反了就变成全 0。</li>
+<li><code>⑤</code> 用 <code>eor r1, r1, #8</code> 而不是 <code>str #8</code> / <code>str #0</code> 两条，一条指令完成翻转，也能顺便看见「异或=翻转」这个用法。</li>
+<li><code>delay</code> 里的 <code>subs</code> 必须带 <code>s</code>，否则 <code>bne</code> 用的还是上次的标志——<b>循环次数会错到离谱</b>。</li>
+</ul>
+<h2 id="s4">加一段真正的启动骨架</h2>
+<p>纯裸机还要有向量表和栈。i.MX6ULL 从上电到你的代码，中间是 Boot ROM：</p>
+<pre class="asm"><code>上电 → Boot ROM 读启动设备 → 找 IVT（镜像头，含入口地址与 DCD）
+     → 按 DCD 初始化 DDR → 跳到你的入口</code></pre>
+<p>所以你的镜像头部需要 IVT + DCD（这是 u-boot 里的 <code>imx6ull_ivt</code>/<code>dcd</code> 段），它<b>不是代码</b>，是一张「告诉 Boot ROM 怎么初始化 DDR」的表。用小工具（<code>mkimage</code>、MFG Tool、<code>uuu</code>）生成通常最省事。</p>
+<p><code>_start</code> 里第一段代码应该做：</p>
+<pre class="asm"><code>_start:
+    cpsid  if<span class="c">                  @ 先关中断，别让异常打断初始化</span>
+    <span class="k">ldr</span>    sp, =stack_top<span class="c">      @ 栈必须先有，否则任何 C 调用都会踩空</span>
+    <span class="k">bl</span>     clear_bss
+    <span class="k">bl</span>     c_main<span class="c">              @ 进 C</span>
+1:  b      1b
+    .ltorg<span class="c">                     @ 常量池就近放，避免超出 ldr 范围</span></code></pre>
+<p><code>cpsid if</code> 是 <code>CPSR</code> 的写操作伪指令：关 IRQ 与 FIQ。<code>ldr sp, =stack_top</code> 用的是前面讲的常量池——<b>栈必须先有</b>，不然 <code>bl clear_bss</code> 一系列 push 会写到随机地址。</p>
+<h2 id="s5">上板验证的三种路径</h2>
+<table class="regtbl"><thead><tr><th>路径</th><th>做法</th><th>适用</th></tr></thead><tbody><tr><td class="nm">烧到 SD/TF 卡</td><td>生成 <code>.img</code>（带 IVT/DCD）放卡首，拨码选 SD 启动</td><td>最常见的裸机验证</td></tr><tr><td class="nm"><code>uuu</code> / MFG Tool</td><td>USB OTG 连电脑，直接下载到 DDR 运行</td><td>不擦卡，改动快</td></tr><tr><td class="nm">u-boot 下 <code>go</code></td><td>先停在 u-boot，用 <code>mw</code> 写寄存器、<code>go addr</code> 跑</td><td>只想验几行指令</td></tr></tbody></table>
+<p>第三种最灵活：在 u-boot 命令行里</p>
+<pre class="asm"><code>=&gt; mw 0x0209C004 0x00000008      # 直接置 GDIR
+=&gt; mw 0x0209C000 0x00000008      # 置 DR</code></pre>
+<p>灯就亮了——<b>这相当于用 u-boot 帮你做完前面所有准备，只验最后两步</b>。反过来说，如果 <code>mw</code> 能让灯亮而你的汇编不能，问题一定在前面三步（狗/时钟/复用）。</p>
+<h2 id="s6">失败对照表</h2>
+<table class="regtbl"><thead><tr><th>现象</th><th>最可能的原因</th></tr></thead><tbody><tr><td class="nm">灯完全不亮，串口也没输出</td><td>没关看门狗（几秒复位）；或栈没设，<code>bl</code> 就飞了</td></tr><tr><td class="nm">灯偶尔闪一下然后重来</td><td>看门狗复位循环</td></tr><tr><td class="nm"><code>mw</code> 能让灯亮，烧的镜像不行</td><td>MUX/PAD 没配，或时钟没开</td></tr><tr><td class="nm">灯常亮但翻转不了</td><td>方向寄存器没设成输出（GDIR 还是输入）</td></tr><tr><td class="nm">烧进去完全没反应</td><td>镜像头（IVT/DCD）不对，Boot ROM 没认；或启动拨码不对</td></tr></tbody></table>
+<h2 id="s7">本篇验收</h2>
+<ul>
+<li>能默写五步顺序，并解释每一步「不做会怎样」。</li>
+<li>能说清为什么 <code>delay</code> 里必须 <code>subs</code> 而不是 <code>sub</code>。</li>
+<li>能解释 IVT/DCD 是什么、为什么它不是代码。</li>
+<li>能说清 <code>_start</code> 里「先关中断、再设栈」的理由。</li>
+<li>在板子上跑通一次，并故意注释掉「开时钟」那一行，观察现象（这是最有价值的一次对照实验）。</li>
+</ul>
+<h2 id="s8">下一篇</h2>
+<p>最后是 20 道题的自测清单。做完 08 你已经有能力上板了，09 是把能力固化成可验收的清单——每道题都写清「怎么算过」，别自己觉得对。</p>
+<div class="pager">
+      <a href="a7.html"><span>上一篇</span><b>← 07 C 与汇编互调：四条约束和两个别省</b></a>
+      <a href="index.html"><span>目录</span><b>篇目总览</b></a>
+      <a class="nx" href="a9.html"><span>下一篇</span><b>09 二十道练习清单 →</b></a>
+    </div>
+  </main>
+</div>
+<script src="../assets/asm-tools.js"></script>
+</body>
+</html>

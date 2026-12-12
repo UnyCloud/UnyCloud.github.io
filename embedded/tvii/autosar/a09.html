@@ -1,0 +1,454 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="任务、ISR、中断优先级、资源和核间同步怎样影响硬件？"><title>a09 OS、中断与临界区 | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="deep.css"><link rel="stylesheet" href="../ota/ota.css"><script src="a09.js" defer></script><script src="../ota/o03.js" defer></script><link rel="stylesheet" href="../shared/v3-stage.css"><script src="../shared/v3-stage.js" defer></script><script src="wave3c-v3.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script>  <script src="../shared/v4-wave-labs.js" defer></script>
+</head>
+<body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录"><header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ AUTOSAR 专题</a><a class="home" href="../index.html">⌂ 全书总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell"><aside id="sidebar" aria-label="AUTOSAR 与芯片专题"><div class="vol-h">AUTOSAR 与芯片 · 16 章</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li><li><a href="a00.html"><span class="no">a00</span><span>AUTOSAR 是什么</span></a></li><li><a href="a01.html"><span class="no">a01</span><span>配置与初始化</span></a></li><li><a href="a02.html"><span class="no">a02</span><span>时钟与引脚</span></a></li><li><a href="a03.html"><span class="no">a03</span><span>CAN 通信栈</span></a></li><li><a href="a04.html"><span class="no">a04</span><span>定时、PWM 和模拟输入</span></a></li><li><a href="a05.html"><span class="no">a05</span><span>非易失存储与看门狗</span></a></li><li><a href="a06.html"><span class="no">a06</span><span>诊断与通信</span></a></li><li><a href="a07.html"><span class="no">a07</span><span>密码与 HSM</span></a></li><li><a href="a08.html"><span class="no">a08</span><span>内存分段与 MemMap</span></a></li><li><a href="a09.html" class="active" aria-current="page"><span class="no">a09</span><span>OS、中断与临界区</span></a></li><li><a href="a10.html"><span class="no">a10</span><span>SPI、串行外设与片选</span></a></li><li><a href="a11.html"><span class="no">a11</span><span>CAN 网络状态与收发器</span></a></li><li><a href="a12.html"><span class="no">a12</span><span>LIN 和其他通信</span></a></li><li><a href="a13.html"><span class="no">a13</span><span>诊断、错误与运行监测</span></a></li><li><a href="a14.html"><span class="no">a14</span><span>电源模式、唤醒和看门狗</span></a></li><li><a href="a15.html"><span class="no">a15</span><span>硬件相关扩展与测试</span></a></li></ol><div class="vol-nav"><a href="../index.html">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">AUTOSAR 与芯片 · a09</div>
+<h1>OS、中断与临界区：AUTOSAR OS 怎样落到两颗 Cortex-M 上</h1>
+<p class="lede">AUTOSAR OS 用任务、二类中断、资源和自旋锁描述“谁在什么时候运行、谁不能打断谁”。这些抽象最终都要变成 NVIC 的优先级字节、BASEPRI 或 PRIMASK 的写入、CPUSS 的中断路由和 MPU 的区域。本章逐条核对 R22-11 SWS OS 中与中断和临界区有关的要求，把它们落到 CYT2BL 的 CM4 和 CM0+ 上，并用课堂板 HB-1 的 SBC 中断、SPI 总线和协处理器心跳设计一套完整的中断与锁方案。</p>
+<div class="notice"><strong>证据范围：</strong>OS 服务签名、Service ID、错误码、配置参数和行为要求取自 AUTOSAR CP R22-11 SWS OS（文档 ID 34，335 页），中断屏蔽服务的 OSEK 语义另以 OSEK/VDX OS 规范为准；独占区机制取自 SWS RTE；启动序列取自 SWS ECU State Manager。芯片侧引用 Architecture TRM 002-19314 Rev.*J（D3）§12 和本站 <a href="../chip/c07.html">c07</a>、<a href="../chip/c02.html">c02</a>、<a href="../chip/c17.html">c17</a> 的结论；Armv6-M 与 Armv7-M 的寄存器差异属于 Arm 架构知识。HB-1 的任务、中断、优先级和应用划分都是<span class="ev hyp">假想示例</span>；供应商 OS 的移植细节一律标为待核实。</div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#v3-a09-microscope">🔬 00 V3 显微镜：OS 任务、Cat1/Cat2 中断、短临界区与 driving 防重入剧场</a></li>
+<li><a href="#problem">一个“偶尔丢一帧”的 SPI 请求队列</a></li>
+<li><a href="#concept">一句话概念与规范入口</a></li>
+<li><a href="#ladder">优先级阶梯：任务、二类中断、一类中断</a></li>
+<li><a href="#isr">一类与二类中断</a></li>
+<li><a href="#lock">屏蔽中断的三对服务</a></li>
+<li><a href="#source">中断源接口：只动中断控制器</a></li>
+<li><a href="#resource">资源与优先级天花板</a></li>
+<li><a href="#schm">BSW 的独占区：SchM_Enter / SchM_Exit</a></li>
+<li><a href="#multicore">多核：自旋锁、StartCore 与 IOC</a></li>
+<li><a href="#app">OS-Application 与保护</a></li>
+<li><a href="#chip">落到 CYT2BL：路由、编码与两级分发</a></li>
+<li><a href="#hb1">课堂板 HB-1：一套中断与锁方案</a></li>
+<li><a href="#vendor">标准与供应商实现的边界</a></li>
+<li><a href="#lab">动手：优先级编码与临界区选择</a></li>
+<li><a href="#reentry-lab">进阶实战：跨任务竞态与防重入铁律（含调用栈动画）</a></li>
+<li><a href="#debug">排障：症状、证据、下一步</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#sources">来源与边界</a></li>
+</ol></nav>
+
+
+
+  <section id="v4-lab-a09-os" class="v4-wave-lab lab" aria-label="a09 · AUTOSAR OS 抢占甘特图与 PCP 资源锁剧场"></section>
+<h2 id="v3-a09-microscope">零（显微镜）：OS 调度上下文、临界区锁粒度与零递归防重入剧场</h2>
+<div class="v3-hero-badges">
+  <span class="v3-pill">🔬 OS/ISR/SchM/调用栈显微镜</span>
+  <span class="v3-pill">⚡ 4 套标准防重入/Cat1越权/长关中断/递归爆栈剧本</span>
+  <span class="v3-pill">📐 UML 图解（可放大）</span>
+  <span class="v3-pill warn">🛡 OS 与并发逐行审计器</span>
+</div>
+<div class="v3-analogy-grid">
+  <div class="v3-card"><strong>1. Cat1 与 Cat2 生死红线</strong><span>Cat1 绕开 OS 极快但严禁调任何 OS API（如 ActivateTask）；Cat2 受 OS 管，可安全发事件唤醒任务！</span></div>
+  <div class="v3-card"><strong>2. 临界区锁须短到微秒级</strong><span>SchM_Enter 只护住“读-改-写共享变量”那几行！把 CRC/SPI 塞进关中断里会把 CAN FIFO 憋爆！</span></div>
+  <div class="v3-card"><strong>3. 同步回调必设 driving 锁</strong><span>模块 A 调 B、B 同步回调 A 再调下一步——不加 driving 标志锁存事件就会递归几十层踩爆栈（违 MISRA 17.2）！</span></div>
+  <div class="v3-card"><strong>4. 异周期任务访问必串行</strong><span>10ms 诊断任务与 5ms 刷写任务操作同一状态机？必须合并进同一任务或用 OS Resource/独占区串行化！</span></div>
+</div>
+
+<div id="a09-os-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ① · Cat2 ISR → SchM 短临界区 → driving 防重入零递归显微镜</h3>
+    <span class="ev ds">ISO 17356-3 OSEK · AUTOSAR R22-11 OS · MISRA Rule 17.2</span>
+  </div>
+  <div class="v3-controls">
+    <label for="a09-sc" style="color:#9cb8d4;font-size:.88rem">并发与调度剧本：</label>
+    <select id="a09-sc">
+      <option value="ok">✅ 正常并发：Cat2 短 ISR 置事件 → Task 微秒级 SchM 锁 → driving 标志防重入栈深 O(1)</option>
+      <option value="cat1_osapi">💥 惨案 1：在 Cat1 中断里手滑调 ActivateTask → 直接打断 OS 内核态把就绪表写烂！</option>
+      <option value="long_lock">💥 惨案 2：关中断 2ms 算 CRC → 憋爆 CAN 接收 FIFO 丢帧、定时抖动全面崩坏！</option>
+      <option value="reentry_boom">💥 惨案 3：状态机未设 driving 防重入锁 → 同步回调连环递归 40 层踩爆任务栈！</option>
+    </select>
+    <button type="button" id="a09-auto" class="v3-btn primary">▶ 自动慢放调度锁</button>
+    <button type="button" id="a09-next" class="v3-btn">下一拍 →</button>
+    <button type="button" id="a09-reset" class="v3-btn">重置</button>
+  </div>
+  <div class="v3-svg-stage" aria-label="🔬 实验 ① · Cat2 ISR → SchM 短临界区 → driving 防重入零递归显微镜">
+    <svg viewBox="0 -8 680 180" width="680" height="180" role="img" aria-label="🔬 实验 ① · Cat2 ISR → SchM 短临界区 → driving 防重入零递归显微镜">
+      <defs><marker id="a09m-cy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#3DDBD9"/></marker></defs>
+      <path id="w-a9-1" d="M 186 86 L 246 86" fill="none" stroke="#60A5FA" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a09m-cy)"/>
+      <path id="w-a9-2" d="M 436 86 L 494 86" fill="none" stroke="#3DDBD9" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a09m-cy)"/>
+      <path id="w-a9-3" d="M 580 130 L 580 154 L 340 154 L 340 130" fill="none" stroke="#34D399" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a09m-cy)"/>
+      <g id="b-a9-isr"><rect x="14" y="36" width="172" height="94" rx="10" fill="#13253A" stroke="#60A5FA" stroke-width="1.6"/><text x="100" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#93C5FD">Cat1 / Cat2 ISR</text><text x="100" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">Cat2 可 SetEvent</text><text x="100" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">Cat1 禁调 OS API!</text></g>
+      <g id="b-a9-lock"><rect x="248" y="36" width="188" height="94" rx="10" fill="#102C32" stroke="#3DDBD9" stroke-width="1.6"/><text x="342" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#3DDBD9">SchM / Resource</text><text x="342" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">微秒级短临界区</text><text x="342" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">严禁提前 return 漏 Exit</text></g>
+      <g id="b-a9-stack"><rect x="496" y="36" width="170" height="94" rx="10" fill="#132F26" stroke="#34D399" stroke-width="1.6"/><text x="581" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#6EE7B7">状态机调用栈</text><text x="581" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">driving=TRUE 锁存</text><text x="581" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">while 平铺 · 栈深 O(1)</text></g>
+      <g id="a09-orb" class="v3-orb" style="opacity:0">
+        <rect x="-56" y="-13" width="112" height="26" rx="13" fill="#156B70" stroke="#8FE3C5" stroke-width="2"/>
+        <text id="a09-orb-txt" x="0" y="4" text-anchor="middle" font-size="10.5" font-weight="700" font-family="Consolas,monospace" fill="#FFFFFF">待命</text>
+      </g>
+    </svg>
+    <small id="a09-svg-cap" class="v3-svg-caption">待命</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="a09-m-ctx"><small>当前上下文</small><strong>—</strong></div>
+    <div class="v3-metric" id="a09-m-lock"><small>临界区锁</small><strong>—</strong></div>
+    <div class="v3-metric" id="a09-m-stack"><small>任务栈深</small><strong>—</strong></div>
+    <div class="v3-metric" id="a09-m-misra"><small>MISRA / 安全</small><strong>—</strong></div>
+  </div>
+  <div id="a09-verdict" class="v3-verdict"></div>
+</div>
+
+<div id="a09-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🛡 实验 ② · Cat1/Cat2、临界区配对与防重入代码逐行审计器</h3>
+    <div style="display:flex;gap:.4rem;flex-wrap:wrap">
+      <button type="button" class="v3-btn primary" data-audit-mode="good">✅ 合规标杆配置</button>
+      <button type="button" class="v3-btn danger" data-audit-mode="bad">💥 高危排雷反例</button>
+    </div>
+  </div>
+  <div class="v3-audit-grid">
+    <div class="v3-audit-list" data-audit-list></div>
+    <div class="v3-verdict" data-audit-detail>点击左侧任一行配置/代码，查看逐行工程裁决。</div>
+  </div>
+</div>
+
+<div class="v3-diagram-grid">
+  <figure class="v3-diagram-card">
+    <img src="diagrams/v3-a09-os-lock.svg" alt="AUTOSAR OS 上下文优先级阶梯、临界区选型与 driving 防递归图" loading="lazy">
+    <figcaption>
+      <span><strong>高清 PlantUML 图解：</strong>AUTOSAR OS 上下文优先级阶梯、临界区选型与 driving 防递归图</span>
+      <span class="v3-diagram-actions">
+        <button type="button" class="v3-btn primary" data-v3-zoom-src="diagrams/v3-a09-os-lock.svg" data-v3-zoom-title="AUTOSAR OS 上下文优先级阶梯、临界区选型与 driving 防递归图">🔍 180% 放大查看</button>
+        <a class="v3-btn" href="diagrams/v3-a09-os-lock.puml" download style="text-decoration:none">⬇ .puml 源码</a>
+      </span>
+    </figcaption>
+  </figure>
+</div>
+
+
+<h2 id="problem">一、本篇解决什么问题：一个“偶尔丢一帧”的 SPI 请求队列</h2>
+<p>HB-1 的 SCB4 是一条带三个片选的 SPI 总线：片选 0 接 SBC，片选 1 接外部 NOR Flash，片选 2 接安全元件。<span class="ev board">假想板卡</span> 假想的软件设计是：所有访问都经过一个请求队列，任务往队列里放请求，SPI 完成中断从队列里取下一个请求并启动传输。另外，SBC 的中断线 SBC_INT_N 触发一个中断处理函数，它也往同一个队列里塞一个“读 SBC 状态”的请求。为了测量协处理器 A 的心跳，还有一个对时间极敏感的 TCPWM 捕获中断，被配成了一类中断，在捕获时顺便检查队列是否“卡住”，卡住就直接重启 SPI。<span class="ev hyp">假想示例</span></p>
+<p>运行几小时后偶尔出现三种现象：一个外部 Flash 读请求不见了；SBC 状态读了两次；还有一次系统直接进了 OS 的错误处理。排查结论分别是：</p>
+<ul>
+<li>任务往队列写入时用了 <code>SuspendOSInterrupts</code> 保护。这对二类的 SPI 完成中断和 SBC 中断有效，但<strong>挡不住一类中断</strong>。TCPWM 捕获中断恰好在任务修改队列指针的一半时进来，读到了不一致的队列状态。</li>
+<li>SBC 中断处理函数在二类中断里调用了一个内部会 <code>GetResource</code> 的函数；同一个资源在任务里也被持有。资源的“天花板”优先级没有覆盖这个中断，导致两个上下文同时进入了同一段代码。</li>
+<li>一类中断里调用了 <code>ActivateTask</code>。OS 不知道一类中断的存在，这种调用的行为没有定义，在扩展状态下被 OS 识别为错误调用上下文。</li>
+</ul>
+<p>这三条分别对应本章的三块内容：中断屏蔽服务的作用范围、资源的天花板语义、一类与二类中断的分工。把它们落到 CYT2BL 上，还要回答“OS 的优先级数字最后写进了哪个寄存器的哪几位”。</p>
+
+<h2 id="concept">二、一句话概念与规范入口</h2>
+<p><strong>一句话：</strong>AUTOSAR OS 是在 OSEK OS 基础上扩展的静态配置、固定优先级抢占式内核（SWS OS §7.1，第 41 页）。它决定任务之间谁先运行，并通过二类中断的入口和出口包装，让中断能安全地激活任务、设置事件；它提供屏蔽中断、资源、自旋锁三种临界区手段，分别对应“同核短区段”“同核按优先级互斥”“跨核互斥”。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">资料</th><th scope="col">本章用到的部分</th><th scope="col">PDF 页</th></tr></thead><tbody>
+<tr><td>AUTOSAR_SWS_OS（R22-11）</td><td>§7.1 核心 OS 与对 OSEK 的扩展；§7.6 OS-Application；§7.7 保护；§7.9 多核（中断屏蔽、自旋锁、离线检查）；§7.11 可扩展等级；§7.13 外设访问；§7.14 中断源接口；§7.15 错误码；§8.4 函数；§10.2 OsIsr、OsResource、OsSpinlock、OsApplication</td><td>41–43、60–66、91–93、104–108、119–125、170–183、221–224、238–242、250–251、260</td></tr>
+<tr><td>AUTOSAR_SWS_RTE（R22-11）</td><td>独占区实现机制 <code>RteExclusiveAreaImplMechanism</code>；<code>SchM_Enter</code> 签名；配置容器</td><td>184–185、767、1027–1028</td></tr>
+<tr><td>AUTOSAR_SWS_ECUStateManager</td><td>StartPreOS 第一步 <code>EcuM_AL_SetProgrammableInterrupts</code></td><td>44</td></tr>
+<tr><td>D3 §12</td><td>CPUSS 中断路由、NVIC 优先级位宽、电平中断</td><td>见 <a href="../chip/c07.html">c07</a></td></tr>
+</tbody></table></div>
+<p>先修：<a href="../chip/c07.html">c07 中断与异常</a>（系统中断、CPU 中断线、两级分发）、<a href="../minimum/s04.html">s04 中断与异常</a>、<a href="../chip/c02.html">c02 双核与 IPC</a>。</p>
+
+<h2 id="ladder">三、优先级阶梯：任务、二类中断、一类中断</h2>
+<p>OSEK OS 的基本约定（SWS 第 41 页复述）是“只有中断的优先级高于任务”：任何中断都能打断任何任务，任务之间按固定优先级抢占。中断之间再分两层：二类中断由 OS 管理，一类中断不经过 OS。大多数 OS 实现进一步要求一类中断的硬件优先级高于所有二类中断，这样“屏蔽 OS 中断”就可以用一个阈值实现。这条要求不在 R22-11 原文里，是常见的实现约束。<span class="ev todo">待核实</span>（以所用 OS 手册为准）</p>
+<figure class="diagram inline-svg" role="img" aria-label="CM4 上的优先级阶梯：一类中断、二类中断、任务与 PendSV，以及 BASEPRI 阈值和 PRIMASK 的作用范围">
+<svg viewBox="0 0 760 360" xmlns="http://www.w3.org/2000/svg" width="100%">
+<rect width="760" height="360" fill="#0d1726"/>
+<g font-size="12">
+<text x="20" y="24" fill="#cfe3f5" font-size="14">CM4（NVIC 实现 3 位，8 级；数值小 = 优先级高）— 假想分配</text>
+<g>
+<rect x="20" y="40" width="300" height="30" rx="4" fill="#3a1a22" stroke="#ff9f9f"/><text x="30" y="60" fill="#ffd6d6">级 0（0x00）：保留给故障类异常</text>
+<rect x="20" y="74" width="300" height="30" rx="4" fill="#3a1a22" stroke="#ff9f9f"/><text x="30" y="94" fill="#ffd6d6">级 1（0x20）：一类中断（心跳捕获）</text>
+<rect x="20" y="108" width="300" height="30" rx="4" fill="#132a3a" stroke="#70d5d0"/><text x="30" y="128" fill="#d6f6ff">级 2（0x40）：二类，OS 计数器</text>
+<rect x="20" y="142" width="300" height="30" rx="4" fill="#132a3a" stroke="#70d5d0"/><text x="30" y="162" fill="#d6f6ff">级 3（0x60）：二类，CAN</text>
+<rect x="20" y="176" width="300" height="30" rx="4" fill="#132a3a" stroke="#70d5d0"/><text x="30" y="196" fill="#d6f6ff">级 4（0x80）：二类，SPI（SCB4）</text>
+<rect x="20" y="210" width="300" height="30" rx="4" fill="#132a3a" stroke="#70d5d0"/><text x="30" y="230" fill="#d6f6ff">级 5（0xA0）：二类，GPIO 端口 2、IPC</text>
+<rect x="20" y="244" width="300" height="30" rx="4" fill="#1b2a1b" stroke="#8fe3c5"/><text x="30" y="264" fill="#d6ffe6">级 7（0xE0）：PendSV / SVC（任务切换）</text>
+<rect x="20" y="282" width="300" height="56" rx="4" fill="#16283d" stroke="#5c7a99"/><text x="30" y="302" fill="#e6f0fa">任务（线程模式，不占 NVIC 级别）</text><text x="30" y="322" fill="#9fb6cc">任务间按 OS 优先级抢占；资源天花板在此层</text>
+</g>
+<line x1="340" y1="105" x2="560" y2="105" stroke="#f2c18b" stroke-width="2" stroke-dasharray="6 3"/>
+<text x="350" y="98" fill="#f2c18b">BASEPRI = 0x40：挡住级 2–7</text>
+<text x="350" y="122" fill="#f2c18b">→ SuspendOSInterrupts 的一种实现</text>
+<line x1="340" y1="38" x2="560" y2="38" stroke="#ff9f9f" stroke-width="2" stroke-dasharray="6 3"/>
+<text x="350" y="56" fill="#ff9f9f">PRIMASK = 1：挡住所有可配置级别</text>
+<text x="350" y="74" fill="#ff9f9f">→ Disable/SuspendAllInterrupts 的一种实现</text>
+<text x="350" y="160" fill="#cfe3f5">资源（ISR 也使用时）：</text>
+<text x="350" y="178" fill="#cfe3f5">天花板 = 使用者中最高的中断级</text>
+<text x="350" y="196" fill="#cfe3f5">→ 临时把 BASEPRI 提到该级</text>
+<text x="350" y="236" fill="#9fb6cc">CM0+（Armv6-M）只实现 2 位、4 级，</text>
+<text x="350" y="254" fill="#9fb6cc">且没有 BASEPRI：只能用 PRIMASK 或</text>
+<text x="350" y="272" fill="#9fb6cc">逐个关 NVIC 使能来实现“只挡 OS 中断”</text>
+</g></svg>
+<figcaption>图 1：CM4 上的优先级阶梯与三种屏蔽手段（简化图，分配为假想示例）。NVIC 位宽依据 D3 §12.6 与 <a href="../chip/c07.html#numbers">c07</a>；BASEPRI/PRIMASK 行为属于 Armv7-M 架构；具体 OS 采用哪种实现需按供应商资料核实。</figcaption>
+</figure>
+<p>读这张图要注意两点。第一，“任务优先级”和“中断优先级”是两套编号：任务优先级只在 OS 内部比较，不写进 NVIC；中断优先级最后要变成 IPR 字节。第二，OS 的上下文切换通常借助最低优先级的 PendSV 异常完成：二类中断退出时如果需要切换任务，就挂起 PendSV，等所有中断处理完再切换。这也是为什么 PendSV 必须是最低级。这些都属于 OS 在 Cortex-M 上的移植实现，标准不规定。<span class="ev todo">待核实</span></p>
+
+<h2 id="isr">四、一类与二类中断</h2>
+<p>R22-11 的 <code>OsIsr</code> 容器（§10.2.17，第 238–240 页）的标准内容出奇地少：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">参数 / 子容器</th><th scope="col">取值</th><th scope="col">含义</th></tr></thead><tbody>
+<tr><td><code>OsIsrCategory</code></td><td><code>CATEGORY_1</code> / <code>CATEGORY_2</code></td><td>中断类别</td></tr>
+<tr><td><code>OsIsrPeriod</code></td><td>浮点数，单位秒，可选（多重性 0..1）</td><td>周期性中断的周期，仅供 RTE 等做时间计算；规范明确说它对 OS 本身没有意义（第 239 页）</td></tr>
+<tr><td><code>OsIsrResourceRef</code></td><td>引用 OsResource，0..*</td><td>该中断使用的资源，决定资源天花板</td></tr>
+<tr><td><code>OsMemoryMappingCodeLocationRef</code></td><td>引用 SwAddrMethod，0..1</td><td>中断代码放在哪类段（<a href="a08.html#config">a08</a>）</td></tr>
+<tr><td><code>OsIsrTimingProtection</code></td><td>子容器，0..1</td><td>执行预算、锁预算、到达间隔；存在即启用时间保护</td></tr>
+</tbody></table></div>
+<p>这里<strong>没有中断源编号，也没有硬件优先级</strong>。这两项是每个 OS 供应商的扩展参数，名称、取值范围和编码方式各不相同：有的直接填 NVIC 级别，有的填一个更大的逻辑值再由生成器换算。所以配置界面上的“优先级 5”不能直接当作 NVIC 的编码，必须查生成的代码或映射表，确认最终写进 IPR 的字节（<a href="../chip/c07.html#autosar">c07</a> 已提示过这一点）。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">对比项</th><th scope="col">一类中断（CATEGORY_1）</th><th scope="col">二类中断（CATEGORY_2）</th></tr></thead><tbody>
+<tr><td>OS 是否知道它在运行</td><td>不知道；入口直接是用户函数</td><td>知道；OS 包装入口和出口</td></tr>
+<tr><td>能调用的 OS 服务</td><td>按 OSEK 规定只能调用开关中断类服务；单核时各服务允许的调用上下文见 SWS 表 7.1（§7.7.3.3，第 73–74 页，任务、一类 ISR、二类 ISR 和各钩子各一列），多核扩展后的版本见表 7.3（第 92–93 页）；自旋锁在一类中断里行为未定义（第 107 页）</td><td>激活任务、设置事件、获取资源与自旋锁、中断源控制等</td></tr>
+<tr><td>退出时能否引发任务切换</td><td>不能直接引发</td><td>能，OS 在出口判断是否需要重新调度</td></tr>
+<tr><td>保护</td><td>OS 无法提供任何保护；与 OS-Application 同时使用时，一类中断必须属于可信应用（§7.7，第 64 页）</td><td>可受内存保护、时间保护、服务保护</td></tr>
+<tr><td>时间保护</td><td>不适用；规范不鼓励在有一类中断的系统里使用时间保护（§7.7.2，第 70 页）</td><td>执行预算、锁预算、到达间隔</td></tr>
+<tr><td>能否被 <code>SuspendOSInterrupts</code> 屏蔽</td><td>不能</td><td>能</td></tr>
+<tr><td>中断源接口</td><td>无</td><td>每个都有 Enable/Disable/ClearPending（SWS_Os_00808）</td></tr>
+<tr><td>典型用途</td><td>极短、极频繁、对抖动敏感的硬件处理；不与任务共享需要 OS 协调的数据</td><td>绝大多数外设中断</td></tr>
+</tbody></table></div>
+<p>一类中断换来的是更短的入口延迟和更少的栈开销，代价是失去了与 OS 交互的能力。一个实用的判断标准是：<strong>如果这个中断处理完后需要“通知”任何任务，它就应该是二类中断</strong>。若确实需要一类中断的速度又要通知任务，常见做法是一类中断只做硬件动作并记录数据，再用软件触发一个低优先级的二类中断（在 Cortex-M 上可以挂起一个空闲的 NVIC 中断线），由后者调用 OS 服务。</p>
+
+<h2 id="lock">五、屏蔽中断的三对服务</h2>
+<p>OSEK OS 定义了三对屏蔽中断的服务，R22-11 原样保留，并在 §7.1.2.3 规定前两对在 <code>StartOS</code> 之前和 <code>ShutdownOS</code> 之后也必须可用（SWS_Os_00299，第 43 页）：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">服务</th><th scope="col">屏蔽范围</th><th scope="col">能否嵌套</th><th scope="col">区段内能否调用其他 OS 服务</th><th scope="col">CM4 上的典型实现</th></tr></thead><tbody>
+<tr><td><code>DisableAllInterrupts</code> / <code>EnableAllInterrupts</code></td><td>一类和二类全部</td><td>不能</td><td>不能（只能调用这三对服务本身）</td><td>置 / 清 PRIMASK</td></tr>
+<tr><td><code>SuspendAllInterrupts</code> / <code>ResumeAllInterrupts</code></td><td>一类和二类全部</td><td>能，需成对且按计数恢复</td><td>同上</td><td>保存原 PRIMASK 并计数</td></tr>
+<tr><td><code>SuspendOSInterrupts</code> / <code>ResumeOSInterrupts</code></td><td>只屏蔽二类</td><td>能</td><td>同上</td><td>把 BASEPRI 提到二类中断的最高级</td></tr>
+</tbody></table></div>
+<p>表中嵌套和服务限制规则已对照 <strong>ISO 17356-3（OSEK OS 2.2.3）</strong>与 AUTOSAR CP OS 规范核实<span class="ev ds">公开标准</span>：① <code>DisableAllInterrupts/EnableAllInterrupts</code> <strong>不支持嵌套</strong>，且临界区内严禁调用任何其他 OS API；② <code>SuspendAllInterrupts/ResumeAllInterrupts</code> 与 <code>SuspendOSInterrupts/ResumeOSInterrupts</code> 均通过内部计数<strong>支持嵌套</strong>，直到最外层 Resume 才恢复最初保存的中断状态（后者仅阻断 Cat2，放行 Cat1）；③ 若 Cat2 ISR 退出前未成对释放锁，AUTOSAR OS 自动清理并触发 <code>ErrorHook(E_OS_DISABLEDINT)</code>（§7.15，第 125 页）；多核下三对 API 均只作用于<strong>当前核</strong>。</p>
+<p>多核系统下，SWS_Os_00590–00594（第 93 页）规定这些服务<strong>只影响调用它的核</strong>。这一点决定了它们不能用于保护跨核共享的数据：CM4 上关中断，CM0+ 照常运行。</p>
+<p>第一节的问题出在第三对服务：<code>SuspendOSInterrupts</code> 只提高 BASEPRI 到二类中断的上界，一类中断照样能进来。所以任何被一类中断访问的数据，在任务或二类中断一侧都必须用 <code>SuspendAllInterrupts</code> 保护，或者重新设计成一类中断“只写”、其他上下文“只读”的单向结构，例如单生产者单消费者环形缓冲加内存屏障。</p>
+<p>在 CM0+ 上实现第三对服务要麻烦得多。Armv6-M 没有 BASEPRI，“只屏蔽二类中断”只能有两种做法：要么逐个清掉二类中断的 NVIC 使能位（ICER），退出时再按原状态恢复；要么退化成 PRIMASK，连一类中断一起屏蔽。前者开销随中断数增长，后者改变了语义。如果 OS 要在 CM0+ 上运行，必须查清供应商的做法。<span class="ev todo">待核实</span></p>
+
+<h2 id="source">六、中断源接口：只动中断控制器</h2>
+<p>R22-11 为每个二类中断提供三个接口（§7.14 第 123–124 页，§8.4.34–8.4.36 第 181–182 页）：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">接口（签名）</th><th scope="col">ID</th><th scope="col">规范要点</th><th scope="col">CYT2BL 上的候选硬件动作</th></tr></thead><tbody>
+<tr><td><code>StatusType EnableInterruptSource(ISRType ISRID, boolean ClearPending)</code></td><td>0x31</td><td>修改中断控制器寄存器使能该源；按 ClearPending 决定是否清挂起标志</td><td>置位该系统中断在本核的 <code>CPU_INT_VALID</code>，或置位 CPU 中断线的 NVIC 使能</td></tr>
+<tr><td><code>StatusType DisableInterruptSource(ISRType ISRID)</code></td><td>0x30</td><td>修改中断控制器寄存器禁止该源</td><td>清除 <code>CPU_INT_VALID</code> 或 NVIC 使能</td></tr>
+<tr><td><code>StatusType ClearPendingInterrupt(ISRType ISRID)</code></td><td>0x32</td><td>只清除中断控制器里的挂起标志（SWS_Os_00814）</td><td>NVIC 的 ICPR；外设自己的标志不在其内</td></tr>
+</tbody></table></div>
+<p>三者都是同步、可重入的，错误返回 <code>E_OS_ID</code>（不是二类中断）、<code>E_OS_CALLEVEL</code>（调用上下文错）、<code>E_OS_ACCESS</code>（调用者不拥有该中断）。对已禁止的源再禁止、对已使能的源再使能，扩展状态下返回 <code>E_OS_NOFUNC</code>，因为这对接口<strong>不支持嵌套</strong>（SWS_Os_00809）。规范第 123 页说明了它的两种用途：短时间屏蔽某个中断以保证数据一致，屏蔽期间的请求在使能后再处理；或者长时间忽略某个源（例如 CAN 驱动休眠期间），使能后只处理新请求。后一种用途应使用 <code>ClearPending=TRUE</code>。</p>
+<p>放到 CYT2BL 上，有两个细节：</p>
+<ul>
+<li><strong>“一个 ISRID”对应什么硬件？</strong>CYT2BL 的外设中断先经 CPUSS 归约到每核 8 根 CPU 中断线（<a href="../chip/c07.html#arch">c07 第三节</a>），多个系统中断可以共用一根线。如果 OS 以“系统中断”为单位建模 OsIsr，<code>DisableInterruptSource</code> 合理的实现是清该系统中断的 <code>CPU_INT_VALID</code>；如果以“CPU 中断线”为单位，禁止一个 ISRID 会连带禁止同一根线上的所有源。前者粒度合适，后者副作用大。<span class="ev todo">待核实</span>（以 OS 移植层说明为准）</li>
+<li><strong>“清挂起”不等于“清请求”。</strong>NVIC 只支持电平中断（<a href="../chip/c07.html#level">c07 第四节</a>）。外设标志不清，线就一直为高，NVIC 清掉挂起后立刻又会挂起。SWS_Os_00814 的注释也承认这一点：清挂起不保证请求真的被清掉，请求可能还需要在产生它的硬件单元里清除。所以在“长时间忽略”场景下，正确顺序是先让外设停止产生请求并清外设标志，再 <code>EnableInterruptSource(id, TRUE)</code>。</li>
+</ul>
+
+<h2 id="resource">七、资源与优先级天花板</h2>
+<p>资源（OsResource）是 OSEK 的同核互斥手段，使用优先级天花板协议：每个资源有一个天花板优先级，等于所有声明使用它的任务和中断中的最高优先级；任务获取资源时，其运行优先级立即被提高到天花板，因此其他使用者都无法抢占它，持有期间也就不会发生死锁或优先级反转。获取和释放用 <code>GetResource</code> / <code>ReleaseResource</code>，必须严格按后进先出的顺序嵌套。</p>
+<p>R22-11 对 OSEK 资源做了三处调整：</p>
+<ul>
+<li><strong>RES_SCHEDULER 不再自动存在</strong>（第 42 页）。OSEK 里它总是存在且具有最高任务优先级；AUTOSAR 把它当作普通资源，需要就自己配置。</li>
+<li><strong>资源不能跨核共享</strong>：OS 生成器发现一个资源被不同核上的任务或中断引用时必须报错（SWS_Os_00662，第 108 页）。跨核互斥只能用自旋锁。</li>
+<li><strong>资源类型</strong>由 <code>OsResourceProperty</code> 指定：<code>STANDARD</code>（普通资源）、<code>INTERNAL</code>（内部资源，任务运行时自动持有，用来实现“一组任务彼此不抢占”）、<code>LINKED</code>（另一个资源的别名，必须配 <code>OsResourceLinkedResourceRef</code>）（§10.2.22，第 250–251 页）。资源访问权限由 <code>OsResourceAccessingApplication</code> 授予。</li>
+</ul>
+<p>当中断也使用资源时（在 <code>OsIsrResourceRef</code> 里声明），天花板就进入中断级别。在 CM4 上，这通常意味着获取资源时把 BASEPRI 提到该中断的级别，从而屏蔽该级及以下的所有中断，同时让更高级别的中断照常响应。第一节的第二个问题正是这里出的错：SBC 中断处理函数间接使用了一个资源，但这个中断没有在 <code>OsIsrResourceRef</code> 里声明它，天花板只算到了任务层，任务持有资源时 SBC 中断照样能进来。OS 生成器只能根据配置计算天花板，<strong>配置漏写一个引用，保护就失效，而且不报错</strong>。</p>
+<p>资源和中断屏蔽相比，优点是只屏蔽“可能冲突的”那部分上下文，更高优先级的中断不受影响；缺点是需要在配置里如实声明所有使用者。对 HB-1 的 SPI 请求队列，合理的选择是：定义资源 RES_SPI4_QUEUE，使用者是相关任务、SPI 完成中断和 SBC 中断，三者都在配置里声明；一类的心跳捕获中断则完全不碰这个队列。</p>
+
+<h2 id="schm">八、BSW 的独占区：SchM_Enter / SchM_Exit</h2>
+<p>BSW 模块（包括 MCAL）不直接调用上面这些 OS 服务，而是调用 <code>SchM_Enter_&lt;bsnp&gt;_&lt;name&gt;()</code> 和对应的 <code>SchM_Exit</code>（SWS RTE 第 767 页给出完整命名模板），由 RTE 或 SchM 在集成时决定独占区的实现机制。SWS RTE 第 184–185 页列出了 <code>RteExclusiveAreaImplMechanism</code> 必须支持的取值：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">取值</th><th scope="col">机制</th><th scope="col">对应的 OS 手段</th><th scope="col">适合</th></tr></thead><tbody>
+<tr><td><code>ALL_INTERRUPT_BLOCKING</code></td><td>屏蔽全部中断</td><td>Suspend/ResumeAllInterrupts</td><td>独占区可能被一类中断访问</td></tr>
+<tr><td><code>OS_INTERRUPT_BLOCKING</code></td><td>只屏蔽 OS 中断</td><td>Suspend/ResumeOSInterrupts</td><td>最常见的默认选择</td></tr>
+<tr><td><code>OS_RESOURCE</code></td><td>OS 资源</td><td>Get/ReleaseResource，引用 <code>RteExclusiveAreaOsResourceRef</code></td><td>使用者都在同核，希望不影响更高优先级中断</td></tr>
+<tr><td><code>OS_SPINLOCK</code></td><td>OS 自旋锁</td><td>Get/ReleaseSpinlock</td><td>使用者分布在不同核</td></tr>
+<tr><td><code>NONE</code></td><td>不加任何保护，生成功能为空的接口</td><td>—</td><td>经分析确实不会并发访问</td></tr>
+<tr><td><code>RTE_PLUGIN</code></td><td>由 RTE 实现插件决定</td><td>—</td><td>特殊集成</td></tr>
+</tbody></table></div>
+<p>这张表给出了一个评审要点：<strong>一个 MCAL 模块的独占区用什么机制，是集成配置决定的，不是模块自己决定的</strong>。把一个默认 <code>OS_INTERRUPT_BLOCKING</code> 的独占区改成 <code>NONE</code> 可以省掉开中断关中断的开销，前提是证明该模块的所有接口只会从同一个任务、且不会从中断里被调用。真实项目里常见的坑是：某个 MCAL 驱动的接口最初只在任务里调用，后来有人在中断回调里也调了它，而独占区早已被优化成了 <code>NONE</code>。</p>
+<p>CYT2BL 上还有一个关联点：<a href="a02.html#dio-api">a02</a> 讲过，Dio 的单通道写可以用 <code>OUT_SET</code>/<code>OUT_CLR</code> 无锁完成，所以 Dio 实现在这颗芯片上通常不需要独占区；而 <code>Dio_WritePort</code>、某些 Port 运行期接口可能仍然需要。读供应商手册时，可以按“哪些接口声明了独占区”来判断它们的并发假设。</p>
+
+<h2 id="multicore">九、多核：自旋锁、StartCore 与 IOC</h2>
+<p>CYT2BL 有两颗核，但“芯片有两颗核”和“OS 跑在两颗核上”是两回事。<a href="../chip/c02.html#autosar">c02</a> 已经讨论过两种常见架构：两颗核都由 AUTOSAR OS 管理；或者 OS 只跑在 CM4 上，CM0+ 运行独立的启动与安全服务代码。前一种情况下本节的服务都会用到；后一种情况下，CM0+ 对 OS 来说是外部实体，核间交互走 IPC 驱动或供应商扩展，不走自旋锁和 IOC。本节先按标准讲清这些服务，再说它们在 CYT2BL 上的落地难点。</p>
+<h3>9.1 自旋锁</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">接口（签名）</th><th scope="col">ID / 同步 / 重入</th><th scope="col">要点（R22-11 §8.4.26–8.4.28，第 170–174 页）</th></tr></thead><tbody>
+<tr><td><code>StatusType GetSpinlock(SpinlockIdType SpinlockId)</code></td><td>0x19 / 同步 / 可重入</td><td>占用自旋锁；已被占用则忙等直到可用，不引起任务切换（SWS_Os_00687）。扩展状态下的错误：<code>E_OS_ID</code>、<code>E_OS_INTERFERENCE_DEADLOCK</code>（同核另一个任务已持有该锁）、<code>E_OS_NESTING_DEADLOCK</code>（嵌套顺序不对）、<code>E_OS_ACCESS</code></td></tr>
+<tr><td><code>StatusType ReleaseSpinlock(SpinlockIdType SpinlockId)</code></td><td>0x1a / 同步 / 可重入</td><td>释放；若获取时按 <code>OsSpinlockLockMethod</code> 加了中断锁，一并撤销（00696）。错误另有 <code>E_OS_STATE</code>（未被本任务持有）、<code>E_OS_NOFUNC</code>（应先释放另一个锁或资源）</td></tr>
+<tr><td><code>StatusType TryToGetSpinlock(SpinlockIdType SpinlockId, TryToGetSpinlockType* Success)</code></td><td>0x1b / 同步 / 可重入</td><td>尝试一次：成功返回 <code>TRYTOGETSPINLOCK_SUCCESS</code>，否则 <code>TRYTOGETSPINLOCK_NOSUCCESS</code>，两种情况都返回 <code>E_OK</code>（00705）；允许在关中断或持有资源时调用（00711/00712）</td></tr>
+</tbody></table></div>
+<p>规范第 104–108 页对自旋锁有几条重要约束：</p>
+<ul>
+<li>自旋锁只用于<strong>不同核</strong>之间。同核的任务或二类中断去拿一个同核其他对象已持有的锁，OS 必须报错（SWS_Os_00658/00659），因为这会造成永远的忙等。</li>
+<li>可以在任务和二类中断里调用，<strong>在一类中断里调用的行为未定义</strong>（第 107 页）。</li>
+<li>为避免“持锁的低优先级任务被同核高优先级任务抢占，而高优先级任务又在等同一把锁”的干扰死锁，可以用 <code>OsSpinlockLockMethod</code> 让 OS 在获取锁时自动加锁：<code>LOCK_ALL_INTERRUPTS</code>、<code>LOCK_CAT2_INTERRUPTS</code>、<code>LOCK_WITH_RES_SCHEDULER</code> 或默认的 <code>LOCK_NOTHING</code>（§10.2.30，第 260 页）。</li>
+<li>嵌套多个自旋锁必须遵守一个固定顺序，由 <code>OsSpinlockSuccessor</code> 配成链，链中不能有环，生成器负责检查（00660/00661/00666）。释放必须严格后进先出。</li>
+</ul>
+<h3>9.2 在 CYT2BL 上实现自旋锁的难点</h3>
+<p>自旋锁需要一个跨核可见的原子“测试并置位”操作。CM4（Armv7-M）有 LDREX/STREX，但它们依赖的独占监视器能否覆盖另一颗核的访问取决于总线设计；CM0+（Armv6-M）根本没有这对指令。<a href="../chip/c02.html#ipc">c02</a> 介绍的 IPC 通道提供了硬件保证的原子获取：读一次 <code>ACQUIRE</code> 就完成“尝试上锁并返回结果”，两核同时读只有一方成功。所以在这颗芯片上，OS 的跨核自旋锁很可能借助 IPC 通道实现，这属于 OS 供应商的移植实现，需要按其文档核实。<span class="ev todo">待核实</span>由此推出两个评审要点：OS 占用了哪几个 IPC 通道，应用和其他驱动就不能再用；IPC 通道只有 8 个，自旋锁数量受到硬件限制。</p>
+<h3>9.3 启动其他核与核间通信</h3>
+<p><code>void StartCore(CoreIdType CoreID, StatusType* Status)</code>（0x17，同步，不可重入，第 170 页）在 <code>StartOS</code> 之前调用，启动一个由 AUTOSAR OS 管理的核；<code>StartOS</code> 之后再调用返回 <code>E_OS_ACCESS</code>，对已启动的核返回 <code>E_OS_STATE</code>，出错时不调用 ErrorHook（00678/00679/00681）。在 CYT2BL 上它落到的硬件动作，就是 <a href="../chip/c02.html#cm4-ctrl">c02</a> 讲过的“写 CM4 向量表基址、改 <code>CPUSS_CM4_PWR_CTL</code>”。</p>
+<p>跨核激活任务和设置事件可以直接调用 <code>ActivateTask</code>、<code>SetEvent</code>（多核下已扩展为支持跨核，见表 7.2“对 OS 服务调用的改动概览”，第 91–92 页），也可以用 R22-11 新增的异步版本 <code>ActivateTaskAsyn</code>（0x33）和 <code>SetEventAsyn</code>（0x34）：错误不返回给调用者，只可能经错误钩子报告（第 183 页）。核间数据交换用 IOC（§7.10，第 109–119 页），由 RTE 在跨核的发送-接收通信中生成调用。中断屏蔽服务只影响本核（00590–00594），这一点在第五节已经强调过。</p>
+
+<h2 id="app">十、OS-Application 与保护</h2>
+<p>OS-Application 是任务、中断、报警、调度表、计数器的集合（§7.6，第 60–64 页），分为可信与非可信两类（<code>OsTrusted</code>，ECUC_Os_00115，第 221 页）：可信应用可以在特权模式下运行、不受内存与时间保护；非可信应用在非特权模式下运行，内存访问受限，时间行为受监控。每个应用有三种状态：<code>APPLICATION_ACCESSIBLE</code>、<code>APPLICATION_RESTARTING</code>、<code>APPLICATION_TERMINATED</code>（第 61 页）。应用被终止时，OS 终止其所有任务和中断、禁止其所有中断、停止其报警和调度表（SWS_Os_00447，第 63 页）。</p>
+<p>能用到哪些保护，取决于可扩展等级（表 7.4，第 119–120 页）：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">功能</th><th scope="col">SC1</th><th scope="col">SC2</th><th scope="col">SC3</th><th scope="col">SC4</th><th scope="col">硬件需求</th></tr></thead><tbody>
+<tr><td>OSEK OS、计数器接口、软件自由运行定时器、调度表、栈监控</td><td>有</td><td>有</td><td>有</td><td>有</td><td>—</td></tr>
+<tr><td>ProtectionHook</td><td>—</td><td>有</td><td>有</td><td>有</td><td>—</td></tr>
+<tr><td>时间保护</td><td>—</td><td>有</td><td>—</td><td>有</td><td>高优先级定时器中断</td></tr>
+<tr><td>全局时间 / 同步</td><td>—</td><td>有</td><td>—</td><td>有</td><td>全局时间源</td></tr>
+<tr><td>内存保护</td><td>—</td><td>—</td><td>有</td><td>有</td><td>MPU</td></tr>
+<tr><td>OS-Application</td><td>仅多核（00764）</td><td>仅多核（00764）</td><td>有</td><td>有</td><td>—</td></tr>
+<tr><td>服务保护、CallTrustedFunction</td><td>—</td><td>—</td><td>有</td><td>有</td><td>特权 / 非特权模式</td></tr>
+</tbody></table></div>
+<p>表 7.5 还规定了最低数量：SC3/SC4 至少支持 2 个 OS-Application；SC3/SC4 必须始终使用扩展状态（SWS_Os_00327，第 120 页）。</p>
+<p>保护违规时，OS 调用 <code>ProtectionHook</code>，它可以返回 <code>PRO_IGNORE</code>、<code>PRO_TERMINATETASKISR</code>、<code>PRO_TERMINATEAPPL</code>、<code>PRO_TERMINATEAPPL_RESTART</code> 或 <code>PRO_SHUTDOWN</code>（§7.8，第 80–82 页）；没有配置 ProtectionHook 时 OS 直接关断。内存违规的错误码是 <code>E_OS_PROTECTION_MEMORY</code>，时间违规是 <code>E_OS_PROTECTION_TIME</code>、<code>E_OS_PROTECTION_ARRIVAL</code>、<code>E_OS_PROTECTION_LOCKED</code>，陷阱是 <code>E_OS_PROTECTION_EXCEPTION</code>（第 125 页）。注意 OS 的错误不报给 Det 或 Dem，需要上报的话在钩子里自己做（§7.15，第 124 页）。</p>
+<p>落到 CYT2BL：OS 的内存保护通常使用 CM4 自带的 8 区域 MPU，在任务切换时重写；SMPU、PPU 按保护上下文工作，一般由启动代码和安全固件配置，与 OS 的任务切换无关（<a href="../chip/c17.html#autosar">c17</a>）。非可信应用若需要访问外设寄存器，可以通过 OS 的 <code>ReadPeripheral8/16/32</code>、<code>WritePeripheral8/16/32</code>、<code>ModifyPeripheral8/16/32</code> 服务（§7.13，第 122–123 页），OS 按 <code>OsPeripheralArea</code> 配置检查权限后代为访问。这条路径和 PPU 是两层不同的检查：OS 检查的是“这个应用能不能请求”，PPU 检查的是“当前保护上下文能不能访问这个外设”。</p>
+
+<h2 id="chip">十一、落到 CYT2BL：路由、编码与两级分发</h2>
+<p>一个二类中断从配置到硬件，要经过四次“翻译”：</p>
+<ol>
+<li><strong>归属</strong>：该系统中断交给哪颗核。OS 配置里体现为 OsIsr 所属的 OS-Application，以及该应用所在的核（<code>OsApplicationCoreRef</code>，第 224 页）。硬件上是该系统中断在两核 <code>CPUSS_CMx_SYSTEM_INT_CTLn</code> 中只有一侧 <code>CPU_INT_VALID=1</code>（<a href="../chip/c07.html#arch">c07</a>）。</li>
+<li><strong>中断线</strong>：接到该核 8 根 CPU 中断线中的哪一根（<code>CPU_INT_IDX</code>）。CM0+ 的 IRQ0、IRQ1 被系统调用占用，不能给应用（D1 表 19 脚注）。这是供应商扩展参数，或者由 OS 生成器自动分配。</li>
+<li><strong>优先级编码</strong>：OS 的中断优先级换算成 IPR 字节。CM4 实现 [7:5] 三位，逻辑级 p 写作 <code>p &lt;&lt; 5</code>；CM0+ 实现 [7:6] 两位，写作 <code>p &lt;&lt; 6</code>，只有 0–3 四级（D3 §12.6）。</li>
+<li><strong>写入时机</strong>：可编程优先级必须在 OS 启动前设好。EcuM 表 7.1（第 44 页）把 <code>EcuM_AL_SetProgrammableInterrupts</code> 列为 StartPreOS 的第一步，正是为了这件事；也有 OS 在 <code>StartOS</code> 内部自行完成。</li>
+</ol>
+<p>同一根 CPU 中断线上可以挂多个系统中断，CPU 只知道“某根线有请求”，要读 <code>CPUSS_CMx_INTk_STATUS</code> 才能知道是哪个系统中断（两级分发，<a href="../chip/c07.html#arch">c07 3.4 节</a>）。这对 OS 有两个影响：</p>
+<ul>
+<li><strong>同一根线上的源，硬件优先级相同。</strong>NVIC 的优先级是按 CPU 中断线设置的，所以 OS 配置里两个“优先级不同”的二类中断如果被分到同一根线上，实际优先级会被统一，这在生成器里应当报错或警告。CYT2BL 每核只有 8 根线，而 CM4 的 8 个优先级级别正好与之对应；CM0+ 扣掉 IRQ0/1 只剩 6 根线、4 个级别。</li>
+<li><strong>第一级分发由谁做。</strong>可以由 OS 的中断入口读 <code>INTk_STATUS</code> 再调用对应的 OsIsr，也可以把整根线建成一个 OsIsr，在里面自己分发。前者让每个系统中断都是独立的 OS 对象（能单独启停、单独做时间保护），后者更简单但粒度粗。真实项目里前一种更常见。</li>
+</ul>
+<div class="calc">纸面算例：同一张优先级表在两颗核上的编码  <span class="ev hyp">假想示例</span>
+OS 逻辑级（0 最高）：一类心跳捕获 1；OS 计数器 2；CAN 3；SPI 4；GPIO/IPC 5；PendSV 7
+CM4（[7:5]）：1→0x20  2→0x40  3→0x60  4→0x80  5→0xA0  7→0xE0
+  SuspendOSInterrupts：BASEPRI = 0x40（挡住级 2–7，放行级 0–1）
+若把同一张表搬到 CM0+（[7:6]，0–3 四级）：
+  直接写 p&lt;&lt;5：级 1 → 0x20，硬件只保留 [7:6] → 0x00 = 级 0，与保留给故障的最高级相同
+  级 2 → 0x40 = 级 1；级 3 → 0x60 → 0x40 = 级 1，与 OS 计数器并列
+  级 5 → 0xA0 → 0x80 = 级 2；级 7 → 0xE0 → 0xC0 = 级 3
+  结果：CAN 与 OS 计数器同级，GPIO 与 SPI 不再区分 —— 必须按 CM0+ 的 4 级重新规划，而不是截位</div>
+
+<h2 id="hb1">十二、课堂板 HB-1：一套中断与锁方案</h2>
+<p>下面为 HB-1 构造一套 OS 方案。<span class="ev hyp">假想示例</span>前提：OS 只运行在 CM4 上（单核 OS），CM0+ 运行独立的启动与服务代码，两核之间经 IPC 通信；可扩展等级取 SC3，划分两个 OS-Application。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">对象</th><th scope="col">类别 / 归属</th><th scope="col">系统中断（D1 表 18）</th><th scope="col">CM4 线 / 逻辑级</th><th scope="col">使用的资源 / 锁</th></tr></thead><tbody>
+<tr><td>心跳捕获（TCPWM，COPA_ALIVE）</td><td>CATEGORY_1 / 可信应用</td><td>所用 TCPWM 计数器的中断</td><td>IRQ1 / 1</td><td>不访问任何共享队列；只写单向环形缓冲</td></tr>
+<tr><td>OS 计数器</td><td>CATEGORY_2 / 可信应用</td><td>所选定时器</td><td>IRQ2 / 2</td><td>—</td></tr>
+<tr><td>CAN0 通道 0（CANA）</td><td>CATEGORY_2 / 可信应用</td><td>57（通道 0 中断线 0，按 c07 的归纳公式，需回表核对）</td><td>IRQ3 / 3</td><td>CAN 驱动的独占区</td></tr>
+<tr><td>SCB4 SPI 完成</td><td>CATEGORY_2 / 可信应用</td><td>92</td><td>IRQ4 / 4</td><td>RES_SPI4_QUEUE</td></tr>
+<tr><td>GPIO 端口 2（SBC_INT_N）</td><td>CATEGORY_2 / 可信应用</td><td>23</td><td>IRQ5 / 5</td><td>RES_SPI4_QUEUE</td></tr>
+<tr><td>IPC 回执（CM0+ → CM4）</td><td>CATEGORY_2 / 可信应用</td><td>0–7 中的一个 IPC 中断结构</td><td>IRQ5 / 5</td><td>—</td></tr>
+<tr><td>任务 T_SBC（读 SBC 状态）</td><td>可信应用</td><td>—</td><td>任务优先级高</td><td>RES_SPI4_QUEUE</td></tr>
+<tr><td>任务 T_FLASH（外部 Flash 读写）</td><td>可信应用</td><td>—</td><td>任务优先级中</td><td>RES_SPI4_QUEUE</td></tr>
+<tr><td>任务 T_FUNC（功能逻辑）</td><td>非可信应用</td><td>—</td><td>任务优先级低</td><td>只通过 RTE 访问数据</td></tr>
+</tbody></table></div>
+<p>这张表落实了第一节问题的三条修正：</p>
+<ol>
+<li>RES_SPI4_QUEUE 的使用者在配置里完整声明（两个任务、SPI 完成中断、GPIO 中断），天花板为逻辑级 4，持有时 BASEPRI 提到 0x80，SPI 和 GPIO 中断都进不来，CAN、OS 计数器和心跳捕获照常响应。</li>
+<li>一类的心跳捕获中断不再碰 SPI 队列，只把时间戳写进一个单生产者单消费者的环形缓冲；需要判断“SPI 卡住”的逻辑移到任务里。</li>
+<li>一类中断不调用任何 OS 服务。若捕获后要唤醒某个任务，就挂起一个空闲 CPU 中断线上的软件中断（例如本表未使用的 IRQ6），由它作为二类中断调用 <code>SetEvent</code>。</li>
+</ol>
+<p>GPIO 中断与 IPC 回执共用逻辑级 5，可以接到同一根 IRQ5 上，由第一级分发区分；这样做的前提是它们不需要不同的优先级。非可信的 T_FUNC 所在应用的数据段要按 MPU 的 2 的幂对齐（<a href="a08.html#hb1">a08 第 10.3 节</a>）。SBC 中断还可以作为 DeepSleep 的唤醒源，这时它必须在“负责唤醒的那颗核”上启用，见 <a href="../chip/c07.html#hb1">c07 第八节</a>与 <a href="a14.html">a14</a>。</p>
+<p>启动顺序（假想集成）：CM0+ 启动代码完成芯片基础设置并释放 CM4 → CM4 启动代码建立 C 运行环境 → <code>EcuM_Init</code>：<code>EcuM_AL_SetProgrammableInterrupts</code> 写入各 CPU 中断线的 IPR 字节和 <code>CPUSS_CM4_SYSTEM_INT_CTLn</code> 路由 → 初始化各驱动 → <code>StartOS</code>。路由和优先级在任何外设中断被使能之前写好，避免第一次中断按复位默认优先级进入。</p>
+
+<h2 id="vendor">十三、标准与供应商实现的边界</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">话题</th><th scope="col">标准规定</th><th scope="col">依赖供应商（常见差异类型）</th></tr></thead><tbody>
+<tr><td>中断源与优先级</td><td>OsIsr 只有类别、周期、资源引用、代码位置和时间保护</td><td>中断源编号、硬件优先级参数的名称与编码；是否自动分配 CPU 中断线；一类中断是否必须高于二类</td></tr>
+<tr><td>中断屏蔽服务</td><td>三对服务存在且只影响本核；StartOS 前可用</td><td>用 PRIMASK、BASEPRI 还是逐个关使能实现；CM0+ 上的“只挡二类”怎么做</td></tr>
+<tr><td>中断源接口</td><td>只动中断控制器；不支持嵌套</td><td>以系统中断还是 CPU 中断线为粒度；动的是 CPU_INT_VALID 还是 NVIC 使能</td></tr>
+<tr><td>上下文切换</td><td>不规定</td><td>PendSV/SVC 的使用与优先级；栈的组织</td></tr>
+<tr><td>自旋锁</td><td>接口、错误码、锁方法、嵌套顺序</td><td>底层原子操作：独占指令、IPC 通道或其他硬件</td></tr>
+<tr><td>内存保护</td><td>按段保护、ProtectionHook 的返回选项</td><td>使用 MPU 的哪些区域；子区域；与 SMPU/PPU 的关系</td></tr>
+<tr><td>独占区</td><td>RTE 定义的六种机制</td><td>默认机制；生成器是否检查调用上下文</td></tr>
+</tbody></table></div>
+<p>判断依据与 <a href="a02.html#vendor">a02</a> 相同：在 SWS 第 10 章能找到 <code>ECUC_Os_nnnnn</code> 编号的是标准参数，找不到的是扩展。OS 的扩展参数尤其多，迁移到另一家 OS 时，中断优先级、中断源和栈的配置几乎都要重做。</p>
+
+<h2 id="lab">十四、动手：优先级编码与临界区选择</h2>
+<div class="lab" id="os-lab">
+<h3>14.1 优先级编码检查</h3>
+<p>下表是一份<span class="ev hyp">假想示例</span>的中断分配，故意埋了三处问题。修改各列后点击“检查”，工具会给出每颗核的 IPR 字节、可用的 BASEPRI 阈值和发现的问题。</p>
+<div class="table-wrap"><table class="regtbl" id="pr-table"><thead><tr><th scope="col">中断</th><th scope="col">核</th><th scope="col">类别</th><th scope="col">逻辑级（0 最高）</th><th scope="col">CPU 中断线</th></tr></thead><tbody></tbody></table></div>
+<div class="lab-row"><button type="button" id="pr-run">检查</button><button type="button" id="pr-reset">恢复初始表</button></div>
+<output id="pr-out" class="lab-out" aria-live="polite">点击“检查”查看结果。</output>
+<h3>14.2 临界区机制选择</h3>
+<p>勾选共享数据的所有访问者，工具给出建议的 OS 手段和对应的 <code>RteExclusiveAreaImplMechanism</code> 取值。</p>
+<div class="lab-row"><label><input type="checkbox" id="cs-task" checked> 同核任务</label><label><input type="checkbox" id="cs-isr2" checked> 同核二类中断</label><label><input type="checkbox" id="cs-isr1"> 同核一类中断</label><label><input type="checkbox" id="cs-other"> 另一颗核</label><label><input type="checkbox" id="cs-svc"> 区段内需调用 OS 服务</label><button type="button" id="cs-run">给出建议</button></div>
+<output id="cs-out" class="lab-out" aria-live="polite">勾选访问者后点击“给出建议”。</output>
+<noscript><p>脚本已关闭。纸面版本：初始表的三处问题是 ① IPC 回执与 GPIO 端口 2 共用 IRQ5 但逻辑级不同；② CM0+ 使用了 IRQ1；③ CM0+ 上一类中断（级 3）低于二类中断（级 2）。CM4 编码为 逻辑级 &lt;&lt; 5，二类最高级为 2 时 BASEPRI = 0x40。临界区：有另一核访问者用自旋锁（OS_SPINLOCK）；有一类中断访问者用 SuspendAllInterrupts（ALL_INTERRUPT_BLOCKING）；只有任务与二类中断时用资源（OS_RESOURCE）或 SuspendOSInterrupts（OS_INTERRUPT_BLOCKING）。</p></noscript>
+</div>
+
+<h2 id="reentry-lab">进阶实战：跨任务竞态与防重入铁律（含调用栈动画）</h2>
+<p>理解了 AUTOSAR OS 的优先级天花板、<code>OsResource</code> 和 <code>SchM_Enter</code> 后，来看两个真实车载异步软件栈（例如 OTA 多节点扇出路由器与周期调度器 <span class="ev hyp">假想示例</span>）最容易翻车的并发/重入现场：</p>
+<div class="ota-analogy">
+  <span class="tag">大白话秒懂：什么是“同步回调递归爆栈”？怎么用一个布尔锁消灭它？</span>
+  <p>想象一个包工头 <code>Drive()</code> 要按顺序给 4 个节点发任务。如果节点驱动很快（例如测试桩或带缓冲的同步接口），它在 <code>Write()</code> 还没返回前就当场调了完成回调 <code>OnDone()</code>。如果 <code>OnDone()</code> 又傻傻地直接再去调 <code>Drive()</code>，就会变成 <strong>Drive → Write → OnDone → Drive → Write → OnDone……</strong>——就像自己给自己打嵌套电话，打 200 次栈就炸了，还直接违反车规 <strong>MISRA-C Rule 17.2（禁止递归）</strong>！</p>
+  <p>解法极其优雅：只加一个标志位 <strong><code>driving = TRUE</code></strong>！当 <code>OnDone()</code> 发现 <code>driving</code> 正在跑，就<strong>只记下 <code>cbPending = TRUE</code> 立刻退栈</strong>；等外层 <code>while(driving)</code> 循环自己顺手把下一棒接下去，调用栈深度永远定死在 <strong>3 层</strong>！</p>
+</div>
+
+<figure class="diagram inline-svg" role="img" aria-label="同步回调防重入锁存与异步硬件唤醒 UML 双时序对比图：左侧在 driving=TRUE 期间同步回调只置位 cbPending 立即返回，外层 while 循环继续发下一节点，零递归；右侧异步节点返回 PENDING 后 Drive 退栈释放 CPU，稍后周期任务或中断回调重新唤起 Drive">
+<svg viewBox="0 0 880 250" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="a9dA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#70d5d0"/></marker>
+    <marker id="a9dW" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#f2c18b"/></marker>
+  </defs>
+  <rect width="880" height="250" fill="#0d1726" rx="8"/>
+  <g font-size="11" fill="#e6f0f8">
+    <rect x="16" y="14" width="414" height="222" rx="8" fill="#102033" stroke="#8fe3c5"/>
+    <text x="223" y="34" text-anchor="middle" font-weight="700" fill="#8fe3c5">情形 A：同步回调（driving 锁存 → 零递归，栈深恒定 3 层）</text>
+    <text x="86" y="56" text-anchor="middle" fill="#9bd8ff" font-weight="700">Drive() 循环</text>
+    <text x="330" y="56" text-anchor="middle" fill="#f2c18b" font-weight="700">节点 / 回调</text>
+    <line x1="86" y1="64" x2="86" y2="220" stroke="#2c4461" stroke-dasharray="4 4"/>
+    <line x1="330" y1="64" x2="330" y2="220" stroke="#2c4461" stroke-dasharray="4 4"/>
+    <rect x="78" y="72" width="16" height="136" fill="rgba(61,219,217,.22)" stroke="#3ddbd9"/>
+    <line x1="94" y1="90" x2="328" y2="90" stroke="#70d5d0" stroke-width="1.6" marker-end="url(#a9dA)"/><text x="210" y="83" text-anchor="middle">driving=TRUE → Write(节点 A)</text>
+    <line x1="328" y1="122" x2="96" y2="122" stroke="#f2c18b" stroke-width="1.6" marker-end="url(#a9dW)"/><text x="210" y="115" text-anchor="middle" fill="#ffe1bd">同步调 OnDone → 见 driving=TRUE 只置 cbPending!</text>
+    <line x1="94" y1="158" x2="328" y2="158" stroke="#70d5d0" stroke-width="1.6" marker-end="url(#a9dA)"/><text x="210" y="151" text-anchor="middle">Write 返回后，while 顺手发 Write(节点 B)</text>
+    <text x="223" y="206" text-anchor="middle" font-size="10.5" fill="#8fe3c5">✔ 绝不重入 Drive() · 满足 MISRA-C Rule 17.2</text>
+
+    <rect x="450" y="14" width="414" height="222" rx="8" fill="#102033" stroke="#72c8ff"/>
+    <text x="657" y="34" text-anchor="middle" font-weight="700" fill="#9bd8ff">情形 B：异步硬件（退栈让出 CPU，完成回调再唤起）</text>
+    <text x="520" y="56" text-anchor="middle" fill="#9bd8ff" font-weight="700">Drive()</text>
+    <text x="764" y="56" text-anchor="middle" fill="#70d5d0" font-weight="700">真实 Flash / SPI 驱动</text>
+    <line x1="520" y1="64" x2="520" y2="220" stroke="#2c4461" stroke-dasharray="4 4"/>
+    <line x1="764" y1="64" x2="764" y2="220" stroke="#2c4461" stroke-dasharray="4 4"/>
+    <rect x="512" y="72" width="16" height="46" fill="rgba(114,200,255,.22)" stroke="#72c8ff"/>
+    <line x1="528" y1="88" x2="762" y2="88" stroke="#70d5d0" stroke-width="1.6" marker-end="url(#a9dA)"/><text x="644" y="81" text-anchor="middle">Write(节点 A) → 返回 PENDING</text>
+    <text x="598" y="138" text-anchor="middle" font-size="10.5" fill="#aabbd0">driving=FALSE 立刻退栈 → OS 照常调度其他任务！</text>
+    <rect x="512" y="154" width="16" height="48" fill="rgba(114,200,255,.22)" stroke="#72c8ff"/>
+    <line x1="762" y1="166" x2="530" y2="166" stroke="#f2c18b" stroke-width="1.6" marker-end="url(#a9dW)"/><text x="646" y="159" text-anchor="middle" fill="#ffe1bd">12 ms 后硬件完成 → OnDone() 重新唤起 Drive()</text>
+    <line x1="528" y1="194" x2="762" y2="194" stroke="#70d5d0" stroke-width="1.6" marker-end="url(#a9dA)"/><text x="644" y="188" text-anchor="middle">推进 Write(节点 B)</text>
+  </g>
+</svg>
+<figcaption>图 5：同步回调防重入锁存与异步退栈唤醒 UML 双时序对比图 <span class="ev hyp">假想示例</span>。同时注意跨任务串行化：若诊断入口在 10 ms 任务，而刷写 <code>MainFunction</code> 在 5 ms 任务，共享状态变量必须放进同一任务或用 <code>OsResource / SchM_Enter</code> 保护（仅保护共享内存，绝不在临界区内调阻塞硬件等待！）。</figcaption>
+</figure>
+
+<section class="lab ota-lab" id="a09-lab-o03" aria-labelledby="a09-lab-o03-h">
+  <h3 id="a09-lab-o03-h">交互动画实验室：Drive 调度器与实时调用栈深度对比机</h3>
+  <p>先点 <strong>“❌ 无保护（同步递归爆栈）”</strong> 连点推进微步，亲眼看右边调用栈一层层叠爆红灯；再切 <strong>“✅ driving 锁存（同步安全）”</strong> 或 <strong>“✅ 异步真硬件（退栈等待）”</strong> 对比为什么栈深永远稳如泰山！</p>
+  <div class="ota-ctrl">
+    <button type="button" id="o3-m-naive" class="bad">❌ 无保护（同步递归爆栈）</button>
+    <button type="button" id="o3-m-sync" class="pri active">✅ driving 锁存（同步安全）</button>
+    <button type="button" id="o3-m-async" class="pri">✅ 异步真硬件（退栈等待）</button>
+    <button type="button" id="o3-m-fail" class="warn">⚡ S2 写入故障（中途拦截）</button>
+    <button type="button" id="o3-step" class="pri">推进微步 ▶</button>
+    <button type="button" id="o3-irq" class="warn" disabled>🔔 触发硬件异步完成回调</button>
+    <button type="button" id="o3-reset">⟲ 重置实验</button>
+  </div>
+  <div class="ota-grid-eq">
+    <div>
+      <div class="ota-stage" id="o3-stage"></div>
+      <div class="ota-badges" id="o3-kv"></div>
+    </div>
+    <div>
+      <div style="font-size:13px;color:#9bb6d1;margin-bottom:5px;font-weight:700">实时 CPU 函数调用栈（越往上栈越深！）</div>
+      <div class="stack-box" id="o3-stack" aria-label="函数调用栈可视化"></div>
+      <div class="ota-explain" id="o3-note" style="margin-top:10px" aria-live="polite"></div>
+    </div>
+  </div>
+</section>
+
+<h2 id="debug">十五、排障：症状、证据、下一步</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">症状</th><th scope="col">先看的证据</th><th scope="col">下一步</th></tr></thead><tbody>
+<tr><td>受保护的数据偶尔被破坏</td><td>所有访问者清单：是否有一类中断或另一颗核</td><td>按第五节与第九节换用能覆盖所有访问者的机制</td></tr>
+<tr><td>资源保护对某个中断无效</td><td>该中断的 <code>OsIsrResourceRef</code> 是否声明了该资源；生成的天花板值</td><td>补全引用；读回持有资源时的 BASEPRI</td></tr>
+<tr><td>配置的中断优先级与预期不符</td><td>NVIC IPR 字节的实际读值；该中断所在的 CPU 中断线上还有谁</td><td>按第十一节的编码规则核对；同一线上的源优先级必然相同</td></tr>
+<tr><td>同一份配置在 CM0+ 上表现不同</td><td>CM0+ 的 IPR 只实现 [7:6]</td><td>按 4 级重新规划，不要截位</td></tr>
+<tr><td>OS 错误钩子报 <code>E_OS_CALLEVEL</code> 或 <code>E_OS_DISABLEDINT</code></td><td>调用 OS 服务的上下文：一类中断、中断屏蔽区段内</td><td>把 OS 调用移出一类中断或屏蔽区段</td></tr>
+<tr><td><code>GetSpinlock</code> 返回 <code>E_OS_INTERFERENCE_DEADLOCK</code></td><td>同核是否有另一个任务或二类中断持有同一把锁</td><td>自旋锁只用于跨核；同核用资源；或配置锁方法</td></tr>
+<tr><td><code>EnableInterruptSource</code> 后中断立即进入且无新事件</td><td>外设自身的标志是否已清；ClearPending 参数</td><td>先清外设标志，再以 ClearPending=TRUE 使能（SWS_Os_00814 注释）</td></tr>
+<tr><td>禁止一个中断源后，另一个外设的中断也不来了</td><td>OsIsr 的粒度：是否以 CPU 中断线为单位</td><td>核对 OS 移植层的中断源模型</td></tr>
+<tr><td>非可信应用访问自己的数据触发 <code>E_OS_PROTECTION_MEMORY</code></td><td>该应用数据段的对齐与 MPU 区域配置</td><td>见 <a href="a08.html#hb1">a08 第 10.3 节</a></td></tr>
+<tr><td>启动后第一次中断按错误优先级进入</td><td>IPR 与路由在何时写入；EcuM_AL_SetProgrammableInterrupts 是否实现</td><td>确保在任何外设中断使能前完成</td></tr>
+<tr><td>中断处理完后主循环“卡死”</td><td>外设请求标志是否在 ISR 中清除</td><td>NVIC 只支持电平中断，见 <a href="../chip/c07.html#level">c07 第四节</a></td></tr>
+</tbody></table></div>
+
+<h2 id="quiz">十六、自测</h2>
+<div class="quiz">
+<details><summary>1. R22-11 的 OsIsr 容器里有没有标准的“中断优先级”参数？</summary><p>没有。标准参数只有 OsIsrCategory、OsIsrPeriod、OsIsrResourceRef、OsMemoryMappingCodeLocationRef 和 OsIsrTimingProtection 子容器。中断源和优先级是供应商扩展参数，必须查生成结果确认最终写入 IPR 的字节。</p></details>
+<details><summary>2. 一个变量被任务、二类中断和一类中断共享，用 SuspendOSInterrupts 保护够吗？</summary><p>不够。它只屏蔽二类中断，一类中断照样能进来。应使用 SuspendAllInterrupts，或者把结构改成一类中断单向写入。</p></details>
+<details><summary>3. 为什么资源不能用来保护两颗核之间共享的数据？</summary><p>资源基于本核的优先级天花板，只能阻止本核其他上下文；SWS_Os_00662 还要求生成器拒绝跨核引用同一资源的配置。跨核互斥用自旋锁。</p></details>
+<details><summary>4. 在 CM0+ 上实现 SuspendOSInterrupts 有什么困难？</summary><p>Armv6-M 没有 BASEPRI，无法用一个阈值只屏蔽二类中断。只能逐个清除二类中断的 NVIC 使能并在退出时恢复，或退化为 PRIMASK 连一类中断一起屏蔽。</p></details>
+<details><summary>5. ClearPendingInterrupt 调用后中断为什么还会再次进入？</summary><p>SWS_Os_00814 规定它只清中断控制器里的挂起标志。CYT2BL 的 NVIC 只支持电平中断，外设标志不清，请求线一直为高，挂起位会立即重新置起。必须在外设里清除请求。</p></details>
+<details><summary>6. HB-1 上 GPIO 端口 2 与 IPC 回执能否共用一根 CPU 中断线？</summary><p>可以，前提是它们的 OS 优先级相同，因为 NVIC 按线设置优先级；由第一级分发读 INTk_STATUS 区分来源。若需要不同优先级，就必须分到不同的线。</p></details>
+</div>
+
+<h2 id="sources">十七、来源与边界</h2>
+<p class="source">AUTOSAR CP R22-11：<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_OS.pdf">SWS OS</a>（§7.1 第 41–43 页；§7.6 第 60–64 页；§7.7 第 64–80 页；§7.8 第 80–82 页；§7.9.7–7.9.9 第 91–93 页；§7.9.28–7.9.29 第 104–108 页；§7.10 第 109–119 页；§7.11 第 119–120 页；§7.13–7.15 第 122–125 页；§8.4.25–8.4.28 第 170–174 页；§8.4.34–8.4.38 第 181–183 页；§10.2.9 第 221–224 页；§10.2.17 第 238–242 页；§10.2.22 第 250–251 页；§10.2.30 第 260 页）；<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_RTE.pdf">SWS RTE</a>（第 184–185、767、1027–1028 页）；<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_ECUStateManager.pdf">SWS ECU State Manager</a>（表 7.1 第 44 页）。</p>
+<p class="source">Infineon：Architecture TRM 002-19314 Rev.*J §12（中断路由、NVIC 位宽、电平中断）；Datasheet 002-28876 Rev.*J 表 18、表 19 及脚注。芯片侧详解见 <a href="../chip/c07.html">c07</a>、<a href="../chip/c02.html">c02</a>、<a href="../chip/c17.html">c17</a>；最小系统见 <a href="../minimum/s04.html">s04</a>、<a href="../minimum/s05.html">s05</a>；双核启动分析见 <a href="../practice/p02.html">p02</a>。</p>
+<p class="source">假想与待核实：HB-1 的任务、中断、优先级、CPU 中断线、应用划分与资源均为假想示例。待核实项：一类中断必须高于二类的约束；三对中断屏蔽服务的嵌套与服务限制（OSEK 原文）；PendSV 用法；CM0+ 上“只挡二类”的实现；中断源接口的粒度；跨核自旋锁的底层实现与占用的 IPC 通道；CAN 中断号公式。实际工程以所用 OS 的用户手册、移植说明和生成代码为准。</p>
+
+<div class="pager"><a href="a08.html">← 内存分段与 MemMap</a><a class="nx" href="a10.html">SPI、串行外设与片选 →</a></div></main></div></body></html>

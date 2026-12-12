@@ -1,0 +1,169 @@
+<!doctype html><html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>从按键到屏幕 · 卷 01 | i.MX6ULL 学习手册</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/viz.css">
+<link rel="stylesheet" href="../assets/iviz.css">
+<link rel="stylesheet" href="../assets/anim2.css">
+<link rel="stylesheet" href="../assets/anim.css">
+<link rel="stylesheet" href="../assets/cpu3.css">
+<link rel="stylesheet" href="../assets/ikit.css">
+<link rel="stylesheet" href="../assets/doc-compat.css">
+<link rel="stylesheet" href="../assets/mobile.css">
+<script src="../assets/readmode.js"></script>
+<script src="../assets/ikit.js" defer></script>
+<script src="../assets/anime.iife.min.js" defer></script>
+<script src="../assets/viz.js" defer></script>
+<script src="../assets/iviz.js" defer></script>
+<script src="../assets/anim2.js" defer></script>
+<script src="../assets/cpu3.js" defer></script>
+<script src="../assets/cpu-cycle.js" defer></script>
+<script src="../assets/catalog.js" defer></script>
+<script src="../assets/sidebar.js" defer></script>
+</head><body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+    <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+    <div class="spacer"></div>
+    <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home hide-sm" href="../juan/j01.html">☰ 本卷目录</a>
+  <a class="home" href="../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+<aside id="sidebar" data-root="../" data-page="docs/course-03.html"></aside>
+<main class="doc">
+  <div class="doc-kicker">卷 01<span>·</span>机器与指令<span>·</span>01.04</div>
+  <h1>从按键到屏幕</h1>
+  <p class="lede">你按下键盘上的「A」，屏幕上出现一个「A」，感觉是瞬时的。但这一瞬间里，信号穿过了机械触点、GPIO、中断控制器、驱动、输入子系统、终端行规程、你的程序、显示控制器，至少六次内存拷贝、两次特权级切换。这一课把这条链子走一遍——不是为了背流程，而是为了建立一个以后天天要用的直觉：任何一次「用户看到的结</p>
+  <div class="doc-chips">
+    <span class="hot">◆ 一读</span>
+    <span>纯读约 1 小时</span>
+    <span>左侧是本卷目录</span>
+    <span>理论为主 · 实作可跳</span>
+  </div>
+
+
+
+    
+    
+
+    <div class="anim2" data-json='{"title":"从按键到屏幕","hint":"逐帧看数据怎么走，可暂停单步","kind":"flow","nodes":[{"k":"硬件 FIFO"},{"k":"驱动缓冲"},{"k":"输入子系统队列"},{"k":"行规程/图形栈"},{"k":"应用 read()"}],"frames":[{"i":0,"d":"控制器内部小缓冲，几字节"},{"i":1,"d":"中断里读出，组包"},{"i":2,"d":"evdev 环形队列，按设备排队"},{"i":3,"d":"终端做行编辑，图形栈做事件分发"},{"i":4,"d":"拷进用户空间，这次是「跨特权级」拷贝"}]}'></div>
+
+    <div class="viz" data-kind="pipe" data-title="一次按键的七段旅程" data-sub="每一段都可能成为瓶颈；排查时先定位落在哪一段" data-json='{"stages":[{"n":"触点","d":"机械闭合，抖动 1~5ms","c":"gray"},{"n":"GPIO/控制器","d":"电平变化，产生中断或进报告","c":"cy"},{"n":"驱动","d":"读状态、去抖、组包","c":"cy"},{"n":"输入子系统","d":"evdev 事件队列","c":"vi"},{"n":"终端/图形栈","d":"行规程 → 应用 read()","c":"vi"},{"n":"你的程序","d":"处理、调用 write","c":"or"},{"n":"显示","d":"合成、送帧、面板刷新 16ms","c":"gr"}],"note":"注意：真正「慢」的通常不是 CPU 算得慢，而是一段在等（等去抖、等轮询、等一帧、等锁）。这就是为什么排障第一步是分段计时，不是盯代码。"}'></div>
+
+    <div class="card">
+      <h4>这一课要回答的问题</h4>
+      <p>① 按一下键，硬件怎么把「按下」变成数字？② 为什么键盘需要「去抖」？③ 内核里那条数据经历了几个缓冲区？④ 为什么有时候输入会「延迟一下才出现」？⑤ 我怎么测量每一段花了多久？</p>
+    </div>
+
+    <h2 id="s1">1. 直觉：一次跨省快递</h2>
+
+    <p>你在网上下单（按键），包裹经过卖家仓库（驱动）、区域分拣中心（输入子系统）、城市配送站（终端/图形栈）、快递员（你的程序），最后到你手上（屏幕）。每一站都有「卸货—扫描—装车」，也就是内存拷贝与状态更新。</p>
+
+    <p><b>类比的失效处</b>：快递每一站都可能丢件、需要签收确认；而计算机这条链路是<b>流式的</b>——不会等上一段完全签收才发下一段，中断可以在任何时刻插入，多个输入可以并发排队。所以链路更像「传送带 + 分流器」，不是「接力棒」。</p>
+
+    <h2 id="s2">2. 硬件上：一个按键就是一个开关</h2>
+
+    <p>键盘按键本质是一个机械触点：按下时两个金属片接触。问题在于金属有弹性，闭合瞬间会在几毫秒内反复弹跳十几次——如果直接读电平，你会看到「按下、松开、按下、松开」的抖动。</p>
+
+    <table>
+      <thead><tr><th>现象</th><th>硬件处理</th><th>软件处理</th></tr></thead>
+      <tbody>
+        <tr><td>触点抖动 1–5ms</td><td>RC 滤波（电容 + 电阻）</td><td>去抖：连续两次采样间隔 ≥ 5ms 且状态一致才算有效</td></tr>
+        <tr><td>空闲电平不确定</td><td>上拉电阻把线拉高；按下接地变低</td><td>配置 GPIO 内部上拉</td></tr>
+        <tr><td>多个键同时按</td><td>矩阵扫描（行列扫描）</td><td>扫描周期决定最大同时按键数</td></tr>
+        <tr><td>USB 键盘</td><td>主机每 1ms 轮询一次（全速）</td><td>HID 报告描述符解析</td></tr>
+      </tbody>
+    </table>
+
+    <p>「GPIO 按键 + 中断」在嵌入式里最常见的配置是：按键接 GPIO，配置为双边沿中断，驱动里起一个定时器做 5–20ms 去抖，超时后再确认状态。<b>你在开发板上点一个键没反应，八成是这两步之一没做对。</b></p>
+
+    <h2 id="s3">3. 软件上：数据被搬了几次</h2>
+
+    <div class="viz" data-kind="flow" data-title="内核里的三段缓冲" data-sub="每一次拷贝都是一次「谁拥有这份数据」的交接" data-json='{"steps":[{"n":"硬件 FIFO","d":"控制器内部小缓冲，几字节"},{"n":"驱动缓冲","d":"中断里读出，组包"},{"n":"输入子系统队列","d":"evdev 环形队列，按设备排队"},{"n":"行规程/图形栈","d":"终端做行编辑，图形栈做事件分发"},{"n":"应用 read()","d":"拷进用户空间，这次是「跨特权级」拷贝"}],"note":"最后一步最关键：read() 要把数据从内核空间复制到用户空间，因为进程不能直接访问内核内存。这一次拷贝是隔离的代价，也是零拷贝技术想省掉的东西。"}'></div>
+
+    <p>为什么这么多层？因为每一层解决一个问题：驱动管硬件差异，输入子系统管设备抽象，终端管「行编辑/回显/信号」，应用只管拿到字符。分层的代价是拷贝，收益是每一层都能独立替换——换成 USB 键盘、串口终端、触摸屏，上层代码一行不改。</p>
+
+    <h2 id="s4">4. 延迟账：到底慢在哪一段</h2>
+
+    <div class="viz" data-kind="bars" data-title="一次按键到屏幕的耗时（量级）" data-sub="人的感知阈值约 100ms；超过就会有「卡」的感觉" data-json='{"items":[{"n":"机械触点","v":5,"unit":"ms","c":"gray"},{"n":"去抖","v":10,"unit":"ms","c":"cy"},{"n":"USB 轮询","v":1,"unit":"ms","c":"cy"},{"n":"内核处理","v":0.2,"unit":"ms","c":"vi"},{"n":"应用处理","v":1,"unit":"ms","c":"vi"},{"n":"显示一帧","v":16,"unit":"ms","c":"or"},{"n":"面板响应","v":10,"unit":"ms","c":"gr"}],"note":"加起来约 40ms。如果体感是「卡了半秒」，那问题不在这一段链路，而在排队：CPU 被别的任务占着、或者某一层在等锁。"}'></div>
+
+    <p>这张表给了一个非常实用的排障原则：<b>先算总账，再找异常项。</b>如果实测 40ms，符合预期，别优化；如果实测 500ms，先怀疑「等」而不是「算」。</p>
+
+    <h2 id="s5">5. 实验：把这条链路看穿</h2>
+
+    <pre><code># ① 看输入设备与事件（板子或带 X 的虚拟机上）
+ls /dev/input/
+[board] evtest /dev/input/event0        # 按键时能看到 event: type 1 code 30 value 1
+
+# ② 看一次程序到底调了哪些系统调用
+strace -e trace=read,write,ioctl cat   # 敲键盘，看 read 的返回与内容
+
+# ③ 看内核给这个输入设备的抽象
+cat /proc/bus/input/devices
+
+# ④ 量化：用 evtest 时间戳算「按下到事件」的间隔
+[board] evtest /dev/input/event0 | ts '%.s'</code></pre>
+
+    <p>第 ② 条命令的输出最能建立直觉：你敲一个字符，<code>cat</code> 那边的 <code>read()</code> 就返回一次，返回值的字节数就是这次读到的长度。<b>「输入」在程序眼里就是「read 有返回值了」</b>，没有任何魔法。</p>
+
+    <h2 id="s6">6. 三条常见误解</h2>
+
+    <div class="viz" data-kind="compare" data-title="关于输入链路的误解" data-sub="左边是直觉，右边是实际" data-json='{"bad":{"t":"想当然","items":["按键信号是「直接」送到程序的","延迟来自 CPU 算得慢","屏幕显示是即时的，程序写完就出现在眼前"]},"good":{"t":"实际","items":["中间隔着驱动、子系统、终端、多次缓冲与两次态切换","延迟主要来自等（去抖、轮询、帧同步、锁），CPU 计算只占百分之一量级","显示有帧缓冲与刷新周期，程序写完只是「交给合成器」，还要等一个 vsync"]},"note":"「等 vs 算」这个区分，是性能分析的第一课。后面第 23 课会用 perf 把这两类时间分别量化。"}'></div>
+
+    <h2 id="s7">7. 自测与动手</h2>
+
+    <div class="q"><span class="n">1</span><p>为什么按键需要去抖？不去抖会看到什么现象？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>机械触点在闭合瞬间会弹跳多次（1–5ms 内十几次），不去抖会读成「按了很多次」，表现为一次按键输入多个字符。</p>
+    </div></details>
+
+    <div class="q"><span class="n">2</span><p>从内核缓冲到用户空间，数据为什么要复制一次？能不能不复制？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>因为用户进程不能直接访问内核地址空间（页表里那块标了仅内核可访问）。可以不复制，但要改映射（如 mmap 环形缓冲、零拷贝方案），代价是复杂性与安全边界。</p>
+    </div></details>
+
+    <div class="q"><span class="n">3</span><p>体感「输入延迟半秒」，你会先查哪一段？为什么？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>先查「等」：CPU 占用、锁竞争、驱动里的忙等、显示 vsync。因为按量级算，正常链路只有几十毫秒，半秒的差值不可能来自正常的拷贝与计算。</p>
+    </div></details>
+
+    <div class="q"><span class="n">4</span><p><code>evtest</code> 里的 type/code/value 分别是什么？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>type 是事件类别（1=按键，2=相对移动，3=绝对坐标），code 是具体键码（30 对应 KEY_A），value 是状态（1 按下，0 松开，2 重复）。</p>
+    </div></details>
+
+    <div class="q"><span class="n">5</span><p>为什么显示要等 vsync，而不是写完立刻刷？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>面板按固定帧率逐行扫描，非同步写入会造成撕裂（上半屏新帧、下半屏旧帧）。等 vsync 是把「什么时候写」对齐到面板的刷新节拍。</p>
+    </div></details>
+
+    <div class="steps">
+      <ol>
+        <li>在虚拟机上跑 <code>strace -e read,write cat</code>，敲几个字符，观察 read 的返回。</li>
+        <li>板子上 <code>evtest</code> 看按键事件，记录按下到事件打印的间隔。</li>
+        <li>画一张自己的链路图，标出每一段的「缓冲区」在哪。</li>
+        <li>估一下你手机上一次点击的总延迟，指出最可能的两段。</li>
+      </ol>
+    </div>
+
+    <div class="note">
+      <b>下一课预告</b>
+      P0 到此结束，你已经有三个基础直觉：机器只会照抄指令、0/1 是两个电压区间、任何结果都是一条流水线。P1 从最小的零件开始造机器：第 04 课看一个 MOS 管怎么变成开关，一个开关怎么变成一个「非门」。
+    </div>
+
+  
+    <div class="iviz" data-kind="steps" data-iviz="1" data-json='{"title":"一次按键，五个人接力","hint":"点下一步走一格","note":"这条链上任何一环慢了，人就会觉得「卡」；任何一环丢了，按键就「没反应」。","steps":[{"t":"① 电平变化","d":"手指按下，GPIO 引脚电压从 3.3V 掉到 0V，机械触点还会有几十毫秒抖动。"},{"t":"② 硬件检测","d":"GPIO 控制器发现电平跳变，置位中断标志，向 GIC 拉一条中断线。"},{"t":"③ 内核接手","d":"CPU 跳到中断向量，驱动上半部清标志、记时间戳，把后续工作推到下半部。"},{"t":"④ 变成事件","d":"输入子系统把这次中断翻译成「键码 + 按下/抬起」，塞进 evdev 队列。"},{"t":"⑤ 应用消费","d":"应用 read 到事件、更新界面、请求重绘，GPU 把新帧送到屏幕。"}]}'></div>
+  
+
+<nav class="pager">
+  <a href="course-02.html"><span>← 上一篇</span><b>一个字节能装什么</b></a>
+  <a class="nx" href="course-04.html"><span>下一篇 →</span><b>一个开关能做什么</b></a>
+</nav>
+<footer class="doc-foot">本篇属于《i.MX6ULL · 从比特到产品》十四卷主线，共 113 篇。左侧是本卷篇目；「动手 / 实作」段落默认折叠，右下角可一键展开。</footer>
+</main>
+</div>
+</body></html>

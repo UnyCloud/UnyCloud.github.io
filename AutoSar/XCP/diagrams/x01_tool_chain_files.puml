@@ -1,0 +1,46 @@
+@startuml
+!include _style.puml
+top to bottom direction
+skinparam ranksep 24
+skinparam nodesep 18
+title 图 1-3 · ECU 标定工程文件流 (C 源码到合入新 HEX)
+
+artifact "C 源码 / 模型代码\nVzcTorqueLim, VzcMotorSpd" as SRC
+component "编译器 + 链接器 + 链接脚本\n决定每个符号最终地址" as CC
+
+artifact "<b>.elf</b>\n符号表 + DWARF" as ELF
+artifact "<b>.hex / .s19</b>\n烧录镜像 含 EPK" as HEX
+artifact "<b>.map</b>\n段与符号清单" as MAP
+
+component "A2L 更新器\n读 ELF 回填 ECU_ADDRESS\n写入 EPK" as UPD
+artifact "<b>.a2l</b>\n地址 类型 换算 IF_DATA" as A2L
+
+node "VZC-1 ECU\n烧录 .hex 运行\n0x7A0 / 0x7A1" as ECU
+component "CANape 在线标定\n校验 EPK 改工作页" as TOOL
+
+artifact "<b>.dcm / .cdfx</b>\n变量名 + 物理值 无地址" as PAR
+component "参数合入工具\n物理值转原始字节写入 HEX" as MERGE
+artifact "<b>新 .hex</b>\n量产基线 + 新标定\n重算 CRC 与 EPK" as NEWHEX
+
+SRC --> CC : 编译
+CC --> ELF
+CC --> HEX
+CC --> MAP
+ELF --> UPD : 符号与地址
+MAP ..> UPD : 交叉核对
+UPD --> A2L
+HEX --> ECU : 刷写
+A2L --> TOOL : 变量字典
+TOOL <--> ECU : XCP 只传地址与字节
+TOOL --> PAR : 导出
+PAR --> MERGE
+A2L --> MERGE : 换算与地址
+MERGE --> NEWHEX : 复刷 PFlash
+
+ELF -[hidden]right-> HEX
+HEX -[hidden]right-> MAP
+
+legend right
+  ELF / HEX / A2L 必须来自同一次链接, EPK 为指纹
+endlegend
+@enduml

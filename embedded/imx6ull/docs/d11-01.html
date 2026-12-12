@@ -1,0 +1,153 @@
+<!doctype html><html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>oops 现场还原：寄存器、栈回溯、反汇编定位到行 · 卷 11 | i.MX6ULL 学习手册</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/viz.css">
+<link rel="stylesheet" href="../assets/iviz.css">
+<link rel="stylesheet" href="../assets/anim2.css">
+<link rel="stylesheet" href="../assets/anim.css">
+<link rel="stylesheet" href="../assets/cpu3.css">
+<link rel="stylesheet" href="../assets/ikit.css">
+<link rel="stylesheet" href="../assets/doc-compat.css">
+<link rel="stylesheet" href="../assets/mobile.css">
+<script src="../assets/readmode.js"></script>
+<script src="../assets/ikit.js" defer></script>
+<script src="../assets/anime.iife.min.js" defer></script>
+<script src="../assets/viz.js" defer></script>
+<script src="../assets/iviz.js" defer></script>
+<script src="../assets/anim2.js" defer></script>
+<script src="../assets/cpu3.js" defer></script>
+<script src="../assets/cpu-cycle.js" defer></script>
+<script src="../assets/catalog.js" defer></script>
+<script src="../assets/sidebar.js" defer></script>
+</head><body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+    <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+    <div class="spacer"></div>
+    <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home hide-sm" href="../juan/j11.html">☰ 本卷目录</a>
+  <a class="home" href="../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+<aside id="sidebar" data-root="../" data-page="docs/d11-01.html"></aside>
+<main class="doc">
+  <div class="doc-kicker">卷 11<span>·</span>调试与可观测<span>·</span>11.03</div>
+  <h1>oops 现场还原：寄存器、栈回溯、反汇编定位到行</h1>
+  
+  <div class="doc-chips">
+    <span class="hot">★ 排障绝技</span>
+    <span>读 1h · 破案演练 2h</span>
+    <span>含真实 Oops 破案互动诊所</span>
+    <span>左侧是本卷目录</span>
+  </div>
+
+<details class="lab-embed" open>
+  <summary><span class="pill">破案演练</span><span>互动诊所：在真实 ARM Oops 日志里点出 3 条破案线索</span><span class="tip">亲手从 NULL pointer dereference at 00000014 定位到出错 C 代码行</span><a class="open-full" href="../viz/oops-lab.html" target="_blank" onclick="event.stopPropagation()">↗ 全屏玩</a></summary>
+  <iframe src="../viz/oops-lab.html" loading="lazy" style="height:620px" title="Kernel Oops 现场破案交互诊所"></iframe>
+</details>
+
+<p class="lead">内核崩了不会给你断点，只给你一段文字：<code>Unable to handle kernel NULL pointer dereference at virtual address 00000000</code>，加一串 <code>PC is at ...</code>、<code>LR is at ...</code>、几行 <code>[&lt;addr&gt;] func+0x..</code>，最后一行 <code>Code: e5900000 ...</code>。</p>
+
+<p>这段文字足够定位到「源文件第几行、哪个指针是空的」——前提是你会按顺序读它。</p>
+
+<h2 id="s1">先玩一下：把 oops 的寄存器搬到反汇编上</h2>
+
+<p>点「单步」。右侧寄存器会随每一行变化，<code>PC</code> 指到哪一行，那一行就是出事的地方。</p>
+
+<div class="ikit" data-type="code" data-json='{"title":"从 PC 定位到出错指令","badge":"code",
+"regs":[{"n":"PC","v":"0xBF04_21A8"},{"n":"LR","v":"0xBF04_2194"},{"n":"R3","v":"0x0000_0000"},{"n":"CPSR","v":"0x6000_0013"}],
+"lines":[
+{"c":"bf042194: push {r4, lr}","set":{"LR":"0xBF04_2194"},"note":"函数入口，保存返回地址。CPSR 的 mode 位显示当时处于 SVC 模式。"},
+{"c":"bf042198: ldr r4, [pc, #8]   ; r4 = dev->base","set":{"R3":"0x0000_0000"},"note":"取 dev 指针。若 dev 是 NULL，后面必崩。"},
+{"c":"bf04219c: mov r3, #0","set":{"R3":"0x0000_0000"},"note":"准备写入的值。"},
+{"c":"bf0421a0: str r3, [r4, #4]   ; ← oops 的 PC","set":{"PC":"0xBF04_21A0"},"note":"写地址 r4+4。R3=0 说明 dev 为空——空指针写。"},
+{"c":"bf0421a4: pop {r4, pc}","set":{"PC":"0xBF04_2194"},"note":"正常返回路径，但这次走不到了。"}]}'></div>
+
+<p>上面这段是「读法演示」，地址与指令是示意的。真实的流程是：<code>PC</code> 值 → 在 <code>vmlinux</code> 里 <code>addr2line</code> → 得到 <code>file:line</code> → 回去看那一行的变量。</p>
+
+<h2 id="s2">一、oops 的六段，各有用途</h2>
+
+<table>
+<thead><tr><th>字段</th><th>含义</th><th>怎么用</th></tr></thead>
+<tbody>
+<tr><td>故障描述</td><td>NULL deref / paging request / alignment 等</td><td>先判断是「访问了不该访问的地址」还是「指令本身非法」</td></tr>
+<tr><td>virtual address</td><td>出错时访问的地址</td><td>0x0 → 空指针；0xfffffff0 之类 → 野指针/负偏移</td></tr>
+<tr><td>PC is at</td><td>出错指令地址 + 符号 + 偏移</td><td>定位「哪一行代码」</td></tr>
+<tr><td>LR is at</td><td>调用者返回地址</td><td>回溯上一层</td></tr>
+<tr><td>Call trace</td><td>栈回溯（函数 + 偏移）</td><td>还原调用链，找「谁传了空指针」</td></tr>
+<tr><td>Code:</td><td>出错指令前后的机器码</td><td>反汇编对照；也可用 <code>scripts/decodecode</code></td></tr>
+</tbody></table>
+
+<div class="ikit" data-type="drag" data-json='{"title":"定位 oops 的六步","badge":"drag",
+"items":[{"id":"pc","text":"读 PC 与故障地址，判断类型"},{"id":"sym","text":"用 addr2line 把 PC 换成 file:line"},{"id":"code","text":"打开源码，看那一行的指针来源"},{"id":"trace","text":"读 Call trace，找调用者与参数"},{"id":"asm","text":"必要时反汇编 vmlinux，核对寄存器用途"},{"id":"fix","text":"修完再跑同一场景，确认不再复现"}],
+"answer":["pc","sym","code","trace","asm","fix"],
+"explain":"先「是什么错」，再「哪一行」，再「谁传进来的」。顺序反了就会在错误的函数里改半天。"}'></div>
+
+<p>一个实用细节：<code>func+0x1c/0x2a0</code> 这种偏移是相对函数入口的，<code>addr2line -f -e vmlinux 0xbf0421a0</code> 能直接给出行号；如果没有调试信息，就只剩函数名与偏移，只能靠反汇编硬看。<strong>所以产品必须保留一份带符号的 vmlinux</strong>，与固件版本一一对应。</p>
+
+<h2 id="s3">二、常见四类根因</h2>
+
+<ul>
+  <li><b>空指针</b>：<code>dev</code> 还没赋值就用了；probe 失败路径没清理；<code>of_node</code> 为空。</li>
+  <li><b>野指针 / use-after-free</b>：<code>kfree</code> 后继续用；并发下对象被另一个线程释放。开启 <code>CONFIG_DEBUG_KMEMLEGS</code>/KASAN 能提前抓到。</li>
+  <li><b>栈溢出</b>：内核栈通常 8 KB（ARM 32 位可能是 8 KB），大数组 + 深递归就爆。症状常是「随机在某处崩溃」，回溯看起来毫无关联。</li>
+  <li><b>硬件访问</b>：时钟没开就读写寄存器 → 总线错误（External abort），这类 oops 的地址往往是正常的寄存器地址，但硬件没响应。</li>
+</ul>
+
+<div class="cal warn"><span class="h">oops ≠ panic</span>oops 通常只杀死当前进程（<code>panic_on_oops=0</code> 时），系统还能跑；panic 会停住或重启。所以「崩溃后系统还在，但某个功能不工作了」也是 oops，别以为没日志就没问题，去 <code>dmesg</code> 里翻。</div>
+
+<div class="cal tip"><span class="h">掉电前最后的日志</span>配置 <code>pstore</code>/<code>ramoops</code> 后，崩溃前的 dmesg 会留在内存里，重启后从 <code>/sys/fs/pstore/</code> 读出。<code>panic_timeout</code> 配合看门狗，能把「死机无日志」变成「有现场」。</div>
+
+<h2 id="s3b">三、真实命令三连招：从 Oops 日志 30 秒算出 C 代码第几行</h2>
+<p><strong>大白话类比</strong>：Kernel Oops 就像飞机失事后的「黑匣子录音」。新手看到满屏十六进制会害怕，老手永远只做三步：</p>
+<pre><code># 第 1 步：若是内核自身崩了（PC 在 0x80xxxxxx），直接用 addr2line 查 vmlinux
+$ arm-linux-gnueabihf-addr2line -f -e vmlinux 0x80124a2c
+__vfs_write
+/home/ubuntu/linux-imx/fs/read_write.c:488
+
+# 第 2 步：若是自己写的 .ko 模块崩了（PC is at myled_write+0x28/0x64 [myled]）
+# 直接反汇编带源码行号的 .ko（编译时 Makefile 加 ccflags-y := -g）
+$ arm-linux-gnueabihf-objdump -d -S myled.ko | grep -A 18 "&lt;myled_write&gt;:"
+00000000 &lt;myled_write&gt;:
+    ...
+    24:  e5900070   ldr  r0, [r0, #112]   ; 取出 filp-&gt;private_data（值为 0!）
+    28:  e5902014   ldr  r2, [r0, #20]    ; &lt;-- 正好对上 +0x28 和崩溃地址 0x00000014!
+
+# 第 3 步：懒人神器——内核自带脚本一键把整段 Oops 翻译成带源码行号的可读日志
+$ ./scripts/decode_stacktrace.sh vmlinux . &lt; oops.log</code></pre>
+<p><strong>记住一个专家级小技巧</strong>：看到 <code>Unable to handle kernel NULL pointer dereference at virtual address 00000014</code>，地址不是 <code>0</code> 而是很小的数字（比如 <code>0x14</code> = 20），<strong>99% 是某个结构体指针为 NULL，代码访问了它偏移 20 字节处的成员</strong>（<code>dev-&gt;gpiod</code>）！</p>
+
+<h2 id="s4">动手（可选）：故意造一次 oops</h2>
+
+<div class="cal q"><span class="h">只在 🔧 实作模式展开</span>需要板子；没有板子可只读上面的读法。</div>
+
+<ol>
+  <li>写一个模块，在 <code>open</code> 里 <code>*(int *)0 = 1;</code>，<code>insmod</code> 后 <code>cat /dev/xxx</code>。</li>
+  <li><code>dmesg</code> 里拿到 PC 与 Call trace，用 <code>addr2line</code> 定位到你写的那一行。</li>
+  <li>把空指针改成 <code>dev->field</code>（<code>dev</code> 未初始化），看故障地址从 0x0 变成一个小偏移——这就是「结构体成员偏移」的线索。</li>
+  <li>再写一个栈上 16 KB 数组的函数，观察 <code>stack overflow</code> 或莫名其妙的崩溃。</li>
+</ol>
+
+<h2 id="s5">离开这一篇，你应该能</h2>
+
+<ul class="qa">
+  <li>按六段读一份 oops，并说出 <code>PC is at</code> 与 <code>Code:</code> 各自的用途。</li>
+  <li>用 <code>addr2line</code> 把地址换成行号，并说明为什么需要保留 vmlinux。</li>
+  <li>区分空指针、UAF、栈溢出、总线错误四类根因的典型症状。</li>
+</ul>
+
+<p>如果崩溃发生在「串口还没输出」的极早期，oops 根本不会出现。这时候只能靠 JTAG 把 CPU 按停——下一篇。</p>
+
+
+<nav class="pager">
+  <a href="course-ch13.html"><span>← 上一篇</span><b>调试与排障工具箱</b></a>
+  <a class="nx" href="d11-02.html"><span>下一篇 →</span><b>JTAG 与 Ozone：停核、看页表、单步走启动链</b></a>
+</nav>
+<footer class="doc-foot">本篇属于《i.MX6ULL · 从比特到产品》十四卷主线，共 113 篇。左侧是本卷篇目；「动手 / 实作」段落默认折叠，右下角可一键展开。</footer>
+</main>
+</div>
+</body></html>

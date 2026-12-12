@@ -1,0 +1,36 @@
+@startuml
+!include _style.puml
+title A2L 描述文件生成、地址更新与 XCP 联调链路
+
+package "固件构建流水线 (CI / 本地编译)" {
+  rectangle "C 源码\n标定量 const volatile\n观测量 static / global" as CSRC
+  rectangle "编译器 + 链接器\n生成 ELF / DWARF 调试符号" as ELF
+  rectangle "A2L 模板 + ASAP2 工具\n(Updater / Vector ASAP2)" as A2LGEN
+}
+
+database "VZC1_Cal.a2l\n(符号名 <-> 地址/公式/IF_DATA)" as A2L
+database "VZC1_App.hex\n(Flash 初始镜像)" as HEX
+
+package "上位机标定环境 (CANape / pyXCP)" {
+  component "符号解析器\n查找变量地址与 COMPU_METHOD" as PARSE
+  component "XCP Master\n构造 CTO/DTO 字节流" as XM
+}
+
+rectangle "ECU 从站 (VZC-1)\n仅认识纯内存地址 0x7000_2010" as ECU
+
+CSRC --> ELF
+ELF --> A2LGEN : 提取变量虚拟地址与类型
+ELF --> HEX : objcopy 生成烧录镜像
+A2LGEN --> A2L : 刷新 SYMBOL_LINK 地址
+
+A2L --> PARSE
+HEX --> PARSE : 离线核对 Flash 基准值
+PARSE --> XM : "TorqueLimit -> 0x80081020\n物理值 * 0.1 = Raw"
+XM <--> ECU : "XCP 报文只传 0x80081020 与 Raw 字节\n绝不传变量名！"
+
+note bottom of ECU
+  黄金铁律：
+  ELF 重编译后哪怕只加了一行代码，变量地址就可能漂移！
+  A2L 必须与刷入 ECU 的 HEX 同源同步，否则读/写全错位。
+end note
+@enduml

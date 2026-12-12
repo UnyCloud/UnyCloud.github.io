@@ -1,0 +1,509 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Active、Sleep、DeepSleep、Hibernate、唤醒和保持"><title>c14 电源和低功耗 | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="deep.css"><link rel="stylesheet" href="../shared/v3-stage.css"><script src="../shared/v3-stage.js" defer></script><script src="wave2b-v3.js" defer></script><script src="c14.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script>  <script src="../shared/v4-wave-labs.js" defer></script>
+</head>
+<body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录"><header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ 芯片专题</a><a class="home" href="../index.html">⌂ 总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell"><aside id="sidebar" aria-label="芯片与模块原理"><div class="vol-h">芯片与模块原理 · 18 章</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li>
+<li><a href="c01.html"><span class="no">c01</span><span>芯片总览与框图</span></a></li>
+<li><a href="c02.html"><span class="no">c02</span><span>双核与核间通信</span></a></li>
+<li><a href="c03.html"><span class="no">c03</span><span>内存和地址空间</span></a></li>
+<li><a href="c04.html"><span class="no">c04</span><span>复位与启动</span></a></li>
+<li><a href="c05.html"><span class="no">c05</span><span>时钟树</span></a></li>
+<li><a href="c06.html"><span class="no">c06</span><span>GPIO 和 HSIOM</span></a></li>
+<li><a href="c07.html"><span class="no">c07</span><span>中断与异常</span></a></li>
+<li><a href="c08.html"><span class="no">c08</span><span>CAN FD</span></a></li>
+<li><a href="c09.html"><span class="no">c09</span><span>SCB：UART / SPI / I²C</span></a></li>
+<li><a href="c10.html"><span class="no">c10</span><span>LIN 与 CXPI</span></a></li>
+<li><a href="c11.html"><span class="no">c11</span><span>TCPWM</span></a></li>
+<li><a href="c12.html"><span class="no">c12</span><span>SAR ADC</span></a></li>
+<li><a href="c13.html"><span class="no">c13</span><span>DMA 与触发</span></a></li>
+<li><a href="c14.html" class="active" aria-current="page"><span class="no">c14</span><span>电源和低功耗</span></a></li>
+<li><a href="c15.html"><span class="no">c15</span><span>看门狗与故障</span></a></li>
+<li><a href="c16.html"><span class="no">c16</span><span>Flash 编程和 OTA 基础</span></a></li>
+<li><a href="c17.html"><span class="no">c17</span><span>安全与保护</span></a></li>
+<li><a href="c18.html"><span class="no">c18</span><span>RTC、Smart I/O、eFuse、其他资源</span></a></li>
+</ol><div class="vol-nav"><a href="../index.html">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">芯片与模块原理 · c14</div><h1>c14 · 电源和低功耗：一块单 3.3 V 板子怎样睡、怎样醒</h1><p class="lede">供电引脚与片内稳压器、BOD/OVD/LVD 监测、六种功耗模式与两种“非模式”状态、Hibernate 的三次写入。再用课堂板 HB-1 逐个检查：哪些唤醒源在这块板上真正可用，SBC 断电与 MCU 休眠该怎么选。</p>
+<div class="notice"><strong>证据范围：</strong>电源结构、模式定义、电流与时间参数、寄存器字段来自公开的原厂资料（版本见文末）。课堂板 HB-1 的供电与连线据一份真实原理图改写为假想板卡；SBC 的行为只按“系统基础芯片”的一般职责描述，不对应任何具体型号。睡眠策略的比较是教学示例，不代表任何产品的实际做法。没有执行任何构建或板级测量。</div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#v3-c14-microscope">🔬 00 V3 显微镜：双核协同 DeepSleep 与 Hibernate IO 冻结剧场</a></li>
+<li><a href="#why">本篇解决什么问题</a></li>
+<li><a href="#concept">一句话概念与资料</a></li>
+<li><a href="#supply">供电引脚与片内稳压器</a></li>
+<li><a href="#monitor">电压监测：BOD、OVD、LVD</a></li>
+<li><a href="#modes">功耗模式总览</a></li>
+<li><a href="#deep">DeepSleep：进入条件与保持</a></li>
+<li><a href="#hib">Hibernate：三次写入与复位式唤醒</a></li>
+<li><a href="#numbers">电流与时间：数量级</a></li>
+<li><a href="#regs">寄存器入口</a></li>
+<li><a href="#powerup">上电、复位与 SBC 的配合</a></li>
+<li><a href="#lvd">用 LVD 在掉电前保存数据</a></li>
+<li><a href="#budget">HB-1 睡眠电流预算</a></li>
+<li><a href="#wake-restore">醒来之后的恢复清单</a></li>
+<li><a href="#board">课堂板 HB-1：供电与唤醒源逐项检查</a></li>
+<li><a href="#strategy">三种“关机”方式的取舍</a></li>
+<li><a href="#lab">动手：唤醒源检查器</a></li>
+<li><a href="#multicore">双核一起睡</a></li>
+<li><a href="#myths">五个常见误区</a></li>
+<li><a href="#autosar">AUTOSAR 关联</a></li>
+<li><a href="#debug">排障：症状与证据</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#source">来源与边界</a></li>
+</ol></nav>
+
+
+  <section id="v4-lab-c14-pwr" class="v4-wave-lab lab" aria-label="c14 · 四级电源域功耗阶跃对数示波器"></section>
+<h2 id="v3-c14-microscope">零、电源显微镜：双核协同 DeepSleep 与 Hibernate IO 冻结剧场</h2>
+<div class="v3-hero-badges">
+  <span class="v3-pill">🔬 CM4 + CM0+ 双核同睡 → 电源域关闭显微镜</span>
+  <span class="v3-pill">⚡ 3 套真微安深睡 / 单核没睡电流 18mA / Hibernate 锁死 IO 剧本</span>
+  <span class="v3-pill">📐 深色 PlantUML 功耗状态机 (180%放大)</span>
+  <span class="v3-pill warn">🛡 休眠与唤醒恢复审计器</span>
+</div>
+
+<div id="c14-pwr-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ① · 双核 DeepSleep 协同门控 &amp; Hibernate IO 解冻显微镜</h3>
+    <span class="ev ds">Datasheet §3.4 · TRM §19 Power Modes</span>
+  </div>
+  <div class="v3-controls">
+    <label for="c14-sc" style="color:#9cb8d4;font-size:.88rem">低功耗剧本：</label>
+    <select id="c14-sc">
+      <option value="ok">✅ 真深睡：CM4 经 IPC 协调 CM0+ 双核同时 SLEEPDEEP+WFI → 降至数十 µA！</option>
+      <option value="one_core_awake">💥 惨案 1：只让 CM4 执行 WFI，CM0+ 还在跑空循环 → 压根没进 DeepSleep，电流 18 mA！</option>
+      <option value="hib_freeze">💥 惨案 2：Hibernate 醒来走复位重跑 main()，忘了清 FREEZE_IO → 所有引脚死锁无输出！</option>
+    </select>
+    <button type="button" id="c14-auto" class="v3-btn primary">▶ 自动慢放休眠</button>
+    <button type="button" id="c14-next" class="v3-btn">下一拍 →</button>
+    <button type="button" id="c14-reset" class="v3-btn">重置</button>
+  </div>
+  <div class="v3-svg-stage" aria-label="双核电源模式协同动画">
+    <svg viewBox="0 -8 680 180" width="680" height="180" role="img" aria-label="CYT2BL CM4 与 CM0+ 双核协同 DeepSleep 与 Hibernate IO 解冻显微镜">
+      <defs><marker id="c14m-cy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#3DDBD9"/></marker></defs>
+      <path id="w-c14-1" d="M 186 84 L 246 84" fill="none" stroke="#60A5FA" stroke-width="3" class="v3-wire idle" marker-end="url(#c14m-cy)"/>
+      <path id="w-c14-2" d="M 436 84 L 494 84" fill="none" stroke="#3DDBD9" stroke-width="3" class="v3-wire idle" marker-end="url(#c14m-cy)"/>
+      <path id="w-c14-3" d="M 580 130 L 580 154 L 340 154 L 340 130" fill="none" stroke="#34D399" stroke-width="2.4" class="v3-wire idle" marker-end="url(#c14m-cy)"/>
+      <rect x="14"  y="36" width="172" height="94" rx="10" fill="#13253A" stroke="#60A5FA" stroke-width="1.6"/>
+      <text x="100" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#93C5FD">应用核 CM4</text>
+      <text x="100" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">停外设 + SLEEPDEEP</text>
+      <text x="100" y="110" text-anchor="middle" font-size="10" fill="#8FE3C5">发 IPC 协同信号</text>
+      <rect x="248" y="36" width="188" height="94" rx="10" fill="#1E1736" stroke="#A78BFA" stroke-width="1.6"/>
+      <text x="342" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#C4B5FD">安全核 CM0+</text>
+      <text x="342" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">双核都睡才切电源域!</text>
+      <text x="342" y="110" text-anchor="middle" font-size="10" fill="#FF9F9F">一核醒=整片不真睡</text>
+      <g id="b-c14-pwr"><rect x="496" y="36" width="170" height="94" rx="10" fill="#132F26" stroke="#34D399" stroke-width="1.6"/>
+        <text x="581" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#6EE7B7">SRSS 电源/IO 域</text>
+        <text x="581" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">DeepSleep / Hibernate</text>
+        <text x="581" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">醒来重锁 PLL / 解冻IO</text></g>
+      <g id="c14-orb" class="v3-orb" style="opacity:0">
+        <rect x="-54" y="-13" width="108" height="26" rx="13" fill="#156B70" stroke="#8FE3C5" stroke-width="2"/>
+        <text id="c14-orb-txt" x="0" y="4" text-anchor="middle" font-size="10.5" font-weight="700" font-family="Consolas,monospace" fill="#FFFFFF">待命</text>
+      </g>
+    </svg>
+    <small id="c14-svg-cap" class="v3-svg-caption">待命</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="c14-m-cm4"><small>CM4 状态</small><strong>—</strong></div>
+    <div class="v3-metric" id="c14-m-cm0"><small>CM0+ 状态</small><strong>—</strong></div>
+    <div class="v3-metric" id="c14-m-mode"><small>实际功耗模式</small><strong>—</strong></div>
+    <div class="v3-metric" id="c14-m-curr"><small>静态电流 / IO</small><strong>—</strong></div>
+  </div>
+  <div id="c14-verdict" class="v3-verdict"></div>
+</div>
+
+<div id="c14-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ② · 低功耗休眠与唤醒恢复逐行审计器</h3>
+    <div class="v3-chip-row" style="margin:0">
+      <button type="button" class="v3-chip danger active" data-audit-mode="broken">❌ 问题休眠代码（3 大漏电/乱码坑）</button>
+      <button type="button" class="v3-chip" data-audit-mode="fixed">✅ 微安达标版</button>
+    </div>
+  </div>
+  <div data-audit-list class="v3-audit-list"></div>
+  <div data-audit-detail class="v3-verdict"></div>
+</div>
+
+<div class="v3-diagram-grid">
+  <article class="v3-diagram-card">
+    <header><strong>PlantUML 状态图 · Active → Sleep → DeepSleep → Hibernate 功耗阶梯</strong><small>点击 180% 高清放大</small></header>
+    <button type="button" class="v3-diagram-preview" data-v3-zoom-src="diagrams/c14-power-states.svg" data-v3-zoom-title="CYT2BL Active、Sleep、DeepSleep 与 Hibernate 功耗状态机">
+      <img src="diagrams/c14-power-states.svg" width="940" height="290" alt="CYT2BL 电源模式状态机图">
+      <span class="v3-zoom-hint">🔍 点击 180% 放大预览</span>
+    </button>
+    <div class="v3-diagram-foot">对比电流数量级、SRAM 保持性与双核同睡门控条件。<a href="diagrams/c14-power-states.puml">下载 .puml 源码</a></div>
+  </article>
+</div>
+
+<h2 id="why">本篇解决什么问题</h2>
+<p>车上的 ECU 有一大半时间处在“熄火停车”状态，这时整板电流往往要求在几十到一百多微安以内，同时还得能被外部唤醒信号、总线报文或定时任务及时叫醒。课堂板 HB-1 <span class="ev board">假想板卡</span> 的供电结构很典型：一颗 SBC（System Basis Chip，系统基础芯片，集成了稳压器、CAN 收发器、看门狗与复位输出）从电池产生 3.3 V 给 MCU 的全部电源引脚，SBC 的复位输出直接接到 MCU 的 XRES_L 脚。于是“让板子睡觉”至少有三种做法：</p>
+<ol>
+<li>MCU 进入 DeepSleep，SBC 继续供 3.3 V；</li>
+<li>MCU 进入 Hibernate，SBC 继续供 3.3 V；</li>
+<li>MCU 保存好状态后通知 SBC，由 SBC 直接关掉 3.3 V。</li>
+</ol>
+<p>要在三者之间做选择，必须先回答：芯片各模式下还剩下什么在工作？唤醒是“从断点继续”还是“重新启动”？HB-1 的哪几根线能在哪种模式下把 MCU 叫醒？调试器连着的时候测到的电流可信吗？本篇按“供电 → 监测 → 模式 → 寄存器 → 板级 → 标准软件”的顺序回答这些问题。</p>
+
+<h2 id="concept">一句话概念与资料</h2>
+<p><strong>功耗模式</strong>决定了时钟、稳压器、CPU、存储器和外设中哪些继续工作；<strong>唤醒源</strong>是在该模式下仍然有电、有时钟、并且接到了唤醒逻辑上的事件；<strong>唤醒动作</strong>决定醒来后是继续执行（中断返回）还是经过复位重新启动。三者必须一起看：一个能产生中断的外设，如果在目标模式下没有时钟，就不是唤醒源。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">资料</th><th scope="col">本章用到的位置</th></tr></thead><tbody>
+<tr><td>CYT2BL Datasheet 002-28876 Rev. *J <span class="ev ds">原厂手册</span></td><td>特性 p.2；§3.2.1–3.2.2 p.13；§3.2.4–3.2.6 p.15；§3.3.10 p.18；§3.4 Table 5 p.19；引脚表 p.51；Table 15 p.52；§27.2 Table 29 pp.141–142；Table 30 pp.142–147</td></tr>
+<tr><td>Body Entry Architecture TRM 002-19314 Rev. *J <span class="ev ds">原厂手册</span></td><td>第 16 章电源与监测 p.204 起；第 17 章功耗模式 pp.213–226</td></tr>
+<tr><td>TVII-B-E-4M Registers TRM 002-29852 Rev. *E <span class="ev ds">原厂手册</span></td><td>§26.8 PWR 寄存器：PWR_CTL p.1659，PWR_HIBERNATE p.1663，PWR_HIB_DATA p.1672</td></tr>
+<tr><td>AUTOSAR CP R22-11 SWS MCU Driver、ECU State Manager <span class="ev ds">标准</span></td><td>Mcu_SetMode §8.3.9 pp.32–33；EcuM GoSleep/Halt 序列 §7.5 pp.58–59、EcuMSleepMode 参数 §10.1.10</td></tr>
+</tbody></table></div>
+<p>先修：<a href="c05.html">c05 时钟树</a>（DeepSleep 下只剩低频时钟）、<a href="c04.html">c04 复位与启动</a>（Hibernate 唤醒走完整启动）、<a href="c15.html">c15 看门狗与故障</a>（复位原因记录）。</p>
+
+<h2 id="supply">供电引脚与片内稳压器</h2>
+<h3>外部电源</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">电源</th><th scope="col">给谁供电</th><th scope="col">64-LQFP 引脚</th><th scope="col">范围</th></tr></thead><tbody>
+<tr><td>VDDD</td><td>主数字电源；端口 P0–P5、P16–P23，以及 64-LQFP 上原属 VDDIO_1 的 P6–P9</td><td>16、48、55</td><td rowspan="3">2.7–5.5 V（SID40），彼此无上电顺序要求</td></tr>
+<tr><td>VDDIO_2</td><td>端口 P10–P15</td><td>32</td></tr>
+<tr><td>VDDA / VREFH</td><td>SAR ADC 模拟电源 / 高参考</td><td>28 / 29</td></tr>
+<tr><td>VCCD</td><td>1.1 V 内核电源，由片内稳压器产生，<strong>外部只接平滑电容</strong></td><td>58</td><td>1.0–1.15 V（SID600）</td></tr>
+<tr><td>VSSD / VSSA / VREFL</td><td>数字地 / 模拟地 / 低参考</td><td>17、33、49、56、57 / 27 / 26</td><td>—</td></tr>
+</tbody></table></div>
+<p>出处：Datasheet Table 5 p.19、Table 15 p.52、Table 29 p.141、SID600 p.147 <span class="ev ds">原厂手册</span>。Table 29 脚注 1 说明 VDDD、VDDIO_1、VDDIO_2、VDDA 没有上电顺序限制、电压各自独立（但 VDDA 与 VDDIO_2 有关联，使用 ADC 时还要满足 c12 提到的 0.8×VDDA 规则）。</p>
+<h3>两个片内稳压器</h3>
+<ul>
+<li><strong>内核稳压器（core internal）：</strong>Active 与 Sleep 模式下工作，负载最高 150 mA（§3.2.2.2；SID604），自身静态电流典型 80 µA（SID601）。</li>
+<li><strong>DeepSleep 稳压器：</strong>DeepSleep 下接管，只给少量模块供电：ILO 与 WDT、BOD、SCB0、SRAM、Smart I/O 及其他配置存储（§3.2.2.1 p.13）。自身电流典型 1.5 µA（SID602）。</li>
+</ul>
+<p>Hibernate 下两个稳压器都关闭，VCCD 域掉电；只有直接由 VDDD 供电的“高压域”逻辑（Hibernate 控制、WDT、RTC、备份寄存器）继续工作（TRM p.216–217、p.222）。这就是 Hibernate 醒来必须经过复位的根本原因：内核状态和 SRAM 都没有电了。</p>
+<h3>VCCD 平滑电容</h3>
+<p>Table 29 规定 CS1 为 3.76–11 µF，<strong>每颗芯片一个</strong>（不是每个 VCCD 引脚一个），应尽量靠近 VCCD 引脚；多个 VCCD 引脚必须低阻相连（脚注 5、图 16）。脚注 6 特别提醒：陶瓷电容在直流偏压下容量会下降，选型时必须按实际电压和温度下的有效容量核对。上电浪涌电流平均 375 mA（SID603），直到 CS1 充满。</p>
+<figure class="diagram inline-svg" role="img" aria-label="电源结构简化图：3.3 V 外部电源接入 VDDD、VDDIO_2、VDDA，片内内核稳压器和 DeepSleep 稳压器产生 VCCD 1.1 V 并接外部平滑电容，高压域由 VDDD 直接供电">
+<svg viewBox="0 0 860 290" xmlns="http://www.w3.org/2000/svg"><defs><marker id="a14" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#70d5d0"/></marker></defs>
+<g font-size="13" fill="#e2eaf2">
+<rect x="10" y="100" width="130" height="80" rx="8" fill="none" stroke="#b9c8ff"/><text x="24" y="128">SBC</text><text x="24" y="150" fill="#aabbd0">VCC1 = 3.3 V</text><text x="24" y="170" fill="#aabbd0">复位输出 → XRES_L</text>
+<path d="M140,140 H190" stroke="#b9c8ff" marker-end="url(#a14)"/>
+<rect x="190" y="30" width="650" height="240" rx="10" fill="none" stroke="#8da0b7"/><text x="204" y="52" fill="#aabbd0">CYT2BL3CAS</text>
+<rect x="210" y="70" width="150" height="60" rx="8" fill="none" stroke="#70d5d0"/><text x="222" y="96">VDDD / VDDIO_2</text><text x="222" y="116" fill="#aabbd0">I/O、数字外设</text>
+<rect x="210" y="150" width="150" height="50" rx="8" fill="none" stroke="#70d5d0"/><text x="222" y="180">VDDA / VREFH</text>
+<rect x="400" y="60" width="180" height="60" rx="8" fill="none" stroke="#70d5d0"/><text x="412" y="86">内核稳压器</text><text x="412" y="106" fill="#aabbd0">Active / Sleep，≤150 mA</text>
+<rect x="400" y="135" width="180" height="60" rx="8" fill="none" stroke="#70d5d0"/><text x="412" y="161">DeepSleep 稳压器</text><text x="412" y="181" fill="#aabbd0">ILO、WDT、SRAM、SCB0…</text>
+<rect x="620" y="90" width="200" height="70" rx="8" fill="none" stroke="#f2c18b"/><text x="632" y="116">VCCD 1.1 V 域</text><text x="632" y="138" fill="#aabbd0">CPU、总线、外设、SRAM</text>
+<rect x="400" y="210" width="420" height="45" rx="8" fill="none" stroke="#b9c8ff"/><text x="412" y="238">高压域（直接由 VDDD）：Hibernate 控制、WDT、RTC、备份寄存器</text>
+<path d="M360,100 H398" stroke="#70d5d0" marker-end="url(#a14)"/><path d="M360,110 L398,160" stroke="#70d5d0" marker-end="url(#a14)"/>
+<path d="M580,90 L618,115" stroke="#f2c18b" marker-end="url(#a14)"/><path d="M580,165 L618,140" stroke="#f2c18b" marker-end="url(#a14)"/>
+<text x="700" y="185" fill="#f2c18b">外接 CS1</text><path d="M720,160 V170" stroke="#f2c18b"/>
+</g></svg>
+<figcaption>图 1：电源结构简化图（据 Datasheet §3.2、Table 15 和 Architecture TRM 第 17 章整理；省略 BOD/OVD 等监测电路）。</figcaption></figure>
+
+<h2 id="monitor">电压监测：BOD、OVD、LVD</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">监测</th><th scope="col">对象</th><th scope="col">设置</th><th scope="col">动作</th></tr></thead><tbody>
+<tr><td>POR</td><td>上电</td><td>固定</td><td>保证上电初期整片复位</td></tr>
+<tr><td>BOD（欠压）</td><td>VDDD、VDDA、VCCD</td><td>VDDD/VDDA：2.7 V 或 3.0 V；VCCD：1.1 V（只作安全措施，不是精确检测）</td><td>VDDD、VCCD 的 BOD 默认开、不可关，触发即复位；VDDA 的默认关，可配置为复位或故障</td></tr>
+<tr><td>OVD（过压）</td><td>VDDD、VDDA、VCCD</td><td>VDDD/VDDA：5.0 V 或 5.5 V</td><td>VDDD、VCCD 复位；VDDA 可选复位或故障</td></tr>
+<tr><td>OCD（过流）</td><td>内部与外部稳压器</td><td>—</td><td>复位</td></tr>
+<tr><td>LVD（低压检测）</td><td>VDDD</td><td>两路，各 26 档可选，分别检测下降和上升</td><td>中断，供软件提前处理</td></tr>
+</tbody></table></div>
+<p>出处：Datasheet §3.2.1 p.13、特性 p.2、Table 1 p.9 <span class="ev ds">原厂手册</span>。</p>
+<p>对 3.3 V 系统，BOD 档位的选择值得多想一步。Table 29 脚注 2 说明：低档（2.7 V）支持 3.0 V±10% 的电源，保证内部时序可靠，但复位点低于规定的工作条件；高档（3.0 V）保证所有工作条件都满足。3.3 V 电源离 3.0 V 只有 9% 的余量，电源本身 ±2% 的精度再加上负载瞬变，高档可能在正常的电源跌落时误复位；低档则意味着 2.7–3.0 V 之间某些 I/O 参数不保证。哪个合适取决于 SBC 输出的精度和瞬态表现，需要结合 SBC 资料核实 <span class="ev todo">待核实</span>。</p>
+<p>还有一个只在低功耗下出现的坑：<strong>BOD、OVD 在 Hibernate 下不工作</strong>（TRM p.216、p.224）。电源在 Hibernate 期间跌落或消失，芯片不会自己复位，必须由外部监测电路拉 XRES_L 重启；手册的建议是，需要欠压检测的应用不要使用 Hibernate，或者由外部监控器负责。HB-1 上 XRES_L 由 SBC 的复位输出驱动，正好承担了这个角色。</p>
+
+<h2 id="modes">功耗模式总览</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">模式 / 状态</th><th scope="col">CPU</th><th scope="col">时钟与外设</th><th scope="col">进入</th><th scope="col">唤醒源</th><th scope="col">唤醒动作</th></tr></thead><tbody>
+<tr><td>Active</td><td>运行</td><td>全部可用</td><td>任何复位后、低功耗模式唤醒后</td><td>—</td><td>—</td></tr>
+<tr><td>LPACTIVE</td><td>运行（限频）</td><td>可用但受限：如只用 IMO、关 PLL/FLL</td><td>寄存器写</td><td>—</td><td>—</td></tr>
+<tr><td>Sleep</td><td>两核均睡眠</td><td>全部外设可用</td><td>WFI/WFE（SLEEPDEEP = 0）</td><td>任意中断</td><td>中断，继续执行</td></tr>
+<tr><td>LPSLEEP</td><td>两核睡眠</td><td>外设受限</td><td>从 LPACTIVE 进入</td><td>任意中断</td><td>中断</td></tr>
+<tr><td>DeepSleep</td><td>保持状态</td><td>高频时钟全关；只剩 ILO、WCO 等低频时钟和低功耗外设；SRAM 可选保持</td><td>两核都 SLEEPDEEP = 1 后 WFI，且 LPM_READY = 1、未连调试器</td><td>GPIO 中断、EVTGEN、SCB（指定实例）、WDT/MCWDT、RTC 闹钟、调试器</td><td>中断，继续执行</td></tr>
+<tr><td>Hibernate</td><td>掉电</td><td>两个稳压器都关；I/O 冻结；只剩高压域</td><td>PWR_HIBERNATE 三次相同写入</td><td>专用唤醒脚、RTC 闹钟、WDT</td><td>复位</td></tr>
+<tr><td>XRES（状态）</td><td>掉电</td><td>XRES_L 有效，I/O 高阻</td><td>外部拉低 XRES_L</td><td>XRES_L 释放</td><td>复位</td></tr>
+<tr><td>OFF（状态）</td><td>无电</td><td>—</td><td>电源低于 POR</td><td>上电</td><td>上电复位</td></tr>
+</tbody></table></div>
+<p>出处：Datasheet §3.2.6 p.15；Architecture TRM Table 17-1 pp.213–214、Table 17-4 p.224 <span class="ev ds">原厂手册</span>。</p>
+<p>几个容易误解的地方：</p>
+<ul>
+<li><strong>“设备处于 Sleep”要求两个核都在睡。</strong>CM0+ 和 CM4 可以各自进入自己的睡眠，但只有两核都睡、且都设了 SLEEPDEEP，整个器件才进入 DeepSleep（TRM p.214–215）。一个核还在跑循环，另一个核的 WFI 只能省下它自己那部分功耗。</li>
+<li><strong>LPACTIVE/LPSLEEP 不是独立的硬件模式，而是“低功耗配置组合”：</strong>换到慢时钟、关 PLL/FLL、关不用的时钟源和 LVD、甚至关闭 Flash 宏并从 SRAM 运行（TRM §17.2.1.1）。</li>
+<li><strong>XRES 和 OFF 不是功耗模式</strong>，不需要固件动作进入，也不需要唤醒事件退出（TRM §17.2.4）。</li>
+</ul>
+<figure class="diagram inline-svg" role="img" aria-label="功耗模式转换简图：Active 通过 WFI 进入 Sleep 或 DeepSleep，中断返回 Active；Active 通过三次写入进入 Hibernate，唤醒后经 Reset 回到 Active；XRES 和掉电导致 Reset 或 OFF">
+<svg viewBox="0 0 860 300" xmlns="http://www.w3.org/2000/svg"><defs><marker id="b14" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#e2eaf2"/></marker></defs>
+<g font-size="13" fill="#e2eaf2">
+<rect x="340" y="20" width="160" height="50" rx="25" fill="none" stroke="#8fe3c5"/><text x="395" y="50">Active</text>
+<rect x="60" y="120" width="160" height="50" rx="25" fill="none" stroke="#70d5d0"/><text x="118" y="150">Sleep</text>
+<rect x="340" y="120" width="160" height="50" rx="25" fill="none" stroke="#70d5d0"/><text x="383" y="150">DeepSleep</text>
+<rect x="620" y="120" width="160" height="50" rx="25" fill="none" stroke="#f2c18b"/><text x="670" y="150">Hibernate</text>
+<rect x="340" y="230" width="160" height="50" rx="25" fill="none" stroke="#ff9f9f"/><text x="398" y="260">Reset</text>
+<rect x="620" y="230" width="160" height="50" rx="25" fill="none" stroke="#ff9f9f"/><text x="655" y="260">XRES / OFF</text>
+<path d="M350,60 L200,118" stroke="#e2eaf2" marker-end="url(#b14)"/><text x="190" y="88">WFI</text>
+<path d="M190,120 L340,62" stroke="#e2eaf2" stroke-dasharray="4 3" marker-end="url(#b14)"/><text x="240" y="112" fill="#aabbd0">任意中断</text>
+<path d="M410,70 V118" stroke="#e2eaf2" marker-end="url(#b14)"/><text x="300" y="100" fill="#aabbd0">SLEEPDEEP+WFI</text>
+<path d="M440,118 V72" stroke="#e2eaf2" stroke-dasharray="4 3" marker-end="url(#b14)"/><text x="448" y="100" fill="#aabbd0">唤醒中断</text>
+<path d="M500,50 L650,118" stroke="#e2eaf2" marker-end="url(#b14)"/><text x="580" y="70">三次写入 + WFI</text>
+<path d="M650,170 L500,240" stroke="#f2c18b" stroke-dasharray="4 3" marker-end="url(#b14)"/><text x="520" y="200" fill="#f2c18b">唤醒脚 / RTC / WDT</text>
+<path d="M620,255 H502" stroke="#ff9f9f" marker-end="url(#b14)"/><text x="530" y="248" fill="#ff9f9f">释放 / 上电</text>
+<path d="M370,230 V172" stroke="#ff9f9f" stroke-dasharray="2 4"/><path d="M340,250 C200,250 150,80 338,48" stroke="#ff9f9f" fill="none" marker-end="url(#b14)"/><text x="120" y="230" fill="#ff9f9f">复位完成</text>
+</g></svg>
+<figcaption>图 2：功耗模式转换简图（据 Architecture TRM 图 17-2 简化，省略 LP 配置、扫描测试与调试路径）。</figcaption></figure>
+
+<h2 id="deep">DeepSleep：进入条件与保持</h2>
+<h3>进入前提（TRM §17.2.2 p.215，Table 17-3 p.221）</h3>
+<ol>
+<li><strong>PWR_CTL.LPM_READY 读为 1。</strong>低功耗电路在 XRES、Hibernate 唤醒或电源监测复位之后需要更长时间启动；若此位为 0 就发起 DeepSleep，器件先进入 Sleep，等此位变 1 再自动转入 DeepSleep。</li>
+<li><strong>两核都设置 SCR.SLEEPDEEP 并执行 WFI/WFE。</strong></li>
+<li><strong>调试器未连接。</strong>连着调试器时，进入 DeepSleep 会被替换为 Sleep，功耗和时钟不变（TRM §17.3.6 p.225）。</li>
+<li><strong>若 FLL/PLL 以 ECO 为参考，先把时钟切到 ECO 直通、IMO 直通或 IMO+FLL/PLL。</strong></li>
+<li><strong>CM0+ 确认没有未完成的 Flash 写/擦操作。</strong></li>
+<li><strong>没有正在传输的 P-DMA 通道</strong>（见 <a href="c13.html#rules">c13</a>）。</li>
+<li>WFI 之前的最后一次写操作，应再读回一次同一地址，确保写已生效（Table 17-3 注释）。</li>
+</ol>
+<h3>DeepSleep 下发生了什么</h3>
+<p>高频时钟关闭；与 DeepSleep 功能相关的 I/O 继续工作，其他 I/O 及其配置被自动冻结；保持逻辑开始保持、非保持逻辑被复位；内核稳压器关闭，DeepSleep 稳压器接管（Table 17-3）。醒来时恢复 IMO 等时钟、复位非保持状态、解冻 GPIO，CPU 从中断继续执行（Table 17-4）。</p>
+<p>SRAM 保持：SRAM0 以 32 KB 为粒度选择保持，SRAM1 只能全保持或全不保持（Datasheet §3.1.4 p.12）。保持得越多，DeepSleep 电流越大，所以链接布局要把“睡眠中必须保留”的数据集中放到少数几个 32 KB 块里，详见 <a href="../minimum/s03.html">s03</a>。</p>
+<div class="warnbox"><strong>引脚电平的陷阱：</strong>如果一个引脚由外设（LIN 与 CAN FD 除外）驱动，而你希望它在 DeepSleep 期间和醒来后保持当前输出值，必须在进入前把 HSIOM 切回 GPIO 并在 GPIO 寄存器里写好输出值，醒来后再切回外设（TRM Table 17-3 脚注 a，p.223）。否则外设在 DeepSleep 中失去时钟，引脚可能变成外设的“空闲电平”，而不是你最后看到的电平。</div>
+<h3>DeepSleep 下的唤醒源</h3>
+<p>手册列出的唤醒源：GPIO 中断、事件发生器（EVTGEN，可做周期唤醒）、SCB、WDT 与 MCWDT、RTC 闹钟和调试器（TRM Table 17-1；Datasheet 特性 p.2）。SCB 能在 DeepSleep 唤醒的实例要看器件资料——CYT2BL 的 DeepSleep 稳压器只给 SCB0 供电（§3.2.2.1）。还要注意：<strong>CAN FD、LIN、SAR ADC 和 P-DMA 都需要高速时钟，DeepSleep 下不能工作</strong>，它们的“唤醒”只能借道 GPIO 中断（例如收发器或 SBC 输出的唤醒信号）。</p>
+
+<h2 id="hib">Hibernate：三次写入与复位式唤醒</h2>
+<p>Hibernate 是外部电源仍然存在时功耗最低的模式。进入后 GPIO 状态被冻结，两个稳压器都关掉，只有 VDDD 直接供电的高压域在工作（TRM §17.2.3）。</p>
+<h3>进入序列（TRM Table 17-3 p.222）</h3>
+<ol>
+<li>（可选）在 PWR_HIBERNATE.TOKEN 和 PWR_HIB_DATA 中写入应用自定义的数据，醒来后用来判断“我是从哪里睡下的”。</li>
+<li>在 PWR_HIBERNATE.UNLOCK 写入解锁码，打开对 FREEZE 和 HIBERNATE 位的写权限。</li>
+<li>配置唤醒脚极性 POLARITY_HIBPIN、唤醒脚屏蔽 MASK_HIBPIN、RTC 闹钟屏蔽 MASK_HIBALARM、WDT 屏蔽 MASK_HIBWDT。</li>
+<li>置 FREEZE，冻结 I/O。</li>
+<li>置 HIBERNATE，进入 Hibernate。</li>
+<li>读回 PWR_HIBERNATE，确认写入生效；两核执行 WFI。</li>
+</ol>
+<p>TRM 在 §17.2.3 里把这件事概括为“对 PWR_HIBERNATE 执行三次相同的写入”：第一次解锁，第二次冻结 I/O，第三次进入。手册还建议关中断、原子地完成这组写入。在置 HIBERNATE 之前，清除 FREEZE 和 UNLOCK 可以取消进入。</p>
+<div class="warnbox"><strong>只做原理说明：</strong>本章不提供可直接执行的进入代码。Hibernate 会冻结 I/O、断开调试器，配置错误（例如所有唤醒源都被屏蔽、又设置了 HIBERNATE_DISABLE 之外的组合）可能让板子只能靠外部复位或断电恢复。实际实现应使用供应商驱动并在可恢复的环境中验证。</div>
+<h3>限制条件</h3>
+<ul>
+<li>进入前 250 µs 到完全进入期间，电源必须稳定（TRM p.216）。</li>
+<li>BOD、OVD 在 Hibernate 中不可用；电源异常需外部监控拉 XRES_L。</li>
+<li>SRAM 不保持；保留的只有 PWR_HIBERNATE（除 bit 31 外）、PWR_HIB_DATA、备份寄存器和 RTC。</li>
+<li>调试会话不能阻止进入 Hibernate，进入后调试连接断开（TRM §17.3.6）。</li>
+<li>唤醒信号是电平敏感的，必须保持足够长的时间直到 Hibernate 位被清除。</li>
+<li>醒来后固件必须解锁并清除 FREEZE，I/O 才会解冻（Table 17-4）。在此之前，引脚保持睡前状态。</li>
+<li>如果系统不允许意外进入 Hibernate，可以设置 PWR_HIBERNATE.HIBERNATE_DISABLE：这是运行期间只能写一次的位（RW1S），复位后清除（TRM p.216；Registers TRM p.1664）。</li>
+<li>在 Hibernate 中拉低 XRES_L 会让器件复位，但这<strong>不算唤醒事件</strong>：GPIO 失去冻结状态、变成高阻（TRM p.216）。</li>
+</ul>
+<h3>唤醒脚：64-LQFP 上只剩一个</h3>
+<p>架构 TRM 说 Hibernate 可由“最多四个”专用唤醒脚唤醒，具体数量看器件。CYT2BL Datasheet 特性页写“最多两个”（p.2）：HIBERNATE_WAKEUP[0] 在 P21.4、HIBERNATE_WAKEUP[1] 在 P23.7。查引脚表 64-LQFP 一列：<strong>P21.4 在 64-LQFP 上不存在，P23.7 是第 64 脚</strong>，同时也是调试口的 TDI（SWJ_SWDOE_TDI）（Datasheet pp.50–51）<span class="ev ds">原厂手册</span>。手册还提醒，不支持的唤醒脚对应的 MASK_HIBPIN 位不能置 1（TRM p.216）。</p>
+
+<h2 id="numbers">电流与时间：数量级</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">Spec ID</th><th scope="col">条件（摘要）</th><th scope="col">数值</th></tr></thead><tbody>
+<tr><td>SID49E4</td><td>Active，CM4 160 MHz（ECO+PLL），DMA 繁忙</td><td>典型 52 mA</td></tr>
+<tr><td>SID53A4</td><td>两核 Sleep，8 MHz IMO，PLL 关</td><td>典型 4 mA</td></tr>
+<tr><td>SID59A</td><td>DeepSleep，保持 64 KB SRAM，RTC 与 WDT 运行，25 °C</td><td>表中给出 35 µA 与 130 µA 两档（典型 / 最大，条件见原表）</td></tr>
+<tr><td>SID62 / SID62A</td><td>Hibernate，ILO0/WDT 运行，5.5 V，25 °C / 125 °C</td><td>约 5 µA / 约 130 µA</td></tr>
+<tr><td>SID65</td><td>进入 DeepSleep 的时间</td><td>2.5 µs</td></tr>
+<tr><td>SID63 / SID63C</td><td>DeepSleep → Active（IMO），从 SRAM / Flash 执行</td><td>10 µs / 20 µs</td></tr>
+<tr><td>SID63B</td><td>DeepSleep → Active，需等 PLL 锁定</td><td>60 µs</td></tr>
+<tr><td>SID68</td><td>Hibernate 唤醒释放时间（不含启动代码）</td><td>265 µs</td></tr>
+<tr><td>SID80A / SID81A</td><td>从 Hibernate 唤醒后的 ROM 启动 / Flash 启动时间（特定启动版本、条件）</td><td>约 1800 µs / 约 80 µs</td></tr>
+</tbody></table></div>
+<p>出处：Datasheet Table 30 pp.143–147 <span class="ev ds">原厂手册</span>。表格只摘录条件要点，阅读原表时务必核对温度、电压、工艺角和每个数值属于“典型”还是“最大”。</p>
+<p>由这张表可以得到两个设计直觉：</p>
+<ul>
+<li><strong>DeepSleep 醒得快（十几微秒）、睡得不够深（几十微安）；Hibernate 睡得深（个位数微安）、醒得慢（毫秒级，且要重跑启动和初始化）。</strong>周期很短的唤醒（比如每 50 ms 检查一次）更适合 DeepSleep；很久才醒一次的场景，Hibernate 或 SBC 断电更划算。</li>
+<li><strong>MCU 只是整板电流的一部分。</strong>c12 里那个 142 kΩ 的分压器在 13.5 V 下就要 95 µA，比 Hibernate 下的 MCU 大一个数量级；SBC 自身、协处理器、上拉电阻同样要算进来。</li>
+</ul>
+
+<div class="worked-example">
+<h3>纸面例：周期唤醒的平均电流 <span class="ev hyp">假想示例</span></h3>
+<p>假设 MCU 每 100 ms 从 DeepSleep 醒来一次，在 Active 下工作 0.5 ms 检查输入，然后再睡。DeepSleep 电流按 40 µA，醒着时按 10 mA（只用 IMO，不开 PLL），唤醒和进入的过渡按 20 µs 计入醒着时间。</p>
+<div class="calc">醒着时间 t_on = 0.5 ms + 0.02 ms = 0.52 ms，占空比 = 0.52 / 100 = 0.52%
+平均电流 = 10 mA × 0.0052 + 40 µA × 0.9948 ≈ 52 µA + 39.8 µA ≈ 92 µA
+若把周期拉长到 1 s：10 mA × 0.00052 + 40 µA ≈ 5.2 µA + 40 µA ≈ 45 µA
+若改用 Hibernate + 每 1 s 复位式醒来：醒来要多跑启动（假设共 5 ms、10 mA）
+   10 mA × 0.005 + 5 µA ≈ 50 µA + 5 µA ≈ 55 µA —— 反而比 DeepSleep 的 45 µA 高</div>
+<p>结论：唤醒越频繁、每次醒来的启动代价越大，Hibernate 的优势越小。所以“哪种模式省电”必须按唤醒周期和醒来工作量计算，而不能只比较两种模式的静态电流。</p>
+</div>
+<h2 id="regs">寄存器入口</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">寄存器</th><th scope="col">地址</th><th scope="col">字段</th><th scope="col">要点</th></tr></thead><tbody>
+<tr><td>PWR_CTL</td><td>0x4026_1000</td><td>POWER_MODE[1:0]（0 复位 / 1 Active / 2 Sleep / 3 DeepSleep），DEBUG_SESSION[4]，LPM_READY[5]</td><td>只读状态；DEBUG_SESSION = 1 时功耗模式行为会改变</td></tr>
+<tr><td>PWR_HIBERNATE</td><td>0x4026_1008</td><td>TOKEN[7:0]，UNLOCK[15:8]，FREEZE[17]，MASK_HIBALARM[18]，MASK_HIBWDT[19]，POLARITY_HIBPIN[23:20]，MASK_HIBPIN[27:24]，HIBERNATE_DISABLE[30]（RW1S），HIBERNATE[31]</td><td>位于不经稳压的电压域；与 PWR_HIB_DATA 是 Hibernate 中仅有的保留寄存器；三次相同写入进入</td></tr>
+<tr><td>PWR_HIB_DATA</td><td>同一模块（Registers TRM p.1672）</td><td>应用自定义数据</td><td>醒来后判断睡前状态；其他复位会清除</td></tr>
+<tr><td>CM0P_SCS_SCR / CM4_SCS_SCR</td><td>Arm 系统控制空间</td><td>SLEEPDEEP、SLEEPONEXIT、SEVONPEND</td><td>两核都要设置 SLEEPDEEP</td></tr>
+<tr><td>复位原因寄存器</td><td>SRSS</td><td>记录 POR、BOD、OVD、XRES、WDT、MCWDT、软件、故障、CSV、Hibernate 唤醒、调试等</td><td>跨复位保持；详见 c15</td></tr>
+</tbody></table></div>
+<p>出处：Registers TRM §26.8.12 p.1659、§26.8.14 pp.1663–1664；Datasheet §3.2.4 p.15 <span class="ev ds">原厂手册</span>。</p>
+<pre>/* 概念伪代码，不可直接执行：只表示进入 DeepSleep 前要检查的条件顺序 */
+if (PWR_CTL.LPM_READY == 0)     → 会先进入 Sleep，等就绪后再转 DeepSleep
+确认：无 P-DMA 活动通道；无 Flash 写/擦；PLL/FLL 不以 ECO 为参考
+需要保持输出的外设引脚：HSIOM 切到 GPIO 并写好电平
+两核：SCR.SLEEPDEEP = 1；最后一次写入后读回；WFI</pre>
+
+
+<h2 id="powerup">上电、复位与 SBC 的配合</h2>
+<p>TRM Table 17-2（p.220）把上电分成几种情况，正好对应 HB-1 上 SBC 与 MCU 的配合：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">起点 → 终点</th><th scope="col">条件</th><th scope="col">芯片内部动作</th><th scope="col">HB-1 上对应的情形</th></tr></thead><tbody>
+<tr><td>OFF → XRES</td><td>VDDD 升过 POR，XRES_L 仍为低</td><td>高压域逻辑（SRSS、WDT、BOD/POR、Hibernate 控制、IMO）复位，低压逻辑不上电</td><td>SBC 先打开 3.3 V，但复位输出还压着</td></tr>
+<tr><td>OFF → Reset</td><td>VDDD 升过 POR 与 BOD，XRES_L 已释放</td><td>高压逻辑复位；两个稳压器与参考建立；低压逻辑复位；IMO 启动</td><td>3.3 V 与复位同时放开</td></tr>
+<tr><td>XRES → Reset</td><td>XRES_L 释放，VDDD 正常</td><td>稳压器与参考建立；低压逻辑复位；IMO 启动</td><td>SBC 延时后释放复位，这是最常见的路径</td></tr>
+<tr><td>Reset → Active</td><td>内部复位序列完成</td><td>时钟送到系统、释放系统复位、CPU 开始执行</td><td>进入 ROM 启动，见 c04</td></tr>
+</tbody></table></div>
+<p>因为 VDDD 一上电，高压域就开始工作，WDT 也就开始计数（WDT 由 ILO0 驱动，可以在所有功耗模式下运行，§3.2.5）。启动代码若要长时间运行（例如 Flash 启动做签名校验），必须考虑 WDT 是否会在应用接管前超时，详见 <a href="c15.html">c15</a>。另外，Datasheet Table 29 脚注 4 要求 eFuse 编程在“安静”状态下进行，最好只有 JTAG 或单路 LIN/CAN 在 VDDD 域活动——这与功耗无关，但说明了电源噪声对某些片内操作的影响，相关风险见 <a href="c18.html">c18</a>。</p>
+<h3>内部复位不会重置什么</h3>
+<p>发生内部复位（看门狗、软件复位、故障等）时，大部分低压逻辑被复位，但参考设置、稳压器设置、复位原因寄存器和故障记录不变；高压逻辑（Hibernate 外设、WDT、RTC、备份寄存器）大多不复位（TRM §17.3.4 p.224）。如果复位发生在 DeepSleep 中，I/O 变高阻、保持关闭、稳压器重新打开、IMO 启动后进入 Active。软件因此可以在复位后读到“为什么复位”，并从备份寄存器里取回少量跨复位数据。</p>
+
+<h2 id="lvd">用 LVD 在掉电前保存数据</h2>
+<p>LVD 是两路可编程的 VDDD 电压比较器，各有 26 档阈值，可分别检测下降与上升（§3.2.1；Table 1）。它产生的是中断，而不是复位，所以可以用作“电源快没了”的预警：在 BOD 复位之前，赶紧把关键状态写进 Work Flash 或者通知外部器件。</p>
+<div class="warnbox"><strong>官方勘误提醒（TRAVEO™ T2G Silicon Errata [218]）<span class="ev ds">原厂勘误</span>：</strong>在软件动态修改 LVD 阈值档位（<code>PWR_LVD_CTL</code>）时，<strong>单次步进不得超过 1 档</strong>（每次只 ±1 档并等待稳定）；直接大幅跳档（步进 &gt; 1）可能导致内部比较器毛刺，<strong>误触发 OVD 过压复位</strong>！</div>
+<div class="worked-example">
+<h3>纸面例：留多少时间给保存 <span class="ev hyp">假想示例</span></h3>
+<div class="calc">假设 SBC 失去输入后，3.3 V 输出电容维持电压，跌落斜率约 1 V/ms
+LVD 阈值设在 3.0 V，BOD 用低档 2.7 V
+可用时间 ≈ (3.0 − 2.7) V / (1 V/ms) = 0.3 ms
+保存动作必须在 0.3 ms 内完成：写几十字节到已擦除的 Work Flash 页，或仅通过 SPI 通知外部器件
+若保存需要先擦除扇区（毫秒级），这个窗口远远不够——必须预先擦好</div>
+<p>这个例子说明，“掉电保存”能否成立取决于电源的保持时间和存储写入时间，而这两个量都要实测。依赖 BOD 低档（2.7 V）意味着 2.7–3.0 V 之间 I/O 参数不保证（Table 29 脚注 2），在这个区间里写外部器件也要评估风险。</p>
+</div>
+
+<h2 id="budget">HB-1 睡眠电流预算</h2>
+<p>把整板睡眠电流列成一张表，比单看 MCU 的数据手册有用得多。下面以方式 A（MCU DeepSleep，SBC 供电）为例 <span class="ev hyp">假想示例</span>：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">项目</th><th scope="col">估算依据</th><th scope="col">电池侧电流（假想）</th></tr></thead><tbody>
+<tr><td>MCU DeepSleep，保持 64 KB</td><td>SID59A 的数十微安量级，按 40 µA 估，3.3 V 侧</td><td>40 µA（线性稳压时电池侧电流约等于负载电流）</td></tr>
+<tr><td>SBC 自身静态电流（3.3 V 输出开启）</td><td>查 SBC 资料</td><td>数十微安 <span class="ev todo">待核实</span></td></tr>
+<tr><td>电池分压器（c12 算例）</td><td>13.5 V / 142 kΩ</td><td>95 µA</td></tr>
+<tr><td>上拉电阻：XRES_L、SBC_INT_N 的 47 kΩ</td><td>仅在对方拉低时耗电；睡眠中通常为高，≈ 0</td><td>≈ 0</td></tr>
+<tr><td>外部 Flash、安全元件、协处理器</td><td>取决于各自待机电流以及是否被断电</td><td>未知 <span class="ev todo">待核实</span></td></tr>
+</tbody></table></div>
+<p>即使把 MCU 换到 Hibernate（约 5 µA），整板电流仍被分压器和 SBC 主导。<strong>先削掉最大的那一项</strong>：例如给分压器加开关、让不需要的器件断电，然后再考虑 MCU 用哪种模式。这也是为什么很多设计直接选方式 C——一次性把 3.3 V 上所有负载都关掉。</p>
+
+<h2 id="wake-restore">醒来之后的恢复清单</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">项目</th><th scope="col">DeepSleep 唤醒</th><th scope="col">Hibernate 唤醒</th></tr></thead><tbody>
+<tr><td>程序从哪里开始</td><td>唤醒中断，然后回到 WFI 之后</td><td>复位向量：ROM 启动 → Flash 启动 → 应用启动代码</td></tr>
+<tr><td>时钟</td><td>IMO 自动恢复；PLL/FLL 若睡前切走了，需要重新启动并等锁定（SID63B 约 60 µs）</td><td>从复位默认时钟开始，重新完整初始化</td></tr>
+<tr><td>I/O</td><td>自动解冻</td><td>需软件解锁并清除 FREEZE；在此之前引脚保持睡前状态</td></tr>
+<tr><td>SRAM</td><td>保持的块内容还在；未保持的块内容不可信</td><td>全部不可信，按冷启动初始化</td></tr>
+<tr><td>外设</td><td>非保持寄存器被复位，相关外设需重新配置；P-DMA 的中断状态不保留</td><td>全部重新初始化</td></tr>
+<tr><td>判断唤醒原因</td><td>哪个中断把它叫醒</td><td>复位原因寄存器 + PWR_HIBERNATE.TOKEN + PWR_HIB_DATA（本器件 Registers TRM 中查不到 Hibernate Plus 的唤醒原因寄存器）</td></tr>
+<tr><td>SBC 与外部器件</td><td>可能需要读 SBC 状态、清唤醒标志</td><td>同左，另需重新建立与协处理器的通信</td></tr>
+</tbody></table></div>
+<p>Hibernate Plus 的“唤醒原因记录”和 SENSE_MODE 只在部分器件上提供（TRM §17.2.3.1）。SENSE_MODE = 1 时，唤醒在 Hibernate 及更高模式下都敏感，进入前必须先清唤醒原因寄存器，否则一个旧的挂起原因会让芯片刚进入就立刻醒来；这是新设计推荐的方式，可以避免“刚好在进入 Hibernate 时到来的唤醒被漏掉”。在 CYT2BL 的 Registers TRM（002-29852 Rev. *E）中查不到 PWR_HIB_WAKE_CAUSE、SENSE_MODE 等相关寄存器或字段 <span class="ev ds">原厂手册</span>，因此按本器件不支持 Hibernate Plus 处理：唤醒原因只能靠复位原因和睡前写入的 TOKEN/PWR_HIB_DATA 推断，而且“临近进入时到来的唤醒可能被漏掉”这一风险要在软件流程里自己规避。</p>
+
+<h2 id="board">课堂板 HB-1：供电与唤醒源逐项检查</h2>
+<div class="board-card">
+<h3>供电与复位 <span class="ev board">假想板卡</span></h3>
+<ul>
+<li><strong>单电源：</strong>VDDD（16、48、55 脚）、VDDIO_2（32 脚）、VDDA（28 脚）、VREFH（29 脚）全部接 SBC 的 VCC1，电压选择设为 3.3 V。由于 64-LQFP 上 VDDIO_1 并入 VDDD，整颗芯片的 I/O 都工作在 3.3 V 电平。</li>
+<li><strong>VCCD（58 脚）</strong>接一只 10 µF 与一只 100 nF 到数字地，落在 CS1 的 3.76–11 µF 范围内；1.1 V 偏压下陶瓷电容的容量下降通常不大，但仍应按电容规格书核对。</li>
+<li><strong>去耦：</strong>VDDIO_2 处 100 nF + 470 nF；VDDA 处 2.2 µF + 100 nF；VREFH 单独 100 nF；VDDD 处各 100 nF 与一只 4.7 µF。</li>
+<li><strong>复位：</strong>XRES_L（54 脚）由 SBC 的复位输出驱动，47 kΩ 上拉到 3.3 V、1 nF 到地；调试连接器也能经 1 kΩ 拉低复位。</li>
+<li><strong>SBC 中断：</strong>SBC_INT_N 接 P2.1（6 脚），47 kΩ 上拉。</li>
+<li><strong>时钟：</strong>16 MHz 晶体接 ECO（52/53 脚）；WCO 引脚（50/51 脚）未接，<strong>板上没有 32.768 kHz 晶体</strong>。</li>
+<li><strong>电源使能：</strong>P18.0（41 脚）输出 PWR5V_EN，控制一路 5 V 电源。</li>
+</ul>
+</div>
+<h3>唤醒源逐项检查</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">候选</th><th scope="col">DeepSleep</th><th scope="col">Hibernate</th><th scope="col">说明</th></tr></thead><tbody>
+<tr><td>SBC_INT_N（P2.1）</td><td>可以（GPIO 中断）</td><td>不行</td><td>P2.1 不是 Hibernate 唤醒脚。SBC 通常会把总线唤醒、本地唤醒、看门狗预警等汇总到这根线</td></tr>
+<tr><td>CAN 报文（CANA：P8.0/P8.1；CANB：P14.0/P14.1）</td><td>不能由 CAN 控制器直接唤醒</td><td>不行</td><td>CAN FD 控制器无高速时钟时不工作；可把 RX 脚临时当 GPIO 中断，或依赖收发器 / SBC 的总线唤醒再经 SBC_INT_N 通知</td></tr>
+<tr><td>板内私有 CAN（P18.6/P18.7）</td><td>同上</td><td>不行</td><td>无收发器，直接连协处理器 A；协处理器睡眠时也不会有报文</td></tr>
+<tr><td>协处理器握手与心跳（P11.2、P14.2、P18.5）</td><td>可以（GPIO 中断）</td><td>不行</td><td>前提是协处理器在 MCU 睡眠时仍有供电</td></tr>
+<tr><td>调试串口 RX（P7.0，SCB5）</td><td>只能作 GPIO 中断</td><td>不行</td><td>SCB5 不在 DeepSleep 供电范围；SCB0 在，但 HB-1 上 SCB0 是 SPI 主机，主机不会被从机唤醒</td></tr>
+<tr><td>P23.7（TDI）</td><td>可以（GPIO 中断）</td><td>可以，但不适合产品使用</td><td>64-LQFP 上唯一的 Hibernate 唤醒脚，HB-1 上接调试连接器，现场状态不可控</td></tr>
+<tr><td>WDT</td><td>可以</td><td>可以</td><td>由 ILO0 计时（§3.2.5），Hibernate 中需设 MASK_HIBWDT</td></tr>
+<tr><td>RTC 闹钟</td><td>可以</td><td>可以</td><td>板上无 WCO，RTC 只能用 ILO0，计时精度有限</td></tr>
+<tr><td>EVTGEN 周期唤醒</td><td>可以</td><td>不行</td><td>只在 Active 与 DeepSleep 下工作（§3.3.10）</td></tr>
+</tbody></table></div>
+<p>由此可以得到这块板子的一个重要结论：<strong>在 HB-1 上，Hibernate 实际上只剩定时类唤醒（WDT、RTC），外部事件（唤醒引脚、总线、SBC）都叫不醒 Hibernate 中的 MCU。</strong>如果产品需要“总线一来报文立刻醒”，要么让 MCU 停在 DeepSleep，要么让 SBC 断掉 MCU 电源、由 SBC 检测总线唤醒后重新上电。这类结论只能从原理图 + 引脚表推出来，配置工具不会提醒你。</p>
+<h3>睡前必须处理的引脚</h3>
+<ul>
+<li><strong>PWR5V_EN（P18.0）、CANB_STB（P5.1）：</strong>GPIO 输出，DeepSleep 中自动冻结保持；Hibernate 由 FREEZE 冻结。睡前先把它们设成期望的“睡眠电平”，例如关掉 5 V、让收发器进入待机。</li>
+<li><strong>协处理器复位线（P11.1、P12.1，开漏）：</strong>睡眠期间保持释放还是保持复位，取决于协处理器是否需要睡眠中工作。</li>
+<li><strong>SPI 片选（P6.3–P6.5、P0.3）：</strong>由 SCB 硬件驱动，DeepSleep 后 SCB 无时钟；如果需要保证片选保持无效电平，按上文“引脚电平的陷阱”切回 GPIO。</li>
+<li><strong>电池分压采样：</strong>ADC 在 DeepSleep、Hibernate 下不可用；如果分压器常通，它的电流计入睡眠电流（c12 算例约 95 µA）。</li>
+</ul>
+
+<h2 id="strategy">三种“关机”方式的取舍</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">方式</th><th scope="col">MCU 电流</th><th scope="col">唤醒延迟</th><th scope="col">HB-1 上的唤醒源</th><th scope="col">软件影响</th></tr></thead><tbody>
+<tr><td>A. MCU DeepSleep，SBC 供电</td><td>数十微安量级（取决于保持的 SRAM 与温度）</td><td>十几微秒，从断点继续</td><td>SBC_INT_N、协处理器握手线、WDT、RTC、EVTGEN</td><td>需要管理 SRAM 保持、引脚冻结、外设重新启动；状态天然保留</td></tr>
+<tr><td>B. MCU Hibernate，SBC 供电</td><td>个位数微安（常温）</td><td>毫秒级，经复位完整启动</td><td>仅 WDT、RTC（P23.7 不实用）</td><td>状态只能放 PWR_HIB_DATA、备份寄存器或外部存储；启动代码要区分“Hibernate 唤醒”与“冷启动”；电源异常需 SBC 拉复位</td></tr>
+<tr><td>C. SBC 关断 VCC1</td><td>0</td><td>上电复位 + 完整启动</td><td>由 SBC 自己检测：总线唤醒、本地唤醒脚、SBC 定时器等</td><td>等同冷启动；所有状态要在断电前写入非易失存储；整板电流取决于 SBC 睡眠电流</td></tr>
+</tbody></table></div>
+<p>没有哪一种绝对正确。真实的车身 ECU 里，方式 C 很常见，因为 SBC 天然具备总线唤醒能力、断电后 MCU 漏电为零；方式 A 常用于“短暂休眠、需要快速响应”的阶段；方式 B 适合“需要 MCU 自己定时醒来、但又不需要外部事件唤醒”的场景。选型时把唤醒源表、电流预算、唤醒延迟要求和状态保存方式放在一张表里比较，比只看“哪个模式电流最低”可靠得多。</p>
+
+<h2 id="lab">动手：唤醒源检查器</h2>
+<p>选择一种低功耗方式和一个唤醒源，下方给出在课堂板 HB-1 上能否唤醒、醒来走哪条路径、RAM 保留情况和电流量级。判断依据是本章引用的手册规则和假想板卡连线 <span class="ev hyp">假想示例</span>。</p>
+<form id="pm-lab" class="lab" hidden onsubmit="return false">
+<div class="lab-row"><label>低功耗方式 <select id="pm-mode"><option value="sleep">Sleep</option><option value="deep" selected>DeepSleep</option><option value="hib">Hibernate</option><option value="off">SBC 关断 VCC1</option></select></label>
+<label>唤醒源 <select id="pm-src"><option value="sbcint" selected>SBC_INT_N（P2.1）</option><option value="copa">COPA_ALIVE（P14.2）</option><option value="can">CAN 总线报文</option><option value="tdi">P23.7（TDI）</option><option value="wdt">WDT</option><option value="rtc">RTC 闹钟</option><option value="evtgen">EVTGEN 周期</option><option value="uart">调试串口 RX</option></select></label>
+<label><input id="pm-dbg" type="checkbox"> 调试器已连接</label></div>
+<output id="pm-out" aria-live="polite"></output>
+</form>
+<noscript><p>脚本已关闭。纸面要点：DeepSleep 可由 SBC_INT_N、协处理器握手线、WDT、RTC、EVTGEN 唤醒，从断点继续；Hibernate 在 HB-1 上实际只能由 WDT、RTC 唤醒，醒来经复位；CAN 报文只能经 SBC 间接唤醒；连接调试器时 DeepSleep 会退化为 Sleep。</p></noscript>
+
+
+<h2 id="multicore">双核一起睡：谁说了算</h2>
+<p>因为器件进入 DeepSleep 需要两个核都处于深睡状态，所以“睡眠决策”必须在两个核之间协调。常见的分工有两种：</p>
+<ul>
+<li><strong>一个核主导：</strong>例如 CM4 上运行应用与 EcuM 主实例，决定何时睡；它通过 IPC 通知 CM0+ 做好准备（停止自己的外设访问、完成 Flash 操作），CM0+ 回应后执行 SLEEPDEEP + WFI；CM4 最后进入。</li>
+<li><strong>对称协商：</strong>两核各自报告“我可以睡了”，由共享内存或 IPC 信号量记录，最后一个报告的核负责触发器件进入低功耗。</li>
+</ul>
+<p>两种方式都要处理同一个竞争：一个核已经在 WFI，另一个核恰好收到需要处理的事件。手册只保证“两核都深睡时器件才进入 DeepSleep”，不会帮你决定那个事件由谁处理。AUTOSAR 多核 EcuM 在 GoSleep 中为每个核保留一个专用资源 RES_AUTOSAR_ECUM（SWS_EcuM_03010），也是为了协调这一过程。CM0+ 还负责 Flash 操作，它必须保证没有挂起的写、擦后才能进入（TRM p.215）。双核启动与 IPC 的细节见 <a href="c02.html">c02</a>。</p>
+<h2 id="myths">五个常见误区</h2>
+<ol>
+<li><strong>“连着调试器测到的电流就是睡眠电流。”</strong>调试会话会让 DeepSleep 退化为 Sleep。</li>
+<li><strong>“DeepSleep 中 CAN 还能收报文。”</strong>CAN FD 控制器需要高速时钟；总线唤醒要靠收发器或 SBC。</li>
+<li><strong>“Hibernate 醒来能接着跑。”</strong>Hibernate 唤醒是复位，SRAM 不保持。</li>
+<li><strong>“有 BOD 就不怕掉电。”</strong>BOD/OVD 在 Hibernate 下不工作。</li>
+<li><strong>“芯片手册说支持两个唤醒脚，我的板子就有两个。”</strong>64-LQFP 只剩 P23.7，而且在 HB-1 上被调试口占用。</li>
+</ol>
+
+<h2 id="autosar">AUTOSAR 关联</h2>
+<h3>Mcu：执行模式切换</h3>
+<p>R22-11 MCU Driver 的 <strong>Mcu_SetMode(Mcu_ModeType McuMode)</strong>（服务号 0x08，同步、可重入）激活配置集中定义的一种 MCU 功耗模式；若是 CPU 掉电类模式，函数在唤醒后才返回（SWS_Mcu_00147）。规范的注释要求：调用者在调用前关中断，实现必须保证唤醒中断不丢失——例如在真正进入掉电前检查是否已有挂起的唤醒中断（SWS p.33）<span class="ev ds">标准</span>。模式的数量和内容由 McuModeSettingConf 定义，属于“MCU 相关”的配置（SWS_Mcu_00165）。</p>
+<p>标准只定义“切换到第 N 种模式”这个动作；每种模式对应 Sleep、DeepSleep 还是 Hibernate，进入前要不要切时钟、保持哪些 SRAM、Hibernate 的唤醒屏蔽和极性怎么设，全部是供应商扩展参数。真实工程的 Mcu 配置里，常能看到“深睡时是否让 PMIC/外部稳压器进入低功耗”“进入前是否清缓存”“Hibernate 是否冻结 I/O、由哪些源唤醒、唤醒检测模式”等扩展项——它们与本章 TRM 中的寄存器字段一一对应，核对时可以直接拿 PWR_HIBERNATE 的位域表逐项对照。</p>
+<p>另一个与本章相关的服务是 <strong>Mcu_GetResetReason</strong>：Hibernate 唤醒在芯片层面是一次复位，软件要靠复位原因区分“Hibernate 唤醒”“看门狗复位”“上电”。</p>
+<h3>EcuM：决定什么时候睡、怎么醒</h3>
+<p>EcuM 的睡眠相关流程（R22-11 §7.5）<span class="ev ds">标准</span>：</p>
+<ol>
+<li>BswM（或其他模块）先通过 EcuM_SelectShutdownTarget 选择 ECUM_STATE_SLEEP 和具体的睡眠模式，再调用 <strong>EcuM_GoDownHaltPoll</strong>。</li>
+<li>GoSleep 序列：对目标睡眠模式 EcuMWakeupSourceMask 中的每个唤醒源调用 <strong>EcuM_EnableWakeupSources</strong> 标注点（callout），由集成代码打开相应硬件唤醒（例如配置 SBC_INT_N 的 GPIO 中断）。进入 SLEEP 时 OS 不关闭。</li>
+<li>Halt 序列（EcuMSleepModeSuspend 为真的模式）：调用 EcuM_GenerateRamHash，再通过 EcuMSleepModeMcuModeRef 引用的 Mcu 模式调用 Mcu_SetMode 让 MCU 停下；醒来后调用 EcuM_CheckRamHash 检查 RAM 在睡眠中是否被破坏。Poll 序列则在睡眠中反复调用 EcuM_SleepActivity。</li>
+<li>唤醒后：唤醒中断里调用 EcuM_CheckWakeup，确认唤醒源后由驱动调用 <strong>EcuM_SetWakeupEvent</strong>；需要验证的唤醒源经 <strong>EcuM_ValidateWakeupEvent</strong>（超时由 EcuMValidationTimeout 配置）确认后才算有效，未通过则重新睡下。</li>
+</ol>
+<p>把这个流程映射到本章的三种方式：方式 A 对应一个“Halt + DeepSleep”的 EcuMSleepMode；方式 B 中 MCU 经复位醒来，EcuM 走的是启动流程而不是唤醒流程，唤醒原因要在启动时从复位原因和 PWR_HIB_DATA 里取回；方式 C 对 EcuM 来说是 SHUTDOWN 目标为 OFF，由 EcuM_AL_SwitchOff 标注点通知 SBC 断电。具体项目启用了哪几种睡眠模式、唤醒源掩码是什么，必须看实际配置，不能由芯片能力推断。</p>
+
+<h2 id="debug">排障：症状与证据</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">症状</th><th scope="col">先查什么证据</th><th scope="col">下一步</th></tr></thead><tbody>
+<tr><td>睡眠电流比预期高一个数量级</td><td>PWR_CTL.DEBUG_SESSION 是否为 1；POWER_MODE 是否停在 Sleep</td><td>断开调试器再测；检查 LPM_READY；确认两核都设了 SLEEPDEEP</td></tr>
+<tr><td>只有一个核睡了，电流几乎没变</td><td>另一个核的执行状态</td><td>两核都 WFI 器件才进入 DeepSleep</td></tr>
+<tr><td>DeepSleep 后某个输出脚电平变了</td><td>该脚 HSIOM 是否选的外设</td><td>睡前切回 GPIO 并写好电平</td></tr>
+<tr><td>DeepSleep 醒来后程序跑飞</td><td>唤醒中断是否在 SLEEPDEEP 设置前已挂起；时钟恢复后是否重启了 PLL</td><td>检查 Mcu_SetMode 的“唤醒不丢失”处理；核对醒后时钟恢复顺序</td></tr>
+<tr><td>DeepSleep 后 SPI/DMA 数据错乱</td><td>睡前是否有活动 DMA 通道或未完成的 SPI 作业</td><td>睡前等待所有作业结束、通道空闲</td></tr>
+<tr><td>Hibernate 后再也醒不来</td><td>MASK_HIBPIN/HIBALARM/HIBWDT 是否全为 0；唤醒脚在该封装上是否存在</td><td>只能靠 XRES 或断电恢复；在可恢复环境中复查配置</td></tr>
+<tr><td>Hibernate 醒来后外设引脚全不动</td><td>FREEZE 是否已清除</td><td>醒后解锁并清除 FREEZE</td></tr>
+<tr><td>Hibernate 期间电源抖动后板子死机</td><td>是否依赖了 BOD</td><td>BOD/OVD 在 Hibernate 下不工作，需外部监控拉 XRES_L</td></tr>
+<tr><td>RTC 唤醒时间偏差几个百分点</td><td>RTC 时钟源</td><td>无 WCO 时只能用 ILO，精度有限；需要精确时间改用外部基准或在醒后校正</td></tr>
+<tr><td>周期唤醒后平均电流比估算高很多</td><td>每次醒来是否开了 PLL 并等锁定；是否醒来后又忘了睡</td><td>用示波器看电流波形的“醒着”宽度，与估算的 t_on 对比</td></tr>
+<tr><td>只在低温下 DeepSleep 唤醒偶尔超时</td><td>DeepSleep → Active 时间的低温加长（Table 30 脚注 1）</td><td>按低温最坏值重新留余量；唤醒后的首个时序动作不要卡得太紧</td></tr>
+</tbody></table></div>
+
+<h2 id="quiz">自测</h2>
+<div class="quiz">
+<details><summary>1. VCCD 引脚要接什么？HB-1 的取值合规吗？</summary><p>只接平滑电容（每颗芯片一个，3.76–11 µF），不能接外部电源。HB-1 为 10 µF + 100 nF，在范围内，但需要按偏压与温度核对有效容量。</p></details>
+<details><summary>2. 连着调试器测 DeepSleep 电流，为什么不可信？</summary><p>调试会话存在时，进入 DeepSleep 会被替换为 Sleep，时钟和功耗不变，唤醒时间也不同。PWR_CTL.DEBUG_SESSION 可以确认。</p></details>
+<details><summary>3. 为什么 HB-1 上 Hibernate 只能定时唤醒？</summary><p>64-LQFP 上唯一的 Hibernate 唤醒脚是 P23.7，它在 HB-1 上接调试口；SBC_INT_N 等外部信号接在普通 GPIO 上，Hibernate 下无效。剩下可用的只有 RTC 闹钟和 WDT。</p></details>
+<details><summary>4. DeepSleep 和 Hibernate 唤醒后，软件看到的区别是什么？</summary><p>DeepSleep 唤醒是中断返回，从断点继续，保持的 SRAM 内容还在；Hibernate 唤醒是复位，重跑启动代码，只能从 PWR_HIB_DATA、备份寄存器或非易失存储中恢复状态，并需清除 FREEZE。</p></details>
+<details><summary>5. CAN 报文能直接把 DeepSleep 中的 MCU 叫醒吗？</summary><p>不能由 CAN 控制器直接唤醒，它需要高速时钟。可以把 RX 引脚作为 GPIO 中断，或由收发器/SBC 检测总线唤醒后经中断线通知。</p></details>
+<details><summary>6. Mcu_SetMode 规范对调用者提出了什么要求？</summary><p>必须在 Mcu_Init 之后调用；调用前应关中断；实现要保证唤醒中断不丢失。模式本身由配置集定义。</p></details>
+<details><summary>7. 每 100 ms 醒一次、每次工作 0.5 ms，为什么平均电流主要由“醒着”决定？</summary><p>醒着电流是毫安级，即使占空比只有 0.5%，也贡献约 50 µA，与 DeepSleep 的几十微安同量级。降低平均电流最有效的手段往往是缩短醒着时间（不开 PLL、减少初始化）或拉长周期，而不是换更深的模式。</p></details>
+<details><summary>8. 为什么 HB-1 上 SBC 的复位输出要接到 XRES_L？</summary><p>它让 SBC 在上电时控制 MCU 何时开始运行，在电源异常时强制复位，并且在 Hibernate 期间 BOD/OVD 失效时承担外部监测的角色。没有这条线，Hibernate 中的电源跌落可能让 MCU 停在未定义状态。</p></details>
+</div>
+
+<h2 id="source">来源与边界</h2>
+<p class="source">Infineon CYT2BL Datasheet 002-28876 Rev. *J（2026-03-10）：特性 p.2；§3.1.4 p.12；§3.2.1–3.2.2 p.13；§3.2.4–3.2.6 p.15；§3.3.10 p.18；Table 5 p.19；引脚表 pp.50–51；Table 15 p.52；Table 29 pp.141–142；Table 30 pp.142–147。TRAVEO T2G Body Entry Architecture TRM 002-19314 Rev. *J（2024-09-18）：第 17 章 pp.213–226。TVII-B-E-4M Registers TRM 002-29852 Rev. *E（2026-08-11）：§26.8 pp.1659–1672。AUTOSAR CP R22-11 SWS MCU Driver §8.3.9；SWS ECU State Manager §7.5、§10.1.10。</p>
+<p class="source">课堂板 HB-1 的供电与连线据一份真实原理图改写，已去除所有身份信息；SBC 的唤醒与断电能力按一般 SBC 职责描述，具体器件行为 <span class="ev todo">待核实</span>。BOD 档位与 3.3 V 电源的匹配需结合电源器件资料 <span class="ev todo">待核实</span>。Datasheet 表格中个别数值的典型/最大列归属以原表为准。未进行任何编译、生成或实板测量；Hibernate 相关内容只做原理说明。</p>
+<div class="pager"><a href="c13.html">← DMA 与触发</a><a class="nx" href="c15.html">看门狗与故障 →</a></div>
+<section class="v4-reg-card" id="v4-reg-c14">
+  <h3><span class="v4-badge">工位速查卡</span> 电源域与低功耗高频寄存器 <span class="ev ds">原厂手册</span></h3>
+  <p class="v4-lead">上板排障时无需临时翻千页 Registers TRM：先按这张速查卡核对 4 个核心寄存器与第一取证动作。</p>
+  <div class="table-wrap"><table class="regtbl">
+    <thead><tr><th>寄存器</th><th>基址 / 偏移</th><th>关键位域</th><th>正常预期与含义</th><th>异常排障第一动作</th></tr></thead>
+    <tbody>
+<tr><td><code>SRSS_PWR_CTL</code></td><td><code>0x4026_0000</code></td><td>POWER_MODE[1:0] / DEBUG_SESSION[4] / LPM_READY[5]</td><td>DEBUG_SESSION=1 时请求 DeepSleep 会被降级为 Sleep</td><td>测睡眠电流偏大先拔调试器并确认 DEBUG_SESSION=0</td></tr>
+<tr><td><code>SRSS_PWR_HIBERNATE</code></td><td><code>0x4026_0008</code></td><td>TOKEN[7:0] / UNLOCK[15:8] / FREEZE[17] / HIBERNATE[31]</td><td>写 UNLOCK=0x3A 才能进 Hibernate；醒后清 FREEZE 解冻 IO</td><td>Hibernate 唤醒后 IO 卡死十有八九忘了清 FREEZE</td></tr>
+<tr><td><code>CPUSS_CM0_SCS_SCR / CM4_SCS_SCR</code></td><td><code>0xE000_ED10</code></td><td>SLEEPDEEP[2]</td><td>CM0+ 与 CM4 两核都置 SLEEPDEEP=1 并 WFI 才进 DeepSleep</td><td>一核醒着另一核睡永远进不了整片 DeepSleep</td></tr>
+<tr><td><code>SRSS_PWR_TRIM_WAKE_CTL</code></td><td><code>0x4026_FF08</code></td><td>WAKE_DELAY</td><td>影响 DeepSleep 唤醒建立时间（AN220222 ≥ 40 µs）</td><td>对唤醒响应敏感时勿随意修改工厂 Trim</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+</main></div></body></html>

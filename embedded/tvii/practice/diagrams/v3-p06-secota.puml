@@ -1,0 +1,24 @@
+@startuml
+skinparam backgroundColor #0D1726
+skinparam shadowing false
+skinparam sequenceArrowThickness 2
+title p06 · 车规安全启动 + 流式三层解包 + OTA 两段确认完整 UML 时序图
+
+participant "诊断/云端\n(加密签名包)" as P0
+participant "CM4F OTA引擎\n(L1/L2/L3解包)" as P1
+participant "CM0+ 安全/HSM\n(SROM & 验签)" as P2
+participant "Dual-Bank\n(Active/Inactive)" as P3
+
+P0 -> P1 : 1. $31 FF00 预检（车速=0 / 电压正常 / 状态空闲）
+P0 -> P1 : 2. $34 请求下载 → 通知 CM0+ 擦除非活动 Bank
+P1 -> P2 : 3. 经 IPC 发 SROM Erase 命令（全程异步不阻塞喂狗）
+P0 -> P1 : 4. $36 循环传块 → L1/L2/L3 流式解包 + 增量哈希
+P1 -> P3 : 5. CM0+ 代理写入 0x1200_0000（刻意绕开末尾 16B Seal）
+P0 -> P1 : 6. $37 传输结束 + $31 FF01 触发整包验签与激活
+P1 -> P2 : 7. 硬件非对称验签通过 → 写 16B Seal + 标 TRIAL + Swap
+P0 -> P3 : 8. $11 01 软复位 → 新 Bank 试运行（Boot ROM 验信任链）
+P3 --> P2 : 9. 首启自检全通 → 置 CONFIRMED 永久锁定新版本!
+P1 --> P2 : [异常回滚] 任一步验签错/断电/试启崩 → ABORTING+DRAINING 排空并回退老 Bank!
+
+note over P0,P3 : 安全 OTA 黄金闭环：硬件信任根保开机 → 双 Bank RWW 保下载 → 两段确认保回滚 → 异步排空保喂狗！
+@enduml

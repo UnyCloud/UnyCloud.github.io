@@ -1,0 +1,677 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Fls、Fee、MemIf、NvM 及 Wdg、WdgIf、WdgM 如何分工？"><title>a05 非易失存储与看门狗 | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="deep.css"><link rel="stylesheet" href="../ota/ota.css"><script src="a05.js" defer></script><link rel="stylesheet" href="../shared/v3-stage.css"><script src="../shared/v3-stage.js" defer></script><script src="wave3b-v3.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script>  <script src="../shared/v4-wave-labs.js" defer></script>
+</head>
+<body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录"><header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ AUTOSAR 专题</a><a class="home" href="../index.html">⌂ 全书总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell"><aside id="sidebar" aria-label="AUTOSAR 与芯片专题"><div class="vol-h">AUTOSAR 与芯片 · 16 章</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li><li><a href="a00.html"><span class="no">a00</span><span>AUTOSAR 是什么</span></a></li><li><a href="a01.html"><span class="no">a01</span><span>配置与初始化</span></a></li><li><a href="a02.html"><span class="no">a02</span><span>时钟与引脚</span></a></li><li><a href="a03.html"><span class="no">a03</span><span>CAN 通信栈</span></a></li><li><a href="a04.html"><span class="no">a04</span><span>定时、PWM 和模拟输入</span></a></li><li><a href="a05.html" class="active" aria-current="page"><span class="no">a05</span><span>非易失存储与看门狗</span></a></li><li><a href="a06.html"><span class="no">a06</span><span>诊断与通信</span></a></li><li><a href="a07.html"><span class="no">a07</span><span>密码与 HSM</span></a></li><li><a href="a08.html"><span class="no">a08</span><span>内存分段与 MemMap</span></a></li><li><a href="a09.html"><span class="no">a09</span><span>OS、中断与临界区</span></a></li><li><a href="a10.html"><span class="no">a10</span><span>SPI、串行外设与片选</span></a></li><li><a href="a11.html"><span class="no">a11</span><span>CAN 网络状态与收发器</span></a></li><li><a href="a12.html"><span class="no">a12</span><span>LIN 和其他通信</span></a></li><li><a href="a13.html"><span class="no">a13</span><span>诊断、错误与运行监测</span></a></li><li><a href="a14.html"><span class="no">a14</span><span>电源模式、唤醒和看门狗</span></a></li><li><a href="a15.html"><span class="no">a15</span><span>硬件相关扩展与测试</span></a></li></ol><div class="vol-nav"><a href="../index.html">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">AUTOSAR 与芯片 · a05</div><h1>非易失存储与看门狗：保存数据和监督运行的两条链</h1>
+<p class="lede">“参数写进去了”和“任务都还活着”是两句最容易说错的话。前者要经过 NvM、MemIf、Fee、Fls 四层异步作业，最后落到 CYT2BL 的 Work Flash 扇区；后者要经过 WdgM 的三种监督、WdgIf 的设备分发，最后落到片内 WDT 和课堂板上 SBC 的外部看门狗。本篇把两条链的接口、状态机和时间预算逐条对照 R22-11 规范讲清楚，并说明它们在 HB-1 上为什么会互相牵连：一次 Work Flash 擦除最长 160 ms，足以让一个配得太紧的看门狗把整块板子复位。</p>
+<div class="notice"><strong>证据范围：</strong>标准内容以 AUTOSAR CP R22-11 为准：Flash Driver（文档 ID 25）、Flash EEPROM Emulation（ID 286）、Memory Abstraction Interface（ID 285）、NVRAM Manager（ID 33）、Watchdog Driver（ID 39）、Watchdog Interface（ID 41）、Watchdog Manager（ID 80）。API 签名、服务号、同步性照抄各规范第 8 章，页码为规范 PDF 页。芯片事实引用 <a href="../chip/c15.html">c15 看门狗与故障</a>、<a href="../chip/c16.html">c16 Flash 编程</a> 已核对的 Datasheet 002-28876 与 Architecture TRM 002-19314 页码。课堂板 HB-1 是据真实原理图改写的<span class="ev board">假想板卡</span>；文中的块、监督实体、周期、超时全部是<span class="ev hyp">假想示例</span>，不来自任何产品。供应商驱动的具体实现标为<span class="ev todo">待核实</span>。</div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#v3-a05-microscope">🔬 00 V3 显微镜：NvM → Fee → Fls 异步写盘、Flash 短锁与 SBC 喂狗共存</a></li>
+<li><a href="#why">本篇解决什么问题</a></li>
+<li><a href="#concept">一句话概念与资料</a></li>
+<li><a href="#layers">两条链的分层位置</a></li>
+<li><a href="#memapi">存储栈接口逐层对照</a></li>
+<li><a href="#nvmblock">NvM 块：结构、类型与块号</a></li>
+<li><a href="#jobs">作业怎样走完：异步与主函数</a></li>
+<li><a href="#life">写放大与寿命：纸面算例</a></li>
+<li><a href="#wdgapi">监督链接口逐层对照</a></li>
+<li><a href="#wdgm">WdgM：三种监督与两级状态</a></li>
+<li><a href="#trigger">触发条件：一张“限时许可证”</a></li>
+<li><a href="#chip">落到 CYT2BL：Work Flash 与 WDT</a></li>
+<li><a href="#hb1">课堂板 HB-1：两块看门狗、一条 SPI</a></li>
+<li><a href="#vendor">标准与供应商实现的边界</a></li>
+<li><a href="#lab">交互实验：监督窗口与寿命估算</a></li>
+<li><a href="#ota-lock-wdt">OTA 实战协同：CFls 与 Fee/NvM 的 Flash 互斥锁 + SBC 窗口看门狗时间预算</a></li>
+<li><a href="#debug">排障：症状 → 证据 → 下一步</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#sources">来源与边界</a></li>
+</ol></nav>
+
+
+
+  <section id="v4-lab-a05-fee" class="v4-wave-lab lab" aria-label="a05 · Fee 磨损均衡与外部 SBC 窗口看门狗剧场"></section>
+<h2 id="v3-a05-microscope">零（显微镜）：NvM/Fee 异步写 Work Flash、锁粒度与 SBC 看门狗联防剧场</h2>
+<div class="v3-hero-badges">
+  <span class="v3-pill">🔬 NvM→MemIf→Fee→Fls 显微镜</span>
+  <span class="v3-pill">⚡ 4 套短锁共存/长持锁饿死/半路断电/WorkECC剧本</span>
+  <span class="v3-pill">📐 UML 图解（可放大）</span>
+  <span class="v3-pill warn">🛡 存储与看门狗逐行审计器</span>
+</div>
+<div class="v3-analogy-grid">
+  <div class="v3-card"><strong>1. WriteBlock 仅代表接单</strong><span>调用 NvM_WriteBlock 返回 E_OK 只是放进了队列！真正落盘要靠 5ms/10ms 周期 MainFunction 一步步推完！</span></div>
+  <div class="v3-card"><strong>2. Fee = Work Flash 磨损均衡</strong><span>Flash 不能按字节覆盖，Fee 用追加写新槽+失效旧槽的方式防掉电撕裂，把擦写寿命摊平！</span></div>
+  <div class="v3-card"><strong>3. Flash 锁只锁物理写瞬间</strong><span>OTA 验签耗时数秒绝不能抱着 Flash 锁不放！否则 NvM 饿死、关机落盘超时，甚至拖死喂狗被 SBC 拍复位！</span></div>
+  <div class="v3-card"><strong>4. Work Flash 严禁裸指针盲读</strong><span>CYT2BL 擦除后的 Work Flash 没有有效 ECC，裸读当场炸 BusFault，必须先走 BlankCheck！</span></div>
+</div>
+
+<div id="a05-nvm-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ① · NvM → MemIf → Fee → Fls 异步落盘与 Flash 短锁共存显微镜</h3>
+    <span class="ev ds">AUTOSAR R22-11 NvM / Fee / Fls SWS · CYT2BL Work Flash</span>
+  </div>
+  <div class="v3-controls">
+    <label for="a05-sc" style="color:#9cb8d4;font-size:.88rem">存储与锁剧本：</label>
+    <select id="a05-sc">
+      <option value="ok">✅ 正常异步：WriteBlock 入队 → Fee 追加磨损均衡 → Fls 短锁写 Work Flash + SBC 准时喂狗</option>
+      <option value="lock_starve">💥 惨案 1：OTA 验签长抱 Flash 锁 3 秒 → NvM 饿死、下电超时、阻塞喂狗被 SBC 拍重启！</option>
+      <option value="power_cut">⚠ 场景 3：写到新槽一半车子断电 → Fee 靠旧副本+CRC 自动回滚完整旧版本不丢配置！</option>
+      <option value="work_ecc">💥 惨案 4：裸指针扫刚擦过的 Work Flash 判断是否全 FF → 触发 32+7 位 ECC BusFault 死机！</option>
+    </select>
+    <button type="button" id="a05-auto" class="v3-btn primary">▶ 自动慢放存储链</button>
+    <button type="button" id="a05-next" class="v3-btn">下一拍 →</button>
+    <button type="button" id="a05-reset" class="v3-btn">重置</button>
+  </div>
+  <div class="v3-svg-stage" aria-label="🔬 实验 ① · NvM → MemIf → Fee → Fls 异步落盘与 Flash 短锁共存显微镜">
+    <svg viewBox="0 -8 680 180" width="680" height="180" role="img" aria-label="🔬 实验 ① · NvM → MemIf → Fee → Fls 异步落盘与 Flash 短锁共存显微镜">
+      <defs><marker id="a05m-cy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#3DDBD9"/></marker></defs>
+      <path id="w-a5-1" d="M 186 86 L 246 86" fill="none" stroke="#60A5FA" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a05m-cy)"/>
+      <path id="w-a5-2" d="M 436 86 L 494 86" fill="none" stroke="#3DDBD9" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a05m-cy)"/>
+      <path id="w-a5-3" d="M 580 130 L 580 154 L 340 154 L 340 130" fill="none" stroke="#34D399" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a05m-cy)"/>
+      <g id="b-a5-nvm"><rect x="14" y="36" width="172" height="94" rx="10" fill="#13253A" stroke="#60A5FA" stroke-width="1.6"/><text x="100" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#93C5FD">NvM 服务层</text><text x="100" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">队列 + RAM 镜像 + CRC</text><text x="100" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">异步返回 E_OK</text></g>
+      <g id="b-a5-fee"><rect x="248" y="36" width="188" height="94" rx="10" fill="#102C32" stroke="#3DDBD9" stroke-width="1.6"/><text x="342" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#3DDBD9">MemIf + Fee</text><text x="342" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">追加槽 + 磨损均衡</text><text x="342" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">掉电保旧副本</text></g>
+      <g id="b-a5-fls"><rect x="496" y="36" width="170" height="94" rx="10" fill="#132F26" stroke="#34D399" stroke-width="1.6"/><text x="581" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#6EE7B7">Fls + Work Flash</text><text x="581" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">IPC → CM0+ 短锁写</text><text x="581" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">先 BlankCheck!</text></g>
+      <g id="a05-orb" class="v3-orb" style="opacity:0">
+        <rect x="-56" y="-13" width="112" height="26" rx="13" fill="#156B70" stroke="#8FE3C5" stroke-width="2"/>
+        <text id="a05-orb-txt" x="0" y="4" text-anchor="middle" font-size="10.5" font-weight="700" font-family="Consolas,monospace" fill="#FFFFFF">待命</text>
+      </g>
+    </svg>
+    <small id="a05-svg-cap" class="v3-svg-caption">待命</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="a05-m-nvm"><small>NvM 队列状态</small><strong>—</strong></div>
+    <div class="v3-metric" id="a05-m-fee"><small>Fee 槽位/CRC</small><strong>—</strong></div>
+    <div class="v3-metric" id="a05-m-fls"><small>Flash 锁/ECC</small><strong>—</strong></div>
+    <div class="v3-metric" id="a05-m-wdt"><small>SBC 喂狗状态</small><strong>—</strong></div>
+  </div>
+  <div id="a05-verdict" class="v3-verdict"></div>
+</div>
+
+<div id="a05-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🛡 实验 ② · NvM 异步落盘、Work Flash ECC 与锁粒度逐行审计器</h3>
+    <div style="display:flex;gap:.4rem;flex-wrap:wrap">
+      <button type="button" class="v3-btn primary" data-audit-mode="good">✅ 合规标杆配置</button>
+      <button type="button" class="v3-btn danger" data-audit-mode="bad">💥 高危排雷反例</button>
+    </div>
+  </div>
+  <div class="v3-audit-grid">
+    <div class="v3-audit-list" data-audit-list></div>
+    <div class="v3-verdict" data-audit-detail>点击左侧任一行配置/代码，查看逐行工程裁决。</div>
+  </div>
+</div>
+
+<div class="v3-diagram-grid">
+  <figure class="v3-diagram-card">
+    <img src="diagrams/v3-a05-nvm-wdt.svg" alt="AUTOSAR NvM→Fee→Fls 异步写 Work Flash 与 Flash 短锁不阻塞喂狗图" loading="lazy">
+    <figcaption>
+      <span><strong>高清 PlantUML 图解：</strong>AUTOSAR NvM→Fee→Fls 异步写 Work Flash 与 Flash 短锁不阻塞喂狗图</span>
+      <span class="v3-diagram-actions">
+        <button type="button" class="v3-btn primary" data-v3-zoom-src="diagrams/v3-a05-nvm-wdt.svg" data-v3-zoom-title="AUTOSAR NvM→Fee→Fls 异步写 Work Flash 与 Flash 短锁不阻塞喂狗图">🔍 180% 放大查看</button>
+        <a class="v3-btn" href="diagrams/v3-a05-nvm-wdt.puml" download style="text-decoration:none">⬇ .puml 源码</a>
+      </span>
+    </figcaption>
+  </figure>
+</div>
+
+
+<h2 id="why">一、本篇解决什么问题</h2>
+<p>课堂板 HB-1 上有一个练习任务：<span class="ev hyp">假想示例</span></p>
+<ol>
+<li>保存三类数据：用户偏好（20 字节，偶尔改）、累计运行时间（12 字节，运行时每 3 分钟更新一次）、最近四次启动记录（每条 40 字节，每次上电追加一条）。数据要跨掉电保存，掉电发生在写入中途也不能让旧值和新值都丢失。</li>
+<li>监督两件事：一个 8 ms 周期的控制任务是否按节奏运行；一次“读传感器 → 计算 → 输出”的处理链是否在 2 ms 到 30 ms 之间完成，并且没有跳步。</li>
+<li>任何一项监督失败，系统要在可计算的最坏时间内进入安全状态并复位，复位后还要能说清楚是谁先出的问题。</li>
+</ol>
+<p>第一次做这个练习的人通常会遇到四类困惑，本篇各节分别回答：</p>
+<ul>
+<li><strong>“<code>NvM_WriteBlock</code> 返回了 <code>E_OK</code>，为什么掉电后数据还是旧的？”</strong>返回值只说明请求被接受进了队列。数据真正写进 Work Flash，要等 NvM、Fee、Fls 三个主函数把作业推进完，结果要用 <code>NvM_GetErrorStatus</code> 或回调来确认（<a href="#jobs">第六节</a>）。</li>
+<li><strong>“只改了 12 字节，为什么 Flash 寿命算出来消耗这么快？”</strong>Fee 要给每次写入加管理信息、按虚拟页对齐，冗余块要写两份，扇区满了还要搬运有效数据再擦除。这些都会放大物理写入量（<a href="#life">第七节</a>）。</li>
+<li><strong>“喂狗函数一直在调，为什么还是被看门狗复位？”</strong>在 AUTOSAR 里，应用不直接喂狗。应用只报告检查点，WdgM 判断监督结果，再决定是否继续给硬件看门狗发“许可证”。监督失败时，喂狗会被有意停止（<a href="#trigger">第十节</a>）。</li>
+<li><strong>“写 Flash 的时候板子复位了，复位原因却是外部复位”</strong>：HB-1 上 SBC 的看门狗通过 XRES_L 复位 MCU，片内只能看到外部复位位；而长时间擦除和 SPI 总线占用，恰好可能同时饿死两块看门狗（<a href="#hb1">第十二节</a>）。</li>
+</ul>
+
+<h2 id="concept">二、一句话概念与资料</h2>
+<p><strong>一句话：</strong>存储链把“应用的一块 RAM 数据”变成“介质上带校验、可恢复的记录”，每一层只负责一种抽象，全程异步；监督链把“软件是否按预期运行”变成“是否继续允许硬件看门狗被服务”，判断在 WdgM，执行在 Wdg。两条链共同的特点是：调用返回不代表事情已经完成。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>资料</th><th>版本 / 文档 ID</th><th>本篇用到的章节（PDF 页）</th></tr></thead><tbody>
+<tr><td>Specification of Flash Driver</td><td>R22-11 / ID 25</td><td>§8.3 API（第 27–41 页），§8.5 回调到上层（第 45–46 页），§10 配置（第 55–66 页）</td></tr>
+<tr><td>Specification of Flash EEPROM Emulation</td><td>R22-11 / ID 286，66 页</td><td>§8.1 导入类型（第 30 页），§8.3 API（第 31–45 页），§9 时序（第 49 页起），§10 配置（第 57–62 页）</td></tr>
+<tr><td>Specification of Memory Abstraction Interface</td><td>R22-11 / ID 285，37 页</td><td>§8 类型与 API（第 23–29 页）</td></tr>
+<tr><td>Specification of Memory Access</td><td>R22-11 / ID 1017，86 页</td><td>§1、§1.1 用例与取代 Fls（第 7–8 页），§4 约束（第 12 页），§7 地址转换/协调/作业（第 19–24 页），§8.3 API（第 44–64 页）</td></tr>
+<tr><td>Specification of NVRAM Manager</td><td>R22-11 / ID 33，188 页</td><td>§7.1 块结构与块号（第 27–34 页），§7.2 写入语义（第 52 页），§8.3 API（第 82–131 页），§10 配置（第 160–180 页）</td></tr>
+<tr><td>Specification of Watchdog Driver</td><td>R22-11 / ID 39，44 页</td><td>§1 模式说明（第 8–9 页），§7.2 外部看门狗驱动（第 21 页），触发条件（第 23 页），§8.3 API（第 28–32 页），§10 配置（第 36–40 页）</td></tr>
+<tr><td>Specification of Watchdog Interface</td><td>R22-11 / ID 41，35 页</td><td>§8.3 API（第 24–26 页），§10 配置（第 31–33 页）</td></tr>
+<tr><td>Specification of Watchdog Manager</td><td>R22-11 / ID 80，166 页</td><td>§7.1 本地与全局状态（第 40–49 页），§7.2 存活 / 截止监督（第 52–58 页），§7.4 触发条件（第 67–69 页），§8.3 API（第 83–98 页）</td></tr>
+<tr><td>芯片资料</td><td>c15、c16 已整理</td><td>WDT 计时与窗口、复位原因；Work Flash 扇区、擦写时间与寿命（Datasheet Table 43 / SID259–269）</td></tr>
+</tbody></table></div>
+<p>两个版本提醒。第一，R22-11 的 Fee 规范在导入类型表里已经引用了 MemAcc 模块的通用类型，并把 <code>MemIf_JobResultType</code> 标为过时（Fee SWS 第 30 页）。这是因为 R22-11 里 Fee 的下层已经按 MemAcc 写成：Fee SWS 的必需接口表（SWS_Fee_00105，第 46 页起）列的是 <code>MemAcc_Read</code>、<code>MemAcc_Write</code>、<code>MemAcc_Erase</code>、<code>MemAcc_Cancel</code>、<code>MemAcc_GetJobResult</code> 等，正文里已经没有 <code>Fls_*</code> 调用。<span class="ev ds">原厂手册</span>同一版本的 Flash Driver 规范（ID 25）仍然保留，它的时序图还画着 NvM → MemIf → Fee → Fls；MemAcc 规范自己写明，MemAcc 加 Mem 驱动同样覆盖 Fls、Eep 的数据存储用例，所以 Fls、Eep 将来会过时（MemAcc SWS 第 8 页）。本篇仍按 NvM → MemIf → Fee → Fls 讲，因为 CYT2BL 的供应商 MCAL 提供哪一条路径<span class="ev todo">待核实</span>；MemAcc 这一路的职责见下一段。第二，R22-11 的 Fee 和 MemIf 已经没有 <code>SetMode</code> 接口（两份规范的 API 列表里都找不到），只有 Fls 保留 <code>Fls_SetMode</code>。读较老的教材或代码时，看到 <code>MemIf_SetMode</code> 要先确认版本。</p>
+<p><strong>MemAcc 一路是什么。</strong><span class="ev ds">原厂手册</span>Memory Access 规范（R22-11，ID 1017，86 页）把它定义为“与存储技术无关的地址访问层”：上面是 Fee、Ea、BndM 和 OTA 客户端，下面是一个或多个 Mem 驱动（图 1.1，第 7 页），与 Fls、Eep 处于同一层，只是把它们拆成硬件无关的 MemAcc 和硬件相关的 Mem 两部分。MemAcc 做地址转换（逻辑地址区映射到物理扇区批，同一子地址区内扇区大小必须一致，起止地址按扇区对齐，SWS_MemAcc_00078–00080，第 20 页）、访问协调（代码 Flash 与数据 Flash 常共用一个控制器，不能同时写，MemAcc 负责排队，SWS_MemAcc_00006/00008，第 21 页）、作业管理（<strong>每个地址区同一时刻只允许一个作业</strong>，SWS_MemAcc_00018；被拒绝的请求返回 <code>E_NOT_OK</code>，SWS_MemAcc_00017；作业在 <code>MemAcc_MainFunction</code> 里被处理，第 21–22 页）。主要接口：异步 <code>MemAcc_Read</code>（0x09）、<code>MemAcc_Write</code>（0x0a）、<code>MemAcc_Erase</code>（0x0b）、<code>MemAcc_BlankCheck</code>（0x0d）、<code>MemAcc_Cancel</code>（0x04）、<code>MemAcc_RequestLock</code>（0x11）；同步 <code>MemAcc_GetJobResult</code>（0x05）、<code>MemAcc_GetJobStatus</code>（0x10）、<code>MemAcc_GetMemoryInfo</code>（0x06）、<code>MemAcc_Init</code>（0x01）；周期函数 <code>MemAcc_MainFunction</code>（0x03）；<code>MemAcc_Compare</code>（0x0c）和 <code>MemAcc_ReleaseLock</code>（0x12）在规范里标着草案（API 表第 44–64 页）。作业结果有 <code>MEMACC_MEM_OK</code>、<code>MEMACC_MEM_INCONSISTENT</code>、<code>MEMACC_MEM_ECC_CORRECTED</code>、<code>MEMACC_MEM_ECC_UNCORRECTED</code>、<code>MEMACC_MEM_CANCELED</code>、<code>MEMACC_MEM_FAILED</code>（SWS_MemAcc_00105–00109，第 23 页），比传统 MemIf 的结果类型多了“ECC 已纠正/不可纠正”两种，正好对应 c16 里 Flash 的 ECC 讨论。一个限制要记住：同一块共享存储上，MemAcc 正在访问时，不能同时做内存映射方式的直接读（规范第 12 页）；需要直接读时要用 <code>MemAcc_RequestLock</code> 之类的锁机制，或在应用层自己保证互斥。</p>
+<p>后面会反复用到几个词，先对齐含义：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>词</th><th>在本篇里的意思</th><th>容易混淆的地方</th></tr></thead><tbody>
+<tr><td>请求被接受</td><td>异步 API 返回 <code>E_OK</code>：参数合法、模块空闲或队列有位置</td><td>不等于“已经写入介质”</td></tr>
+<tr><td>作业完成</td><td>主函数把作业推进到结束，结果变为 <code>MEMIF_JOB_OK</code> / <code>NVM_REQ_OK</code> 或失败值</td><td>完成也可能是失败完成</td></tr>
+<tr><td>NV 块 / RAM 块 / ROM 块</td><td>NvM 管理的三种基本存储对象：介质上的数据、应用使用的 RAM 镜像、默认值</td><td>ROM 块是可选的，不一定在 Flash 里</td></tr>
+<tr><td>监督实体（SE）</td><td>WdgM 观察的一段软件，通过检查点报告进度</td><td>不等于 OS 任务；一个任务里可以有多个 SE</td></tr>
+<tr><td>触发条件</td><td>WdgM 交给 Wdg 的“未来 n 毫秒内允许服务硬件看门狗”</td><td>不是喂狗本身，也不是硬件超时时间</td></tr>
+</tbody></table></div>
+
+<h2 id="layers">三、两条链的分层位置</h2>
+<p>两条链都从服务层一直穿到硬件，而且都有一个“接口层”（MemIf、WdgIf），它们只做分发，不做判断。分层的意义在于：NvM 不知道下面是 Flash 还是 EEPROM，WdgM 不知道下面是片内看门狗还是 SBC 里的看门狗。换介质、换看门狗，只换下面两层。</p>
+<figure class="diagram inline-svg" role="img" aria-label="分层图：左边是存储链，应用经 RTE 调用 NvM，NvM 经 MemIf 分发到 Fee 或 Ea，Fee 调用 Fls 驱动访问 CYT2BL 的 Work Flash，Ea 调用 Eep 访问外部 EEPROM（HB-1 上没有）。右边是监督链，应用向 WdgM 报告检查点，WdgM 经 WdgIf 分发到两个 Wdg 实例：片内 Wdg 驱动属于 MCAL，服务 WDT；外部 Wdg 驱动属于板载设备抽象，经 Spi 驱动 SCB4 访问 SBC 的看门狗。左侧标注服务层、ECU 抽象层、MCAL 和硬件四个层次。">
+<svg viewBox="0 0 900 470" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="m5a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#70d5d0"/></marker></defs>
+<g font-size="13" fill="#e2eaf2">
+<g font-size="12" fill="#9fb3c8">
+<text x="14" y="50">应用 / RTE</text><text x="14" y="125">服务层</text><text x="14" y="215">ECU 抽象层</text><text x="14" y="315">MCAL</text><text x="14" y="420">硬件</text>
+</g>
+<line x1="100" y1="80" x2="890" y2="80" stroke="#2a3f5a" stroke-dasharray="4 4"/>
+<line x1="100" y1="160" x2="890" y2="160" stroke="#2a3f5a" stroke-dasharray="4 4"/>
+<line x1="100" y1="270" x2="890" y2="270" stroke="#2a3f5a" stroke-dasharray="4 4"/>
+<line x1="100" y1="370" x2="890" y2="370" stroke="#2a3f5a" stroke-dasharray="4 4"/>
+<rect x="160" y="25" width="230" height="40" rx="8" fill="#1c2a44" stroke="#b9c8ff"/><text x="275" y="50" text-anchor="middle">SW-C：偏好 / 运行时间 / 启动记录</text>
+<rect x="560" y="25" width="250" height="40" rx="8" fill="#1c2a44" stroke="#b9c8ff"/><text x="685" y="50" text-anchor="middle">SW-C：报告检查点</text>
+<rect x="180" y="100" width="190" height="45" rx="8" fill="#16304a" stroke="#70d5d0"/><text x="275" y="120" text-anchor="middle" font-weight="bold">NvM</text><text x="275" y="137" text-anchor="middle" font-size="11">块管理、队列、CRC、冗余</text>
+<rect x="580" y="100" width="210" height="45" rx="8" fill="#16304a" stroke="#70d5d0"/><text x="685" y="120" text-anchor="middle" font-weight="bold">WdgM</text><text x="685" y="137" text-anchor="middle" font-size="11">存活 / 截止 / 逻辑监督</text>
+<rect x="190" y="172" width="170" height="34" rx="8" fill="#16304a" stroke="#70d5d0"/><text x="275" y="194" text-anchor="middle">MemIf（只分发）</text>
+<rect x="600" y="172" width="170" height="34" rx="8" fill="#16304a" stroke="#70d5d0"/><text x="685" y="194" text-anchor="middle">WdgIf（只分发）</text>
+<rect x="130" y="222" width="130" height="38" rx="8" fill="#16304a" stroke="#70d5d0"/><text x="195" y="246" text-anchor="middle">Fee</text>
+<rect x="290" y="222" width="130" height="38" rx="8" fill="#1a2433" stroke="#5c6f86" stroke-dasharray="5 4"/><text x="355" y="246" text-anchor="middle" fill="#9fb3c8">Ea（本板不用）</text>
+<rect x="690" y="222" width="180" height="38" rx="8" fill="#16304a" stroke="#f2c18b"/><text x="780" y="240" text-anchor="middle" font-size="12">Wdg（外部）</text><text x="780" y="254" text-anchor="middle" font-size="11" fill="#f2c18b">板载设备抽象</text>
+<rect x="130" y="290" width="130" height="38" rx="8" fill="#16304a" stroke="#70d5d0"/><text x="195" y="314" text-anchor="middle">Fls</text>
+<rect x="290" y="290" width="130" height="38" rx="8" fill="#1a2433" stroke="#5c6f86" stroke-dasharray="5 4"/><text x="355" y="314" text-anchor="middle" fill="#9fb3c8">Eep（本板不用）</text>
+<rect x="510" y="290" width="150" height="38" rx="8" fill="#16304a" stroke="#70d5d0"/><text x="585" y="308" text-anchor="middle" font-size="12">Wdg（片内）</text><text x="585" y="322" text-anchor="middle" font-size="11">MCAL</text>
+<rect x="700" y="290" width="160" height="38" rx="8" fill="#16304a" stroke="#70d5d0"/><text x="780" y="314" text-anchor="middle">Spi（SCB4）</text>
+<rect x="110" y="390" width="170" height="50" rx="8" fill="#22324a" stroke="#8fe3c5"/><text x="195" y="412" text-anchor="middle">Work Flash</text><text x="195" y="429" text-anchor="middle" font-size="11">2 KB / 128 B 扇区</text>
+<rect x="300" y="390" width="140" height="50" rx="8" fill="#1a2433" stroke="#5c6f86" stroke-dasharray="5 4"/><text x="370" y="420" text-anchor="middle" fill="#9fb3c8">外部 EEPROM</text>
+<rect x="500" y="390" width="170" height="50" rx="8" fill="#22324a" stroke="#8fe3c5"/><text x="585" y="412" text-anchor="middle">WDT（ILO0 计时）</text><text x="585" y="429" text-anchor="middle" font-size="11">另有每核 MCWDT</text>
+<rect x="700" y="390" width="160" height="50" rx="8" fill="#22324a" stroke="#b9c8ff"/><text x="780" y="412" text-anchor="middle">SBC 看门狗</text><text x="780" y="429" text-anchor="middle" font-size="11">失效时拉低 XRES_L</text>
+<g stroke="#70d5d0" stroke-width="1.6" fill="none" marker-end="url(#m5a)">
+<path d="M275,65V98"/><path d="M275,145V170"/><path d="M240,206L205,220"/><path d="M310,206L345,220"/><path d="M195,260V288"/><path d="M355,260V288"/><path d="M195,328V388"/><path d="M370,328V388"/>
+<path d="M685,65V98"/><path d="M685,145V170"/><path d="M650,206L595,288"/><path d="M730,206L770,220"/><path d="M780,260V288"/><path d="M585,328V388"/><path d="M780,328V388"/>
+</g>
+</g>
+</svg>
+<figcaption>图 1：两条链的分层位置。简化图，依据 Layered Software Architecture 与各模块 SWS 的模块关系重画；虚线框是规范中存在、但课堂板 HB-1 不使用的路径。外部 Wdg 驱动按 Watchdog Driver SWS §7.2（第 21 页）属于板载设备抽象层。</figcaption>
+</figure>
+<p>两个细节值得先记住。第一，<strong>MemIf 和 WdgIf 都靠一个“设备索引”分发</strong>：NvM 块配置里的设备引用决定走 Fee 还是 Ea；WdgM 触发配置里的设备引用决定调用哪个 Wdg 实例。它们本身不缓存数据、不做重试。第二，<strong>外部看门狗驱动不在 MCAL</strong>。Watchdog Driver SWS 第 8 页写明：片内看门狗驱动属于 MCAL，外部看门狗驱动属于板载设备抽象层，需要借助 MCAL 里的其他驱动（例如 Spi）访问硬件；两者的 API 语义相同（第 8、21 页）。所以在 HB-1 上，SBC 看门狗的服务时序会受到 Spi 总线调度的影响。</p>
+
+<h2 id="memapi">四、存储栈接口逐层对照</h2>
+<p>下表只列本篇用到的接口。签名、服务号、同步性、可重入性照抄各规范第 8 章；“页”为规范 PDF 页。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>模块</th><th>接口（签名）</th><th>服务号</th><th>同步性 / 可重入</th><th>页</th></tr></thead><tbody>
+<tr><td>NvM</td><td><code>void NvM_Init(const NvM_ConfigType* ConfigPtr)</code></td><td>0x00</td><td>同步 / 不可重入</td><td>82</td></tr>
+<tr><td>NvM</td><td><code>Std_ReturnType NvM_ReadBlock(NvM_BlockIdType BlockId, void* NvM_DstPtr)</code></td><td>0x06</td><td>异步 / 可重入</td><td>90</td></tr>
+<tr><td>NvM</td><td><code>Std_ReturnType NvM_WriteBlock(NvM_BlockIdType BlockId, const void* NvM_SrcPtr)</code></td><td>0x07</td><td>异步 / 可重入</td><td>94</td></tr>
+<tr><td>NvM</td><td><code>Std_ReturnType NvM_GetErrorStatus(NvM_BlockIdType BlockId, NvM_RequestResultType* RequestResultPtr)</code></td><td>0x04</td><td>同步 / 可重入</td><td>85</td></tr>
+<tr><td>NvM</td><td><code>Std_ReturnType NvM_SetRamBlockStatus(NvM_BlockIdType BlockId, boolean BlockChanged)</code></td><td>0x05</td><td>同步 / 可重入</td><td>87</td></tr>
+<tr><td>NvM</td><td><code>Std_ReturnType NvM_SetDataIndex(NvM_BlockIdType BlockId, uint8 DataIndex)</code></td><td>0x01</td><td>同步 / 可重入</td><td>83</td></tr>
+<tr><td>NvM</td><td><code>Std_ReturnType NvM_RestoreBlockDefaults(NvM_BlockIdType BlockId, void* NvM_DestPtr)</code></td><td>0x08</td><td>异步 / 不可重入</td><td>97</td></tr>
+<tr><td>NvM</td><td><code>Std_ReturnType NvM_InvalidateNvBlock(NvM_BlockIdType BlockId)</code></td><td>0x0b</td><td>异步 / 可重入</td><td>100</td></tr>
+<tr><td>NvM</td><td><code>void NvM_ReadAll(void)</code> / <code>void NvM_WriteAll(void)</code></td><td>0x0c / 0x0d</td><td>异步 / 不可重入</td><td>108 / 115</td></tr>
+<tr><td>NvM</td><td><code>void NvM_CancelWriteAll(void)</code></td><td>0x0a</td><td>异步 / 不可重入</td><td>118</td></tr>
+<tr><td>NvM</td><td><code>void NvM_MainFunction(void)</code></td><td>0x0e</td><td>周期调用</td><td>126</td></tr>
+<tr><td>NvM（回调）</td><td><code>void NvM_JobEndNotification(void)</code> / <code>void NvM_JobErrorNotification(void)</code></td><td>0x11 / 0x12</td><td>同步 / 不可重入</td><td>124–125</td></tr>
+<tr><td>MemIf</td><td><code>Std_ReturnType MemIf_Read(uint16 DeviceIndex, uint16 BlockNumber, uint16 BlockOffset, uint8* DataBufferPtr, uint16 Length)</code></td><td>0x02</td><td>同步 / 不可重入</td><td>24</td></tr>
+<tr><td>MemIf</td><td><code>Std_ReturnType MemIf_Write(uint16 DeviceIndex, uint16 BlockNumber, const uint8* DataBufferPtr)</code></td><td>0x03</td><td>同步 / 不可重入</td><td>25</td></tr>
+<tr><td>MemIf</td><td><code>MemIf_JobResultType MemIf_GetJobResult(uint16 DeviceIndex)</code></td><td>0x06</td><td>同步 / 不可重入</td><td>28</td></tr>
+<tr><td>Fee</td><td><code>void Fee_Init(const Fee_ConfigType* ConfigPtr)</code></td><td>0x00</td><td>表中写“异步” / 不可重入</td><td>31</td></tr>
+<tr><td>Fee</td><td><code>Std_ReturnType Fee_Read(uint16 BlockNumber, uint16 BlockOffset, uint8* DataBufferPtr, uint16 Length)</code></td><td>0x02</td><td>异步 / 不可重入</td><td>31</td></tr>
+<tr><td>Fee</td><td><code>Std_ReturnType Fee_Write(uint16 BlockNumber, const uint8* DataBufferPtr)</code></td><td>0x03</td><td>异步 / 不可重入</td><td>34</td></tr>
+<tr><td>Fee</td><td><code>Std_ReturnType Fee_InvalidateBlock(uint16 BlockNumber)</code></td><td>0x07</td><td>异步 / 不可重入</td><td>39</td></tr>
+<tr><td>Fee</td><td><code>Std_ReturnType Fee_EraseImmediateBlock(uint16 BlockNumber)</code></td><td>0x09</td><td>异步 / 不可重入</td><td>42</td></tr>
+<tr><td>Fee</td><td><code>void Fee_MainFunction(void)</code></td><td>0x12</td><td>周期调用</td><td>45</td></tr>
+<tr><td>Fls</td><td><code>void Fls_Init(const Fls_ConfigType* ConfigPtr)</code></td><td>0x00</td><td>同步 / 不可重入</td><td>27</td></tr>
+<tr><td>Fls</td><td><code>Std_ReturnType Fls_Erase(Fls_AddressType TargetAddress, Fls_LengthType Length)</code></td><td>0x01</td><td>异步 / 不可重入</td><td>29</td></tr>
+<tr><td>Fls</td><td><code>Std_ReturnType Fls_Write(Fls_AddressType TargetAddress, const uint8* SourceAddressPtr, Fls_LengthType Length)</code></td><td>0x02</td><td>异步 / 不可重入</td><td>30</td></tr>
+<tr><td>Fls</td><td><code>Std_ReturnType Fls_Read(Fls_AddressType SourceAddress, uint8* TargetAddressPtr, Fls_LengthType Length)</code></td><td>0x07</td><td>异步 / 不可重入</td><td>34</td></tr>
+<tr><td>Fls</td><td><code>Std_ReturnType Fls_BlankCheck(Fls_AddressType TargetAddress, Fls_LengthType Length)</code></td><td>0x0a</td><td>异步 / 不可重入</td><td>39</td></tr>
+<tr><td>Fls</td><td><code>void Fls_SetMode(MemIf_ModeType Mode)</code></td><td>0x09</td><td>同步 / 不可重入</td><td>38</td></tr>
+<tr><td>Fls</td><td><code>void Fls_MainFunction(void)</code></td><td>0x06</td><td>周期调用</td><td>41</td></tr>
+<tr><td>Fee（Fls 调用）</td><td><code>void Fee_JobEndNotification(void)</code> / <code>void Fee_JobErrorNotification(void)</code></td><td>—</td><td>同步</td><td>Fls SWS 45–46</td></tr>
+</tbody></table></div>
+<p>读这张表有三个要点：</p>
+<ul>
+<li><strong>MemIf 的“同步”是分发本身同步。</strong><code>MemIf_Write</code> 只是把调用立刻转给下层的 <code>Fee_Write</code>，后者是异步的。所以对 NvM 来说，整条链仍然是“提交后轮询或等回调”。</li>
+<li><strong>Fee_Init 在表里被标成异步。</strong>Fee SWS 第 31 页的表格这样写，同页的 SWS_Fee_00168 又说“如果初始化在 <code>Fee_Init</code> 内完成，则把状态从 <code>MEMIF_UNINIT</code> 置为 <code>MEMIF_IDLE</code>”，也就是允许实现把部分初始化（例如扫描扇区、重建块索引）留给后续主函数。启动阶段不能假定 <code>Fee_Init</code> 返回后 Fee 就空闲，要看 <code>Fee_GetStatus</code>。</li>
+<li><strong>Fls 的地址是逻辑偏移，不一定是 CPU 地址。</strong><code>Fls_AddressType</code> 由 Fls 配置的基地址（<code>FlsBaseAddress</code>）换算成物理地址；Fee 按扇区组织数据时，扇区边界来自 <code>FlsSectorSize</code>、<code>FlsNumberOfSectors</code> 等参数（Fls SWS §10）。把 Work Flash 的 CPU 地址直接塞给 <code>Fls_Write</code> 是常见错误。</li>
+</ul>
+<p>两种结果类型也要分清。MemIf 定义的状态是 <code>MEMIF_UNINIT</code>、<code>MEMIF_IDLE</code>、<code>MEMIF_BUSY</code>、<code>MEMIF_BUSY_INTERNAL</code>（后者表示模块在做内部管理，例如 Fee 搬运有效数据），作业结果有 <code>MEMIF_JOB_OK</code>、<code>MEMIF_JOB_FAILED</code>、<code>MEMIF_JOB_PENDING</code>、<code>MEMIF_JOB_CANCELED</code>、<code>MEMIF_BLOCK_INCONSISTENT</code>、<code>MEMIF_BLOCK_INVALID</code>（MemIf SWS 第 22–23 页；注意 R22-11 已把 <code>MemIf_JobResultType</code> 整个类型标为过时，与前文 MemAcc 的提醒一致）。NvM 再把它们翻译成面向应用的 <code>NvM_RequestResultType</code>：<code>NVM_REQ_OK</code>、<code>NVM_REQ_NOT_OK</code>、<code>NVM_REQ_PENDING</code>、<code>NVM_REQ_INTEGRITY_FAILED</code>、<code>NVM_REQ_BLOCK_SKIPPED</code>、<code>NVM_REQ_NV_INVALIDATED</code>、<code>NVM_REQ_CANCELED</code>、<code>NVM_REQ_RESTORED_DEFAULTS</code> 等。应用最该关心的是后面几种“不是简单失败”的结果：数据不一致、被跳过、被置无效、恢复成了默认值。</p>
+
+<h2 id="nvmblock">五、NvM 块：结构、类型与块号</h2>
+<h3>一个 NVRAM 块由什么组成</h3>
+<p>NvM SWS §7.1.4 规定，一个 NVRAM 块必须包含 NV 块、RAM 块和管理块，ROM 块可选（SWS_NvM_00138、00139，第 34 页）。NV 块是介质上的数据，可以附带 CRC 和块头；RAM 块是应用读写的镜像；管理块是 NvM 内部的状态（是否有效、是否被改动、写保护等）；ROM 块是默认值来源。三种块管理类型的组成如下（SWS_NvM_00557–00559，第 33–34 页）：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>类型</th><th>NV 块数</th><th>RAM 块</th><th>ROM 块</th><th>适合什么数据</th><th>代价</th></tr></thead><tbody>
+<tr><td><code>NVM_BLOCK_NATIVE</code></td><td>1</td><td>1</td><td>0..1</td><td>丢了可以用默认值替代的数据</td><td>写入中途掉电，这一份可能不一致</td></tr>
+<tr><td><code>NVM_BLOCK_REDUNDANT</code></td><td>2</td><td>1</td><td>0..1</td><td>不能丢、又没有合理默认值的数据（计数器、标定结果）</td><td>写两份，介质占用和写入量翻倍</td></tr>
+<tr><td><code>NVM_BLOCK_DATASET</code></td><td>1..(m&lt;256)</td><td>1</td><td>0..n</td><td>同结构的多份数据，按索引选一份（多套参数、历史记录）</td><td>应用要自己管理 <code>NvM_SetDataIndex</code></td></tr>
+</tbody></table></div>
+<p>冗余块的价值在于“写一份时另一份还在”。NvM 写冗余块时按顺序写两份；读的时候一份校验失败就读另一份，并在规范允许的时机修复坏的那份（例如 <code>NvM_WriteAll</code> 会修正冗余块，SWS_NvM_00474）。这一切都依赖 CRC：没有校验，NvM 无法判断哪一份是好的。所以冗余块通常同时开启 <code>NvMBlockUseCrc</code>，并选择 <code>NvMBlockCrcType</code>（8、16、32 位三种）。</p>
+<h3>块号怎样传到 Fee</h3>
+<p>应用看到的是 NvM 块 ID；Fee 看到的是 16 位的块号。两者的换算由 NvM SWS 第 28 页给出：</p>
+<div class="calc">FEE/EA_BLOCK_NUMBER = (NvMNvBlockBaseNumber &lt;&lt; NvMDatasetSelectionBits) + DataIndex</div>
+<p>其中 <code>NvMDatasetSelectionBits</code> 是全局参数，决定低几位用来区分同一块的多份 NV 数据；<code>DataIndex</code> 对冗余块是 0 或 1，对数据集块是 <code>NvM_SetDataIndex</code> 设的值。规范的示例 A 取 <code>NvMDatasetSelectionBits</code> = 2：基础块号 2 的单一块对应 Fee 块号 8；基础块号 3 的冗余块对应 12 和 13；基础块号 4、3 份的数据集块对应 16、17、18（第 28 页）。这条公式意味着：</p>
+<ul>
+<li>Fee 配置里的 <code>FeeBlockNumber</code> 必须和 NvM 侧算出来的值逐一对上，否则读写会落到别的块或返回参数错误。</li>
+<li><code>NvMDatasetSelectionBits</code> 一旦定下就影响所有块的编号。数据集最多需要多少份，要在项目早期确定；以后再改，整张 Fee 块表都要重排，旧数据也无法按新编号读回。</li>
+<li>块 ID 0 和 1 被规范保留：0 用于查询多块请求（<code>NvM_ReadAll</code> 等）的结果，1 存放 NVRAM 配置 ID（第 109 页）。应用块从 2 开始。</li>
+</ul>
+<h3>本篇会用到的块参数</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>标准参数（NvMBlockDescriptor 下）</th><th>含义</th><th>常见坑</th></tr></thead><tbody>
+<tr><td><code>NvMBlockManagementType</code></td><td>NATIVE / REDUNDANT / DATASET</td><td>冗余块不开 CRC，等于没有冗余</td></tr>
+<tr><td><code>NvMNvBlockLength</code></td><td>NV 纯用户数据长度（字节）</td><td>按 SWS_NvM（<code>ECUC_NvM_00479</code> / <code>SWS_NvM_00125</code>），<strong><code>NvMNvBlockLength</code> 不含 CRC 和 2 字节静态块头</strong>；但下层 <code>FeeBlockSize</code> 必须包含用户数据 + CRC（1/2/4 B）+ 可选静态块头并按虚拟页对齐，漏加 CRC 是高频配置错误<span class="ev ds">AUTOSAR 规范</span></td></tr>
+<tr><td><code>NvMNvBlockBaseNumber</code> / <code>NvMNvBlockNum</code></td><td>基础块号；NV 块份数</td><td>手算 Fee 块号时漏了左移</td></tr>
+<tr><td><code>NvMBlockUseCrc</code> / <code>NvMBlockCrcType</code></td><td>是否带 CRC；CRC 宽度</td><td>只算数据不算块头，掉电检测范围不够</td></tr>
+<tr><td><code>NvMBlockJobPriority</code></td><td>作业优先级，0 表示立即作业</td><td>立即作业需要全局开启优先级处理（<code>NvMJobPrioritization</code>）和立即队列</td></tr>
+<tr><td><code>NvMSelectBlockForReadAll</code> / <code>NvMSelectBlockForWriteAll</code></td><td>是否参与启动时全读、关机时全写</td><td>关机全写的块越多，关机越慢，和电源保持时间冲突</td></tr>
+<tr><td><code>NvMWriteBlockOnce</code></td><td>首次写入后写保护</td><td>产线写入的标识类数据才适合</td></tr>
+<tr><td><code>NvMResistantToChangedSw</code></td><td>软件配置变化后是否保留旧数据</td><td>不保留时，配置 ID 一变就回到默认值</td></tr>
+<tr><td><code>NvMWriteVerification</code></td><td>写后回读比较</td><td>多一次读，时间变长；不能替代 CRC</td></tr>
+<tr><td><code>NvMMaxNumOfWriteRetries</code> / <code>NvMMaxNumOfReadRetries</code></td><td>写 / 读失败重试次数</td><td>重试会掩盖介质老化，要配合错误上报</td></tr>
+</tbody></table></div>
+
+<h2 id="jobs">六、作业怎样走完：异步与主函数</h2>
+<p>一次 <code>NvM_WriteBlock</code> 从提交到完成，要经过三个主函数和两次回调。下图按规范的模块职责画出一次写入的典型时序。</p>
+<figure class="diagram inline-svg" role="img" aria-label="时序图：应用调用 NvM_WriteBlock，NvM 立即返回 E_OK 并把请求放入队列；下一次 NvM_MainFunction 取出作业、计算 CRC 并调用 MemIf_Write，MemIf 同步转发给 Fee_Write；Fee_MainFunction 组织记录并调用 Fls_Write；Fls_MainFunction 分若干个周期把数据写入 Work Flash；写完后 Fls 调用 Fee_JobEndNotification，Fee 再调用 NvM_JobEndNotification；下一次 NvM_MainFunction 把结果置为 NVM_REQ_OK，并调用应用配置的单块回调。冗余块要把这个过程走两遍。">
+<svg viewBox="0 0 900 430" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="m5b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#70d5d0"/></marker><marker id="m5c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#f2c18b"/></marker></defs>
+<g font-size="12.5" fill="#e2eaf2">
+<g text-anchor="middle" font-weight="bold">
+<rect x="40" y="12" width="110" height="30" rx="6" fill="#1c2a44" stroke="#b9c8ff"/><text x="95" y="32">应用</text>
+<rect x="220" y="12" width="110" height="30" rx="6" fill="#16304a" stroke="#70d5d0"/><text x="275" y="32">NvM</text>
+<rect x="400" y="12" width="110" height="30" rx="6" fill="#16304a" stroke="#70d5d0"/><text x="455" y="32">MemIf / Fee</text>
+<rect x="580" y="12" width="110" height="30" rx="6" fill="#16304a" stroke="#70d5d0"/><text x="635" y="32">Fls</text>
+<rect x="760" y="12" width="110" height="30" rx="6" fill="#22324a" stroke="#8fe3c5"/><text x="815" y="32">Work Flash</text>
+</g>
+<g stroke="#3b526e" stroke-dasharray="4 4"><path d="M95,42V420"/><path d="M275,42V420"/><path d="M455,42V420"/><path d="M635,42V420"/><path d="M815,42V420"/></g>
+<g stroke="#70d5d0" stroke-width="1.5" fill="none" marker-end="url(#m5b)">
+<path d="M95,70H270"/><path d="M275,130H450"/><path d="M455,180H630"/><path d="M635,225H810"/><path d="M635,265H810"/>
+</g>
+<g stroke="#f2c18b" stroke-width="1.5" fill="none" marker-end="url(#m5c)">
+<path d="M270,88H100"/><path d="M630,310H460"/><path d="M450,345H280"/><path d="M270,395H100"/>
+</g>
+<text x="182" y="64" text-anchor="middle">NvM_WriteBlock(id, src)</text>
+<text x="182" y="104" text-anchor="middle" fill="#f2c18b">E_OK：只是入队</text>
+<text x="362" y="124" text-anchor="middle">主函数：CRC，MemIf_Write</text>
+<text x="545" y="174" text-anchor="middle">Fee 主函数：Fls_Write</text>
+<text x="722" y="219" text-anchor="middle">Fls 主函数：第 1 段</text>
+<text x="722" y="259" text-anchor="middle">… 第 n 段</text>
+<text x="545" y="304" text-anchor="middle" fill="#f2c18b">Fee_JobEndNotification</text>
+<text x="362" y="339" text-anchor="middle" fill="#f2c18b">NvM_JobEndNotification</text>
+<text x="182" y="389" text-anchor="middle" fill="#f2c18b">结果 NVM_REQ_OK + 单块回调</text>
+<text x="275" y="372" text-anchor="middle" font-size="11" fill="#9fb3c8">（下一次 NvM 主函数）</text>
+</g>
+</svg>
+<figcaption>图 2：一次单块写入的典型时序。简化图，依据 NvM、Fee、Fls 三份 SWS 的 API 与回调关系重画；省略了 CRC 计算拆分、写后校验和冗余第二份。每一步落在哪个主函数周期，取决于供应商实现<span class="ev todo">待核实</span>。</figcaption>
+</figure>
+<p>这张图里有三件事会直接影响时间：</p>
+<ol>
+<li><strong>主函数的调用顺序。</strong>如果三个主函数在同一个任务里按 Fls → Fee → NvM 的顺序调用，每一级的结果要等下一个周期才被上一级看到；按 NvM → Fee → Fls 的顺序调用，提交可以在同一周期往下传，完成通知仍要等下一周期往上传。两种顺序都合法，但最坏延迟相差一两个周期。</li>
+<li><strong>Fls 每周期处理多少字节。</strong>标准参数 <code>FlsMaxWriteNormalMode</code> / <code>FlsMaxWriteFastMode</code> 规定 Fls 主函数在一个周期里最多写多少字节，<code>FlsMaxReadNormalMode</code> 等规定读和比较的量（Fls SWS 第 62 页附近）。<code>Fls_SetMode</code> 在两组值之间切换：正常运行用小值，避免一次主函数占用太久；启动或关机时可以切到快速模式。</li>
+<li><strong>Fee 的内部管理。</strong>Fee 在扇区写满时要把仍然有效的记录搬到新扇区，再擦除旧扇区。这期间状态是 <code>MEMIF_BUSY_INTERNAL</code>，新的写请求要排队。一次 2 KB Work Flash 扇区擦除最长 160 ms（Datasheet SID261），这是整条链里最长的一段。</li>
+</ol>
+<h3>纸面算例：一次冗余写入要多久</h3>
+<p><span class="ev hyp">假想示例</span> 课堂板上的存储三件套放在同一个 8 ms 周期任务里，按 NvM → Fee → Fls 顺序调用；<code>FlsMaxWriteNormalMode</code> = 64 字节。运行时间块是 12 字节的冗余块，使用 32 位 CRC。设 Fee 每条记录加 8 字节管理信息，按 8 字节虚拟页对齐（Fee 的记录格式由实现决定<span class="ev todo">待核实</span>）：</p>
+<div class="calc">一份记录 = 8（管理信息）+ 12（数据）+ 4（CRC）= 24 字节，正好 3 个虚拟页
+一份写入：提交 1 个周期 + Fls 写 24 字节（≤ 64，1 个周期）+ 完成通知往上传 2 个周期 ≈ 4 × 8 ms = 32 ms
+冗余块两份顺序写：≈ 64 ms
+硬件编程时间：24 字节 = 6 个 32 位字，SID266 最大 60 µs/字 → 0.36 ms，远小于调度粒度
+若恰好触发扇区整理：搬运 512 字节有效数据（64 字节/周期，8 个周期 = 64 ms）
+                    + 擦除 2 KB 扇区（SID261 最大 160 ms，期间 Fls 每周期查询状态）
+                    ≈ 64 + 160 + 若干周期 ≈ 240 ms，之后再执行排队的写入</div>
+<p>结论有两条。第一，正常情况下一次冗余写入是几十毫秒的量级，主要由调度周期决定，而不是由 Flash 硬件决定。第二，最坏情况由扇区整理决定，会到几百毫秒。所以关机前“最后一次保存”的时间预算、SBC 断电前的保持时间、看门狗窗口都要按最坏情况算，并且要知道整理何时可能发生。</p>
+<h3>启动与关机：ReadAll 和 WriteAll</h3>
+<p><code>NvM_ReadAll</code> 在启动时把所有选中块（<code>NvMSelectBlockForReadAll</code>）读进 RAM，<code>NvM_WriteAll</code> 在关机时把所有选中且被标记为已改动的块（<code>NvMSelectBlockForWriteAll</code>）写回介质，两者都是异步的，完成后 NvM 通知 BswM（EcuM SWS 第 39 页的启动说明提到，DEM、FIM 等模块要在 <code>NvM_ReadAll</code> 结束后再初始化）。几个要点：</p>
+<ul>
+<li>“已改动”的标记来自 <code>NvM_SetRamBlockStatus(id, TRUE)</code>，前提是全局开启了设置 RAM 块状态的接口并且该块配置了 <code>NvMBlockUseSetRamBlockStatus</code>。应用改了 RAM 镜像却不调用它，<code>NvM_WriteAll</code> 会跳过这个块。</li>
+<li><code>NvM_WriteAll</code> 的总时间是所有选中块写入时间之和，再加上可能的扇区整理。它必须落在电源保持时间以内。HB-1 由 SBC 供电，SBC 什么时候断电由软件经 SPI 决定，这个顺序要在 EcuM 关机流程里排好（见 <a href="a14.html">a14</a>）。</li>
+<li><code>NvM_CancelWriteAll</code> 可以中止关机全写，用于“关机途中又被唤醒”的情况。被中止的块保持原有状态，下次关机再写。</li>
+</ul>
+
+<h2 id="life">七、写放大与寿命：纸面算例</h2>
+<p>Flash 的寿命按“每个物理扇区被擦除的次数”计算，而不是按应用写了多少次数据。CYT2BL 的 Work Flash 在 125 k 次擦写时保证 20 年保持，250 k 次时保证 10 年（Datasheet SID268 / SID269，见 <a href="../chip/c16.html#timing">c16</a>）。Fee 采用“追加写入、写满整理”的方式，把多次逻辑写入摊到一次物理擦除上，因此可以用下面的近似公式估算：</p>
+<div class="calc">每次逻辑写入的物理字节 R = 份数 × 对齐后的记录长度
+整理周期数 C ≈ 总物理写入字节 ÷（Fee 区总容量 A − 常驻有效数据 L）
+每个扇区擦除次数 ≈ C（每个整理周期，Fee 区里的每个扇区大约擦一次）
+写放大系数 = （总物理写入 + 整理搬运 C × L）÷ 应用数据字节</div>
+<p><span class="ev hyp">假想示例</span> 课堂板的运行时间块：设备每天通电 4 小时，通电时每 3 分钟写一次，按 15 年计算。Fee 区用 4 个 2 KB 大扇区（A = 8192 字节），常驻有效数据 L = 512 字节。</p>
+<div class="calc">逻辑写入次数 = 365 × 15 × 4 × 20 = 438 000 次
+应用数据     = 438 000 × 12 B ≈ 5.26 MB
+物理写入     = 438 000 × 2 份 × 24 B ≈ 21.0 MB
+整理周期 C   ≈ 21.0 MB ÷ (8192 − 512) B ≈ 2 738 次
+整理搬运     ≈ 2 738 × 512 B ≈ 1.40 MB
+写放大系数   ≈ (21.0 + 1.40) ÷ 5.26 ≈ 4.3
+每扇区擦除   ≈ 2 738 次，远低于 125 k 次的 20 年保持条件</div>
+<p>同一个块，换一种用法：<span class="ev hyp">假想示例</span> 通电时每秒写一次、非冗余，而 Fee 区只给了 4 个 128 字节小扇区（A = 512，L = 64）：</p>
+<div class="calc">逻辑写入次数 = 365 × 15 × 4 × 3600 ≈ 7 884 万次
+物理写入     ≈ 7 884 万 × 24 B ≈ 1.89 GB
+每扇区擦除   ≈ 1.89 GB ÷ (512 − 64) B ≈ 422 万次 —— 超过 250 k 次的 17 倍</div>
+<p>这两个算例说明，寿命问题几乎都是“写入频率 × 记录长度 ÷ 可用空间”的问题，而不是 Flash 本身的问题。设计时常见的做法有：</p>
+<ul>
+<li><strong>降低写入频率。</strong>运行时间这类单调累加的数据，可以在 RAM 里累加，只在固定间隔和关机时写；或者只在变化超过一个阈值时写。</li>
+<li><strong>给 Fee 足够空间。</strong>A − L 越大，每次整理能吸收的写入越多。常驻数据 L 包括所有块的最新一份，块越多 L 越大。</li>
+<li><strong>只对必要的块用冗余。</strong>冗余让写入量翻倍。有合理默认值的数据（例如用户偏好）用单份 + CRC 往往就够了。</li>
+<li><strong>用 <code>FeeNumberOfWriteCycles</code> 写下设计假设。</strong>这个标准参数的含义是“该块需要的写入次数”（Fee SWS 第 62 页），供 Fee 实现规划空间；它不会让 Flash 寿命变长，但把假设写进配置，评审时能对得上账。</li>
+<li><strong>小扇区和大扇区分开用。</strong>128 字节小扇区擦除快（最大 15 ms），适合少量、要求快速完成的数据；2 KB 大扇区擦除慢（最大 160 ms），但每次整理能吸收更多写入。具体选哪种，取决于供应商 Fee 支持怎样的扇区组合<span class="ev todo">待核实</span>。</li>
+</ul>
+<p>还要提醒一点：Fee 的“立即数据”（<code>FeeImmediateData</code> = true）表示该块是高优先级数据，Fee 应保证随时能写入它，通常要预留空间、不让它被整理过程阻塞（Fee SWS 第 61 页）。这类块适合“掉电前最后一刻要写”的少量数据，配多了会挤占整理空间。</p>
+
+<h2 id="wdgapi">八、监督链接口逐层对照</h2>
+<p>监督链的接口全部是同步函数，这一点和存储链正好相反：报告检查点、切换模式、设置触发条件都在调用时完成。真正的判断在 <code>WdgM_MainFunction</code> 里周期执行。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>模块</th><th>接口（签名）</th><th>服务号</th><th>同步性 / 可重入</th><th>页</th></tr></thead><tbody>
+<tr><td>WdgM</td><td><code>void WdgM_Init(const WdgM_ConfigType* ConfigPtr)</code></td><td>0x00</td><td>同步 / 不可重入</td><td>83</td></tr>
+<tr><td>WdgM</td><td><code>void WdgM_DeInit(void)</code></td><td>0x01</td><td>同步 / 不可重入</td><td>85</td></tr>
+<tr><td>WdgM</td><td><code>Std_ReturnType WdgM_SetMode(WdgM_ModeType Mode)</code></td><td>0x03</td><td>同步 / 不可重入</td><td>87</td></tr>
+<tr><td>WdgM</td><td><code>Std_ReturnType WdgM_GetMode(WdgM_ModeType* Mode)</code></td><td>0x0b</td><td>同步 / 可重入</td><td>89</td></tr>
+<tr><td>WdgM</td><td><code>Std_ReturnType WdgM_CheckpointReached(WdgM_SupervisedEntityIdType SEID, WdgM_CheckpointIdType CheckpointID)</code></td><td>0x0e</td><td>同步 / 可重入</td><td>90</td></tr>
+<tr><td>WdgM</td><td><code>Std_ReturnType WdgM_GetLocalStatus(WdgM_SupervisedEntityIdType SEID, WdgM_LocalStatusType* Status)</code></td><td>0x0c</td><td>同步 / 可重入</td><td>93</td></tr>
+<tr><td>WdgM</td><td><code>Std_ReturnType WdgM_GetGlobalStatus(WdgM_GlobalStatusType* Status)</code></td><td>0x0d</td><td>同步 / 可重入</td><td>94</td></tr>
+<tr><td>WdgM</td><td><code>void WdgM_PerformReset(void)</code></td><td>0x0f</td><td>同步 / 不可重入</td><td>95</td></tr>
+<tr><td>WdgM</td><td><code>Std_ReturnType WdgM_GetFirstExpiredSEID(WdgM_SupervisedEntityIdType* SEID)</code></td><td>0x10</td><td>同步 / 可重入</td><td>96</td></tr>
+<tr><td>WdgM</td><td><code>void WdgM_MainFunction(void)</code></td><td>0x08</td><td>周期调用</td><td>98</td></tr>
+<tr><td>WdgIf</td><td><code>Std_ReturnType WdgIf_SetMode(uint8 DeviceIndex, WdgIf_ModeType WdgMode)</code></td><td>0x01</td><td>同步 / 不可重入</td><td>24</td></tr>
+<tr><td>WdgIf</td><td><code>void WdgIf_SetTriggerCondition(uint8 DeviceIndex, uint16 Timeout)</code></td><td>0x02</td><td>同步 / 不可重入</td><td>25</td></tr>
+<tr><td>Wdg</td><td><code>void Wdg_Init(const Wdg_ConfigType* ConfigPtr)</code></td><td>0x00</td><td>同步 / 不可重入</td><td>28</td></tr>
+<tr><td>Wdg</td><td><code>Std_ReturnType Wdg_SetMode(WdgIf_ModeType Mode)</code></td><td>0x01</td><td>同步 / 不可重入</td><td>29</td></tr>
+<tr><td>Wdg</td><td><code>void Wdg_SetTriggerCondition(uint16 timeout)</code></td><td>0x03</td><td>同步 / 不可重入</td><td>31</td></tr>
+</tbody></table></div>
+<p>Wdg 层的接口名只是规范名。一个 ECU 上如果有两个 Wdg 驱动实例（片内一个、SBC 一个），它们的函数名要带供应商或实例前缀以免冲突，WdgIf 按 <code>WdgIfDeviceIndex</code> 找到对应的函数（WdgIf SWS 第 32 页）。这是规范允许的多实例命名方式，具体前缀由实现决定。</p>
+<p>三种模式 <code>WDGIF_OFF_MODE</code>、<code>WDGIF_SLOW_MODE</code>、<code>WDGIF_FAST_MODE</code> 的含义，Watchdog Driver SWS 第 9 页给了示例：关闭模式关掉硬件看门狗，可能用于整机关机前避免外部看门狗反复复位，安全相关系统可以通过配置禁止切到这个模式（<code>WdgDisableAllowed</code>）；慢速模式用长超时，适合启动初始化阶段，规范举的例子是“非窗口、20 ms”；快速模式用短超时，适合正常运行，规范举的例子是“窗口、5 ms”。这两个数字只是规范里的说明，不是推荐值。</p>
+
+<h2 id="wdgm">九、WdgM：三种监督与两级状态</h2>
+<h3>三种监督各查什么</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>监督</th><th>查什么</th><th>在哪里判断</th><th>关键参数</th><th>规范</th></tr></thead><tbody>
+<tr><td>存活监督</td><td>一个检查点在一个参考周期内被报告的次数，是否落在 [期望 − 最小余量, 期望 + 最大余量]</td><td><code>WdgM_MainFunction</code>，每个参考周期检查一次</td><td><code>WdgMExpectedAliveIndications</code>、<code>WdgMMinMargin</code>、<code>WdgMMaxMargin</code>、<code>WdgMSupervisionReferenceCycle</code></td><td>§7.2.1，SWS_WdgM_00074、00098、00115（第 52–53 页）</td></tr>
+<tr><td>截止监督</td><td>从起始检查点到结束检查点的时间差，是否在 [<code>WdgMDeadlineMin</code>, <code>WdgMDeadlineMax</code>] 内</td><td><code>WdgM_CheckpointReached</code>（到达结束点时）；开启超时检测后，主函数也检查“迟迟没到”</td><td><code>WdgMDeadlineStartRef</code>、<code>WdgMDeadlineStopRef</code>、<code>WdgMDeadlineMin</code>、<code>WdgMDeadlineMax</code>、<code>WdgMEnableTimeoutDetection</code></td><td>§7.2.2，SWS_WdgM_00228、00229、00294、00403（第 57–58 页）</td></tr>
+<tr><td>逻辑监督</td><td>检查点的报告顺序是否符合配置的图：从某个初始检查点开始，沿允许的转移，到某个结束检查点</td><td><code>WdgM_CheckpointReached</code></td><td><code>WdgMInternalTransition</code>（实体内）、<code>WdgMExternalLogicalSupervision</code>（跨实体）</td><td>§7.2.3（第 58–63 页）</td></tr>
+</tbody></table></div>
+<p>截止监督有一个容易忽略的细节。规范只在“结束检查点到达”时测量时间差（SWS_WdgM_00229）；如果结束检查点永远不到，只有开启 <code>WdgMEnableTimeoutDetection</code>，主函数才会发现超时（SWS_WdgM_00403，第 58 页）。另外，起始检查点重复到达只会刷新时间戳，不算错误（SWS_WdgM_00228 的说明）。所以一条处理链卡在中间时，如果没开超时检测，截止监督不会报错，只能靠同一实体上的其他监督兜底。</p>
+<p>存活监督的期望次数要按调度关系推算，不能拍脑袋。<span class="ev hyp">假想示例</span> 监督周期（<code>WdgM_MainFunction</code> 的调用周期）4 ms，参考周期取 10 个监督周期即 40 ms；被监督的任务周期 8 ms，每次运行报告一次检查点：</p>
+<div class="calc">期望次数 = 40 ms ÷ 8 ms = 5
+相位抖动：任务和监督主函数不同步，一个参考周期里可能数到 4 次或 6 次
+→ WdgMExpectedAliveIndications = 5，WdgMMinMargin = 1，WdgMMaxMargin = 1
+若任务偶尔被高优先级任务推迟一个周期，还可能数到 3 次 —— 要么把最小余量放到 2，
+要么把参考周期拉长（例如 20 个监督周期 = 80 ms，期望 10 次，余量 ±2），换来更慢的检测</div>
+<p>余量和检测速度此消彼长：参考周期越长，相对抖动越小、余量越容易给，但发现停滞要等更久。这个取舍放进第十四节的交互实验里可以直接试。</p>
+<h3>本地状态：每个监督实体一份</h3>
+<p>每个监督实体有一个本地监督状态，在每次主函数里根据三种监督的结果更新（§7.1.2，第 40–44 页）。下图左半边是本地状态机，右半边是全局状态机。</p>
+<figure class="diagram inline-svg" role="img" aria-label="状态机图。左边本地状态：OK 在全部结果正确时保持；存活监督出错且失败容忍度大于零时进入 FAILED，计数加一；FAILED 中存活继续出错且计数小于容忍度时保持并加一，全部正确时计数减一，计数减到零回到 OK；存活出错且计数等于容忍度，或者截止、逻辑监督出错时进入 EXPIRED；OK 中截止或逻辑出错、或容忍度为零的存活出错直接进入 EXPIRED；EXPIRED 不再回到 OK；切换到停用该实体的模式时 OK 或 FAILED 进入 DEACTIVATED。右边全局状态：OK、FAILED、EXPIRED、STOPPED 和 DEACTIVATED；任一实体 FAILED 时全局 FAILED；任一实体 EXPIRED 时，过期容忍度大于零进入全局 EXPIRED 并计数，等于零直接 STOPPED；全局 EXPIRED 计数达到容忍度时进入 STOPPED；STOPPED 是终态，触发条件被置零，等待硬件看门狗复位。">
+<svg viewBox="0 0 900 400" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="m5d" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#70d5d0"/></marker><marker id="m5e" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#ff9f9f"/></marker></defs>
+<g font-size="12.5" fill="#e2eaf2">
+<text x="200" y="22" text-anchor="middle" font-weight="bold" fill="#b9c8ff">本地监督状态（每个实体）</text>
+<text x="670" y="22" text-anchor="middle" font-weight="bold" fill="#b9c8ff">全局监督状态</text>
+<line x1="430" y1="30" x2="430" y2="390" stroke="#2a3f5a"/>
+<rect x="40" y="60" width="120" height="44" rx="22" fill="#16304a" stroke="#8fe3c5"/><text x="100" y="87" text-anchor="middle">OK</text>
+<rect x="250" y="60" width="140" height="44" rx="22" fill="#2c2a1c" stroke="#f2c18b"/><text x="320" y="80" text-anchor="middle">FAILED</text><text x="320" y="96" text-anchor="middle" font-size="11">计数 1..tol</text>
+<rect x="250" y="210" width="140" height="44" rx="22" fill="#3a1f24" stroke="#ff9f9f"/><text x="320" y="237" text-anchor="middle">EXPIRED</text>
+<rect x="40" y="210" width="140" height="44" rx="22" fill="#1a2433" stroke="#9fb3c8"/><text x="110" y="237" text-anchor="middle">DEACTIVATED</text>
+<g stroke="#70d5d0" stroke-width="1.5" fill="none" marker-end="url(#m5d)">
+<path d="M160,74H248"/><path d="M248,92H162"/><path d="M90,104V208"/><path d="M130,208V106"/><path d="M285,104L170,212"/>
+</g>
+<g stroke="#ff9f9f" stroke-width="1.5" fill="none" marker-end="url(#m5e)"><path d="M320,104V208"/><path d="M140,104L262,210"/></g>
+<text x="204" y="68" text-anchor="middle" font-size="11">存活错，tol&gt;0</text>
+<text x="204" y="108" text-anchor="middle" font-size="11">全对，计数 1→0</text>
+<text x="374" y="160" font-size="11" fill="#ff9f9f">存活错且计数=tol</text><text x="374" y="175" font-size="11" fill="#ff9f9f">或截止 / 逻辑错</text>
+<text x="150" y="190" font-size="11" fill="#ff9f9f" transform="rotate(38 150 190)">截止 / 逻辑错，或 tol=0</text>
+<text x="12" y="160" font-size="11">切换模式停用</text><text x="140" y="160" font-size="11">切换模式启用</text>
+<text x="40" y="300" font-size="11.5" fill="#9fb3c8">tol = WdgMFailedAliveSupervisionRefCycleTol</text>
+<text x="40" y="320" font-size="11.5" fill="#9fb3c8">EXPIRED 没有回到 OK 的转移（SWS_WdgM_00291 注）</text>
+<text x="40" y="340" font-size="11.5" fill="#9fb3c8">依据 §7.1.2 图 2，SWS_WdgM_00200–00209</text>
+<rect x="470" y="60" width="110" height="40" rx="20" fill="#16304a" stroke="#8fe3c5"/><text x="525" y="85" text-anchor="middle">OK</text>
+<rect x="640" y="60" width="120" height="40" rx="20" fill="#2c2a1c" stroke="#f2c18b"/><text x="700" y="85" text-anchor="middle">FAILED</text>
+<rect x="470" y="190" width="130" height="44" rx="22" fill="#3a1f24" stroke="#ff9f9f"/><text x="535" y="210" text-anchor="middle">EXPIRED</text><text x="535" y="226" text-anchor="middle" font-size="11">计数 1..etol</text>
+<rect x="690" y="190" width="150" height="44" rx="22" fill="#4a1c1c" stroke="#ff9f9f"/><text x="765" y="210" text-anchor="middle">STOPPED</text><text x="765" y="226" text-anchor="middle" font-size="11">触发条件置 0</text>
+<rect x="470" y="300" width="150" height="40" rx="20" fill="#1a2433" stroke="#9fb3c8"/><text x="545" y="325" text-anchor="middle">DEACTIVATED</text>
+<g stroke="#70d5d0" stroke-width="1.5" fill="none" marker-end="url(#m5d)"><path d="M580,74H638"/><path d="M638,92H582"/><path d="M525,100V298"/></g>
+<g stroke="#ff9f9f" stroke-width="1.5" fill="none" marker-end="url(#m5e)"><path d="M545,100V188"/><path d="M690,100L560,190"/><path d="M600,212H688"/><path d="M580,96L705,190"/><path d="M730,100L760,188"/></g>
+<text x="609" y="56" text-anchor="middle" font-size="11">有实体 FAILED</text>
+<text x="609" y="114" text-anchor="middle" font-size="11">全部 OK</text>
+<text x="555" y="160" font-size="11" fill="#ff9f9f">有实体 EXPIRED，etol&gt;0</text>
+<text x="612" y="252" font-size="11" fill="#ff9f9f">计数 = etol</text>
+<text x="770" y="150" font-size="11" fill="#ff9f9f">etol = 0</text>
+<text x="530" y="270" font-size="11">WdgM_DeInit</text>
+<text x="470" y="370" font-size="11.5" fill="#9fb3c8">etol = WdgMExpiredSupervisionCycleTol</text>
+<text x="470" y="388" font-size="11.5" fill="#9fb3c8">依据 §7.1.3 图 3，SWS_WdgM_00076–00221、00139、00286</text>
+</g>
+</svg>
+<figcaption>图 3：WdgM 本地与全局监督状态。简化图，依据 Watchdog Manager SWS §7.1.2–7.1.3（第 40–49 页）重画；省略了初始化时按初始模式置 OK 或 DEACTIVATED 的转移，以及 <code>WdgIf_SetMode</code> 失败直接进入 STOPPED 的转移（SWS_WdgM_00139）。</figcaption>
+</figure>
+<p>本地状态有两个关键规则。<strong>第一，只有存活监督有“失败容忍”。</strong>存活监督出错且 <code>WdgMFailedAliveSupervisionRefCycleTol</code> 大于零时，实体先进入 FAILED 并计数；在计数没有用完之前，后续参考周期恢复正常就会逐步减计数，减到零回到 OK（SWS_WdgM_00203–00205、00300）。截止监督和逻辑监督一旦出错，实体直接进入 EXPIRED（SWS_WdgM_00202、00206）。<strong>第二，EXPIRED 是单向的。</strong>状态机里没有从 EXPIRED 回到 OK 的转移，规范还特意说明切换模式也只能把 OK 和 FAILED 停用，不能把 EXPIRED 停用（SWS_WdgM_00291 的注释，第 44 页）。</p>
+<h3>全局状态：整个 ECU 一份</h3>
+<p>全局监督状态汇总所有实体（§7.1.3，第 45–49 页）：任一实体 FAILED 而没有实体 EXPIRED，全局为 FAILED；任一实体 EXPIRED 时，如果配置了过期容忍 <code>WdgMExpiredSupervisionCycleTol</code> 大于零，全局先进入 EXPIRED 并每个主函数周期计数，计数到达容忍值后进入 STOPPED；容忍值为零则直接进入 STOPPED（SWS_WdgM_00215、00216、00219、00220）。规范说明，全局 EXPIRED 的延迟是为了在看门狗复位之前做收尾工作，例如记录错误原因、写 NVRAM 数据（第 47 页）。STOPPED 是终态，此时 WdgM 把所有看门狗的触发条件置零，等待硬件复位（SWS_WdgM_00223，第 67 页）。另外，<code>WdgIf_SetMode</code> 调用失败也会让全局状态直接进入 STOPPED（SWS_WdgM_00139，第 49 页）。</p>
+<p>这里有一个和存储链直接相关的设计问题：如果想在全局 EXPIRED 的延迟里写一条“临终记录”到 NvM，延迟时间必须覆盖一次 NvM 写入的最坏时间。按第六节的算例，正常写入约 32–64 ms，碰上 Fee 整理可能到 240 ms 以上。过期容忍给得太小，记录写不完；给得太大，故障状态下系统继续运行的时间就长。很多项目的做法是：临终记录写到复位后仍保持的 RAM 区，复位后再由启动流程写入 NvM，而不是在故障期间等 Flash（见 <a href="../chip/c15.html#board">c15</a> 的取证顺序）。</p>
+
+<h2 id="trigger">十、触发条件：一张“限时许可证”</h2>
+<p>Watchdog Driver SWS 用“触发条件”把判断和执行分开（SWS_Wdg_00144，第 23 页）：只要触发条件有效，Wdg 驱动就会服务硬件看门狗；条件失效，驱动停止服务，硬件看门狗随之超时。规范把它解释为“在接下来 n 毫秒内服务看门狗的许可”，控制方必须在这段时间内更新许可，否则看门狗会超时。几条细则：</p>
+<ul>
+<li><code>Wdg_SetTriggerCondition</code> 的参数单位是毫秒，驱动内部换算成计数（SWS_Wdg_00138），换算时要考虑当前模式（SWS_Wdg_00139）。</li>
+<li>参数为 0 表示几乎立即停止服务、几乎立即复位；如果驱动内部计数已经是 0，再设新值会被忽略（SWS_Wdg_00140）。这保证了“一旦决定复位，就不能被后来的调用撤销”。</li>
+<li>超过 <code>WdgMaxTimeout</code> 的值会被拒绝并报开发错误 <code>WDG_E_PARAM_TIMEOUT</code>（第 31 页）。</li>
+<li>真正写硬件的是驱动内部的“看门狗服务例程”：触发计数大于零就减一并服务硬件（SWS_Wdg_00134）。服务例程由什么定时机制驱动，规范不规定，由供应商实现<span class="ev todo">待核实</span>。</li>
+</ul>
+<p>WdgM 每次重新计算全局状态后都会更新触发条件（SWS_WdgM_00223）：全局 OK、FAILED、EXPIRED 时正常设置；STOPPED 时设为 0；DEACTIVATED 时不设置。设置的值来自每个模式下的 <code>WdgMTrigger</code> 配置，其中 <code>WdgMTriggerConditionValue</code> 是给该看门狗的许可时长，<code>WdgMWatchdogMode</code> 是该模式下看门狗的工作模式。</p>
+<h3>从“任务卡死”到“复位”的最坏时间</h3>
+<p>把上面几层的规则串起来，可以估算一个存活监督实体停止报告后，最慢多久复位：</p>
+<div class="calc">T_detect ≈ 参考周期 × (失败容忍 + 2)           ← 等到当前参考周期结束，再用完 FAILED 计数
+T_expire ≈ 监督周期 × 过期容忍                  ← 全局 EXPIRED 的收尾时间
+T_reset  ≈ 硬件看门狗超时                        ← STOPPED 时触发条件被置 0，驱动立即停止服务
+T_worst  ≈ T_detect + T_expire + T_reset</div>
+<p>另一种情况是 WdgM 主函数本身也停了（例如调度整个卡死）。这时没有人判断、也没有人更新许可，复位时间变成“触发条件剩余时长 + 硬件超时”，与监督参数无关。两种情况都要算。</p>
+<p><span class="ev hyp">假想示例</span> 参考周期 40 ms，失败容忍 2，监督周期 4 ms，过期容忍 3，触发条件 60 ms，片内硬件看门狗超时按 80 ms：</p>
+<div class="calc">T_detect ≈ 40 × (2 + 2) = 160 ms
+T_expire ≈ 4 × 3        =  12 ms
+T_reset  ≈ 80 ms
+T_worst  ≈ 160 + 12 + 80 = 252 ms
+调度整体卡死时：≤ 60（剩余许可）+ 80（硬件超时）= 140 ms</div>
+<p>这个数字要和系统的安全需求对比：如果要求 200 ms 内进入安全状态，就要缩短参考周期、减小容忍，或者用截止监督补充。还要注意，片内 WDT 由 ILO0 计时，频率在 ±5% 范围内（Datasheet SID320，见 <a href="../chip/c15.html#wdt">c15</a>），硬件超时的上下界都要按这个范围算。</p>
+
+<h2 id="chip">十一、落到 CYT2BL：Work Flash 与 WDT</h2>
+<h3>Fls 面对的是什么样的 Flash</h3>
+<p>CYT2BL 的参数存储一般放在 Work Flash：单 bank 模式下大扇区区域从 0x1400_0000 开始（48 × 2 KB），小扇区区域从 0x1401_8000 开始（256 × 128 B），共 128 KB；Code Flash 也能存数据，但最小擦除单位是 8 KB 或 32 KB，标称寿命只有 1 k 次，不适合频繁改写（Datasheet 表 6–11，p22；Architecture TRM §8–9，详见 <a href="../chip/c16.html#geometry">c16</a>）。把这些硬件事实对到 Fls 的标准参数上：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>Fls 标准参数 / 行为</th><th>CYT2BL Work Flash 对应的事实</th><th>出处</th></tr></thead><tbody>
+<tr><td><code>FlsSectorSize</code>、<code>FlsNumberOfSectors</code>、<code>FlsSectorStartaddress</code></td><td>两组扇区：2 KB × 48 和 128 B × 256；双 bank 模式下每半各一半，地址不同</td><td>Datasheet 表 10–11（p22）</td></tr>
+<tr><td><code>FlsPageSize</code>（规范描述为“该扇区一页的大小”，写入地址和长度按页对齐）</td><td>Work Flash 最小编程单位是 32 位数据 + 7 位 ECC，即 4 字节；驱动把页大小设成多少由实现决定</td><td>TRM §9.1（p144）</td></tr>
+<tr><td>擦除、编程时间（决定 <code>Fls_MainFunction</code> 要轮询多久）</td><td>128 B 扇区擦除最大 15 ms，2 KB 扇区最大 160 ms；32 位写入最大 60 µs，均不含软件开销</td><td>Datasheet SID261、SID262、SID266（p176–177）</td></tr>
+<tr><td><code>Fls_BlankCheck</code></td><td>Work Flash 带 ECC，擦除态直接读会触发 ECC 判断，判空要用 SROM 的空白检查功能</td><td>TRM §9.2（p144–150），见 c16 ECC 一节</td></tr>
+<tr><td>谁执行擦写</td><td>SROM API 在 CM0+ 上执行，CM4 发起的请求要经 IPC 交给 CM0+</td><td>TRM §8.3.1（p142）、§9.3.2（p155）</td></tr>
+<tr><td>擦写期间能否读</td><td>以逻辑 bank 为粒度读写并行；读正在擦写的逻辑 bank 返回总线错误</td><td>TRM §9.2.4（p150）</td></tr>
+<tr><td>中途掉电</td><td>该区域状态未知，可能是垃圾数据；手册建议先空白检查，不空就擦除</td><td>TRM p142、155–156</td></tr>
+</tbody></table></div>
+<p>最后一行正是 Fee 存在的理由：Fee 用记录头、状态标记和校验把“写到一半”的记录识别出来并丢弃，再由 NvM 的 CRC 和冗余做第二道防线。规范只规定 Fee 要提供 EEPROM 式的块访问和一致性判断（返回 <code>MEMIF_BLOCK_INCONSISTENT</code>），不规定记录格式和掉电恢复算法；这部分完全由供应商实现决定，评审时要向供应商要恢复策略的说明<span class="ev todo">待核实</span>。</p>
+<h3>片内 Wdg 驱动面对的是什么样的看门狗</h3>
+<p>CYT2BL 有 1 个 WDT 和 2 个 MCWDT。WDT 是 32 位向上计数器，只能由 ILO0 计时，在 Active、Sleep、DeepSleep 和 Hibernate 下都工作；复位后默认已使能并上锁，默认上限 32768 个 ILO0 周期，约 1 s（±5%）。MCWDT 每核一套，只在 DeepSleep 及以上工作，可以先产生故障再复位，复位后默认停用（Architecture TRM §20.3–20.4，p260–271；见 <a href="../chip/c15.html#wdt">c15</a>）。对 Wdg 驱动来说，这些事实意味着：</p>
+<ul>
+<li><strong>模式映射是供应商的事。</strong>标准只有 OFF、SLOW、FAST 三种模式；落到 WDT 上就是三组 LOWER / WARN / UPPER 阈值和动作。真实驱动常把它们写成“超时 + 窗口下限百分比”，再由生成器换算成 ILO0 计数（c15 的 AUTOSAR 对照一节）。</li>
+<li><strong>关闭模式不一定做得到。</strong>WDT 上锁后要按手册流程解锁才能改配置或停用；安全相关系统通常配置 <code>WdgDisableAllowed</code> = false，让 <code>Wdg_SetMode(WDGIF_OFF_MODE)</code> 被拒绝并报 <code>WDG_E_DISABLE_REJECTED</code>。</li>
+<li><strong>窗口下限是双刃剑。</strong>WDT 的窗口模式下，喂得太早也会复位。WdgM 的触发条件只管“许可”，不管“太早”；服务例程的周期必须同时满足硬件窗口的下限和上限，这一点只能在 Wdg 驱动和调度配置里保证。</li>
+<li><strong>启动最早的那一秒不归 WdgM 管。</strong>WDT 在任何复位后都已使能，从复位释放到 <code>Wdg_Init</code> 执行之间（ROM 引导、Flash 引导、启动代码、RAM 初始化），必须在约 0.95 s 内完成第一次服务或重新配置（c15）。这段时间在 EcuM 的 StartPreOS 之前，属于启动代码和 <code>Wdg_Init</code> 放在哪一个初始化块的问题，见 <a href="a01.html">a01</a>。</li>
+</ul>
+
+<h2 id="hb1">十二、课堂板 HB-1：两块看门狗、一条 SPI</h2>
+<h3>板上与本章相关的连接</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>64-LQFP 脚</th><th>功能</th><th>课堂板信号</th><th>与本章的关系</th></tr></thead><tbody>
+<tr><td>9–12</td><td>P6.0–P6.3 SCB4 MISO / MOSI / CLK / SEL0</td><td>SPI4，CS0 = SBC</td><td>外部 Wdg 驱动经 Spi 服务 SBC 看门狗、读取 SBC 状态</td></tr>
+<tr><td>13</td><td>P6.4 SCB4 SEL1</td><td>CS1 = 外部 SPI NOR</td><td>与 SBC 共用 SPI4，长传输会推迟 SBC 服务</td></tr>
+<tr><td>14</td><td>P6.5 SCB4 SEL2</td><td>CS2 = 安全元件</td><td>同一总线的第三个设备</td></tr>
+<tr><td>54</td><td>XRES_L</td><td>来自 SBC 复位输出</td><td>SBC 看门狗失效时拉低，MCU 只记录外部复位</td></tr>
+<tr><td>6</td><td>P2.1</td><td>SBC_INT_N</td><td>SBC 的事件通知，可用于看门狗预警（取决于 SBC 功能）</td></tr>
+<tr><td>43</td><td>P18.3</td><td>FLASH_WP_N</td><td>外部 NOR 的写保护，和片内 Work Flash 无关，提醒不要混淆两种“Flash”</td></tr>
+</tbody></table></div>
+<p class="note"><span class="ev board">假想板卡</span> 引脚与连接来自课堂板 HB-1。本章额外假设 SBC 带一个通过 SPI 服务的窗口看门狗，失效时拉低复位输出；SBC 是否具备、窗口大小与服务协议以所选 SBC 手册为准<span class="ev todo">待核实</span>。</p>
+<h3>存储配置：三个块</h3>
+<p><span class="ev hyp">假想示例</span> <code>NvMDatasetSelectionBits</code> = 2（与规范示例 A 相同，方便对照第 28 页），所有块使用 32 位 CRC，Fee 区放在 Work Flash 大扇区：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>块（本站自拟名称）</th><th>管理类型</th><th>数据长度</th><th>基础块号</th><th>Fee 块号</th><th>启动全读 / 关机全写</th><th>理由</th></tr></thead><tbody>
+<tr><td>用户偏好</td><td>NATIVE，有 ROM 默认值</td><td>20 B</td><td>2</td><td>8</td><td>是 / 是</td><td>丢了可以恢复默认，不值得写两份</td></tr>
+<tr><td>累计运行时间</td><td>REDUNDANT，无默认值</td><td>12 B</td><td>3</td><td>12、13</td><td>是 / 是</td><td>单调累加，丢失后无法重建</td></tr>
+<tr><td>启动记录</td><td>DATASET，4 份</td><td>40 B</td><td>4</td><td>16–19</td><td>否 / 否</td><td>每次上电由应用选索引后显式写一份，形成环形记录</td></tr>
+</tbody></table></div>
+<p>启动记录不参与关机全写，是有意的：它在上电早期写入，内容包括复位原因和 SBC 状态（见下文），如果等到关机才写，异常复位时恰恰写不出来。</p>
+<h3>监督配置：两个实体、三种模式</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>项目</th><th>假想配置</th><th>说明</th></tr></thead><tbody>
+<tr><td>WdgIf 设备 0</td><td>片内 Wdg 驱动 → WDT</td><td>MCAL；慢速模式超时 400 ms，快速模式超时 80 ms、窗口下限取超时的 25%（供应商参数形式）</td></tr>
+<tr><td>WdgIf 设备 1</td><td>外部 Wdg 驱动 → SBC 看门狗（经 Spi、SPI4 CS0）</td><td>板载设备抽象；超时与窗口由 SBC 决定，驱动把 OFF / SLOW / FAST 映射到 SBC 的工作模式</td></tr>
+<tr><td>监督实体 1：控制任务</td><td>存活监督：参考周期 40 ms（10 × 4 ms），期望 5 次，余量 ±1，失败容忍 2</td><td>8 ms 周期任务，每次运行报告一次</td></tr>
+<tr><td>监督实体 2：处理链</td><td>截止监督：读传感器 → 输出，2–30 ms，开启超时检测；逻辑监督：读 → 算 → 出三个检查点按序</td><td>非周期触发，用截止 + 逻辑组合</td></tr>
+<tr><td>过期容忍</td><td>3 个监督周期（12 ms）</td><td>只用来把临终记录写进保持 RAM，不在此期间写 Flash</td></tr>
+<tr><td>WdgM 模式 0：启动</td><td>两设备 SLOW，触发条件 300 ms；只启用实体 1</td><td>启动期间 NvM 全读、Fee 初始化可能较慢</td></tr>
+<tr><td>WdgM 模式 1：运行</td><td>两设备 FAST，触发条件 60 ms；两个实体都启用</td><td>正常运行</td></tr>
+<tr><td>WdgM 模式 2：关机前</td><td>两设备 SLOW，触发条件 300 ms；只启用实体 1</td><td>给 <code>NvM_WriteAll</code> 和可能的 Fee 整理留出时间（规范 §7.5.3 的“睡前模式”思路，第 70 页）</td></tr>
+</tbody></table></div>
+<h3>冲突一：擦除 160 ms 与快速模式 80 ms</h3>
+<p>按第六节的算例，Fee 整理时一次 2 KB 扇区擦除最长 160 ms。在这段时间里，只要“服务看门狗的执行体”能正常运行，WDT 就不会超时，因为擦除由 Flash 硬件完成，CPU 可以继续工作。问题出在 Fls 驱动怎样等待擦除完成：如果驱动在某个核上阻塞式等待（例如在关中断状态下轮询，或者 CM0+ 在执行 SROM API 时不响应别的中断），而 Wdg 的服务例程恰好要在这个核、这个时段运行，那么 80 ms 的快速模式超时就会被撑破。供应商 Fls 驱动在擦写期间怎样处理看门狗，通常是一个扩展配置项（c16 的 AUTOSAR 对照一节）<span class="ev todo">待核实</span>。课堂板的设计原则是：</p>
+<ol>
+<li>确认擦写等待是非阻塞的（由 <code>Fls_MainFunction</code> 轮询状态）；</li>
+<li>确认 Wdg 服务例程所在的核和优先级在擦写期间能被调度；</li>
+<li>如果做不到，就在预计有大擦除的阶段（例如关机前的 <code>NvM_WriteAll</code>）先把 WdgM 切到慢速模式，用规范允许的方式放宽，而不是关闭看门狗。</li>
+</ol>
+<h3>冲突二：SBC 服务和外部 NOR 抢 SPI4</h3>
+<p>外部 Wdg 驱动服务 SBC 看门狗要发一次 SPI 传输。如果此时 SPI4 正在给外部 NOR 搬一大块数据，SBC 服务就要排队。<span class="ev hyp">假想示例</span> SPI4 时钟 10 MHz，一次 4 KB 的 NOR 读：</p>
+<div class="calc">4096 B × 8 bit ÷ 10 Mbit/s ≈ 3.3 ms（不含命令、地址和片选间隔）
+若 SBC 看门狗窗口上限 40 ms，单次 3.3 ms 的占用问题不大；
+但若软件把 64 KB 镜像作为一个序列连续读：64 × 3.3 ≈ 210 ms，SBC 一定超时</div>
+<p>处理方法在 Spi 层：把 SBC 的服务放进高优先级的 Job / Sequence，把 NOR 传输拆成小块序列，并确认所用 Spi 驱动支持按优先级在序列之间插队（Spi Handler/Driver 的 Level 2 与优先级规则，见 <a href="a10.html">a10</a>）。WdgM 不知道这个冲突的存在，它只看到“许可已经给了”。</p>
+<h3>冲突三：复位以后说不清是谁</h3>
+<p>SBC 看门狗超时后拉低 XRES_L，MCU 的复位原因寄存器只记录外部复位，并清掉此前的低压类原因位（见 c15）。EcuM 的唤醒源类型里预定义了 <code>ECUM_WKSOURCE_EXTERNAL_WDG</code>（位 4，值 0x10），但规范的说明是“若硬件支持检测”（EcuM SWS 第 110 页）。在 HB-1 上，MCU 自己检测不到“是 SBC 的看门狗”，必须在启动早期经 SPI 读 SBC 的状态，再决定报哪种原因。课堂板的启动记录块因此包含三项：MCU 复位原因原始值（<code>Mcu_GetResetRawValue</code>）、SBC 复位 / 看门狗状态、WdgM 在上一次运行中留在保持 RAM 里的 <code>WdgM_GetFirstExpiredSEID</code> 结果。三者合在一起，才能区分“任务卡死 → WdgM 停止许可 → 片内 WDT 复位”和“SPI 被占 → SBC 先超时”这两种完全不同的故障。</p>
+
+<h2 id="vendor">十三、标准与供应商实现的边界</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>问题</th><th>标准规定了什么</th><th>留给供应商 / 集成者的</th></tr></thead><tbody>
+<tr><td>Fee 记录格式与掉电恢复</td><td>块访问接口、作业结果、一致性判断的返回值</td><td>记录头、状态标记、扇区轮转与整理算法、整理时机<span class="ev todo">待核实</span></td></tr>
+<tr><td>Fls 擦写期间的等待方式</td><td>作业异步、由主函数推进；每周期处理量参数</td><td>阻塞或非阻塞、是否用中断、是否经 IPC 交给另一核、擦写期间是否服务看门狗</td></tr>
+<tr><td>NvM CRC 的覆盖范围</td><td>CRC 类型和是否启用</td><td>CRC 是否包含块头、存放位置、是否由硬件计算</td></tr>
+<tr><td>Wdg 模式到硬件的映射</td><td>OFF / SLOW / FAST 三种模式与触发条件语义</td><td>每种模式用哪个计数器、窗口下限、告警动作、调试时是否暂停</td></tr>
+<tr><td>Wdg 服务例程的触发</td><td>“触发计数大于零就服务硬件”</td><td>用哪个定时器或任务驱动、在哪个核运行</td></tr>
+<tr><td>外部看门狗驱动</td><td>与片内驱动 API 语义相同，位于板载设备抽象</td><td>SBC 的服务协议、SPI 序列、错误处理；通常由 SBC 供应商或集成者提供</td></tr>
+<tr><td>WdgM 失败后的反应</td><td>状态机、触发条件置零、可选立即复位（<code>WdgMImmediateReset</code>）</td><td>上报哪个诊断事件、收尾做什么、复位原因怎样记录</td></tr>
+<tr><td>复位原因映射</td><td><code>Mcu_GetResetReason</code> / <code>Mcu_GetResetRawValue</code> 接口，EcuM 预定义唤醒源位</td><td>原始寄存器位到枚举的映射、外部看门狗能否识别</td></tr>
+</tbody></table></div>
+<p>真实项目里常见的一类问题，就出在这张表的右列：标准接口全对，生成也没报错，但某个右列的行为和设计假设不一致。比如以为 Fls 擦写是非阻塞的，实际在关中断等待；以为 WdgM 门控了服务，实际服务例程在另一个高优先级中断里无条件喂狗（c15 的“常见坑”）。评审时逐行问清右列，比检查左列更有价值。</p>
+
+<h2 id="lab">十四、交互实验：监督窗口与寿命估算</h2>
+<div class="lab" id="a05-lab" hidden>
+<p style="margin-top:4px"><strong>实验一：存活监督参数与最坏复位时间。</strong>按第九、十节的规则，从调度关系推出期望次数和余量，再估算任务停止后最慢多久复位。默认值就是正文的<span class="ev hyp">假想示例</span>。</p>
+<div class="lab-row">
+<label for="w-ts">监督周期 (ms)</label><input id="w-ts" type="number" min="0.1" step="0.1" value="4" style="width:5em">
+<label for="w-n">参考周期 = N 个监督周期，N</label><input id="w-n" type="number" min="1" max="1000" value="10" style="width:4.5em">
+<label for="w-tr">被监督任务周期 (ms)</label><input id="w-tr" type="number" min="0.1" step="0.1" value="8" style="width:5em">
+<label for="w-d">任务最多被推迟几个周期</label><input id="w-d" type="number" min="0" max="10" value="0" style="width:4em">
+</div>
+<div class="lab-row">
+<label for="w-f">失败容忍</label><input id="w-f" type="number" min="0" max="255" value="2" style="width:4em">
+<label for="w-e">过期容忍（监督周期数）</label><input id="w-e" type="number" min="0" max="65535" value="3" style="width:5em">
+<label for="w-trig">触发条件 (ms)</label><input id="w-trig" type="number" min="0" max="65535" value="60" style="width:5em">
+<label for="w-hw">硬件看门狗超时 (ms)</label><input id="w-hw" type="number" min="0" value="80" style="width:5em">
+<label for="w-req">要求的最长复位时间 (ms)</label><input id="w-req" type="number" min="0" value="200" style="width:5em">
+<button type="button" id="w-go">计算</button>
+</div>
+<output id="w-out" aria-live="polite"></output>
+<p style="margin-top:18px"><strong>实验二：Fee 写放大与寿命。</strong>按第七节的近似公式估算每个扇区的擦除次数。记录头长度、对齐方式取决于 Fee 实现，默认值是<span class="ev hyp">假想</span>的。</p>
+<div class="lab-row">
+<label for="l-data">数据 (B)</label><input id="l-data" type="number" min="1" value="12" style="width:4.5em">
+<label for="l-copies">份数</label><select id="l-copies"><option value="1">1（单份）</option><option value="2" selected>2（冗余）</option></select>
+<label for="l-head">记录头 (B)</label><input id="l-head" type="number" min="0" value="8" style="width:4em">
+<label for="l-crc">CRC (B)</label><select id="l-crc"><option value="0">无</option><option value="1">1</option><option value="2">2</option><option value="4" selected>4</option></select>
+<label for="l-vp">对齐 (B)</label><input id="l-vp" type="number" min="1" value="8" style="width:4em">
+</div>
+<div class="lab-row">
+<label for="l-wph">每小时写入次数</label><input id="l-wph" type="number" min="0" value="20" style="width:5em">
+<label for="l-hpd">每天通电小时</label><input id="l-hpd" type="number" min="0" max="24" value="4" style="width:4em">
+<label for="l-yrs">年数</label><input id="l-yrs" type="number" min="1" value="15" style="width:4em">
+</div>
+<div class="lab-row">
+<label for="l-sec">扇区大小 (B)</label><select id="l-sec"><option value="2048" selected>2048（大扇区）</option><option value="128">128（小扇区）</option></select>
+<label for="l-cnt">扇区数</label><input id="l-cnt" type="number" min="2" value="4" style="width:4em">
+<label for="l-live">常驻有效数据 L (B)</label><input id="l-live" type="number" min="0" value="512" style="width:5em">
+<label for="l-lim">擦写次数上限</label><select id="l-lim"><option value="125000" selected>125 k（保持 20 年）</option><option value="250000">250 k（保持 10 年）</option></select>
+<button type="button" id="l-go">估算</button>
+</div>
+<output id="l-out" aria-live="polite"></output>
+</div>
+<noscript><p>脚本关闭时请按正文手算。实验一：期望次数 = N × 监督周期 ÷ 任务周期，余量取相位抖动造成的 ±1，再加上可能被推迟的周期数；最坏复位时间 ≈ 参考周期 × (失败容忍 + 2) + 监督周期 × 过期容忍 + 硬件超时，并与“触发条件 + 硬件超时”比较取大者。实验二：记录长度 = 头 + 数据 + CRC 向上对齐；每扇区擦除次数 ≈ 写入次数 × 记录长度 × 份数 ÷（扇区大小 × 扇区数 − 常驻数据）。</p></noscript>
+<p>可以试三件事：把任务周期改成 7 ms，看参考周期不再是整数倍时会发生什么；把“最多推迟”改成 5，看最小余量吞掉全部期望次数的情况；在实验二里把扇区换成 128 B、每小时写 3600 次，重现第七节的反例。</p>
+
+<h2 id="ota-lock-wdt">OTA 实战协同：CFls 与 Fee/NvM 的 Flash 互斥锁 + SBC 窗口看门狗时间预算</h2>
+<p>车载 OTA 刷写不是单独跑在真空里的——刷写 Code Flash 时，全车的故障码（DEM）、标定参数、通信统计仍在源源不断往 <strong>Work Flash（Fee / NvM）</strong> 里写数据，且 <strong>SBC 窗口看门狗</strong>（如集成了 CAN FD 收发器与稳压电源的汽车级 SBC <span class="ev board">假想板卡</span>）仍在分秒不差地盯着 MCU 有没有按窗口喂狗。</p>
+<div class="ota-analogy">
+  <span class="tag">大白话秒懂：为什么 OTA 验签期间必须“交出 Flash 锁”？</span>
+  <p>在 CYT2BL 上，Code Flash 和 Work Flash 的编程/擦除都要经过同一条 SROM IPC 硬件控制器通道，就像<strong>一家人共用一间卫生间（一把全局 Flash 锁）</strong>。刷写时申请锁进去写 512 B（几百微秒）没问题；但如果你到了 <code>FF01</code> 验签环节，HSM 只是纯读 Flash 算哈希（耗时 2～3 秒），你却死攥着卫生间钥匙不放——外面急着存故障码的 <strong>Fee / NvM 全家老小就会全部憋到超时报错！</strong></p>
+</div>
+<figure class="diagram inline-svg" role="img" aria-label="OTA 刷写与 NvM/Fee 共享全局 Flash 锁的 UML 时序图：上方反面教材展示验签期间霸占 Flash 锁导致 NvM 写故障码连续超时；下方正确设计展示仅在真正擦写页和最后写 16B 封印时短暂持锁，耗时数秒的 HSM 验签期间释放锁让 NvM 顺利完成写入">
+<svg viewBox="0 0 880 265" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="a5lA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#70d5d0"/></marker>
+    <marker id="a5lE" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#ff9f9f"/></marker>
+    <marker id="a5lG" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#8fe3c5"/></marker>
+  </defs>
+  <rect width="880" height="265" fill="#0d1726" rx="8"/>
+  <g font-size="11" fill="#e6f0f8">
+    <rect x="16" y="14" width="848" height="106" rx="8" fill="#2a161d" stroke="#ff9f9f"/>
+    <text x="28" y="34" font-weight="700" fill="#ffd2d2">✘ 反面教材：从擦除到验签全程死攥 Flash 锁（拖垮全车 NvM/Fee）</text>
+    <rect x="28" y="48" width="660" height="24" rx="5" fill="rgba(255,159,159,.22)" stroke="#ff9f9f"/>
+    <text x="358" y="64" text-anchor="middle" fill="#ffd2d2">OTA 锁死 Flash 锁：擦除 + 写入 + 【HSM 验签 2.8 秒只读不写仍占着锁！】 + 落印</text>
+    <rect x="28" y="84" width="180" height="24" rx="5" fill="#183049" stroke="#72c8ff"/><text x="118" y="100" text-anchor="middle">NvM_WriteBlock (DEM)</text>
+    <line x1="208" y1="96" x2="540" y2="96" stroke="#ff9f9f" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#a5lE)"/>
+    <text x="374" y="90" text-anchor="middle" fill="#ff9f9f">申请锁一直 BUSY → 阻塞 2.8 s → 报 NVM_REQ_NOT_OK!</text>
+
+    <rect x="16" y="136" width="848" height="114" rx="8" fill="#10252c" stroke="#8fe3c5"/>
+    <text x="28" y="156" font-weight="700" fill="#8fe3c5">✔ 专家设计：按需短时持锁，HSM 验签前释放锁，验签通过落印前再短暂申请锁</text>
+    <rect x="28" y="170" width="210" height="26" rx="5" fill="rgba(242,193,139,.22)" stroke="#f2c18b"/><text x="133" y="187" text-anchor="middle" fill="#ffe1bd">持锁：擦除 / 写 512B 页</text>
+    <rect x="252" y="170" width="380" height="26" rx="5" fill="rgba(143,227,197,.18)" stroke="#8fe3c5"/><text x="442" y="187" text-anchor="middle" fill="#d5f9ea">★ 释放 Flash 锁！HSM 纯读验签（2.8 秒）</text>
+    <rect x="646" y="170" width="204" height="26" rx="5" fill="rgba(242,193,139,.22)" stroke="#f2c18b"/><text x="748" y="187" text-anchor="middle" fill="#ffe1bd">重新短时持锁：写 16B 启动封印</text>
+    <rect x="290" y="210" width="260" height="26" rx="5" fill="#183b36" stroke="#8fe3c5"/><text x="420" y="227" text-anchor="middle" fill="#b7f5dd">✔ NvM / Fee 顺利拿到锁，15 ms 落盘 Work Flash！</text>
+    <line x1="238" y1="183" x2="250" y2="183" stroke="#70d5d0" stroke-width="1.6" marker-end="url(#a5lA)"/>
+    <line x1="632" y1="183" x2="644" y2="183" stroke="#70d5d0" stroke-width="1.6" marker-end="url(#a5lA)"/>
+    <path d="M350,196 V208" stroke="#8fe3c5" stroke-width="1.6" marker-end="url(#a5lG)"/>
+  </g>
+</svg>
+<figcaption>图 4：OTA Code Flash 刷写与 Work Flash（Fee / NvM）共享全局 Flash 锁的 UML 时序对比图 <span class="ev hyp">假想示例</span>。</figcaption>
+</figure>
+
+<div class="ota-expert">
+  <span class="tag">SBC 窗口看门狗与擦除时间预算：绝不在周期任务里 while 死等 Flash！</span>
+  <p>车规 SBC 窗口看门狗的喂狗窗口往往只有 <strong>50 ms ～ 200 ms</strong>（过早或过晚喂狗都会拉低 <code>XRES_L</code> 硬复位 MCU）。一次 <code>FF00</code> 要擦除 64 个扇区（总耗时约 1～2 秒），如果图省事在函数里写 <code>while (FlashBusy()) {}</code> 阻塞死等，喂狗任务被活活饿死，板子在 1.2 秒处直接硬复位！<br>
+  <strong>铁律：</strong>所有 Flash 擦除/页编程和外部 64 Mbit SPI NOR 写入都必须做成 <strong>5 ms 非阻塞状态机</strong>——每次 <code>MainFunction</code> 只发起 1 个扇区或 1 页、立即返回 <code>PENDING</code>，把 CPU 交还给 OS 正常跑 <code>WdgM_MainFunction</code> 喂狗与 <code>Dcm_MainFunction</code> 回 <code>NRC 0x78</code>！</p>
+</div>
+
+<h2 id="debug">十五、排障：症状 → 证据 → 下一步</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>症状</th><th>先看的证据</th><th>下一步</th></tr></thead><tbody>
+<tr><td><code>NvM_WriteBlock</code> 返回 <code>E_OK</code>，重启后读到旧值</td><td>写入后 <code>NvM_GetErrorStatus</code> 的结果；关机时 <code>NvM_WriteAll</code> 是否执行完；块是否配置了参与关机全写</td><td>结果一直是 <code>NVM_REQ_PENDING</code>：查三个主函数是否在跑、顺序如何；关机过快：把关机流程改为等 NvM 完成再断电</td></tr>
+<tr><td>关机全写后部分块是旧值</td><td>应用是否调用 <code>NvM_SetRamBlockStatus(id, TRUE)</code>；该块的 <code>NvMBlockUseSetRamBlockStatus</code></td><td>没有标记改动的块会被全写跳过（结果 <code>NVM_REQ_BLOCK_SKIPPED</code>）</td></tr>
+<tr><td>启动后某块变成默认值</td><td><code>NvM_GetErrorStatus</code> 是 <code>NVM_REQ_RESTORED_DEFAULTS</code> 还是 <code>NVM_REQ_INTEGRITY_FAILED</code>；配置 ID 是否变化</td><td>CRC 错：查掉电时序与 Fee 恢复；配置 ID 变：看 <code>NvMResistantToChangedSw</code></td></tr>
+<tr><td>Fee 读到 <code>MEMIF_BLOCK_INCONSISTENT</code></td><td>上一次掉电是否发生在写入中；Fee 块号与 NvM 侧换算是否一致</td><td>按第五节公式逐块核对 <code>FeeBlockNumber</code>；冗余块看另一份是否可用</td></tr>
+<tr><td>写入偶尔很慢（几百毫秒）</td><td>Fee 状态是否为 <code>MEMIF_BUSY_INTERNAL</code>；同时是否有扇区擦除</td><td>正常现象，按最坏情况重算关机预算和看门狗窗口</td></tr>
+<tr><td>Fls 报 <code>FLS_E_ERASE_FAILED</code> / <code>FLS_E_WRITE_FAILED</code></td><td>Flash 控制器状态、供电是否在擦写电压范围、是否在读正在擦写的逻辑 bank</td><td>按 c16 排障表查 RWW 冲突与 BOD；不要靠重试掩盖</td></tr>
+<tr><td>运行中偶发看门狗复位，复位原因是片内 WDT</td><td><code>WdgM_GetFirstExpiredSEID</code> 留在保持 RAM 的记录；全局状态最后是否为 STOPPED</td><td>有 SEID：查该实体的调度；没有记录：查服务例程是否被长时间阻塞（擦写、关中断）</td></tr>
+<tr><td>复位原因只有外部复位</td><td>启动早期经 SPI 读到的 SBC 状态</td><td>是 SBC 看门狗：查 SPI4 占用与 SBC 服务序列优先级；是 SBC 欠压：查擦写电流与供电</td></tr>
+<tr><td>任务明明卡死了，却没有复位</td><td>被监督实体在当前模式是否启用；服务例程是否检查了 WdgM 的结果</td><td>实体被模式停用就不会判错；服务例程无条件喂狗是“伪监督”（c15 常见坑）</td></tr>
+<tr><td>上电后不到 1 s 就复位，反复循环</td><td>RES_CAUSE 的 WDT 位；启动阶段总时长</td><td>WDT 在复位后已使能（c15）；把 <code>Wdg_Init</code> 提前，或缩短 NvM 全读、RAM 清零等耗时步骤</td></tr>
+<tr><td>处理链卡在中间却没报截止错误</td><td><code>WdgMEnableTimeoutDetection</code> 是否开启</td><td>不开超时检测时，结束检查点不到就不判错（SWS_WdgM_00403）</td></tr>
+<tr><td><code>Wdg_SetMode(WDGIF_OFF_MODE)</code> 无效</td><td>DET 是否报 <code>WDG_E_DISABLE_REJECTED</code></td><td>这是 <code>WdgDisableAllowed</code> = false 的预期行为，改用慢速模式</td></tr>
+</tbody></table></div>
+
+<h2 id="quiz">十六、自测</h2>
+<div class="quiz">
+<details><summary>1. <code>NvM_WriteBlock</code> 是“异步、可重入”的，这两个词分别意味着什么？</summary><p>异步：返回 <code>E_OK</code> 只说明请求进了队列，结果要用 <code>NvM_GetErrorStatus</code> 或回调确认。可重入：不同任务可以同时对不同块发请求（第 94 页）。同一个块的请求在前一个完成前再次提交，会被拒绝（结果仍是 PENDING）。</p></details>
+<details><summary>2. <code>NvMDatasetSelectionBits</code> = 2 时，基础块号 5 的冗余块对应哪两个 Fee 块号？</summary><p>(5 &lt;&lt; 2) + 0 = 20，(5 &lt;&lt; 2) + 1 = 21。Fee 配置里必须有块号 20 和 21，长度与 NvM 侧一致。</p></details>
+<details><summary>3. 为什么截止监督和逻辑监督出错会让实体直接进入 EXPIRED，而存活监督可以先进入 FAILED？</summary><p>规范只给存活监督配了失败容忍（<code>WdgMFailedAliveSupervisionRefCycleTol</code>，SWS_WdgM_00203）。存活次数受调度抖动影响，偶发偏差可能是正常的；截止超时或顺序错乱则说明处理链本身出了问题，规范要求立即判为过期（SWS_WdgM_00202、00206）。</p></details>
+<details><summary>4. 全局状态进入 STOPPED 后，再调用 <code>Wdg_SetTriggerCondition(150)</code> 能救回来吗？</summary><p>不能。STOPPED 时 WdgM 已把触发条件置 0，规范要求驱动内部计数为 0 时忽略新的值（SWS_Wdg_00140）。这保证复位决定不会被后来的调用撤销。</p></details>
+<details><summary>5. 课堂板上为什么把启动记录设计成“上电早期由应用显式写”，而不放进关机全写？</summary><p>启动记录要记录的恰恰是异常复位的原因。异常复位时不会走关机流程，关机全写不会发生；而 SBC 看门狗导致的复位在 MCU 侧只看到外部复位，必须在上电早期经 SPI 读 SBC 状态后一并写入。</p></details>
+<details><summary>6. Work Flash 2 KB 扇区擦除最长 160 ms，而快速模式硬件超时 80 ms。是不是只要有擦除就一定会复位？</summary><p>不一定。擦除由 Flash 硬件完成，CPU 可以继续运行，只要看门狗的服务例程能按时执行就不会复位。会出问题的是 Fls 驱动以阻塞方式等待（关中断轮询、占住服务例程所在的核），这取决于供应商实现，要逐项核实；做不到时，在大擦除阶段切到慢速模式。</p></details>
+</div>
+
+<h2 id="sources">十七、来源与边界</h2>
+<ul class="source">
+<li>AUTOSAR CP R22-11 <a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_FlashDriver.pdf">Specification of Flash Driver</a>（ID 25）：API 第 27–41 页，回调第 45–46 页，配置第 55–66 页。</li>
+<li>AUTOSAR CP R22-11 <a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_FlashEEPROMEmulation.pdf">Specification of Flash EEPROM Emulation</a>（ID 286）：导入类型第 30 页，API 第 31–45 页，配置第 57–62 页。</li>
+<li>AUTOSAR CP R22-11 <a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_MemoryAbstractionInterface.pdf">Specification of Memory Abstraction Interface</a>（ID 285）：类型第 22–23 页，API 第 24–29 页。</li>
+<li>AUTOSAR CP R22-11 <a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_MemoryAccess.pdf">Specification of Memory Access</a>（ID 1017）：用例第 8 页，约束第 12 页，功能第 19–24 页，API 第 44–64 页。</li>
+<li>AUTOSAR CP R22-11 <a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_NVRAMManager.pdf">Specification of NVRAM Manager</a>（ID 33）：块号换算第 28 页，块管理类型第 33–34 页，写入语义第 52 页，保留块第 109 页，API 第 82–131 页，配置第 160–180 页。</li>
+<li>AUTOSAR CP R22-11 <a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_WatchdogDriver.pdf">Specification of Watchdog Driver</a>（ID 39）：模式第 9 页，内外部驱动第 8、21 页，触发条件第 23、31 页，API 第 28–32 页。</li>
+<li>AUTOSAR CP R22-11 <a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_WatchdogInterface.pdf">Specification of Watchdog Interface</a>（ID 41）：API 第 24–25 页，设备索引第 32 页。</li>
+<li>AUTOSAR CP R22-11 <a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_WatchdogManager.pdf">Specification of Watchdog Manager</a>（ID 80）：本地 / 全局状态第 40–49 页，存活与截止监督第 49–58 页，逻辑监督第 58–63 页，触发条件第 67–69 页，睡眠处理第 70 页，API 第 83–98 页。</li>
+<li>AUTOSAR CP R22-11 <a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_ECUStateManager.pdf">Specification of ECU State Manager</a>（ID 78）：唤醒源类型第 110 页；NvM 全读后的初始化说明第 39 页。</li>
+<li>CYT2BL Datasheet 002-28876 Rev.*J：Flash 地址表 6–11（p22），擦写时间与寿命 SID259–269（p176–177），ILO0 频率 SID320（p194）——均经 <a href="../chip/c16.html">c16</a>、<a href="../chip/c15.html">c15</a> 核对。</li>
+<li>TRAVEO T2G Body Entry Architecture TRM 002-19314 Rev.*J：Work Flash §9（p144–156），SROM API 与 CM0+（p142、155），WDT / MCWDT §20（p260–271）。</li>
+</ul>
+<p><strong>假想内容：</strong>课堂板 HB-1 是据真实原理图改写的假想板卡；三个 NvM 块、两个监督实体、所有周期、超时、余量、扇区数、记录头长度、SPI 时钟都是本站为练习构造的数值，不代表任何产品。</p>
+<p><strong>待核实：</strong>Fee 记录格式与掉电恢复算法；Fls 在擦写期间的等待方式及是否服务看门狗；Wdg 服务例程的驱动机制；SBC 看门狗的窗口与服务协议；NvM 长度参数是否包含 CRC；供应商 MCAL 在 CYT2BL 上提供 Fls 一路还是 MemAcc + Mem 一路（MemAcc 规范本身已核对，见第一节）。</p>
+
+<div class="pager"><a href="a04.html">← 定时、PWM 和模拟输入</a><a class="nx" href="a06.html">诊断与通信 →</a></div></main></div></body></html>

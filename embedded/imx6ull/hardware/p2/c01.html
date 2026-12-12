@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>2.1 电阻：丝印怎么读、功率怎么降额、精度怎么算 | 第二篇 · 元器件深度解剖 | i.MX6ULL 学习手册</title>
+<meta name="description" content="从丝印代码读阻值，到额定功率降额、温漂叠加、热噪声与脉冲耐量；用本板 R40/R42/R55/R68/R9 的真实阻值算一遍余量。">
+<link rel="stylesheet" href="../../assets/style.css">
+<link rel="stylesheet" href="../../assets/book.css">
+<link rel="stylesheet" href="../../assets/mobile.css">
+</head><body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+  <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+  <div class="spacer"></div>
+  <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home" href="../../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+
+<div class="shell">
+  <aside id="sidebar"><div class="vol-h">第二篇 · 元器件深度解剖</div><ol id="sideList"></ol><div class="vol-nav" id="volNav"></div></aside>
+  <main class="doc book">
+    <div class="ch-meta"><span class="lv">第二篇 · 元器件</span><span class="sep">/</span>第 1 章<span class="sep">/</span>约 50 分钟</div>
+    <h1>电阻：丝印怎么读、功率怎么降额、精度怎么算</h1>
+    <p class="lede">电阻是最便宜、也最容易被当成「随便贴一个」的器件。但一颗 0402 的 100Ω 接 5V 会烧出焦痕；一颗 1% 100ppm 的 10k 在 85°C 已经不是 1%；一颗 4.7k 上拉会让 I2C 跑不上 400kHz。<b>电阻的四个数——阻值、功率、精度/温漂、封装——每一个都对应一类真实的失效</b>。这一章用本板真实位号逐个算。</p>
+    <figure class="fig">
+      <img src="../../assets/img/parts/res_smd.jpg" alt="贴片电阻实拍：22R0、24R0、0R22、223、010" loading="lazy">
+      <figcaption><b>实拍 · 2.1</b>　贴片电阻与丝印。<b>字母 R 当小数点用</b>：22R0=22.0Ω、24R0=24Ω、0R22=0.22Ω（毫欧级采样电阻）；<b>三位制</b>「223」=22×10³=22kΩ、「010」=1Ω；<b>四位制</b>用于 1% E96 系列，前三位是有效数字、第四位是 10 的幂，如「1002」=10.0kΩ。0Ω 电阻印「0」或「000」，实测 10–50mΩ，<b>不是理想短路</b>。<span style="color:#6f7f9c">（电商产品实拍，用于识别封装与丝印规则）</span></figcaption>
+    </figure>
+
+    <div class="goals">
+      <h4>读完这一章，你应该能</h4>
+      <ol>
+        <li>看着丝印（三位制/四位制/EIA-96）直接读出阻值与精度</li>
+        <li>按降额曲线算出某封装在某温度下的可用功率，并判断一颗电阻会不会烧</li>
+        <li>把「初始精度 + 温漂 + 焊接偏移」叠加，判断分压/采样电路是否达标</li>
+        <li>解释热噪声为什么让高阻值不适合做精密采样</li>
+        <li>用万用表在板上判断一颗电阻是上拉、串阻还是终端（不拆件）</li>
+      </ol>
+    </div>
+
+    <h2><span class="n">2.1.1</span>先把丝印读对：三种编码规则</h2>
+    <p>贴片电阻本体空间小，阻值用编码印。三种规则并存，混起来就会读错一个数量级：</p>
+    <table>
+      <thead><tr><th>规则</th><th>形式</th><th>解读</th><th>例</th></tr></thead>
+      <tbody>
+        <tr><td class="nm">三位制（5%）</td><td>ABC</td><td>AB×10<sup>C</sup></td><td class="nm">103 = 10kΩ　472 = 4.7kΩ　010 = 1Ω</td></tr>
+        <tr><td class="nm">四位制（1%）</td><td>ABCD</td><td>ABC×10<sup>D</sup></td><td class="nm">1002 = 10.0kΩ　4992 = 49.9kΩ　1501 = 1.50kΩ</td></tr>
+        <tr><td class="nm">R 记法</td><td>含字母 R</td><td>R = 小数点</td><td class="nm">22R0 = 22Ω　4R7 = 4.7Ω　0R22 = 0.22Ω　R010 = 0.01Ω</td></tr>
+      </tbody>
+    </table>
+    <p>还有第三种：<b>EIA-96 编码</b>（两位数字 + 一位字母，如「01C」「68X」）。前两位是 1–96 的序号，查表得三位有效数字，字母给倍率（C=×100、D=×1000、E=×10⁴…）。这种编码在 0603 以上、1% 精度的小阻值上很常见，<b>只靠肉眼是读不出来的，必须查表</b>。</p>
+    <p>板上的真实例子：电源反馈 <b>R55 49.9k / R68 15k</b>、<b>R54 84.5k / R69 15k</b>。49.9k 与 84.5k 都不是 E24 值（E24 里只有 47k、82k），它们是 <b>E96 标准点</b>——这正是「1% 电阻按 E96 供货」的直接证据。看到 49.9、84.5、124、15.0 这类值，就说明设计者在意分压精度。</p>
+    <div class="box tip">
+      <h5>为什么 1% 电阻偏爱 E96，而 5% 用 E24</h5>
+      <p>E24 每十倍 24 个值（相邻比值约 1.10），E96 每十倍 96 个（约 1.025）。精度 5% 时只需 10% 步进；精度 1% 时必须用 2.5% 步进，否则「标称 4.7k 实际 4.7k±1%」之间会留下无法覆盖的空档。<b>精度决定了系列的密度</b>，不是厂家随便定的。</p>
+    </div>
+
+    <h2><span class="n">2.1.2</span>功率：额定的数字不可直接用</h2>
+    <p>规格书上的「1/16W」是<b>在标准焊盘、25°C（或 70°C）、无遮挡</b>条件下测的。实际使用要过两道关：</p>
+    <ol>
+      <li><b>降额曲线</b>：厚膜贴片常见「70°C 以下满额，70→155°C 线性降到 0」。也就是 100°C 时只允许 (155−100)/85≈65% 的额定。</li>
+      <li><b>工程余量</b>：连续工作取额定的 50%，高温/密闭环境取 30%。</li>
+    </ol>
+    <p>算例（本板真实）：<b>R40/R42 4.7k I2C 上拉</b>，跨压 3.3V。P=3.3²/4700=2.3mW。0402 额定 62.5mW，即使 85°C 降额到 51mW，占用也只有 4.5%——安全。</p>
+    <p>反例：把 100Ω 接在 5V 上做「假负载」，P=250mW。0402 的 4 倍额定，几分钟就变色，长期开路。需要 1/4W 的 1206 或四颗 0402 并联（等效 100Ω/4=25Ω? 不，四颗 390Ω 并联才约 97.5Ω，每颗只摊 62mW）。</p>
+    <p><b>脉冲功率</b>是另一回事：短脉冲（µs 级）下热容允许的瞬时功率远高于额定，规格书会单独给「脉冲功率曲线」。所以 TVS 的 400W 峰值和电阻的 62.5mW 额定不能直接比较——一个是 µs 级、一个是连续。</p>
+
+    <h2><span class="n">2.1.3</span>精度：三个误差源必须叠加</h2>
+    <p>「1%」只描述<b>常温初始偏差</b>。完整的最坏偏差是三项相加：</p>
+    <table>
+      <thead><tr><th>误差源</th><th>典型量</th><th>怎么来的</th></tr></thead>
+      <tbody>
+        <tr><td class="nm">初始精度</td><td>±1%（厚膜）/±0.1%（薄膜）</td><td>出厂分选</td></tr>
+        <tr><td class="nm">温漂</td><td>±100~200ppm/°C（厚膜）；±25ppm/°C（薄膜）</td><td>材料 TCR</td></tr>
+        <tr><td class="nm">焊接/长期漂移</td><td>±0.1~0.3%，1000h 后再 ±0.5%</td><td>应力、潮气、老化</td></tr>
+      </tbody>
+    </table>
+    <p>算例：<b>10k、1%、100ppm</b>，工作在 85°C（相对 25°C 温升 60°C）：</p>
+    <p style="text-align:center">1% + 100ppm×60 = 1% + 0.6% = 1.6%；再叠加焊接 0.2% → <b>最坏 ±1.8%</b>（±180Ω）</p>
+    <p>所以「用 1% 电阻做 1% 精度的分压」在工程上是<b>不成立</b>的。要么选 0.1%/25ppm，要么软件标定，要么用<b>比值匹配</b>的排阻（同一基板上两颗电阻温漂一致，比值误差可到 0.05%）。</p>
+    <p>本板 <b>R55 49.9k / R68 15k</b> 标注 1%（图上写了 F），对应的输出是 3.32V。若两者各偏 ±1% 且方向相反，输出会偏 ±1%×2≈±2%（这是分压比对单颗精度的放大，第 1.2 章推导过）。这就是为什么精密电源会用 0.1% 或排阻。</p>
+
+    <h2><span class="n">2.1.4</span>热噪声：高阻值的隐性代价</h2>
+    <p>电阻本身产生噪声，均方根电压：</p>
+    <p style="text-align:center">V<sub>n</sub> = √(4kTRB)，k=1.38×10<sup>−23</sup>，T 用开尔文，B 是带宽</p>
+    <p>室温、1kHz 带宽下：1kΩ → 4µV；100kΩ → 40µV；1MΩ → 127µV。12 位 ADC 在 3.3V 参考下 1LSB≈0.8mV，看起来 40µV 微不足道；但若信号本身只有几十 mV（比如热电偶、电桥），噪声就吃掉有效位。</p>
+    <p>结论：<b>高阻分压不是「省电的好主意」</b>。它省了电流，却把噪声和输入偏置电流误差一起放大。本板 ADC 采样的分压如果做到 100k 以上，就要配运放跟随器（第 1.8 章）。</p>
+
+    <figure class="fig">
+      <svg viewBox="0 0 900 350" xmlns="http://www.w3.org/2000/svg" font-family="ui-monospace,Consolas,monospace">
+        <rect x="24" y="20" width="420" height="215" rx="10" fill="#141c2e" stroke="#3a4560"/>
+        <text x="40" y="46" fill="#eaf3ff" font-size="11.5">降额曲线（厚膜贴片，典型）</text>
+        <line x1="70" y1="70" x2="420" y2="70" stroke="#2a3a55"/>
+        <line x1="70" y1="200" x2="420" y2="200" stroke="#2a3a55"/>
+        <text x="30" y="74" fill="#6f7f9c" font-size="9">100%</text>
+        <text x="42" y="204" fill="#6f7f9c" font-size="9">0</text>
+        <path d="M80 74 L200 74 L400 200" stroke="#5ff1ef" stroke-width="2.2" fill="none"/>
+        <line x1="200" y1="74" x2="200" y2="200" stroke="#ffb84d" stroke-dasharray="4 3"/>
+        <text x="176" y="218" fill="#ffd79a" font-size="9">70°C</text>
+        <text x="380" y="218" fill="#9fb0c7" font-size="9">155°C</text>
+        <text x="80" y="98" fill="#9fb0c7" font-size="9.5">满额区</text>
+        <text x="86" y="150" fill="#9fb0c7" font-size="9.5">线性降额：P=额定×(155−T)/85</text>
+
+        <rect x="466" y="20" width="410" height="215" rx="10" fill="rgba(255,255,255,.03)" stroke="#3a4560"/>
+        <text x="482" y="46" fill="#eaf3ff" font-size="11.5">10k / 1% / 100ppm 在 85°C 的误差分解</text>
+        <text x="482" y="76" fill="#9fb0c7" font-size="10">初始 ±1%　　　　　→ ±100Ω</text>
+        <text x="482" y="100" fill="#9fb0c7" font-size="10">温漂 100ppm×60°C → ±0.6% → ±60Ω</text>
+        <text x="482" y="124" fill="#9fb0c7" font-size="10">焊接应力　　　　　→ ±0.2% → ±20Ω</text>
+        <text x="482" y="152" fill="#9df3c2" font-size="10.5">最坏合计 ≈ ±180Ω（±1.8%）</text>
+        <text x="482" y="180" fill="#ff9c9c" font-size="9.5">→ 做 1% 分压已超标，必须换 0.1%/25ppm</text>
+        <text x="482" y="204" fill="#6f7f9c" font-size="9">比值匹配的排阻可到 0.05%</text>
+
+        <text x="24" y="262" fill="#9fb0c7" font-size="10.5">判据：P = V²/R（或 I²R）→ 除以「降额后的额定」→ 应 ≤ 50%。</text>
+        <text x="24" y="286" fill="#6f7f9c" font-size="10">本板：4.7k 上拉 3.3V → 2.3mW，占 0402 额定的 3.7%，安全。</text>
+        <text x="24" y="310" fill="#ff9c9c" font-size="10">反例：100Ω 接 5V → 250mW，是 0402 额定的 4 倍，会烧。</text>
+      </svg>
+      <figcaption><b>图 2-1</b>　降额曲线与误差叠加：标称 1% 不等于全温区 1%；额定功率也不能直接当可用功率。</figcaption>
+    </figure>
+
+    <div class="demo">
+      <div class="dh"><b>电阻工况计算器</b><span>阻值/跨压/温度/精度 → 功耗占比、降额功率、最坏阻值</span></div>
+      <div class="db">
+        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px">
+          <div><div style="font-size:12px;color:#9fb0c7">阻值 <b id="rv" style="color:#5ff1ef">4.7</b> kΩ</div><input id="r" type="range" min="0.1" max="200" step="0.1" value="4.7" style="width:100%;accent-color:#5ff1ef"></div>
+          <div><div style="font-size:12px;color:#9fb0c7">跨压 <b id="vv" style="color:#5ff1ef">3.3</b> V</div><input id="v" type="range" min="0.5" max="24" step="0.1" value="3.3" style="width:100%;accent-color:#5ff1ef"></div>
+          <div><div style="font-size:12px;color:#9fb0c7">温度 <b id="tv" style="color:#5ff1ef">25</b> °C</div><input id="t" type="range" min="-20" max="125" step="5" value="25" style="width:100%;accent-color:#5ff1ef"></div>
+          <div><div style="font-size:12px;color:#9fb0c7">精度 <b id="av" style="color:#5ff1ef">1</b> %</div><input id="a" type="range" min="0.05" max="5" step="0.05" value="1" style="width:100%;accent-color:#5ff1ef"></div>
+        </div>
+        <div id="rOut" style="margin-top:14px;padding:14px 16px;border-radius:12px;border:1px solid rgba(95,241,239,.3);background:rgba(95,241,239,.06);font-size:13.5px;line-height:2;color:#cfdcf7"></div>
+      </div>
+    </div>
+
+    <h2><span class="n">2.1.5</span>排阻与阵列：不是「省事」，是「一致」</h2>
+    <p>本板 BOOT_CFG 的 R45–R50、JTAG 的 R59–R62 都是「同值成排」。用<b>排阻</b>（4 个或 8 个电阻封在一个壳内）有两个真实收益：</p>
+    <ul>
+      <li><b>一致性好</b>：同一基板、同一工艺，温漂几乎相同。做分压或差分匹配时，<b>比值误差</b>可到 0.05%，远好于两颗 1% 独立电阻。</li>
+      <li><b>贴装成本低</b>：一次贴 4 颗，BOM 行数也少。</li>
+    </ul>
+    <p>代价：<b>不能单独改值</b>，一个坏可能整排失效；布局上必须整排靠近引脚，走线不如独立电阻自由。</p>
+    <p>常见封装代号：<b>4D02</b>（4 颗、0603 尺寸）、<b>8P4R</b>（8 脚 4 电阻）、<b>16P8R</b>。<b>「独立」与「公共端」</b>要分清：公共端排阻的所有电阻共享一个引脚，只能做「多路上拉到同一电源」，不能做独立网络。</p>
+
+    <h2><span class="n">2.1.6</span>0Ω 与 DNP：设计者的决策记录</h2>
+    <p>0Ω 实际是 10–50mΩ 的导体，<b>额定电流看封装</b>：0402 约 1A、0603 约 1A、0805 约 2A、1206 约 3A。设计时若拿它当「电源跳线」过大电流，必须查额定电流而不是「0Ω 就是短路」。</p>
+    <p>本板 <b>R77/R82 0Ω</b>（电源域跳线）、<b>R31/R33 0Ω</b>（复位链路）、<b>R56 0Ω</b>（版本选项）都属于「可拆的短接线」：调试时拆掉即可切断某个网络，比割铜皮可逆。<b>R85/R76 标 DNP</b>（不贴）同理——位号与焊盘在，默认不装，需要时才补。</p>
+
+    <h2><span class="n">2.1.7</span>板上怎么验：三个动作</h2>
+    <ol class="steps">
+      <li><b>断电测阻值</b>：跨接「信号—电源」读到 4.7k 附近 → 上拉存在；跨接「信号—地」读到 0Ω → 可能被拨码短接或直接接地。</li>
+      <li><b>上电测电压</b>：外设断开时信号脚接近 3.3V=有上拉；接近 0=有下拉；约 1.65V=上下拉分压中点。</li>
+      <li><b>算一遍功耗</b>：3.3V 跨在 4.7k 上是 0.7mA；若你测到 7mA，说明阻值实际是 470Ω（丝印看错一位）。</li>
+    </ol>
+    <p>一个真实误判：把「472」看成「47Ω」（472=47×10²=4.7kΩ）。这类错误在排查 I2C 时特别常见——上拉太小会让总线拉不低，现象与「器件坏」一模一样。</p>
+
+    <div class="box pit">
+      <h5>五个常见坑</h5>
+      <p>① 0402 上 100Ω 接 5V：250mW，4 倍额定，烧。</p>
+      <p>② 用 1% 电阻做 1% 分压：全温区最坏 1.8%，超标。</p>
+      <p>③ 100k 以上分压直接进 ADC：热噪声 + 输入偏置电流，读数跳。</p>
+      <p>④ 0Ω 当大电流跳线：0805 只有 2A 额定。</p>
+      <p>⑤ 把 DNP 当漏贴自己补上：并联后改变原阻值，复位阈值漂移。</p>
+    </div>
+
+    <h3>练习（答案在折叠里）</h3>
+    <details class="quiz"><summary>1. 丝印「4992」是多少？</summary><div class="ans">499×10²=49.9kΩ，1% 四位制；本板 R55 就是 49.9k。</div></details>
+    <details class="quiz"><summary>2. 0402 电阻在 85°C 的可用功率是多少？</summary><div class="ans">62.5mW×(155−85)/85≈51.5mW；再留 50% 余量 → 约 26mW。</div></details>
+    <details class="quiz"><summary>3. 10k/1%/100ppm 在 85°C 最坏偏差？</summary><div class="ans">1%+0.6%+0.2%≈1.8%（±180Ω）。</div></details>
+    <details class="quiz"><summary>4. 1MΩ 电阻在 1kHz 带宽的热噪声？</summary><div class="ans">√(4kTRB)≈127µV，已相当于 12 位 ADC 的 0.16LSB（3.3V 参考），小信号场合不可忽略。</div></details>
+    <details class="quiz"><summary>5. BOOT_CFG 为什么用 4.7K 而不是 10K？</summary><div class="ans">SoC 在复位期间对配置脚有采样，阻值太大抗扰差、易被邻近信号耦合；4.7k 是「够强又不费电」的折中（3.3/4.7k=0.7mA）。</div></details>
+    <details class="quiz"><summary>6. 板上信号悬空读到 1.65V，怎么解释？</summary><div class="ans">同时存在上拉与下拉且阻值接近，分压中点；常见于双向总线空闲态。</div></details>
+
+    <div class="ch-nav">
+      <a href="../index.html"><span>上一篇</span><b>← 返回总目录</b></a>
+      <a class="nx" id="chNavNext" href="c02.html"><span>下一章</span><b>2.2 电容 →</b></a>
+    </div>
+  </main>
+</div>
+
+<script src="../../assets/parts.js"></script>
+<script src="../../assets/part.js"></script>
+<script>
+renderPart('p2','c01.html');
+(function(){
+  function calc(){
+    var R=+document.getElementById('r').value*1000, v=+document.getElementById('v').value;
+    var t=+document.getElementById('t').value, a=+document.getElementById('a').value;
+    document.getElementById('rv').textContent=(R/1000).toFixed(1);
+    document.getElementById('vv').textContent=v.toFixed(1);
+    document.getElementById('tv').textContent=t;
+    document.getElementById('av').textContent=a.toFixed(2);
+    var p=v*v/R, pmax=0.0625;
+    var derate = t<=70 ? 1 : Math.max(0,(155-t)/85);
+    var cap=pmax*derate, use=p/cap*100;
+    var drift=(a + 0.1*Math.max(0,t-25)/1000*100)/100;
+    var lo=R*(1-drift), hi=R*(1+drift);
+    var ok=use<=50;
+    document.getElementById('rOut').innerHTML=
+      '<b style="color:#eaf3ff;font-size:15px">功耗 '+(p*1000).toFixed(1)+' mW（电流 '+(p/v*1000).toFixed(2)+' mA）</b>　降额后可用 '+(cap*1000).toFixed(1)+' mW<br>'+
+      '占额比例 <b style="color:'+(ok?'#9df3c2':'#ff9c9c')+'">'+use.toFixed(1)+'%</b> '+(ok?'（≤50%，安全）':'（>50%，换大封装或加大阻值）')+'<br>'+
+      '全温区最坏阻值 '+Math.round(lo)+' – '+Math.round(hi)+' Ω（±'+(drift*100).toFixed(2)+'%）<br>'+
+      '<span style="color:#6f7f9c;font-size:11.5px">按 0402 1/16W、100ppm/°C、70°C 起线性降额估算；实际以规格书曲线为准。</span>';
+  }
+  ['r','v','t','a'].forEach(function(id){document.getElementById(id).addEventListener('input',calc)});
+  calc();
+})();
+</script>
+</body>
+</html>
+

@@ -1,0 +1,547 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="EcuM、BswM、OS、SchM、Mcu 与初始化函数怎样配合？"><title>b03 AUTOSAR 基础初始化与调度 | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="../chip/deep.css"><script src="b03.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script>  <link rel="stylesheet" href="../shared/v3-stage.css"/>
+</head>
+<body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录"><header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ 本卷目录</a><a class="home" href="../index.html">⌂ 总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell"><aside id="sidebar" aria-label="从上电到正常运行 · 8 篇"><div class="vol-h">从上电到正常运行 · 8 篇</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li><li><a href="b00.html"><span class="no">b00</span><span>上电准备</span></a></li><li><a href="b01.html"><span class="no">b01</span><span>CM0+ 启动</span></a></li><li><a href="b02.html"><span class="no">b02</span><span>CM4 与 IPC</span></a></li><li><a href="b03.html" class="active" aria-current="page"><span class="no">b03</span><span>AUTOSAR 调度</span></a></li><li><a href="b04.html"><span class="no">b04</span><span>时钟配置</span></a></li><li><a href="b05.html"><span class="no">b05</span><span>GPIO 配置</span></a></li><li><a href="b06.html"><span class="no">b06</span><span>CAN 收发</span></a></li><li><a href="b07.html"><span class="no">b07</span><span>运行与诊断</span></a></li></ol><div class="vol-nav"><a href="../minimum/index.html">最小系统原理</a><a href="../index.html">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">配置实操 · b03</div>
+<h1>搭建 AUTOSAR 初始化与调度<br><em>把模块放进正确的初始化块，让周期函数真的按周期跑</em></h1>
+<p class="lede">上一篇让 CM4 进入了自己的 <code>main</code>。这一篇在 CM4 上搭起最小的 AUTOSAR 骨架：配置 EcuM 的三张初始化列表，建 OS 的计数器、告警、任务和中断，把各模块的周期函数映射进任务，再写两条 BswM 规则把启动收尾。课堂板 HB-1 的 SBC 看门狗会给这些配置加一条硬约束——第一次喂狗必须在 SBC 的窗口内发生。</p>
+<div class="notice"><strong>证据范围：</strong>模块职责、API 签名、服务号和 ECUC 参数名摘自 AUTOSAR CP R22-11 的各模块 SWS（ECU State Manager、OS、RTE、BSW Mode Manager 等），标 <span class="ev ds">原厂手册</span>（本卷把标准规范也归入这一类公开原始资料）。课堂板 HB-1 的板级事实标 <span class="ev board">假想板卡</span>。OS 对象名、优先级、周期、初始化顺序中的取舍、时间数值都是为本篇独立构造的，标 <span class="ev hyp">假想示例</span>，并沿用 <a href="../minimum/s05.html#hb1">s05 第十节</a>已经给出的假想 OS 方案。配置工具的界面、生成文件和供应商扩展参数一律不写具体名字。本篇全部属于“可手工推导的示意”，没有用实际工具生成、编译或上板。</div>
+
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#goal">本篇目标与完成标志</a></li>
+<li><a href="#prereq">先决条件</a></li>
+<li><a href="#principle">原理速览：四张表决定启动和调度</a></li>
+<li><a href="#s1">步骤 1：列模块清单与依赖</a></li>
+<li><a href="#s2">步骤 2：EcuM 通用参数</a></li>
+<li><a href="#s3">步骤 3：Init Block 0</a></li>
+<li><a href="#s4">步骤 4：Init Block I（含 SBC 首次喂狗）</a></li>
+<li><a href="#s5">步骤 5：BswM 初始化列表</a></li>
+<li><a href="#s6">步骤 6：OS 对象</a></li>
+<li><a href="#s7">步骤 7：周期函数映射进任务</a></li>
+<li><a href="#s8">步骤 8：BswM 启动规则</a></li>
+<li><a href="#init">生成与初始化：运行时的调用链</a></li>
+<li><a href="#verify">可观察现象与验收</a></li>
+<li><a href="#lab">交互：初始化列表与周期检查器</a></li>
+<li><a href="#calc">纸面算例</a></li>
+<li><a href="#debug">失败排查</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#sources">来源与边界</a></li>
+</ol></nav>
+
+
+
+
+
+<div class="v3-intro-banner" id="b03-os-microscope-sec">
+  <span class="v3-badge">V3 显微镜标杆 · 大白话 → 芯片/工程级实战</span>
+  <h2>🔬 互动实验室：AUTOSAR 初始化与周期调度显微镜</h2>
+  <p>清晰切割 PreOS（EcuM_Init）与 PostOS（StartOS → InitTask → 5ms/10ms Alarm），拿示波器 5.00ms 方波验收！</p>
+</div>
+
+<div id="b03-os-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🧪 实验 ① · b03 AUTOSAR PreOS → StartOS → PostOS 周期调度链</h3>
+    <div class="v3-controls">
+      <select class="v3-select" id="v3b03-sc" aria-label="选择实战剧本">
+          <option value="ok">✅ 正常路径：PreOS 最小硬件 → StartOS → 5ms/10ms 周期稳跑</option>
+          <option value="det_block">💥 惨案 1：在 PreOS 阶段错调依赖 OS 锁的驱动，立刻进 Det/ErrorHook</option>
+          <option value="wrong_mode">💥 惨案 2：StartOS AppMode 与 InitTask 自启模式不匹配，死等 Idle</option>
+          <option value="stack_ovf">💥 惨案 3：任务栈配太小（256B），踩穿隔壁任务控制块随机死机</option>
+      </select>
+      <button type="button" class="v3-btn primary" id="v3b03-auto">▶ 自动慢放 AUTOSAR 起跑</button>
+      <button type="button" class="v3-btn" id="v3b03-next">⏭ 下一步</button>
+      <button type="button" class="v3-btn" id="v3b03-reset">↺ 重置</button>
+    </div>
+  </div>
+  <div class="v3-microscope-stage">
+    <svg class="v3-stage-svg" viewBox="0 0 680 185" role="img" aria-label="b03 AUTOSAR PreOS → StartOS → PostOS 周期调度链">
+      <rect width="680" height="185" rx="10" fill="#0B131E"/>
+          <path id="w-b3-1" class="v3-wire" d="M 166 86 L 270 86" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="218" y="76" fill="#8FB0D0" font-size="10.5" text-anchor="middle">永不返回</text>
+          <path id="w-b3-2" class="v3-wire" d="M 410 86 L 514 86" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="462" y="76" fill="#8FB0D0" font-size="10.5" text-anchor="middle">StartupTwo+BswM</text>
+          <path id="w-b3-3" class="v3-wire" d="M 584 124 L 584 156 L 96 156 L 96 124" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="340" y="148" fill="#8FB0D0" font-size="10.5" text-anchor="middle">示波器 5.00ms 方波实证</text>
+          <g id="b-b3-pre" class="v3-box"><rect x="26" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#2EC4B6" stroke-width="1.8"/><text x="96" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">EcuM_Init PreOS</text><text x="96" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">Mcu/Port/最小表</text></g>
+          <g id="b-b3-os" class="v3-box"><rect x="270" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#4CC9F0" stroke-width="1.8"/><text x="340" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">StartOS 接管</text><text x="340" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">InitTask 自启动</text></g>
+          <g id="b-b3-post" class="v3-box"><rect x="514" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#F7B801" stroke-width="1.8"/><text x="584" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">PostOS + Alarm</text><text x="584" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">5ms/10ms 稳跑</text></g>
+      <g id="v3b03-orb" class="v3-orb" style="opacity:0">
+        <rect x="-76" y="-14" width="152" height="28" rx="14" fill="#1B3B5A" stroke="#7DE8F8" stroke-width="1.6"/>
+        <text id="v3b03-orb-txt" x="0" y="4" fill="#E6F1FF" font-size="11" font-weight="700" text-anchor="middle">准备就绪</text>
+      </g>
+    </svg>
+    <small id="v3b03-svg-cap" class="v3-svg-caption">点击“自动慢放”或切换实战剧本，用显微镜透视关键信号与工程边界。</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="v3b03-m-preos"><small>PreOS 阶段</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3b03-m-os"><small>OS 内核</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3b03-m-post"><small>PostOS 调度</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3b03-m-proof"><small>硬件验收</small><strong>—</strong></div>
+  </div>
+  <div id="v3b03-verdict" class="v3-verdict">提示：切换不同惨案剧本，直观对比合规做法与量产高频踩坑。</div>
+</div>
+
+<div id="b03-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🛡 实验 ② · 逐行工程审计器（合规做法 vs 血泪反例）</h3>
+    <div style="display:flex;gap:.4rem;flex-wrap:wrap">
+      <button type="button" class="v3-btn primary" data-audit-mode="good">✅ 合规标杆配置</button>
+      <button type="button" class="v3-btn danger" data-audit-mode="bad">💥 高危排雷反例</button>
+    </div>
+  </div>
+  <div class="v3-audit-grid">
+    <div class="v3-audit-list" data-audit-list></div>
+    <div class="v3-verdict" data-audit-detail>点击左侧任一行配置/代码，查看逐行工程裁决。</div>
+  </div>
+</div>
+
+<div class="v3-diagram-grid">
+  <figure class="v3-diagram-card">
+    <img src="diagrams/v3-b03-autosar-os.svg" alt="b03 AUTOSAR PreOS → StartOS → PostOS 周期调度链" loading="lazy">
+    <figcaption>
+      <span><strong>高清 PlantUML 图解：</strong>b03 AUTOSAR PreOS → StartOS → PostOS 周期调度链</span>
+      <span class="v3-diagram-actions">
+        <button type="button" class="v3-btn primary" data-v3-zoom-src="diagrams/v3-b03-autosar-os.svg" data-v3-zoom-title="b03 AUTOSAR PreOS → StartOS → PostOS 周期调度链">🔍 180% 放大查看</button>
+        <a class="v3-btn" href="diagrams/v3-b03-autosar-os.puml" download style="text-decoration:none">⬇ .puml 源码</a>
+      </span>
+    </figcaption>
+  </figure>
+</div>
+
+
+<h2 id="goal">一、本篇目标与完成标志</h2>
+<p>“AUTOSAR 跑起来了”和“CM4 起来了”一样含糊。下表把它拆成五层，越往下越晚，前一层不成立时不要去看后一层。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">层次</th><th scope="col">完成标志</th><th scope="col">证据（只读）</th></tr></thead><tbody>
+<tr><td>① PreOS 完成</td><td><code>EcuM_Init</code> 执行完 Block 0 和 Block I，调用 <code>StartOS</code></td><td>Det 没有记录开发错误；时钟已切换到目标频率；SBC 没有复位 MCU</td></tr>
+<tr><td>② OS 运行</td><td>自启动任务 T_Init 被调度</td><td>T_Init 的入口计数为 1；OS 计数器在前进</td></tr>
+<tr><td>③ PostOS 完成</td><td><code>EcuM_StartupTwo</code> 返回，<code>SchM_StartTiming</code> 之后周期事件开始</td><td>三个周期告警已启动；BswM 的启动规则执行过一次</td></tr>
+<tr><td>④ 周期正确</td><td>各周期任务按设计周期运行，周期函数按配置顺序调用</td><td>任务激活计数之比 = 8 : 4 : 1（4 ms、8 ms、32 ms 任务）；没有激活丢失</td></tr>
+<tr><td>⑤ 外部约束满足</td><td>SBC 看门狗首次喂狗落在窗口内，此后持续正常</td><td>上电 10 次，无一次被 SBC 复位；复位原因只出现一次上电复位</td></tr>
+</tbody></table></div>
+<p>本篇不配置 CAN 位时序、Port 的具体引脚和时钟频率本身——那是 <a href="b04.html">b04</a>、<a href="b05.html">b05</a>、<a href="b06.html">b06</a> 的事。本篇只决定这些模块<strong>在哪里初始化、按什么周期被调用</strong>，并假设它们各自的配置已经存在。</p>
+
+<h2 id="prereq">二、先决条件</h2>
+<ul>
+<li><strong>b02 完成：</strong>CM4 能进入 <code>main</code>，CM4 启动代码只初始化 CM4 私有区，共享区握手通过（<a href="b02.html">b02</a>）。</li>
+<li><strong>每个模块已有可用的独立配置：</strong>Mcu、Port、Spi、Can 等至少能单独调用自己的 <code>_Init</code> 而不报错。初始化顺序问题和模块自身配置问题要分开处理，否则排查时分不清。</li>
+<li><strong>知道所用 OS 的时基硬件：</strong>R22-11 的 <code>OsCounter</code> 不规定用哪块硬件推进计数器，由 OS 供应商的移植层决定（<a href="../minimum/s05.html#timebase">s05 第九节</a>）。本篇沿用 s05 的方案 A：CM4 的 SysTick，用处理器时钟，1 ms 一拍 <span class="ev hyp">假想示例</span>。</li>
+<li><strong>资料：</strong>EcuM SWS（表 7.1 第 44 页、表 7.3 第 51 页、第 10 章第 186–221 页）、OS SWS 第 10 章（第 215–266 页）、RTE SWS 的 BSW 事件映射（第 1060–1061 页）、BswM SWS（表 7.1 第 33 页、第 10 章）。原理在 <a href="../autosar/a01.html">a01</a>、<a href="../minimum/s05.html">s05</a>、<a href="../autosar/a09.html">a09</a>、<a href="../minimum/s04.html">s04</a>，本篇不重复。</li>
+</ul>
+
+<h2 id="principle">三、原理速览：四张表决定启动和调度</h2>
+<p>把配置工具里成百上千个参数先放到一边，决定启动和调度的其实只有四张表：EcuM 的三张初始化列表（谁在 OS 之前、谁在 OS 之后初始化），OS 的对象表（有哪些任务、谁激活它们），RTE 的 BSW 事件映射表（哪个周期函数放进哪个任务、排第几），BswM 的规则表（启动最后几步由谁触发）。图 1 画出它们之间的引用关系。</p>
+<figure class="diagram inline-svg" role="img" aria-label="配置对象关系图：EcuM 的 Block 0、Block I 列表在 StartOS 之前执行；EcuM 引用默认应用模式 OsAppMode；OS 中 OsCounter 被 OsAlarm 引用，OsAlarm 激活 OsTask；RTE 的 RteBswEventToTaskMapping 把各模块周期函数映射到 OsTask 并给出位置；BswM 规则的动作列表调用 EcuM 的 BswM 初始化列表和用户回调">
+<svg viewBox="0 0 820 360" width="100%" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="b03a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#e2eaf2"/></marker></defs>
+<rect x="0" y="0" width="820" height="360" fill="#0d1726"/>
+<rect x="15" y="20" width="240" height="150" rx="8" fill="none" stroke="#f2c18b"/><text x="25" y="40" fill="#f2c18b" font-size="13">EcuM</text>
+<rect x="30" y="52" width="210" height="26" rx="4" fill="none" stroke="#e2eaf2"/><text x="38" y="70" fill="#e2eaf2" font-size="11">EcuMDriverInitListZero（Block 0）</text>
+<rect x="30" y="84" width="210" height="26" rx="4" fill="none" stroke="#e2eaf2"/><text x="38" y="102" fill="#e2eaf2" font-size="11">EcuMDriverInitListOne（Block I）</text>
+<rect x="30" y="116" width="210" height="26" rx="4" fill="none" stroke="#e2eaf2"/><text x="38" y="134" fill="#e2eaf2" font-size="11">EcuMDriverInitListBswM</text>
+<text x="30" y="160" fill="#aabbd0" font-size="10">EcuMDefaultAppMode → OsAppMode</text>
+<rect x="290" y="20" width="250" height="200" rx="8" fill="none" stroke="#70d5d0"/><text x="300" y="40" fill="#70d5d0" font-size="13">OS</text>
+<rect x="305" y="52" width="100" height="26" rx="4" fill="none" stroke="#e2eaf2"/><text x="313" y="70" fill="#e2eaf2" font-size="11">OsCounter</text>
+<rect x="305" y="96" width="100" height="26" rx="4" fill="none" stroke="#e2eaf2"/><text x="313" y="114" fill="#e2eaf2" font-size="11">OsAlarm ×3</text>
+<rect x="425" y="96" width="100" height="26" rx="4" fill="none" stroke="#e2eaf2"/><text x="433" y="114" fill="#e2eaf2" font-size="11">OsTask ×6</text>
+<rect x="305" y="140" width="100" height="26" rx="4" fill="none" stroke="#e2eaf2"/><text x="313" y="158" fill="#e2eaf2" font-size="11">OsIsr</text>
+<rect x="425" y="140" width="100" height="26" rx="4" fill="none" stroke="#e2eaf2"/><text x="433" y="158" fill="#e2eaf2" font-size="11">OsResource</text>
+<rect x="425" y="52" width="100" height="26" rx="4" fill="none" stroke="#e2eaf2"/><text x="433" y="70" fill="#e2eaf2" font-size="11">OsAppMode</text>
+<path d="M355,96 L355,82" stroke="#e2eaf2" marker-end="url(#b03a)"/><text x="360" y="90" fill="#aabbd0" font-size="9">CounterRef</text>
+<path d="M405,109 L421,109" stroke="#e2eaf2" marker-end="url(#b03a)"/>
+<path d="M240,155 C270,175 380,90 421,66" stroke="#f2c18b" stroke-dasharray="4 3" fill="none" marker-end="url(#b03a)"/>
+<rect x="575" y="20" width="230" height="120" rx="8" fill="none" stroke="#b9c8ff"/><text x="585" y="40" fill="#b9c8ff" font-size="13">RTE / SchM</text>
+<text x="585" y="62" fill="#e2eaf2" font-size="11">RteBswEventToTaskMapping</text>
+<text x="585" y="80" fill="#aabbd0" font-size="10">RteBswEventRef → 模块周期事件</text>
+<text x="585" y="96" fill="#aabbd0" font-size="10">RteBswMappedToTaskRef → OsTask</text>
+<text x="585" y="112" fill="#aabbd0" font-size="10">RteBswPositionInTask → 先后顺序</text>
+<path d="M573,100 L529,108" stroke="#b9c8ff" marker-end="url(#b03a)"/>
+<rect x="575" y="170" width="230" height="160" rx="8" fill="none" stroke="#8fe3c5"/><text x="585" y="190" fill="#8fe3c5" font-size="13">BswM</text>
+<text x="585" y="212" fill="#e2eaf2" font-size="11">BswMModeRequestPort（输入）</text>
+<text x="585" y="232" fill="#e2eaf2" font-size="11">BswMLogicalExpression</text>
+<text x="585" y="252" fill="#e2eaf2" font-size="11">BswMRule → 真 / 假动作列表</text>
+<text x="585" y="272" fill="#aabbd0" font-size="10">动作：BswMEcuMDriverInitListBswM、</text>
+<text x="585" y="288" fill="#aabbd0" font-size="10">BswMUserCallout、BswMComMAllowCom、</text>
+<text x="585" y="304" fill="#aabbd0" font-size="10">BswMComMModeSwitch、BswMRteStart …</text>
+<path d="M573,280 C420,300 300,180 244,132" stroke="#8fe3c5" stroke-dasharray="4 3" fill="none" marker-end="url(#b03a)"/>
+<text x="20" y="250" fill="#e2eaf2" font-size="11">时间顺序：</text>
+<text x="20" y="270" fill="#aabbd0" font-size="11">Block 0 → Block I → StartOS → 自启动任务</text>
+<text x="20" y="290" fill="#aabbd0" font-size="11">→ EcuM_StartupTwo（SchM_Start、BswM_Init、</text>
+<text x="20" y="310" fill="#aabbd0" font-size="11">  SchM_Init、SchM_StartTiming）→ BswM 规则</text>
+<text x="20" y="330" fill="#aabbd0" font-size="11">→ BswM 初始化列表 → 通信、存储、诊断就绪</text>
+</svg>
+<figcaption>图 1 · 决定启动和调度的四张表（简化图）。来源：EcuM SWS §7.3、§10；OS SWS §10.2；RTE SWS §ECUC_Rte_09065；BswM SWS §7、§10。</figcaption></figure>
+<p>图中有两条虚线值得先记住：EcuM 通过 <code>EcuMDefaultAppMode</code> 告诉 OS 用哪个应用模式启动，从而决定哪些任务、告警自启动；BswM 通过动作 <code>BswMEcuMDriverInitListBswM</code> 反过来调用 EcuM 生成的那段初始化代码。也就是说，<strong>EcuM 负责“列出”Block 0、Block I 之后的初始化项，但真正触发它们的是 BswM 的规则</strong>（EcuM SWS §7.3.6，第 51 页）。<span class="ev ds">原厂手册</span>这是新手最容易配漏的一环：列表写好了，规则没写，模块永远不会被初始化。</p>
+
+<h2 id="s1">四、步骤 1：列模块清单与依赖</h2>
+<p>先不考虑放在哪个块，只回答两个问题：HB-1 上要用哪些模块；每个模块初始化前，谁必须已经就绪。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">模块</th><th scope="col">HB-1 用途 <span class="ev hyp">假想示例</span></th><th scope="col">初始化前必须就绪</th><th scope="col">初始化接口（R22-11）</th></tr></thead><tbody>
+<tr><td>Det</td><td>开发错误上报</td><td>无</td><td><code>Det_Init(ConfigPtr)</code>，0x00，同步</td></tr>
+<tr><td>Dem</td><td>诊断事件</td><td>预初始化：无；完整初始化：NvM 读出数据</td><td><code>Dem_PreInit(void)</code> 0x01；<code>Dem_Init(ConfigPtr)</code> 0x02</td></tr>
+<tr><td>Mcu</td><td>时钟、复位原因</td><td>无</td><td><code>Mcu_Init(ConfigPtr)</code> 0x00</td></tr>
+<tr><td>Port</td><td>全部引脚复用</td><td>Mcu</td><td><code>Port_Init(ConfigPtr)</code> 0x00</td></tr>
+<tr><td>Dio</td><td>CANB 的 STB、复位线</td><td>Port</td><td><strong>没有初始化函数</strong></td></tr>
+<tr><td>Gpt / Icu</td><td>时基、心跳测量</td><td>Mcu、Port</td><td><code>Gpt_Init</code> 0x01；<code>Icu_Init</code> 0x00</td></tr>
+<tr><td>Spi</td><td>SCB4：SBC、外部 NOR、安全元件</td><td>Mcu、Port</td><td><code>Spi_Init(ConfigPtr)</code> 0x00</td></tr>
+<tr><td>SBC 驱动</td><td>喂 SBC 看门狗、读状态</td><td>Spi</td><td>非标准（CDD 或 ECU 抽象层），由集成者定义</td></tr>
+<tr><td>Wdg</td><td>片内 WDT</td><td>Mcu</td><td><code>Wdg_Init(ConfigPtr)</code> 0x00</td></tr>
+<tr><td>Adc</td><td>电池电压</td><td>Mcu、Port</td><td><code>Adc_Init(ConfigPtr)</code> 0x00</td></tr>
+<tr><td>CanTrcv</td><td>CANB 独立收发器</td><td>Dio（STB 脚）</td><td><code>CanTrcv_Init(ConfigPtr)</code> 0x00</td></tr>
+<tr><td>Can → CanIf → CanSM / CanNm → ComM</td><td>三路 CAN 的通信栈</td><td>Mcu、Port；按箭头顺序</td><td>各自 <code>_Init(ConfigPtr)</code>，同步</td></tr>
+<tr><td>PduR → Com</td><td>PDU 路由与信号</td><td>CanIf</td><td>同步</td></tr>
+<tr><td>Fls → Fee → NvM</td><td>片内 Work Flash 存储</td><td>Mcu；按箭头顺序</td><td><code>Fee_Init</code> 0x00 是<strong>异步</strong>的；<code>NvM_ReadAll</code> 0x0C 也是异步的</td></tr>
+<tr><td>WdgIf / WdgM</td><td>看门狗监督</td><td>Wdg、SBC 驱动</td><td>WdgIf 没有初始化函数；<code>WdgM_Init(ConfigPtr)</code> 0x00</td></tr>
+<tr><td>Dcm</td><td>诊断服务</td><td>Dem、PduR、ComM</td><td><code>Dcm_Init(ConfigPtr)</code> 0x01</td></tr>
+</tbody></table></div>
+<p>表中的签名、服务号、同步性都逐条取自各模块 SWS 第 8 章的 API 表。<span class="ev ds">原厂手册</span>有三条要特别标出：</p>
+<ul>
+<li><strong>Dio 和 WdgIf 没有初始化函数。</strong>R22-11 的 DIO Driver SWS 中不存在 <code>Dio_Init</code>；Dio 只操作 Port 已经配好的引脚。WdgIf 是一组转发宏或函数，也没有初始化。把它们放进初始化列表，生成或链接时就会出错。</li>
+<li><strong><code>Fee_Init</code> 是异步的</strong>（Flash EEPROM Emulation SWS 第 31 页）：调用返回不等于初始化完成，Fee 要在后续若干次 <code>Fee_MainFunction</code> 中完成内部状态重建。NvM 必须等 Fee 空闲后才能读数据，所以“Fls、Fee、NvM 都在一个列表里初始化完，接着立刻 <code>NvM_ReadAll</code>”在逻辑上是成立的，但 ReadAll 本身也要等主函数推进。</li>
+<li><strong>Dem 分两段：</strong><code>Dem_PreInit</code> 让 Dem 能尽早接收事件上报（缓存起来），<code>Dem_Init</code> 要等 NvM 把 Dem 的非易失数据读出来之后才调用（<a href="../autosar/a13.html">a13</a>）。</li>
+</ul>
+
+<h2 id="s2">五、步骤 2：EcuM 通用参数</h2>
+<h3>配置项卡 2-1：默认应用模式</h3>
+<div class="table-wrap"><table class="regtbl"><tbody>
+<tr><th scope="row">参数</th><td><code>EcuMDefaultAppMode</code>（容器 EcuMCommonConfiguration）</td></tr>
+<tr><th scope="row">含义</th><td>复位后加载的默认应用模式，引用一个 <code>OsAppMode</code>（EcuM SWS 第 190–192 页）<span class="ev ds">原厂手册</span></td></tr>
+<tr><th scope="row">取值</th><td><span class="ev hyp">假想示例</span>→ <code>AppMode_Normal</code></td></tr>
+<tr><th scope="row">依赖</th><td>步骤 6 里 T_Init 的自启动必须绑定同一个应用模式，否则 StartOS 之后没有任何任务运行</td></tr>
+<tr><th scope="row">验证</th><td>StartOS 后 T_Init 入口计数为 1</td></tr>
+</tbody></table></div>
+<h3>配置项卡 2-2：睡眠用的 OS 资源</h3>
+<div class="table-wrap"><table class="regtbl"><tbody>
+<tr><th scope="row">参数</th><td><code>EcuMOSResource</code>（ECUC_EcuM_00183）</td></tr>
+<tr><th scope="row">含义</th><td>EcuM 让 ECU 进入睡眠时使用的 OS 资源；多核时每个核要有自己的资源（第 192 页）<span class="ev ds">原厂手册</span></td></tr>
+<tr><th scope="row">取值</th><td><span class="ev hyp">假想示例</span>引用一个专用 <code>OsResource</code>，让所有可能被调度的任务都声明使用它，这样 EcuM 持有它时其他任务不会被切换进来（睡眠流程见 <a href="../minimum/s06.html#decide">s06</a>、<a href="../autosar/a14.html">a14</a>）</td></tr>
+<tr><th scope="row">为什么现在就配</th><td>它是必配项（多重性 1..*），即使本篇还不做睡眠，缺了它配置检查会报错</td></tr>
+</tbody></table></div>
+<h3>配置项卡 2-3：EcuM 主函数周期</h3>
+<div class="table-wrap"><table class="regtbl"><tbody>
+<tr><th scope="row">参数</th><td><code>EcuMMainFunctionPeriod</code>（EcuMGeneral，单位 s，范围 ]0..INF[，第 188 页）</td></tr>
+<tr><th scope="row">取值</th><td><span class="ev hyp">假想示例</span>0.008（8 ms），放进 T_Sys_8ms</td></tr>
+<tr><th scope="row">取值依据</th><td>EcuM SWS 第 145 页提示：周期应考虑最短的唤醒验证超时，且不应从可能调用 runnable 的任务中调用 <code>EcuM_MainFunction</code>。本例唤醒验证超时取 100 ms 量级，8 ms 足够细</td></tr>
+<tr><th scope="row">验证</th><td>步骤 7 的映射表中，EcuM 主函数所在任务的实际周期 = 0.008 s</td></tr>
+</tbody></table></div>
+
+<h2 id="s3">六、步骤 3：Init Block 0</h2>
+<p>每个初始化项是一个 <code>EcuMDriverInitItem</code> 容器（ECUC_EcuM_00110，第 197 页），里面有三个参数决定生成什么调用：<span class="ev ds">原厂手册</span></p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">参数</th><th scope="col">含义</th></tr></thead><tbody>
+<tr><td><code>EcuMModuleRef</code></td><td>引用被初始化模块的配置（外部引用，多重性 1）</td></tr>
+<tr><td><code>EcuMModuleService</code></td><td>要调用的服务名，例如 <code>Init</code>、<code>PreInit</code>、<code>Start</code>；不填默认 <code>Init</code>（ECUC_EcuM_00124，第 198 页）</td></tr>
+<tr><td><code>EcuMModuleParameter</code></td><td>函数原型与参数：<code>VOID</code> → 调 <code>&lt;Mip&gt;_&lt;Service&gt;()</code>；<code>NULL_PTR</code> → 调 <code>&lt;Mip&gt;_&lt;Service&gt;(NULL)</code>；<code>POSTBUILD_PTR</code> → 传后构建配置的有效指针（ECUC_EcuM_00224，第 197–198 页）</td></tr>
+<tr><td><code>EcuMEcucCoreDefinitionRef</code></td><td>在哪个核上调用（0..1）；不填只在主核执行（SWS_EcuM_04146）。HB-1 的 OS 只在 CM4，不填即可</td></tr>
+</tbody></table></div>
+<p>Block 0 有一条硬规则：这里的模块<strong>不能使用后构建参数</strong>，因为 Block 0 运行在 <code>EcuM_DeterminePbConfiguration</code> 之前（a01 第五节，表 7.1 第 2、3 步）。所以 Block 0 的初始化项只能是 <code>VOID</code> 或 <code>NULL_PTR</code>。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">#</th><th scope="col">EcuMModuleRef</th><th scope="col">EcuMModuleService</th><th scope="col">EcuMModuleParameter</th><th scope="col">生成的调用</th></tr></thead><tbody>
+<tr><td>0.1</td><td>Det</td><td>Init</td><td>NULL_PTR</td><td><code>Det_Init(NULL)</code></td></tr>
+<tr><td>0.2</td><td>Dem</td><td>PreInit</td><td>VOID</td><td><code>Dem_PreInit()</code></td></tr>
+</tbody></table></div>
+<p><span class="ev hyp">假想示例</span>Det 放第一，是规范表 7.3 的推荐：Det 最先初始化，其他模块才能上报开发错误（第 51 页）。Det 用 <code>NULL_PTR</code> 的前提是它的配置全部是预编译期的；如果所用 Det 实现要求一个有效指针，就不能放在 Block 0 <span class="ev todo">待核实</span>（以所用实现为准）。</p>
+<p>HB-1 有没有别的东西必须进 Block 0？有一个候选：如果 SBC 的窗口短到连 Block I 都赶不上，就只能在 Block 0 里（甚至启动代码里）用最简方式先喂一次。但 Block 0 里 Port 和 Spi 都还没初始化，这意味着要绕过标准驱动直接写 SCB4 寄存器，并在之后把状态交还给 Spi 驱动。本例先用 Block I 方案，算出来不够再退到这一步（见步骤 4 和算例 2）。</p>
+
+<h2 id="s4">七、步骤 4：Init Block I（含 SBC 首次喂狗）</h2>
+<p>Block I 在 <code>EcuM_DeterminePbConfiguration</code> 之后执行，可以使用后构建配置。规范表 7.3 推荐放 MCU、Port、通用定时器、看门狗驱动、看门狗管理、ADC、ICU、PWM、OCU，并特别注明“看门狗驱动仅指片内看门狗；外部看门狗可能需要 SPI”（第 51 页）。<span class="ev ds">原厂手册</span>HB-1 正是后一种情况。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">#</th><th scope="col">初始化项</th><th scope="col">Service / Parameter</th><th scope="col">放这里的理由 <span class="ev hyp">假想示例</span></th></tr></thead><tbody>
+<tr><td>I.1</td><td>Mcu</td><td>Init / POSTBUILD_PTR</td><td>所有外设时钟的前提</td></tr>
+<tr><td>I.2</td><td>时钟切换（集成者函数）</td><td>见下文</td><td><code>Mcu_InitClock</code> → 轮询 <code>Mcu_GetPllStatus</code> → <code>Mcu_DistributePllClock</code>；必须在 StartOS 之前完成，否则 SysTick 节拍按 8 MHz 走，慢 15 倍（<a href="../minimum/s05.html#timebase">s05 第九节</a>）</td></tr>
+<tr><td>I.3</td><td>Port</td><td>Init / POSTBUILD_PTR</td><td>SCB4 引脚复用是 Spi 的前提</td></tr>
+<tr><td>I.4</td><td>Spi</td><td>Init / POSTBUILD_PTR</td><td>SBC 喂狗的前提；Block I 中只能用同步传输（不能依赖二类中断）</td></tr>
+<tr><td>I.5</td><td>SBC 驱动</td><td>Init（集成者定义）</td><td>初始化后立即喂一次 SBC 看门狗</td></tr>
+<tr><td>I.6</td><td>Wdg</td><td>Init / POSTBUILD_PTR</td><td>片内 WDT 与 SBC 看门狗并存（<a href="../chip/c15.html">c15</a>）</td></tr>
+<tr><td>I.7</td><td>Gpt</td><td>Init / POSTBUILD_PTR</td><td>规范推荐</td></tr>
+<tr><td>I.8</td><td>Icu</td><td>Init / POSTBUILD_PTR</td><td>心跳测量；SBC 中断引脚</td></tr>
+<tr><td>I.9</td><td>Adc</td><td>Init / POSTBUILD_PTR</td><td>规范推荐</td></tr>
+<tr><td>I.10</td><td>WdgM</td><td>Init / POSTBUILD_PTR</td><td>规范推荐“看门狗管理”放 Block I；它依赖的 Wdg 和 SBC 驱动都已在前面就绪</td></tr>
+</tbody></table></div>
+<p><strong>时钟切换为什么单独一项：</strong><code>EcuMDriverInitItem</code> 只能生成形如 <code>&lt;Mip&gt;_&lt;Service&gt;(参数)</code> 的单个调用，而时钟切换是“调用 → 循环等待 → 再调用”的三段式，还要处理超时（<a href="../autosar/a02.html">a02</a>）。常见做法是由集成者写一个小函数完成这三步，再通过所用工具允许的方式把它插进 Block I 的 Mcu 之后——可以是一个引用“集成者模块”的初始化项，也可以写在 <code>EcuM_AL_DriverInitOne</code> 的集成者实现里。具体用哪种，取决于配置工具是否允许自定义初始化项 <span class="ev todo">待核实</span>。</p>
+<pre class="calc">/* 集成者函数示意 —— 伪代码，不可直接执行 */
+void Integr_ClockSwitch(void) {
+    if (Mcu_InitClock(MCU_CLOCK_SETTING_RUN) != E_OK) { /* 记录并进入降级 */ }
+    for (n = 0; n &lt; N_LOCK; n++)                     /* N_LOCK 由最坏锁定时间推出 */
+        if (Mcu_GetPllStatus() == MCU_PLL_LOCKED) break;
+    if (n == N_LOCK) { /* 记录，保持在参考时钟上运行 */ }
+    else (void)Mcu_DistributePllClock();
+}</pre>
+<p>上面的 <code>Mcu_InitClock</code>（0x02，返回 <code>Std_ReturnType</code>）、<code>Mcu_GetPllStatus</code>（0x04，可重入，返回 <code>Mcu_PllStatusType</code>）、<code>Mcu_DistributePllClock</code>（0x03）签名照 MCU Driver SWS 第 26–29 页；<code>MCU_CLOCK_SETTING_RUN</code> 是本例假想的时钟设置标识。<span class="ev ds">原厂手册</span>锁定时间和 ECO 起振时间如何取值，在 <a href="b04.html">b04</a> 中计算。</p>
+<p><strong>SBC 首次喂狗为什么在 Block I：</strong>把 <a href="../minimum/s05.html#sbcwdg">s05 第十一节</a>的时间线代进来，Spi 和 SBC 驱动放在 Block I（方案甲）时首次喂狗约 19.7 ms；放进 BswM 初始化列表（方案乙）时约 37.7 ms。假想的 SBC 首次窗口是 32 ms，方案乙会被 SBC 复位。<span class="ev hyp">假想示例</span>这条约束让 Spi 从规范推荐的“其余 BSW 模块”提前到了 Block I，是本篇最重要的一个偏离推荐的决定，配置评审时要单独写明理由。</p>
+<h3>配置项卡 4-1：SBC 驱动初始化项（九项全填）</h3>
+<p>计划要求每个配置项都回答九个问题。下面用 Block I 中最特殊的一项做完整示范，其余配置项可以照这个格式补齐。</p>
+<div class="table-wrap"><table class="regtbl"><tbody>
+<tr><th scope="row">所属模块</th><td>EcuM 的 <code>EcuMDriverInitListOne</code> 中的一个 <code>EcuMDriverInitItem</code>；被初始化的是 SBC 驱动（非标准模块，由集成者或器件供应商提供，位于 CDD 或 ECU 抽象层）</td></tr>
+<tr><th scope="row">用途</th><td>在 StartOS 之前完成 SBC 驱动的最小初始化，并同步喂一次 SBC 看门狗，避免被外部复位</td></tr>
+<tr><th scope="row">是否必需</th><td>在 HB-1 上必需：SBC 复位输出直接驱动 XRES，漏喂一次就复位整个 MCU <span class="ev board">假想板卡</span></td></tr>
+<tr><th scope="row">取值与单位</th><td><code>EcuMModuleRef</code> → SBC 驱动配置；<code>EcuMModuleService</code> = Init；<code>EcuMModuleParameter</code> = POSTBUILD_PTR 或 VOID（取决于该驱动是否有后构建配置） <span class="ev hyp">假想示例</span></td></tr>
+<tr><th scope="row">范围与依据</th><td>参数枚举见 EcuM SWS 第 197–198 页；“外部看门狗可能需要 SPI”见表 7.3 第 51 页；StartPreOS 不用二类中断见第 46 页 <span class="ev ds">原厂手册</span></td></tr>
+<tr><th scope="row">依赖</th><td>同一列表中 Mcu、时钟切换、Port、Spi 都在它之前；Spi 的配置中必须有一个可同步传输的作业（序列）供它在 OS 之前使用</td></tr>
+<tr><th scope="row">默认值是否适用</th><td>不适用：<code>EcuMModuleService</code> 的默认是 Init，但 SBC 驱动若把“初始化”和“首次喂狗”拆成两个函数，需要两个初始化项，或由一个集成者包装函数完成</td></tr>
+<tr><th scope="row">生成后对应</th><td>生成的 Block I 回调中出现一行对 SBC 驱动初始化函数的调用，位置在 Spi 初始化之后</td></tr>
+<tr><th scope="row">怎么验证</th><td>示波器或逻辑分析仪看 SCB4 片选 0 的第一次活动时刻；连续上电 10 次，复位原因中不出现外部复位；读 SBC 状态寄存器确认看门狗处于正常工作状态（读法以 SBC 手册为准 <span class="ev todo">待核实</span>）</td></tr>
+</tbody></table></div>
+<p>注意“默认值是否适用”这一行。配置工具对没填的参数会用默认值，而默认值是按“典型模块”设计的。SBC 驱动这类非标准模块最容易在这里出错：工具生成了一个 <code>Init</code> 调用，看起来没问题，但真正喂狗的函数根本没被调用。</p>
+<div class="warnbox"><strong>Block I 里不能用二类中断。</strong>EcuM 规范要求 StartPreOS 阶段尽量不使用中断，必须用时只允许一类中断，因为二类中断需要运行中的 OS（第 46 页）。所以 I.4、I.5 的 SPI 传输要用同步方式（例如 Spi 的同步传输接口）或轮询，不能等 SPI 完成中断。等 OS 起来后，SBC 驱动再切换到正常的异步方式。这意味着 SBC 驱动内部要有两种工作方式，并在两者之间交接状态。</div>
+
+<h2 id="s5">八、步骤 5：BswM 初始化列表</h2>
+<p>其余模块放进 <code>EcuMDriverInitListBswM</code>。EcuM 按这个列表生成一个函数 <code>EcuM_AL_DriverInitBswM_&lt;x&gt;</code>（服务号 0x28），函数名由 <code>EcuMDriverInitCalloutName</code>（ECUC_EcuM_00227）给出；BswM 用动作 <code>BswMEcuMDriverInitListBswM</code> 调用它（EcuM SWS §7.3.6，第 51 页；SWS_EcuM_04142）。<span class="ev ds">原厂手册</span>可以有多个这样的列表，用于分批初始化。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">#</th><th scope="col">初始化项</th><th scope="col">Parameter</th><th scope="col">顺序理由 <span class="ev hyp">假想示例</span></th></tr></thead><tbody>
+<tr><td>B.1</td><td>CanTrcv</td><td>POSTBUILD_PTR</td><td>CANB 收发器先进入确定模式，再启动控制器</td></tr>
+<tr><td>B.2</td><td>Can</td><td>POSTBUILD_PTR</td><td>控制器进入 STOPPED</td></tr>
+<tr><td>B.3</td><td>CanIf</td><td>POSTBUILD_PTR</td><td>依赖 Can</td></tr>
+<tr><td>B.4</td><td>CanSM、CanNm</td><td>POSTBUILD_PTR</td><td>依赖 CanIf</td></tr>
+<tr><td>B.5</td><td>PduR、Com</td><td>POSTBUILD_PTR</td><td>依赖 CanIf</td></tr>
+<tr><td>B.6</td><td>ComM</td><td>POSTBUILD_PTR</td><td>依赖 CanSM</td></tr>
+<tr><td>B.7</td><td>Fls、Fee、NvM</td><td>POSTBUILD_PTR</td><td>按存储栈自下而上；Fee 初始化异步完成</td></tr>
+</tbody></table></div>
+<h3>列表内部的顺序怎么定</h3>
+<p>同一张列表里的顺序就是生成代码里的调用顺序，规范只要求“由配置指定”（SWS_EcuM_04142），不替你排序。<span class="ev ds">原厂手册</span>本例用三条规则排序：第一，<strong>被依赖者在前</strong>，即步骤 1 依赖表里箭头的方向；第二，<strong>同一条通信链自下而上</strong>，先物理层、再控制器、再接口、最后状态管理和服务；第三，<strong>异步初始化的模块尽量靠前</strong>，让它在列表其余部分执行期间就开始推进（不过 Fee 的推进依赖它自己的主函数，而主函数要等任务运行才会被调用，所以“靠前”只能减少一点点等待）。</p>
+<p>CanTrcv 排在 Can 之前有一个 HB-1 特有的理由：CANB 的独立收发器由 Dio 控制待机脚，上电时这根线的电平由 Port 的初始值决定。如果 Can 控制器先启动、收发器还处于未定义模式，控制器可能在总线上看到异常电平并累积错误计数。先让 CanTrcv 把收发器设到确定的模式，再初始化控制器，是更稳妥的顺序。<span class="ev board">假想板卡</span>待机脚的有效极性以收发器手册为准 <span class="ev todo">待核实</span>。</p>
+<p>Dem 的完整初始化和 Dcm 不在这张表里，因为它们要等 NvM 读完数据。下一步用第二条 BswM 规则处理。这样分两批，是 “BswM 初始化列表可以有多个” 这一设计的典型用途。</p>
+
+<h2 id="s6">九、步骤 6：OS 对象</h2>
+<p>下面每张卡都对应 OS SWS 第 10.2 节的一个容器。对象名和数值沿用 <a href="../minimum/s05.html#hb1">s05 第十节</a>的假想方案，本篇补齐每个参数的含义、取值依据和验证方法。<span class="ev hyp">假想示例</span></p>
+<h3>配置项卡 6-1：OsAppMode 与 OsCounter</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">参数</th><th scope="col">取值</th><th scope="col">含义与依据（OS SWS）</th></tr></thead><tbody>
+<tr><td>OsAppMode</td><td><code>AppMode_Normal</code></td><td>被 <code>EcuMDefaultAppMode</code> 引用</td></tr>
+<tr><td><code>OsCounterType</code></td><td>HARDWARE</td><td>由硬件定时器推进；SOFTWARE 则由 <code>IncrementCounter</code> 推进（第 231 页）</td></tr>
+<tr><td><code>OsSecondsPerTick</code></td><td>0.001</td><td>一拍的秒数；RTE 和工具据此把秒换算成拍</td></tr>
+<tr><td><code>OsCounterMaxAllowedValue</code></td><td>65 535</td><td>计数器回绕前的最大值；1 ms 一拍时约 65.5 s 回绕一次</td></tr>
+<tr><td><code>OsCounterMinCycle</code></td><td>2</td><td>挂在该计数器上的周期告警允许的最小周期拍数（第 231 页）；本例最短周期 4 拍，取 2 能挡住误填 1 的告警</td></tr>
+<tr><td><code>OsCounterTicksPerBase</code></td><td>保持工具默认</td><td>“达到计数器特定单位所需的拍数”，解释由实现定义（第 231 页）；不影响调度</td></tr>
+<tr><td>硬件来源</td><td>SysTick，处理器时钟</td><td>供应商扩展；重装值 = 120 000 − 1（120 MHz 假想主频）</td></tr>
+</tbody></table></div>
+<h3>配置项卡 6-2：OsTask</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">任务</th><th scope="col"><code>OsTaskPriority</code></th><th scope="col"><code>OsTaskActivation</code></th><th scope="col"><code>OsTaskSchedule</code></th><th scope="col">自启动 / 事件</th></tr></thead><tbody>
+<tr><td>T_Init</td><td>14</td><td>1</td><td>FULL</td><td><code>OsTaskAutostart</code> → <code>OsTaskAppModeRef</code> = AppMode_Normal</td></tr>
+<tr><td>T_SBC</td><td>12</td><td>1</td><td>FULL</td><td>扩展任务，<code>OsTaskEventRef</code> 引用“SBC 中断”事件</td></tr>
+<tr><td>T_Bsw_4ms</td><td>11</td><td>1</td><td>FULL</td><td>由 Alm_4ms 激活</td></tr>
+<tr><td>T_Sys_8ms</td><td>8</td><td>1</td><td>FULL</td><td>由 Alm_8ms 激活</td></tr>
+<tr><td>T_App_8ms</td><td>6</td><td>1</td><td>FULL</td><td>由 T_Sys_8ms 末尾 <code>ChainTask</code> 激活</td></tr>
+<tr><td>T_Mem_32ms</td><td>4</td><td>1</td><td>FULL</td><td>由 Alm_32ms 激活</td></tr>
+</tbody></table></div>
+<p>三条说明：<code>OsTaskPriority</code> 数值越大优先级越高，这与 NVIC 相反（OS SWS 第 262 页引 ISO 17356-3）；<code>OsTaskActivation</code> 是允许排队的最大激活次数，取 1 意味着上一次没跑完时新的激活会失败并报错，这正是我们想要的“超时报警”；<code>OsTaskPeriod</code> 只是描述信息，OS 不据此调度（第 262 页）。<span class="ev ds">原厂手册</span></p>
+<h3>为什么是这六个任务</h3>
+<p>任务数量不是越少越好，也不是越多越好。合并会让不同周期、不同重要性的工作互相阻塞；拆分会增加切换开销、栈空间和配置维护量。本例的划分依据三条：一是<strong>周期不同的分开</strong>（4、8、32 ms 三档）；二是<strong>可能被长时间占用的单独放在最低优先级</strong>（存储栈的主函数可能遇到 Flash 擦除，见 <a href="../chip/c16.html">c16</a>）；三是<strong>事件驱动的单独成任务</strong>（T_SBC 只在 SBC 中断后运行，不占周期预算）。T_App_8ms 与 T_Sys_8ms 同周期却分开，是为了让应用在系统服务之后拿到同一周期内更新的状态，并让两者可以有不同的保护属性（<a href="../autosar/a09.html#app">a09 的 OS 应用划分</a>）。</p>
+<p>每个任务还需要配栈大小。栈的大小不能从配置推出，只能从调用深度分析或运行时测量得到：在栈底填特征值，跑完覆盖各种通信和诊断场景的测试，再看最深用到哪里，留出余量。<span class="ev hyp">假想示例</span>本例先给 T_Bsw_4ms、T_Sys_8ms 各 2 KB，T_Mem_32ms 1.5 KB，T_Init、T_SBC、T_App_8ms 各 1 KB，测量后再调整。</p>
+<h3>配置项卡 6-3：OsAlarm</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">告警</th><th scope="col"><code>OsAlarmCounterRef</code></th><th scope="col">动作</th><th scope="col">启动方式</th><th scope="col">首次 / 周期（拍）</th></tr></thead><tbody>
+<tr><td>Alm_4ms</td><td>Cnt_Sys</td><td><code>OsAlarmActivateTaskRef</code> → T_Bsw_4ms</td><td>T_Init 中 <code>SetRelAlarm</code></td><td>4 / 4</td></tr>
+<tr><td>Alm_8ms</td><td>Cnt_Sys</td><td>→ T_Sys_8ms</td><td>同上</td><td>5 / 8</td></tr>
+<tr><td>Alm_32ms</td><td>Cnt_Sys</td><td>→ T_Mem_32ms</td><td>同上</td><td>7 / 32</td></tr>
+</tbody></table></div>
+<p>告警也可以配 <code>OsAlarmAutostart</code> 让 OS 在启动时自动开始：<code>OsAlarmAutostartType</code> 选 RELATIVE 或 ABSOLUTE，<code>OsAlarmAlarmTime</code> 是首次到期值（RELATIVE 时必须大于 0），<code>OsAlarmCycleTime</code> 为 0 表示单次，<code>OsAlarmAppModeRef</code> 绑定应用模式（OS SWS 第 218–219 页）。<span class="ev ds">原厂手册</span>本例不用自启动，而是在 T_Init 完成 <code>EcuM_StartupTwo</code> 之后再用 <code>SetRelAlarm</code> 启动，理由是：自启动告警会在 StartOS 后立即开始计时，周期任务可能在 <code>SchM_StartTiming</code> 之前就被激活，调用到尚未初始化的主函数（<a href="../autosar/a01.html#postos">a01 第七节</a>）。</p>
+<h3>配置项卡 6-4：OsIsr 与 OsResource</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">对象</th><th scope="col">参数</th><th scope="col">说明</th></tr></thead><tbody>
+<tr><td>ISR_SbcInt（GPIO 端口 2）</td><td><code>OsIsrCategory</code> = CATEGORY_2；<code>OsIsrResourceRef</code> → Res_Spi4Queue</td><td>中断源与 CPU 线（系统中断 23 → CM4 IRQ5）属供应商扩展（<a href="../minimum/s04.html#hb1">s04 第九节</a>）</td></tr>
+<tr><td>ISR_Spi4Done</td><td>CATEGORY_2</td><td>系统中断 92 → IRQ4</td></tr>
+<tr><td>ISR_IpcDone</td><td>CATEGORY_2</td><td>IPC 中断结构 4 → IRQ5（<a href="b02.html#s6">b02 步骤 6</a>）</td></tr>
+<tr><td>Res_Spi4Queue</td><td><code>OsResourceProperty</code> = STANDARD</td><td>T_SBC、外部 Flash 任务、两个 SPI 相关中断都声明使用，天花板由 OS 计算</td></tr>
+<tr><td>Res_EcuMSleep</td><td>STANDARD</td><td>被 <code>EcuMOSResource</code> 引用；所有可调度任务声明使用</td></tr>
+</tbody></table></div>
+<p>R22-11 的 OsIsr 没有中断源和优先级参数（<a href="../autosar/a09.html#isr">a09 第四节</a>），所以“ISR_SbcInt 对应系统中断 23”这一关系要在供应商扩展里配置，并由集成者检查和硬件手册一致。<span class="ev ds">原厂手册</span></p>
+
+<h2 id="s7">十、步骤 7：周期函数映射进任务</h2>
+<p>每个模块的周期函数在 RTE 配置里由一个 <code>RteBswEventToTaskMapping</code> 容器映射到任务（ECUC_Rte_09065，RTE SWS 第 1060 页）。<span class="ev ds">原厂手册</span>关键参数是：</p>
+<ul>
+<li><code>RteBswEventRef</code>：引用触发该周期函数的 BSW 事件（通常是模块描述里的定时事件）；</li>
+<li><code>RteBswMappedToTaskRef</code>：映射到哪个 OsTask；</li>
+<li><code>RteBswPositionInTask</code>：在任务中的执行顺序，范围 0–65535（ECUC_Rte_09068，第 1061 页）；</li>
+<li><code>RteBswActivationOffset</code>：激活偏移，单位 s（ECUC_Rte_09063，第 1060 页）；</li>
+<li><code>RteBswEventPeriod</code>：可覆盖定时事件本身的周期值（ECUC_Rte_09207）。</li>
+</ul>
+<p>还有一条容易漏掉的一致性：<strong>模块自己的周期参数</strong>（例如 <code>CanSMMainFunctionTimePeriod</code>）告诉模块“我每隔多久被调用一次”，模块用它把毫秒超时换算成调用次数；<strong>任务的实际周期</strong>由告警决定。两者不一致时，编译、链接、运行都不报错，只是模块内部所有计时都按比例偏差。</p>
+<figure class="diagram inline-svg" role="img" aria-label="从计数器到周期函数的链：SysTick 每 1 ms 中断推进 Cnt_Sys；Alm_4ms 每 4 拍激活 T_Bsw_4ms；任务内按 RteBswPositionInTask 依次调用 Can 读、CanTrcv、CanSM、CanNm、ComM、Com 收、Com 发、Can 写；模块周期参数必须等于 0.004 s">
+<svg viewBox="0 0 820 250" width="100%" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="b03b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#e2eaf2"/></marker></defs>
+<rect x="0" y="0" width="820" height="250" fill="#0d1726"/>
+<rect x="15" y="30" width="110" height="44" rx="6" fill="none" stroke="#70d5d0"/><text x="24" y="50" fill="#e2eaf2" font-size="11">SysTick 中断</text><text x="24" y="66" fill="#aabbd0" font-size="10">每 1 ms</text>
+<rect x="150" y="30" width="110" height="44" rx="6" fill="none" stroke="#70d5d0"/><text x="159" y="50" fill="#e2eaf2" font-size="11">Cnt_Sys +1</text><text x="159" y="66" fill="#aabbd0" font-size="10">OsSecondsPerTick 0.001</text>
+<rect x="285" y="30" width="110" height="44" rx="6" fill="none" stroke="#70d5d0"/><text x="294" y="50" fill="#e2eaf2" font-size="11">Alm_4ms 到期</text><text x="294" y="66" fill="#aabbd0" font-size="10">每 4 拍</text>
+<rect x="420" y="30" width="120" height="44" rx="6" fill="none" stroke="#70d5d0"/><text x="429" y="50" fill="#e2eaf2" font-size="11">激活 T_Bsw_4ms</text><text x="429" y="66" fill="#aabbd0" font-size="10">优先级 11</text>
+<path d="M125,52 L146,52" stroke="#e2eaf2" marker-end="url(#b03b)"/><path d="M260,52 L281,52" stroke="#e2eaf2" marker-end="url(#b03b)"/><path d="M395,52 L416,52" stroke="#e2eaf2" marker-end="url(#b03b)"/>
+<path d="M480,74 L480,100" stroke="#e2eaf2" marker-end="url(#b03b)"/>
+<g font-size="10">
+<rect x="20" y="106" width="88" height="40" rx="4" fill="none" stroke="#b9c8ff"/><text x="26" y="122" fill="#e2eaf2">0 Can 读</text><text x="26" y="138" fill="#aabbd0">CanMain…Period</text>
+<rect x="114" y="106" width="88" height="40" rx="4" fill="none" stroke="#b9c8ff"/><text x="120" y="122" fill="#e2eaf2">1 CanTrcv</text><text x="120" y="138" fill="#aabbd0">CanTrcvMain…</text>
+<rect x="208" y="106" width="88" height="40" rx="4" fill="none" stroke="#b9c8ff"/><text x="214" y="122" fill="#e2eaf2">2 CanSM</text><text x="214" y="138" fill="#aabbd0">CanSMMain…</text>
+<rect x="302" y="106" width="88" height="40" rx="4" fill="none" stroke="#b9c8ff"/><text x="308" y="122" fill="#e2eaf2">3 CanNm</text><text x="308" y="138" fill="#aabbd0">CanNmMain…</text>
+<rect x="396" y="106" width="88" height="40" rx="4" fill="none" stroke="#b9c8ff"/><text x="402" y="122" fill="#e2eaf2">4 ComM</text><text x="402" y="138" fill="#aabbd0">ComMMain…</text>
+<rect x="490" y="106" width="88" height="40" rx="4" fill="none" stroke="#b9c8ff"/><text x="496" y="122" fill="#e2eaf2">5 Com 收</text><text x="496" y="138" fill="#aabbd0">ComMainRxTimeBase</text>
+<rect x="584" y="106" width="88" height="40" rx="4" fill="none" stroke="#b9c8ff"/><text x="590" y="122" fill="#e2eaf2">6 Com 发</text><text x="590" y="138" fill="#aabbd0">ComMainTxTimeBase</text>
+<rect x="678" y="106" width="120" height="40" rx="4" fill="none" stroke="#b9c8ff"/><text x="684" y="122" fill="#e2eaf2">7 Can 写/总线关闭</text><text x="684" y="138" fill="#aabbd0">/模式</text>
+</g>
+<text x="20" y="176" fill="#e2eaf2" font-size="11">数字 = RteBswPositionInTask；下排灰字 = 模块自己的周期参数，都必须等于 0.004 s。</text>
+<text x="20" y="198" fill="#ff9f9f" font-size="11">若某一项写成 0.008 s 而任务仍是 4 ms：该模块的所有超时按 2 倍速度走完（提前一半时间超时）。</text>
+<text x="20" y="220" fill="#aabbd0" font-size="10">假想示例；参数名照各模块 SWS 第 10 章，CanMainFunctionPeriod 位于 CanMainFunctionRWPeriods 容器。</text>
+</svg>
+<figcaption>图 2 · 从硬件节拍到周期函数的链（简化图）。链上任何一环不成立，配置里写的“4 ms”都不会自己发生。</figcaption></figure>
+<h3>配置项卡 7-1：映射表与周期参数</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">任务</th><th scope="col">位置</th><th scope="col">周期函数</th><th scope="col">模块周期参数（SWS 名）</th><th scope="col">取值 <span class="ev hyp">假想示例</span></th></tr></thead><tbody>
+<tr><td rowspan="8">T_Bsw_4ms</td><td>0</td><td><code>Can_MainFunction_Read</code></td><td><code>CanMainFunctionPeriod</code>（CanMainFunctionRWPeriods）</td><td>0.004</td></tr>
+<tr><td>1</td><td><code>CanTrcv_MainFunction</code></td><td><code>CanTrcvMainFunctionPeriod</code></td><td>0.004</td></tr>
+<tr><td>2</td><td><code>CanSM_MainFunction</code></td><td><code>CanSMMainFunctionTimePeriod</code></td><td>0.004</td></tr>
+<tr><td>3</td><td><code>CanNm_MainFunction</code></td><td><code>CanNmMainFunctionPeriod</code></td><td>0.004</td></tr>
+<tr><td>4</td><td><code>ComM_MainFunction_&lt;Channel&gt;</code></td><td><code>ComMMainFunctionPeriod</code>（每通道）</td><td>0.004</td></tr>
+<tr><td>5</td><td><code>Com_MainFunctionRx</code></td><td><code>ComMainRxTimeBase</code></td><td>0.004</td></tr>
+<tr><td>6</td><td><code>Com_MainFunctionTx</code></td><td><code>ComMainTxTimeBase</code></td><td>0.004</td></tr>
+<tr><td>7</td><td><code>Can_MainFunction_Write</code>、<code>_BusOff</code>、<code>_Mode</code></td><td><code>CanMainFunctionPeriod</code>、<code>CanMainFunctionBusoffPeriod</code>、<code>CanMainFunctionModePeriod</code></td><td>0.004</td></tr>
+<tr><td rowspan="4">T_Sys_8ms</td><td>0</td><td><code>EcuM_MainFunction</code></td><td><code>EcuMMainFunctionPeriod</code></td><td>0.008</td></tr>
+<tr><td>1</td><td><code>BswM_MainFunction</code></td><td><code>BswMMainFunctionPeriod</code></td><td>0.008</td></tr>
+<tr><td>2</td><td><code>Dem_MainFunction</code></td><td><code>DemTaskTime</code></td><td>0.008</td></tr>
+<tr><td>3</td><td><code>WdgM_MainFunction</code></td><td>WdgM 的主函数周期参数（R22-11 中为草案状态，按所用版本核实）<span class="ev todo">待核实</span></td><td>0.008</td></tr>
+<tr><td rowspan="3">T_Mem_32ms</td><td>0</td><td><code>NvM_MainFunction</code></td><td><code>NvMMainFunctionPeriod</code></td><td>0.032</td></tr>
+<tr><td>1</td><td><code>Fee_MainFunction</code></td><td><code>FeeMainFunctionPeriod</code></td><td>0.032</td></tr>
+<tr><td>2</td><td><code>Fls_MainFunction</code></td><td><code>FlsMainFunctionPeriod</code></td><td>0.032</td></tr>
+</tbody></table></div>
+<p>这些 Can 主函数只在对应功能配置为轮询时存在；HB-1 的假想方案是 CANA、CANB 走轮询（s05）。顺序“先收、再算状态、后发”的理由见 <a href="../minimum/s05.html#hb1">s05 第十节</a>。Spi 在 Level 1（只用异步中断方式）时没有主函数；用 Level 2 才需要 <code>Spi_MainFunction_Handling</code> 和 <code>SpiMainFunctionPeriod</code>（<a href="../autosar/a10.html">a10</a>）。</p>
+
+<h2 id="s8">十一、步骤 8：BswM 启动规则</h2>
+<p>启动的最后几步由 BswM 驱动。本例用两条规则，把“初始化通信和存储”与“NvM 读完后再初始化诊断、打开通信”分开。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">项</th><th scope="col">规则 R_Startup</th><th scope="col">规则 R_NvmReady</th></tr></thead><tbody>
+<tr><td>输入（<code>BswMModeRequestPort</code>）</td><td>EcuM 状态指示（<code>BswMEcuMIndication</code>），<code>BswMRequestProcessing</code> = BSWM_DEFERRED</td><td>NvM 作业模式（<code>BswMNvMJobModeIndication</code>，NvM 经 <code>BswM_NvM_CurrentJobMode</code> 报告），BSWM_DEFERRED</td></tr>
+<tr><td>条件</td><td>EcuM 状态 = 启动完成后的运行态</td><td>ReadAll 作业结果 = 完成（无论成功与否）</td></tr>
+<tr><td><code>BswMActionListExecution</code></td><td>BSWM_TRIGGER</td><td>BSWM_TRIGGER</td></tr>
+<tr><td><code>BswMRuleInitState</code></td><td>BSWM_UNDEFINED</td><td>BSWM_FALSE</td></tr>
+<tr><td>真动作列表（按 <code>BswMActionListItemIndex</code> 升序）</td><td>① <code>BswMEcuMDriverInitListBswM</code>（步骤 5 的列表）② <code>BswMUserCallout</code>：调用 <code>NvM_ReadAll()</code></td><td>① <code>BswMUserCallout</code>：<code>Dem_Init(...)</code>、<code>Dcm_Init(...)</code> ② <code>BswMRteStart</code> ③ <code>BswMComMAllowCom</code>（各通道）④ <code>BswMComMModeSwitch</code>（请求通信）</td></tr>
+<tr><td><code>BswMAbortOnFail</code></td><td>①设为真：初始化列表失败就不发 ReadAll</td><td>都设为假：某项失败仍尝试后续项，并由 Det/Dem 记录</td></tr>
+</tbody></table></div>
+<p>参数和动作名都取自 BswM SWS 第 10 章。<span class="ev ds">原厂手册</span>两个初始状态的选择来自 BswM 表 7.1（第 33 页）：</p>
+<ul>
+<li>R_Startup 用 <code>BSWM_UNDEFINED</code> + TRIGGER：初始化后的第一次评估若为真，就执行真动作列表。若误选 <code>BSWM_TRUE</code>，第一次评估为真时<strong>不执行</strong>，初始化列表永远不会被调用——这是“明明条件成立，动作却没执行”的典型原因（<a href="../autosar/a01.html#bswm">a01 第八节</a>）。</li>
+<li>R_NvmReady 用 <code>BSWM_FALSE</code> + TRIGGER：只在结果从假变真时执行一次。</li>
+</ul>
+<p>为什么 R_NvmReady 的条件是“完成，无论成功与否”？因为首次上电时 NvM 里没有有效数据，ReadAll 会以失败或“使用默认值”结束。如果条件写成“成功”，首次上电的 ECU 永远不会打开通信。成功与否交给 Dem 和应用去处理，而不是让启动卡住。<span class="ev hyp">假想示例</span></p>
+
+<h3>三种替代设计及其后果</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">替代设计</th><th scope="col">好处</th><th scope="col">后果</th></tr></thead><tbody>
+<tr><td>只用一条规则，把 Dem_Init、Dcm_Init 也放进同一个 BswM 初始化列表</td><td>配置少一条规则</td><td>Dem 在 NvM 读完之前初始化，读到的是默认值；之后 ReadAll 完成也不会自动“补上”，已记录的故障历史在每次上电后丢失</td></tr>
+<tr><td>请求端口用 BSWM_IMMEDIATE</td><td>EcuM 状态一变化就立即执行，不等下一个 8 ms 周期</td><td>动作列表在调用者上下文中执行；如果调用者是 T_Init 或中断，长时间的初始化列表会在那个上下文里跑完，拖长高优先级任务；规范要求集成者保证这样做不破坏系统性能（BswM SWS 第 25 页）</td></tr>
+<tr><td>执行方式选 BSWM_CONDITION</td><td>不必关心初始状态表</td><td>条件式规则每次评估为真都执行一次：初始化列表会每 8 ms 被调用一次，各模块反复重新初始化，通信不断中断</td></tr>
+</tbody></table></div>
+<p>第三种错误的现象很有迷惑性：CAN 报文能发出几帧，然后控制器“莫名其妙”回到停止状态，周而复始，周期恰好是 BswM 主函数周期。看到这个周期性，就应该怀疑某条规则在反复执行。<span class="ev hyp">假想示例</span></p>
+<h2 id="init">十二、生成与初始化：运行时的调用链</h2>
+<p>把前八步串起来，运行时 CM4 上的调用链如下（条件示例，不是标准规定的唯一顺序；签名照各 SWS）：</p>
+<pre class="calc">Reset_Handler → C 运行环境（只 CM4 私有区）→ main()
+  EcuM_Init()                                  /* 0x01，不返回 */
+    [EcuM_AL_SetProgrammableInterrupts]        /* 可选：写 IRQ 路由与优先级 */
+    EcuM_AL_DriverInitZero()                   /* 0x31：Det_Init(NULL)、Dem_PreInit() */
+    EcuM_DeterminePbConfiguration()            /* 0x32：返回后构建配置根 */
+    EcuM_AL_DriverInitOne()                    /* 0x33：Mcu_Init、时钟切换、Port_Init、
+                                                  Spi_Init、SBC 初始化 + 首次喂狗、Wdg_Init、
+                                                  Gpt_Init、Icu_Init、Adc_Init、WdgM_Init */
+    Mcu_GetResetReason() → 记录唤醒源
+    StartOS(AppMode_Normal)
+T_Init（优先级 14，自启动）
+  EcuM_StartupTwo()                            /* 0x1A */
+    SchM_Start()                               /* 0x70 */
+    BswM_Init(ConfigPtr)                       /* 0x00 */
+    SchM_Init(ConfigPtr)                       /* 0x00 */
+    SchM_StartTiming()                         /* 0x76 */
+  SetRelAlarm(Alm_4ms, 4, 4); SetRelAlarm(Alm_8ms, 5, 8); SetRelAlarm(Alm_32ms, 7, 32)
+  TerminateTask()
+T_Sys_8ms 首次运行（约 5 ms 后）
+  EcuM_MainFunction() → BswM_MainFunction()
+    R_Startup 为真 → EcuM_AL_DriverInitBswM_0()（0x28）→ NvM_ReadAll()（0x0C，异步）
+若干个 32 ms 周期后 NvM 报告 ReadAll 完成
+  BswM_MainFunction() → R_NvmReady 为真 → Dem_Init、Dcm_Init、Rte 启动、允许通信、请求通信</pre>
+<p>链中 <code>EcuM_Init</code> 及其回调的服务号取自 EcuM SWS §8.3（第 113–147 页），SchM/BswM 的取自 a01 第七节已核对的 R22-11 原文。<span class="ev ds">原厂手册</span>“哪个函数由工具生成、哪个由集成者实现”在不同工具里不完全相同，配置评审时要逐个确认 <span class="ev todo">待核实</span>。</p>
+
+<h2 id="verify">十三、可观察现象与验收</h2>
+<p>不改任何配置，只读计数和变量。建议在每个任务入口和关键回调里加一个只增不减的计数变量，调试器停住时一次读完。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">#</th><th scope="col">检查</th><th scope="col">期望</th><th scope="col">不符时先查</th></tr></thead><tbody>
+<tr><td>V1</td><td>Det 记录（在 Det 的报告回调里计数）</td><td>0</td><td>按记录的模块号和服务号查是谁、在哪个初始化阶段报错</td></tr>
+<tr><td>V2</td><td>复位原因（上电后连续 10 次）</td><td>每次只有上电复位</td><td>出现外部复位：SBC 窗口问题（算例 2）</td></tr>
+<tr><td>V3</td><td>时钟切换后的 CM4 频率</td><td>与目标一致（b04 的方法测量）</td><td>集成者时钟函数未执行或锁定失败走了降级分支</td></tr>
+<tr><td>V4</td><td>T_Init 入口计数</td><td>1</td><td>0：应用模式没绑定；大于 1：被重复激活</td></tr>
+<tr><td>V5</td><td>运行 10.000 s 后三个周期任务的激活计数</td><td>2500 / 1250 / 313（允许 ±1）</td><td>比例对而绝对值错：时基频率不对；比例错：告警配置错</td></tr>
+<tr><td>V6</td><td>OS 的激活失败（<code>E_OS_LIMIT</code>）次数</td><td>0</td><td>某任务执行时间超过周期（看最坏执行时间）</td></tr>
+<tr><td>V7</td><td>R_Startup、R_NvmReady 的真动作执行次数</td><td>各 1</td><td>0：初始状态选错或请求端口未连；大于 1：执行方式误选 CONDITION</td></tr>
+<tr><td>V8</td><td>首次 SBC 喂狗时刻（启动计时器或示波器测 SPI 片选 0）</td><td>&lt; 32 ms，留足余量</td><td>Block I 里有慢操作（ECO 起振、RAM 清零）</td></tr>
+</tbody></table></div>
+
+<h2 id="lab">十四、交互：初始化列表与周期检查器</h2>
+<p>左表为每个模块选择放在哪个初始化块，右表为每个周期函数选择所在任务并填写模块自己的周期参数。检查器按本篇规则报告：无初始化函数的模块被放进列表、Block 0 使用后构建配置、依赖倒置、SBC 首次喂狗时刻是否超出窗口、周期参数与任务周期不一致、Dem/Dcm 在 NvM 读完之前初始化。预设“常见错误合集”里同时埋了多处错误，其中一处（SBC 驱动挪到 BswM 列表）会连带引出另一个依赖错误，可以观察错误是怎样“传染”的。</p>
+<div class="lab" id="b03-lab">
+<div class="lab-row"><label for="b03-preset">预设</label><select id="b03-preset"><option value="ok">本篇方案</option><option value="bad">常见错误合集</option></select><button type="button" id="b03-load">载入</button><button type="button" id="b03-run">检查</button><label for="b03-win">SBC 首次窗口（ms）</label><input id="b03-win" size="4" value="32"></div>
+<div class="table-wrap"><table class="regtbl" id="b03-init"><thead><tr><th scope="col">模块</th><th scope="col">初始化位置</th></tr></thead><tbody></tbody></table></div>
+<div class="table-wrap"><table class="regtbl" id="b03-mf"><thead><tr><th scope="col">周期函数</th><th scope="col">所在任务</th><th scope="col">模块周期参数（s）</th></tr></thead><tbody></tbody></table></div>
+<output id="b03-out" class="lab-out" aria-live="polite">点“载入”再点“检查”。</output>
+<noscript><p>纸面版检查规则：① Dio、WdgIf 不得出现在任何初始化列表；② Block 0 只放 Det（第一个）和 Dem 预初始化；③ 每个模块的依赖必须在同一块的更前位置或更早的块（Block 0 &lt; Block I &lt; BswM 列表 &lt; NvM 读完后）；④ Mcu、Port 必须在 Block I；⑤ Spi 与 SBC 驱动都在 Block I 时首次喂狗约 19.7 ms，否则约 37.7 ms，与窗口比较；⑥ Dem 完整初始化、Dcm 必须在“NvM 读完后”；⑦ 每个周期函数的模块周期参数必须等于所在任务的周期（4 ms 任务 0.004，8 ms 任务 0.008，32 ms 任务 0.032），否则该模块计时偏差倍数 = 参数 ÷ 实际周期。</p></noscript>
+</div>
+
+<h2 id="calc">十五、纸面算例</h2>
+<h3>算例 1：告警参数换算与计数器回绕</h3>
+<pre class="calc">OsSecondsPerTick = 0.001 s
+Alm_4ms ：首次 4 拍 = 4 ms，周期 4 拍 = 4 ms
+Alm_8ms ：首次 5 拍 = 5 ms，周期 8 拍 = 8 ms      （与 4 ms 任务错开 1 拍）
+Alm_32ms：首次 7 拍 = 7 ms，周期 32 拍 = 32 ms    （再错开 2 拍）
+OsCounterMaxAllowedValue = 65 535 → 回绕周期 = 65 536 × 1 ms ≈ 65.5 s
+OsCounterMinCycle = 2 → 若有人把告警周期误填为 1，配置检查即报错</pre>
+<p>回绕本身不影响相对告警，OS 会正确处理。但应用里如果有人用 <code>GetCounterValue</code> 读出值直接相减算时间间隔，而没有按 65 536 取模，就会在每 65.5 秒出现一次负数间隔。用 OS 提供的“已经过的拍数”服务可以避免这个问题。<span class="ev hyp">假想示例</span></p>
+<h3>算例 2：SBC 首次喂狗——方案甲够不够</h3>
+<p>沿用 <a href="../minimum/s05.html#sbcwdg">s05 第十一节</a>的分段（手册数值与假想数值分开）：</p>
+<pre class="calc">上电 → CM4 启动代码结束（含 CM4 复制 8 KB、清零 96 KB @8 MHz）  15.56 ms
+Block 0                                                         0.20
+Block I：Mcu_Init + ECO 起振（设 ≤3 ms）+ PLL 锁定                3.10
+Block I：Port                                                   0.30
+Block I：Spi_Init + SBC 驱动初始化 + 同步喂狗一次                 0.50
+────────────────────────────────────────────────────────────────
+首次喂狗 ≈ 19.66 ms；窗口 32 ms → 余量 12.3 ms（38%）
+
+若 CM4 启动代码像 b02 第八节警告的那样按 474 KB 整区建立 ECC（@8 MHz）：
+  15.56 − 10.24 + 30.3 ≈ 35.6 ms 才到 Block 0 → 方案甲也超窗</pre>
+<p><span class="ev hyp">假想示例</span>这个算例把 b02 和 b03 两篇的决定连在一起：CM4 启动代码的 ECC 初始化范围是“b02 的事”，SBC 喂狗位置是“b03 的事”，但两者共享同一个 32 ms 预算。配置评审时应把这张时间表作为一份独立文档维护，任何一方改动都要重新算。</p>
+<h3>算例 3：周期参数写错的后果</h3>
+<p>设 CanSM 的 Bus-Off 恢复参数中，L1 恢复时间配置为 20 ms（假想），模块用 <code>CanSMMainFunctionTimePeriod</code> 把它换算成主函数调用次数：</p>
+<pre class="calc">正确：参数 0.004 s，任务 4 ms → 20 / 4 = 5 次调用 → 实际 20 ms
+错误：参数 0.008 s，任务 4 ms → 20 / 8 = 2.5 → 取 3 次调用 → 实际 12 ms
+错误：参数 0.004 s，但被映射进 8 ms 任务 → 5 次调用 → 实际 40 ms</pre>
+<p>后两种情况都能通过编译、配置检查和基本功能测试，只在 Bus-Off 恢复时序测试里暴露（<a href="../autosar/a11.html">a11</a>）。所以“周期参数 = 任务周期”应作为配置检查的硬规则，而不是靠人工记忆。</p>
+<h3>算例 4：最低优先级任务的最坏响应</h3>
+<p>直接引用 <a href="../minimum/s05.html#load-calc">s05 的负载算例</a>：在假想的执行时间下，总利用率约 46%，T_Mem_32ms 最坏响应约 3.5 ms，远小于 32 ms。本篇新增的 T_SBC 若在一次总线唤醒中被连续触发 3 次、每次 0.3 ms，T_Mem_32ms 的最坏响应增加约 0.9 ms，仍有余量。<span class="ev hyp">假想示例</span></p>
+
+<h2 id="debug">十六、失败排查</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">症状</th><th scope="col">证据</th><th scope="col">下一步</th></tr></thead><tbody>
+<tr><td>上电三十多毫秒后复位，第二次又正常</td><td>复位原因为外部复位；示波器上 SPI 片选 0 首次活动晚于窗口</td><td>算例 2：查 Spi/SBC 驱动是否在 Block I，CM4 启动代码的初始化范围</td></tr>
+<tr><td>链接失败：找不到 <code>Dio_Init</code></td><td>生成的 Block I 代码调用了它</td><td>R22-11 Dio 没有初始化函数；从列表删除</td></tr>
+<tr><td>Block 0 某模块初始化时 HardFault</td><td>故障地址在后构建配置区</td><td>Block 0 不能用 POSTBUILD_PTR（步骤 3）</td></tr>
+<tr><td>StartOS 之后什么任务都不运行</td><td>T_Init 计数为 0</td><td><code>EcuMDefaultAppMode</code> 与 T_Init 的 <code>OsTaskAppModeRef</code> 不一致</td></tr>
+<tr><td>周期任务慢了十几倍</td><td>激活计数比例对、绝对值低</td><td>时钟切换不在 Block I，或 SysTick 重装值按 PLL 频率算而 PLL 未切换（s05）</td></tr>
+<tr><td>CAN、NvM 永远不初始化</td><td>BswM 初始化列表函数从未被调用</td><td>R_Startup 的 <code>BswMRuleInitState</code> 选成了 BSWM_TRUE；或请求端口没连到 EcuM 指示</td></tr>
+<tr><td>首次上电通信永远不开</td><td>R_NvmReady 从未为真</td><td>条件写成“ReadAll 成功”；首次上电 NvM 无数据</td></tr>
+<tr><td>Dem 记录全部丢失或乱码</td><td><code>Dem_Init</code> 在 ReadAll 完成前执行</td><td>Dem_Init 应放在 R_NvmReady</td></tr>
+<tr><td>CanSM 恢复时间是设计值的一半或两倍</td><td>Bus-Off 测试</td><td>算例 3：周期参数与任务周期不一致</td></tr>
+<tr><td>启动后偶发 <code>E_OS_LIMIT</code></td><td>OS 错误钩子记录</td><td>告警自启动导致周期任务在 SchM_StartTiming 前就运行；或某任务最坏执行时间超周期</td></tr>
+<tr><td>Block I 中 SPI 永远等不到完成</td><td>SBC 驱动卡在等待</td><td>Block I 使用了依赖二类中断的异步传输；改为同步方式</td></tr>
+<tr><td>每 65 秒出现一次时间间隔异常</td><td>应用日志</td><td>算例 1：计数器回绕未取模</td></tr>
+</tbody></table></div>
+
+<h2 id="quiz">十七、自测</h2>
+<div class="quiz">
+<details><summary>1. 为什么 Block 0 的初始化项只能用 VOID 或 NULL_PTR？</summary><p>Block 0 在 <code>EcuM_DeterminePbConfiguration</code> 之前执行，此时还没有选定后构建配置，不能传有效的后构建指针。</p></details>
+<details><summary>2. 规范推荐把 Spi 放在 BswM 初始化列表，本篇为什么把它提前到 Block I？代价是什么？</summary><p>HB-1 的 SBC 看门狗只能经 SPI 喂，且复位后立即计时；放在 BswM 列表时首次喂狗约 37.7 ms，超出假想的 32 ms 窗口。代价是 Block I 中不能用二类中断，SPI 只能同步或轮询，SBC 驱动要支持两种工作方式并交接状态。</p></details>
+<details><summary>3. 列表写好了，但 CAN 从不初始化，最可能的原因？</summary><p>BswM 列表要靠 BswM 规则的 <code>BswMEcuMDriverInitListBswM</code> 动作触发。最常见的是规则的 <code>BswMRuleInitState</code> 选成 BSWM_TRUE（触发式下首次评估为真时不执行），或请求端口没连到 EcuM 的状态指示。</p></details>
+<details><summary>4. 为什么周期告警不用自启动，而在 T_Init 里用 SetRelAlarm 启动？</summary><p>自启动告警在 StartOS 后立即计时，周期任务可能在 <code>SchM_StartTiming</code> 之前运行，调用尚未初始化的主函数。在 <code>EcuM_StartupTwo</code> 返回后再启动告警，可以保证周期函数开始时调度器已就绪。</p></details>
+<details><summary>5. CanSM 的周期参数写 0.004，却被映射进 8 ms 任务，会怎样？</summary><p>编译和功能都正常，但 CanSM 内部所有按调用次数换算的时间都变成两倍，Bus-Off 恢复等时序只在专门测试中暴露。</p></details>
+<details><summary>6. Fee_Init 是异步的，对启动顺序有什么影响？</summary><p>调用返回后 Fee 还要靠后续主函数完成内部初始化。NvM 的 ReadAll 也是异步请求，二者都依赖 32 ms 任务推进；所以依赖 NvM 数据的 Dem_Init 等不能紧跟在列表之后调用，要等 NvM 报告作业完成（R_NvmReady）。</p></details>
+</div>
+
+<h2 id="sources">十八、来源与边界</h2>
+<p class="source"><strong>AUTOSAR CP R22-11：</strong><a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_ECUStateManager.pdf">ECU State Manager</a>（表 7.1 第 44 页、StartPreOS 约束第 46 页、表 7.3 与 §7.3.6 第 50–51 页、主函数周期提示第 145 页、§8.3 第 113–147 页、§10 第 186–198 页：EcuMMainFunctionPeriod 第 188 页、EcuMDefaultAppMode 与 EcuMOSResource 第 190–192 页、EcuMDriverInitItem 第 197–198 页）；<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_OS.pdf">Operating System</a>（§10.2 OsAlarm 第 215–219 页、OsCounter 第 230–231 页、OsIsr 第 238–241 页、OsTask 第 261–266 页）；<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_RTE.pdf">RTE</a>（RteBswEventToTaskMapping 第 1060–1061 页）；<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_BSWModeManager.pdf">BSW Mode Manager</a>（表 7.1 第 33 页、§10）；<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_MCUDriver.pdf">MCU Driver</a>（第 24–29 页）；各驱动与服务模块 SWS 第 8 章的初始化 API 表（Det 第 24 页、Dem 第 217 页、Fee 第 31 页、NvM 第 82、108 页等）及第 10 章周期参数。</p>
+<p class="source"><strong>本站相关章节：</strong><a href="../autosar/a01.html">a01</a>（EcuM/BswM/SchM 原理）、<a href="../minimum/s05.html">s05</a>（HB-1 OS 方案、时基、SBC 时间线）、<a href="../autosar/a09.html">a09</a>、<a href="../minimum/s04.html">s04</a>（中断与资源）、<a href="b02.html">b02</a>（双核前提）。</p>
+<p class="source"><strong>边界：</strong>OS 对象名、优先级、周期、初始化块中的取舍、BswM 规则、时间数值全部是假想示例，不代表任何真实产品，且已避开参考资料中的实际取值。配置工具如何承载集成者函数、哪些回调由工具生成、WdgM 主函数周期参数在所用版本中的名称、OS 时基硬件与中断路由的供应商扩展、SBC 的窗口与启动行为，均需按所用软件和器件资料核实。未用实际工具生成，未编译，未上板。</p>
+<div class="pager"><a href="b02.html">← 启动 CM4 与双核协作</a><a class="nx" href="b04.html">配置系统与外设时钟 →</a></div>
+<section class="v4-bench-check" id="v4-bench-b03" data-check-key="b03">
+  <h3><span class="v4-badge">工位核对清单</span> b03 最小系统起跑与看门狗首喂工位清单</h3>
+  <p class="v4-lead">边点板边打勾（进度自动保存在当前浏览器，支持离线工位复核）：</p>
+  <ul class="v4-check-list">
+    <li><input type="checkbox" id="v4chk-b03-1"><label for="v4chk-b03-1">【启动顺序闭环】确认初始化严格按 Mcu → Port → Wdg/SBC 首喂 → 中断使能 → 主循环推进。</label></li>
+    <li><input type="checkbox" id="v4chk-b03-2"><label for="v4chk-b03-2">【Flash 等待周期】确认在切高速时钟前已把 FLASHC_FLASH_CTL.MAIN_WS 提至 ≥ 1（160 MHz）。</label></li>
+    <li><input type="checkbox" id="v4chk-b03-3"><label for="v4chk-b03-3">【首次喂狗裕量】用示波器测 XRES 上升沿到首次喂 SBC 看门狗耗时，留出 ≥ 30% 时间裕量。</label></li>
+    <li><input type="checkbox" id="v4chk-b03-4"><label for="v4chk-b03-4">【最小内存自检】核对 .data 已从 Flash 拷贝至 SRAM、.bss 已清零，堆栈指针 SP 落在合法 SRAM 内。</label></li>
+    <li><input type="checkbox" id="v4chk-b03-5"><label for="v4chk-b03-5">【断电重启复现】拔掉调试器单独冷上电连续 5 次，确认无需调试器也能稳定跑起心跳。</label></li>
+  </ul>
+  <div class="v4-check-bar"><span class="v4-check-stat">工位已核对：0 / 5</span><button type="button" class="v4-check-reset">清空本页勾选</button></div>
+</section>
+
+</main></div>
+<script src="../shared/v3-stage.js" defer></script>
+<script src="wave5a-v3.js" defer></script>
+</body></html>

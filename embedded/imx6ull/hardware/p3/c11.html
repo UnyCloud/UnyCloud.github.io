@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>3.11 MINI 第 2 页：TF 卡、CAN、RS485 与人机外设 | 第三篇 | i.MX6ULL 学习手册</title>
+<meta name="description" content="MINI p2：TF 卡 47K/NC 上拉与 6 根线，TJA1050 的 120Ω 终端与 510Ω 偏置，SP3485 自动方向（Q4+22K），蜂鸣器 PNP，40pin RGB LCD 与 SGM3157 复用。">
+<link rel="stylesheet" href="../../assets/style.css">
+<link rel="stylesheet" href="../../assets/book.css">
+<link rel="stylesheet" href="../../assets/mobile.css">
+</head><body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+  <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+  <div class="spacer"></div>
+  <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home" href="../../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+
+<div class="shell">
+  <aside id="sidebar"><div class="vol-h">第三篇 · 逐页读真实原理图</div><ol id="sideList"></ol><div class="vol-nav" id="volNav"></div></aside>
+  <main class="doc book">
+    <div class="ch-meta"><span class="lv">第三篇 · 读图</span><span class="sep">/</span>第 11 章<span class="sep">/</span>约 60 分钟</div>
+    <h1>MINI 第 2 页：TF 卡、CAN、RS485 与人机外设</h1>
+    <p class="lede">MINI p2（IMX6ULL_MINI_DEVICE.SchDoc）是「外设大杂烩」：左上 TF 卡，左中 CAN，左下 RS485/RS232，中上摄像头排针，中下蜂鸣器与按键，右侧 40pin RGB LCD 与 ATK 模块座。这一页的价值在于<b>四种典型接口电路</b>：卡的、总线的、差分的、人机的——每种都有一套固定的电阻套路。</p>
+
+    <figure class="fig sch"><div class="scroller"><img loading="lazy" src="../../assets/img/sch/mini_p2_can.png" alt="MINI p2 CAN 区：U5 TJA1050、R14 120R 终端、R87 510R 与 C12 104"><a class="zoom" href="../../assets/img/sch/mini_p2_can.png" target="_blank" rel="noopener">新窗口打开</a></div><figcaption>CAN 区（300dpi 裁切）：<b>U5 TJA1050</b>（D=1 收 TXD、GND=2、VCC=3 接 DCDC_5V、R=4 出 RXD、Vref=5、CANL=6、CANH=7、RS=8）；<b>R14 120Ω</b> 跨接 CANH–CANL 作终端；<b>R87 510Ω</b> 从 Vref 引出；<b>C12 104</b> 去耦。</figcaption></figure>
+
+    <div class="goals">
+      <h4>读完这一章，你应该能</h4>
+      <ol>
+        <li>说出 TF 卡的 6 根信号与卡检测（CD）的判据，解释 47K 上拉为什么标 NC</li>
+        <li>算出 CAN 终端 120Ω 与总线负载的关系，解释 RS 脚为什么接 510Ω/GND</li>
+        <li>讲清 RS485「自动方向」电路如何用一个三极管省掉 DE 控制脚</li>
+        <li>解释蜂鸣器为什么用 PNP（S8550）而不是 NPN</li>
+        <li>说出 40pin RGB LCD 上三个 SGM3157 的作用</li>
+      </ol>
+    </div>
+
+    <h2><span class="n">3.11.1</span>TF 卡：六根线 + 一个检测脚</h2>
+    <p>TF（MicroSD）卡座只有一个 8 pin 触点，实际用 6 根信号 + 电源地：</p>
+<table>
+      <thead><tr><th>卡座脚</th><th>网络</th><th>作用</th></tr></thead>
+      <tbody>
+        <tr><td class="nm">DATA2 / CD/DATA3 / CS</td><td>USDHC1_DATA2 / DATA3</td><td>4 位模式的数据 2/3；SPI 模式时复用为 CS</td></tr>
+        <tr><td class="nm">CMD/SDI</td><td>USDHC1_CMD</td><td>命令与响应（开漏，需上拉）</td></tr>
+        <tr><td class="nm">VDD</td><td>DCDC_3V3</td><td>3.3V 供电</td></tr>
+        <tr><td class="nm">CLK/SCK</td><td>USDHC1_CLK</td><td>时钟（经 R70 47Ω）</td></tr>
+        <tr><td class="nm">VSS</td><td>GND</td><td>地</td></tr>
+        <tr><td class="nm">DATA0/SDO、DATA1</td><td>USDHC1_DATA0/1</td><td>数据 0/1</td></tr>
+        <tr><td class="nm">CD/SW</td><td>USDHC1_CD_B</td><td>卡检测，插卡时被卡座弹片拉低</td></tr>
+      </tbody>
+    </table>
+    <p>图上 <b>R1–R5 = 47K/NC</b>（CMD、DATA0–3 的上拉），<b>R24 = 47K/NC</b>（CD 上拉），全部标 <b>DNP</b>。为什么可以全部不贴？</p>
+    <ul>
+      <li>SoC 的 USDHC 内部已有可配置上拉（通过寄存器使能），外部 47K 只是备份；</li>
+      <li>贴了会增加插卡瞬间的漏电与上电电流；</li>
+      <li>高频（50MHz）下外部上拉还会加重总线负载。</li>
+    </ul>
+    <p>但注意：<b>如果用的是「只支持 3.3V 的老卡」或长排线，上拉就必须贴</b>，否则会出现「插卡识别不到、偶发 CRC 错」。DNP 不是「永远不贴」，而是「默认不贴、按需贴」。</p>
+
+    <h2><span class="n">3.11.2</span>CAN：120Ω 与 510Ω 的分工</h2>
+    <p>CAN 是差分总线，物理层只有两根线 CANH/CANL，速率 125k–1Mbps。图上的两个电阻是重点：</p>
+    <p><b>R14 120Ω</b> 跨接在 CANH 与 CANL 之间，是<b>终端电阻</b>。CAN 总线两端各一个 120Ω，并联后总线看到 60Ω——这是 CAN 收发器驱动能力的匹配值。只在一端接 120Ω 或用两个 120Ω 加中间节点，都会造成反射，表现为「短帧能通、长帧出错」。</p>
+    <p><b>R87 510Ω</b> 从 Vref（pin5，约 2.5V）引出，作用是给总线一个「隐性电平偏置」。CAN 的显性位是 CANH 高/CANL 低（差分约 2V），隐性位是两者都约 2.5V（差分 0V）。当总线无人驱动时，靠这个偏置保证差分接近 0，接收器判为隐性（逻辑 1），不会误触发。</p>
+    <p>算一下终端功耗：显性时总线差分 2V 加在 60Ω 上，电流 33mA，功耗 66mW——这也是 CAN 收发器要选 5V 供电（驱动能力强）的原因。本板 TJA1050 的 VCC 接 <b>DCDC_5V</b>，而 TXD/RXD 是 3.3V 逻辑：<b>TJA1050 的 TXD 输入阈值兼容 3.3V，但 RXD 输出是 5V 电平</b>，接到 3.3V 的 SoC 时需要确认 SoC 该脚是否 5V 容忍——这是本板一个必须核对的点（i.MX6ULL 的 UART 脚不是 5V 容忍，所以底板上通常还有分压/电平转换，读图时要一并确认）。</p>
+
+    <h2><span class="n">3.11.3</span>RS485：一颗三极管实现「自动方向」</h2>
+    <figure class="fig sch"><div class="scroller"><img loading="lazy" src="../../assets/img/sch/mini_p2_485.png" alt="MINI p2 RS485 区：SP3485、Q4 SS8050、R23 10K、R27 22K、R25/R26 360Ω、D6 MBR0520、RS1 120Ω"><a class="zoom" href="../../assets/img/sch/mini_p2_485.png" target="_blank" rel="noopener">新窗口打开</a></div><figcaption>RS485 区（300dpi 裁切）：<b>U10 SP3485</b>（RO/RE/DE/DI/A/B/VCC/GND）；<b>Q4 SS8050</b> 与 <b>R23 10K</b>、<b>R27 22K</b> 构成自动方向；<b>R25/R26 360Ω</b> 串在 A/B；<b>D6 MBR0520</b> 钳位；<b>RS1 120Ω</b> 终端；右侧 <b>JP3</b> 跳线选择 RS232/RS485。</figcaption></figure>
+    <p>RS485 收发器有 4 个控制脚：RO（接收输出）、DI（发送输入）、DE（发送使能，高有效）、RE#（接收使能，低有效）。正常用法需要一根 GPIO 控制 DE/RE，但本板只用了 UART 的 TX/RX，方向靠硬件自动切换：</p>
+    <ol>
+      <li>UART_TX 空闲时为高 → 经 R23 10K 送到 Q4 基极（经 R27 22K 分压）→ Q4 截止 → DE 被 R? 下拉为低 → 发送关闭、接收打开；</li>
+      <li>UART_TX 开始发送（先出起始位低电平）→ Q4 导通 → DE 拉高、RE 拉高 → 切换到发送；</li>
+      <li>发送结束、TX 回高 → Q4 截止 → 自动切回接收。</li>
+    </ol>
+    <p>这套电路的代价是<b>第一个起始位可能被削顶</b>（方向切换有几微秒延迟），所以波特率不能太高（一般 ≤115200），且要求 UART 空闲电平为高（标准 UART 正是如此）。</p>
+    <p><b>R25/R26 360Ω</b> 串在 A/B 上，是限流/保护：总线短路或接错时限制电流，配合 <b>D6 MBR0520</b> 肖特基把 A/B 钳在安全范围。<b>RS1 120Ω</b> 是终端电阻（与 CAN 同理，RS485 也需要两端 120Ω）。</p>
+
+    <h2><span class="n">3.11.4</span>蜂鸣器：为什么用 PNP</h2>
+    <p>蜂鸣器区：<b>Q1 S8550（PNP）</b>、<b>R21 1K</b> 基极电阻、<b>BEEP1</b> 有源蜂鸣器。接法是「发射极接 3.3V、集电极接蜂鸣器、基极经 1K 接 GPIO」。</p>
+    <ul>
+      <li><b>GPIO 低 → Q1 导通 → 蜂鸣器响</b>；GPIO 高 → 截止 → 不响。</li>
+      <li>用 PNP 的好处：蜂鸣器接在集电极（低边），发射极固定 3.3V，基极电流由 GPIO 灌入（低电平有效），<b>不需要 GPIO 输出高电平去驱动</b>；对 3.3V MCU 来说，低电平灌电流能力通常更强。</li>
+      <li>R21 1K 限制基极电流：I<sub>b</sub>=(3.3−0.7)/1K≈2.6mA，h<sub>FE</sub>≥100 时可驱动 260mA，蜂鸣器（约 30mA）绰绰有余。</li>
+    </ul>
+    <p>若换成 NPN（S8050）做低边，需要 GPIO 输出高电平，且蜂鸣器接在集电极与 VCC 之间，逻辑反相——两种都能用，但<b>PNP 的「低电平有效」更符合「复位期间 GPIO 为低 → 蜂鸣器误响」的风险</b>，所以很多板子反而选 NPN。本板选 PNP，是因为它的 GPIO 默认状态可配置，且蜂鸣器只在明确拉低时才响。</p>
+
+    <h2><span class="n">3.11.5</span>40pin RGB LCD 与三个 SGM3157</h2>
+    <p>右侧 <b>J1（40pin，2×20）</b> 是 RGB LCD 接口，包含 R0–R7、G0–G7、B0–B7 共 24 根数据、DE/PCLK/HSYNC/VSYNC、BLT_PWM（背光）、RESET，以及 3.3V/5V/GND。</p>
+    <p>旁边三颗 <b>SGM3157（U1/U2/U3）</b> 是单刀双掷模拟开关，把 <b>LCD_DATA7/15/23</b> 切换成 <b>LCD_DATA7S/15S/23S</b>（图上还有 BOOT_DATA7 的标注）。它们由 <b>SGM_CTRL</b> 统一控制：</p>
+    <ul>
+      <li>一路用于「16 位/24 位屏」切换：低 16 位屏只需要 DATA0–15，高位可挪作他用；</li>
+      <li>另一路用于「启动配置」与「LCD 数据」的隔离（BOOT_DATA7 与 LCD_DATA6 共球）；</li>
+      <li>R9/R18/R19/R20 10K 是控制脚与开关脚的默认电平，R10/R11/R15–R17 是 0Ω/NC 跳线。</li>
+    </ul>
+    <p>为什么用模拟开关而不是直接并联？因为<b>两个信号源不能同时驱动一根线</b>，必须有一个「断开」的中间态。SGM3157 的导通电阻约 5Ω，对 LCD 的 30MHz 信号影响可接受。</p>
+
+    <h2><span class="n">3.11.6</span>ATK MODULE 与摄像头排针</h2>
+    <p><b>U9 ATK MODULE</b> 是 6 pin 模块座（VCC/GND/LED/KEY/RXD/TXD），用来插 ESP8266/ESP32 这类模块，走 UART3。旁边 C14 104 去耦。<b>P1（Header 9X2）</b> 是摄像头排针，走 CSI 的 8 根数据 + MCLK/PIXCLK/VSYNC/HSYNC + I2C2（配置传感器）+ RESET/PWDN。</p>
+    <p>摄像头区还有 <b>R7 10K</b> 与 <b>R13 10K</b>：前者是 I2C2 的本地加固上拉（与 p1 的 4.7K 并联会变成约 3.2K，加快上升沿），后者是 PWDN/RESET 的默认电平。这类「同一总线两处上拉」在底板上很常见，读图时要算并联值，别以为还是 4.7K。</p>
+
+    <div class="demo">
+      <div class="dh"><b>RS485 终端与偏置计算</b><span>改终端/偏置电阻与节点数，看空闲差压与总线负载</span></div>
+      <div class="db">
+        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px">
+          <div><div class="lbl">终端 R<sub>t</sub> <b id="rtn">120</b> Ω</div><input id="rt" type="range" min="60" max="220" step="10" value="120" style="width:100%;accent-color:#5ff1ef"></div>
+          <div><div class="lbl">偏置上拉 R<sub>up</sub> <b id="run">10</b> kΩ</div><input id="ru" type="range" min="1" max="20" step="0.5" value="10" style="width:100%;accent-color:#5ff1ef"></div>
+          <div><div class="lbl">偏置下拉 R<sub>dn</sub> <b id="rdn">10</b> kΩ</div><input id="rd" type="range" min="1" max="20" step="0.5" value="10" style="width:100%;accent-color:#5ff1ef"></div>
+          <div><div class="lbl">节点数 <b id="nn">2</b></div><input id="n" type="range" min="1" max="8" step="1" value="2" style="width:100%;accent-color:#5ff1ef"></div>
+        </div>
+        <div id="rOut" style="margin-top:12px;padding:14px 16px;border-radius:12px;border:1px solid rgba(95,241,239,.3);background:rgba(95,241,239,.06);font-size:13.5px;line-height:2;color:#cfdcf7"></div>
+      </div>
+    </div>
+
+    <h3>练习（答案在折叠里）</h3>
+    <details class="quiz"><summary>1. TF 卡的 CD 脚插卡时是高还是低？</summary><div class="ans">低（_B 后缀），卡座弹片把该脚接地。</div></details>
+    <details class="quiz"><summary>2. CAN 总线两端各 120Ω，总线看到多少？</summary><div class="ans">60Ω。</div></details>
+    <details class="quiz"><summary>3. RS485 自动方向靠什么判断发送？</summary><div class="ans">UART_TX 的起始位（低电平）使 Q4 导通，拉高 DE。</div></details>
+    <details class="quiz"><summary>4. 蜂鸣器用 PNP 时 GPIO 什么电平响？</summary><div class="ans">低电平（导通）。</div></details>
+    <details class="quiz"><summary>5. SGM3157 为什么不能省？</summary><div class="ans">两个信号源不能同时驱动一根线，必须有断开态切换。</div></details>
+    <details class="quiz"><summary>6. 4.7K 与 10K 并联是多少？</summary><div class="ans">约 3.2K，上升沿更快、功耗更大。</div></details>
+
+    <div class="ch-nav">
+      <a href="c10.html"><span>上一章</span><b>← 3.10 MINI 第 1 页</b></a>
+      <a class="nx" id="chNavNext" href="c12.html"><span>下一章</span><b>3.12 MINI 第 3–4 页：以太网与电源树 →</b></a>
+    </div>
+  </main>
+</div>
+
+<script src="../../assets/parts.js"></script>
+<script src="../../assets/part.js"></script>
+<script>
+renderPart('p3','c11.html');
+(function(){
+  function calc(){
+    var rt=+document.getElementById('rt').value, ru=+document.getElementById('ru').value, rd=+document.getElementById('rd').value, n=+document.getElementById('n').value;
+    document.getElementById('rtn').textContent=rt; document.getElementById('run').textContent=ru.toFixed(1);
+    document.getElementById('rdn').textContent=rd.toFixed(1); document.getElementById('nn').textContent=n;
+    var rbus=rt/n;
+    var vab=3.3*rbus/(ru*1000+rd*1000+rbus);
+    var i=3.3/(ru*1000+rd*1000+rbus)*1000;
+    document.getElementById('rOut').innerHTML=
+      '总线等效负载 = R<sub>t</sub>/节点数 = '+rt+'/'+n+' = <b style="color:#5ff1ef">'+rbus.toFixed(0)+' Ω</b><br>'+
+      '空闲差压 V<sub>AB</sub> = 3.3×R<sub>bus</sub>/(R<sub>up</sub>+R<sub>dn</sub>+R<sub>bus</sub>) = <b style="color:#5ff1ef">'+(vab*1000).toFixed(1)+' mV</b>（规范要求 ≥200mV）<br>'+
+      '偏置电流 ≈ '+i.toFixed(2)+' mA（越大越抗噪，但功耗与驱动负担越重）<br>'+
+      (vab*1000>=200?'<span style="color:#9ff5c0">偏置足够，空闲时不会误判为显性</span>':'<span style="color:#ffb4a8">偏置不足，空闲可能误判，需减小偏置电阻</span>');
+  }
+  ['rt','ru','rd','n'].forEach(function(id){document.getElementById(id).addEventListener('input',calc)});
+  calc();
+})();
+</script>
+<style>
+.demo .lbl{font-size:12px;color:#9fb0c7}
+</style>
+</body>
+</html>
+

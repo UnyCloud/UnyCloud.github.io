@@ -1,0 +1,532 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Dcm、诊断传输与底层通信怎样衔接？"><title>a06 诊断与通信 | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="deep.css"><link rel="stylesheet" href="../ota/ota.css"><script src="a06.js" defer></script><script src="../ota/o01.js" defer></script><link rel="stylesheet" href="../shared/v3-stage.css"><script src="../shared/v3-stage.js" defer></script><script src="wave3b-v3.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script></head>
+<body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录"><header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ AUTOSAR 专题</a><a class="home" href="../index.html">⌂ 全书总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell"><aside id="sidebar" aria-label="AUTOSAR 与芯片专题"><div class="vol-h">AUTOSAR 与芯片 · 16 章</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li><li><a href="a00.html"><span class="no">a00</span><span>AUTOSAR 是什么</span></a></li><li><a href="a01.html"><span class="no">a01</span><span>配置与初始化</span></a></li><li><a href="a02.html"><span class="no">a02</span><span>时钟与引脚</span></a></li><li><a href="a03.html"><span class="no">a03</span><span>CAN 通信栈</span></a></li><li><a href="a04.html"><span class="no">a04</span><span>定时、PWM 和模拟输入</span></a></li><li><a href="a05.html"><span class="no">a05</span><span>非易失存储与看门狗</span></a></li><li><a href="a06.html" class="active" aria-current="page"><span class="no">a06</span><span>诊断与通信</span></a></li><li><a href="a07.html"><span class="no">a07</span><span>密码与 HSM</span></a></li><li><a href="a08.html"><span class="no">a08</span><span>内存分段与 MemMap</span></a></li><li><a href="a09.html"><span class="no">a09</span><span>OS、中断与临界区</span></a></li><li><a href="a10.html"><span class="no">a10</span><span>SPI、串行外设与片选</span></a></li><li><a href="a11.html"><span class="no">a11</span><span>CAN 网络状态与收发器</span></a></li><li><a href="a12.html"><span class="no">a12</span><span>LIN 和其他通信</span></a></li><li><a href="a13.html"><span class="no">a13</span><span>诊断、错误与运行监测</span></a></li><li><a href="a14.html"><span class="no">a14</span><span>电源模式、唤醒和看门狗</span></a></li><li><a href="a15.html"><span class="no">a15</span><span>硬件相关扩展与测试</span></a></li></ol><div class="vol-nav"><a href="../index.html">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">AUTOSAR 与芯片 · a06</div><h1>诊断与通信：一条请求怎样从 CAN 帧走到 Dcm 再走回来</h1>
+<p class="lede">诊断请求和普通周期信号在同一条 CAN 总线上走，但走的是另一条软件路径：CanIf 把帧交给 CanTp 做分段与流控，PduR 把重组后的报文路由给 Dcm，Dcm 再按会话、安全级别和服务表决定是否执行、交给谁执行、什么时候回答。本篇把这条往返路径上的每个接口逐条对照 R22-11 规范讲清楚：CanTp 的四种帧和六个计时器、PduR 的传输协议路由、Dcm 的三个子模块、响应等待（NRC 0x78）与会话超时，以及安全访问和认证在标准里只占的“框架”位置。最后落到课堂板 HB-1：两条总线上的两个诊断连接，怎样共享一个 Dcm。</p>
+<div class="notice"><strong>证据范围：</strong>标准内容以 AUTOSAR CP R22-11 为准：Diagnostic Communication Manager（文档 ID 18，689 页）、CAN Transport Layer（ID 14，101 页）、PDU Router（ID 35，136 页），以及 CAN Interface（ID 12）、Communication Manager（ID 79）中相关部分。API 签名与服务号照抄规范第 8 章，页码为规范 PDF 页。ISO 14229 与 ISO 15765-2 原文本站未取得，凡只能出自这两份标准的细节（如帧头编码、STmin 取值表）都标为<span class="ev todo">待核实</span>。课堂板 HB-1 是据真实原理图改写的<span class="ev board">假想板卡</span>；文中 CAN ID、数据标识符、时间参数、会话与安全级别的取值都是<span class="ev hyp">假想示例</span>。本篇不给任何种子/密钥算法、密钥、解锁或刷写步骤。</div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#v3-a06-microscope">🔬 00 V3 显微镜：CanTp (ISO 15765-2) + Dcm UDS + $11 01 确认复位剧场</a></li>
+<li><a href="#why">本篇解决什么问题</a></li>
+<li><a href="#concept">一句话概念与资料</a></li>
+<li><a href="#layers">分层位置：五个模块谁调用谁</a></li>
+<li><a href="#cantp">CanTp：四种帧与分段</a></li>
+<li><a href="#timers">CanTp：六个计时器与流控</a></li>
+<li><a href="#pdur">PduR：传输协议路由</a></li>
+<li><a href="#dcmrx">Dcm 接收：四个回调与缓冲</a></li>
+<li><a href="#dcm">Dcm 内部：DSL、DSD、DSP</a></li>
+<li><a href="#timing">响应时间：P2、P2* 与 NRC 0x78</a></li>
+<li><a href="#session">会话、安全访问与认证：只讲框架</a></li>
+<li><a href="#chip">落到 CYT2BL：哪些是芯片的事</a></li>
+<li><a href="#hb1">课堂板 HB-1：两条总线、一个 Dcm</a></li>
+<li><a href="#vendor">标准与供应商实现的边界</a></li>
+<li><a href="#lab">交互实验：多帧传输时间计算器</a></li>
+<li><a href="#uds-ota-sm">进阶实战：Dcm 驱动的 UDS 刷写服务链、UML 状态机与 $11 01 确认激活</a></li>
+<li><a href="#lab-uds-sm">交互动画：活的 UML 状态机模拟器 &amp; UDS 诊断仪控制台</a></li>
+<li><a href="#calc">纸面算例</a></li>
+<li><a href="#debug">排障：症状 → 证据 → 下一步</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#sources">来源与边界</a></li>
+</ol></nav>
+
+
+<h2 id="v3-a06-microscope">零（显微镜）：CanTp 多帧流控、NRC 0x78 续命与 $11 01 两段激活剧场</h2>
+<div class="v3-hero-badges">
+  <span class="v3-pill">🔬 CanTp→PduR→Dcm 诊断显微镜</span>
+  <span class="v3-pill">⚡ 4 套全通/FC超时/0x78上限/抢跑复位剧本</span>
+  <span class="v3-pill">📐 UML 图解（可放大）</span>
+  <span class="v3-pill warn">🛡 UDS OTA 状态机逐行审计器</span>
+</div>
+<div class="v3-analogy-grid">
+  <div class="v3-card"><strong>1. CanTp = 大包裹拆箱拼箱</strong><span>4095B 的 $36 刷写块靠 FF 首帧 + FC 流控帧 + CF 连续帧严丝合缝拆拼，STmin/BS 防灌爆 FIFO！</span></div>
+  <div class="v3-card"><strong>2. NRC 0x78 续命但有上限</strong><span>擦 Flash/验签超 P2(50ms) 时 Dcm 按 P2*(5s) 发 0x78 续命；达上限触发 DCM_CANCEL 必须异步排空！</span></div>
+  <div class="v3-card"><strong>3. BSC 块序 0xFF 回绕 0x00</strong><span>ISO 14229 规定 $36 块号 1..255 之后下一个是 0x00 再到 0x01！漏写回绕 1 MiB 刷写必在 256 块炸锅！</span></div>
+  <div class="v3-card"><strong>4. $11 01 必须接管防抢跑</strong><span>验签 PASS 先立刻回 $51 01，等底层 TxConfirmation 确认发出后再执行切 Bank 与主控复位！</span></div>
+</div>
+
+<div id="a06-uds-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ① · CanTp (FF/FC/CF) → Dcm (NRC 0x78) → OTA $11 01 两段激活显微镜</h3>
+    <span class="ev ds">ISO 15765-2 · ISO 14229-1 · AUTOSAR R22-11 Dcm/CanTp</span>
+  </div>
+  <div class="v3-controls">
+    <label for="a06-sc" style="color:#9cb8d4;font-size:.88rem">诊断刷写剧本：</label>
+    <select id="a06-sc">
+      <option value="ok">✅ 正常刷写：CanTp FF/FC/CF 重组 → Dcm 0x78 续命 → $11 01 先回 $51 01 确认再切 Bank 复位</option>
+      <option value="fc_timeout">💥 惨案 1：N_Bs 等不到流控 FC 或丢失一帧 CF 跳号 → CanTp 中止，$36 刷写失败！</option>
+      <option value="nrc78_max">💥 惨案 2：操作卡顿耗尽 5 次 NRC 0x78 → 触发 DCM_CANCEL，进入 ABORTING 异步排空！</option>
+      <option value="reset_race">💥 惨案 3：沿用 Dcm 默认 ECUReset → $51 01 刚发立刻硬复位，抢跑在切 Bank 之前旧版复活！</option>
+    </select>
+    <button type="button" id="a06-auto" class="v3-btn primary">▶ 自动慢放诊断流</button>
+    <button type="button" id="a06-next" class="v3-btn">下一拍 →</button>
+    <button type="button" id="a06-reset" class="v3-btn">重置</button>
+  </div>
+  <div class="v3-svg-stage" aria-label="🔬 实验 ① · CanTp (FF/FC/CF) → Dcm (NRC 0x78) → OTA $11 01 两段激活显微镜">
+    <svg viewBox="0 -8 680 180" width="680" height="180" role="img" aria-label="🔬 实验 ① · CanTp (FF/FC/CF) → Dcm (NRC 0x78) → OTA $11 01 两段激活显微镜">
+      <defs><marker id="a06m-cy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#3DDBD9"/></marker></defs>
+      <path id="w-a6-1" d="M 186 86 L 246 86" fill="none" stroke="#60A5FA" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a06m-cy)"/>
+      <path id="w-a6-2" d="M 436 86 L 494 86" fill="none" stroke="#3DDBD9" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a06m-cy)"/>
+      <path id="w-a6-3" d="M 580 130 L 580 154 L 340 154 L 340 130" fill="none" stroke="#34D399" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a06m-cy)"/>
+      <g id="b-a6-tp"><rect x="14" y="36" width="172" height="94" rx="10" fill="#13253A" stroke="#60A5FA" stroke-width="1.6"/><text x="100" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#93C5FD">CanTp 传输层</text><text x="100" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">FF → FC → CF 重组</text><text x="100" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">BS / STmin 流控</text></g>
+      <g id="b-a6-dcm"><rect x="248" y="36" width="188" height="94" rx="10" fill="#102C32" stroke="#3DDBD9" stroke-width="1.6"/><text x="342" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#3DDBD9">Dcm 诊断会话</text><text x="342" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">$34/$36/$37/$11 01</text><text x="342" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">P2 / P2* 0x78 续命</text></g>
+      <g id="b-a6-ota"><rect x="496" y="36" width="170" height="94" rx="10" fill="#132F26" stroke="#34D399" stroke-width="1.6"/><text x="581" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#6EE7B7">OTA 接管执行</text><text x="581" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">先确认 $51 01 发出</text><text x="581" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">切 Bank → 延时复位</text></g>
+      <g id="a06-orb" class="v3-orb" style="opacity:0">
+        <rect x="-56" y="-13" width="112" height="26" rx="13" fill="#156B70" stroke="#8FE3C5" stroke-width="2"/>
+        <text id="a06-orb-txt" x="0" y="4" text-anchor="middle" font-size="10.5" font-weight="700" font-family="Consolas,monospace" fill="#FFFFFF">待命</text>
+      </g>
+    </svg>
+    <small id="a06-svg-cap" class="v3-svg-caption">待命</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="a06-m-tp"><small>CanTp 多帧</small><strong>—</strong></div>
+    <div class="v3-metric" id="a06-m-dcm"><small>Dcm 会话/NRC</small><strong>—</strong></div>
+    <div class="v3-metric" id="a06-m-p2"><small>P2* / 取消</small><strong>—</strong></div>
+    <div class="v3-metric" id="a06-m-act"><small>激活与复位</small><strong>—</strong></div>
+  </div>
+  <div id="a06-verdict" class="v3-verdict"></div>
+</div>
+
+<div id="a06-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🛡 实验 ② · CanTp 流控、$36 BSC 回绕与 $11 01 接管逐行审计器</h3>
+    <div style="display:flex;gap:.4rem;flex-wrap:wrap">
+      <button type="button" class="v3-btn primary" data-audit-mode="good">✅ 合规标杆配置</button>
+      <button type="button" class="v3-btn danger" data-audit-mode="bad">💥 高危排雷反例</button>
+    </div>
+  </div>
+  <div class="v3-audit-grid">
+    <div class="v3-audit-list" data-audit-list></div>
+    <div class="v3-verdict" data-audit-detail>点击左侧任一行配置/代码，查看逐行工程裁决。</div>
+  </div>
+</div>
+
+<div class="v3-diagram-grid">
+  <figure class="v3-diagram-card">
+    <img src="diagrams/v3-a06-uds-tp.svg" alt="ISO 15765-2 CanTp 多帧流控与 Dcm UDS $11 01 确认后切 Bank 时序图" loading="lazy">
+    <figcaption>
+      <span><strong>高清 PlantUML 图解：</strong>ISO 15765-2 CanTp 多帧流控与 Dcm UDS $11 01 确认后切 Bank 时序图</span>
+      <span class="v3-diagram-actions">
+        <button type="button" class="v3-btn primary" data-v3-zoom-src="diagrams/v3-a06-uds-tp.svg" data-v3-zoom-title="ISO 15765-2 CanTp 多帧流控与 Dcm UDS $11 01 确认后切 Bank 时序图">🔍 180% 放大查看</button>
+        <a class="v3-btn" href="diagrams/v3-a06-uds-tp.puml" download style="text-decoration:none">⬇ .puml 源码</a>
+      </span>
+    </figcaption>
+  </figure>
+</div>
+
+
+<h2 id="why">一、本篇解决什么问题</h2>
+<div class="ota-analogy">
+  <span class="tag">大白话秒懂：CanTp + PduR + Dcm 就像快递站到银行柜台</span>
+  <p>一根 CAN 线每次最多只搬 8～64 字节，怎么把几 KB 的诊断报文甚至 1 MB 的 OTA 升级包无损送到应用层？<br>
+  📦 <strong>CanTp（拆箱拼箱员）</strong>：把大包裹拆成首帧 FF + 连续帧 CF，再用流控帧 FC 喊“慢点发，我缓不过来啦！”<br>
+  🧭 <strong>PduR（传送带分拣员）</strong>：不囤货，按编号直接把拆完的报文推给 Dcm。<br>
+  🏦 <strong>Dcm + 主状态机（铁面银行柜员）</strong>：认 UDS 服务号（<code>$31 / $34 / $36 / $37 / $11</code>），没按顺序来直接甩出 NRC 错误码，擦 Flash 太慢就先自动回 <code>NRC 0x78</code> 帮诊断仪续命！</p>
+</div>
+<p>课堂板 HB-1 沿用 a03、a11 的设定：总线 A（CANA）经 SBC 内置收发器接车身网络，总线 B（CANB）经独立收发器接一台网关，板内私有总线 ICAN 直连射频协处理器 A。现在给它加上诊断能力，提出四个具体要求：<span class="ev hyp">假想示例</span></p>
+<ol>
+<li>诊断仪在总线 B 上发物理寻址请求，读一个 60 字节的“教学版本记录”数据标识符（DID），HB-1 要在规定时间内返回完整响应；</li>
+<li>诊断仪写一个 200 字节的教学标定块，HB-1 要按自己的缓冲能力控制对方发送节奏；</li>
+<li>一个后台操作需要约 9 秒，HB-1 不能让诊断仪判超时，又不能无限拖延；</li>
+<li>总线 A 上另一台诊断仪同时发请求时，HB-1 要按规则拒绝或排队，不能把两条请求的数据混在一个缓冲里。</li>
+</ol>
+<p>实际调试时，这四件事分别对应四类最常见的现象：</p>
+<ul>
+<li><strong>诊断仪发出首帧后就没有下文</strong>：问题在 CanTp 的流控（HB-1 没回流控帧，或者回了但对方没收到），与 Dcm 的服务配置无关；</li>
+<li><strong>长报文传到一半中断</strong>：多半是某个计时器（N_Cr、N_Bs）到期，或者块大小与缓冲大小不配套；</li>
+<li><strong>诊断仪收到一串“请稍候”（NRC 0x78）之后报错</strong>：响应等待次数或时间超出了一方的限制；</li>
+<li><strong>第二台诊断仪的请求石沉大海</strong>：Dcm 在处理第一条请求时，按配置对新连接返回了拒绝。</li>
+</ul>
+<p>本篇的目标，是让读者看到任何一个现象时，能说出它发生在哪一层、该看哪个返回值或哪段总线波形，并能把芯片能做的事（CAN 控制器收发帧）与标准规定的事（分段、路由、会话、服务分发）分开。</p>
+
+<h2 id="concept">二、一句话概念与资料</h2>
+<p><strong>一句话：</strong>CanTp 把一条诊断报文拆成单帧或“首帧 + 连续帧”（ISO 15765-2 经典首帧 12 位长度支持到 4095 字节；大于 4095 字节时使用 6 字节逃逸格式 <code>0x10 0x00</code> + 32 位长度，最大支持 4 GiB − 1 字节<span class="ev ds">公开标准</span>），并用流控帧协调收发节奏；PduR 只负责把这条报文的“开始、拷贝、结束”三类调用转给正确的上层；Dcm 则把收到的字节解释成诊断服务，按会话和访问条件决定执行与否，并保证在规定时间内给出响应。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>资料</th><th>版本 / 文档 ID</th><th>本篇用到的章节（PDF 页）</th></tr></thead><tbody>
+<tr><td>Specification of CAN Transport Layer</td><td>R22-11 / ID 14，101 页</td><td>§7.3.1 接收（第 30–36 页）、§7.3.3 缓冲策略与图 7.4/7.5（第 37–39 页）、§7.3.4 参数设置（第 40 页）、§7.4 错误（第 47–48 页）、§8.3 API（第 51–60 页）、§10 配置（第 80–95 页）</td></tr>
+<tr><td>Specification of PDU Router</td><td>R22-11 / ID 35，136 页</td><td>§7.1.2.2 传输协议接收路由（第 40 页附近）、§8.3 API（第 76–83 页）</td></tr>
+<tr><td>Specification of Diagnostic Communication Manager</td><td>R22-11 / ID 18，689 页</td><td>§7.4 DSL（第 61–86 页），其中 §7.4.4.2.1 接收（第 64 页）、§7.4.4.6 响应等待（第 69 页）、§7.4.4.10 安全访问尝试计数（第 72–73 页）、§7.4.4.13 会话超时（第 76 页）；§7.5 DSD（第 86–90 页）；§8 API（第 233–261 页）；配置参数（第 640–660 页附近）</td></tr>
+<tr><td>CAN Interface、Communication Manager</td><td>R22-11 / ID 12、ID 79</td><td>CanIf 的接收指示与发送确认（见 <a href="a03.html#rx">a03 第五节</a>）；Dcm 通知 ComM 保持通信（Dcm 规范第 86 页）</td></tr>
+<tr><td>CYT2BL 资料</td><td>c08 已整理</td><td>CAN FD 控制器、消息 RAM、位时序（见 <a href="../chip/c08.html">c08</a>）</td></tr>
+</tbody></table></div>
+<p>读规范时要先对齐三组容易混淆的词：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>词</th><th>含义</th><th>出处</th></tr></thead><tbody>
+<tr><td>N-PDU / N-SDU</td><td>N-PDU 是 CanTp 收发的单个 CAN 帧（单帧、首帧、连续帧、流控帧）；N-SDU 是重组后的完整诊断报文。CanTp 规范里 <code>CanTpRxNSdu</code>、<code>CanTpRxNPdu</code> 两个容器分别描述它们。</td><td>CanTp §7.3、§10</td></tr>
+<tr><td>I-PDU</td><td>PduR 视角下的“一条报文”，对诊断就是 N-SDU。PduR 用同一个 <code>PduIdType</code> 在上下层之间转交它。</td><td>PduR §7.1</td></tr>
+<tr><td>连接（DcmDslConnection）</td><td>Dcm 里一对“请求接收标识 + 响应发送标识”的组合。物理寻址与功能寻址请求可以落在同一个连接，但它们一定是不同的接收标识。</td><td>Dcm §7.4.4，第 63–64 页</td></tr>
+</tbody></table></div>
+
+<h2 id="layers">三、分层位置：五个模块谁调用谁</h2>
+<figure class="diagram inline-svg" role="img" aria-label="诊断往返路径分层图：总线 A 与总线 B 的 CAN 控制器把帧交给 CanIf；CanIf 调用 CanTp_RxIndication；CanTp 依次调用 PduR_CanTpStartOfReception、CopyRxData、RxIndication；PduR 转给 Dcm_StartOfReception、Dcm_CopyRxData、Dcm_TpRxIndication；Dcm 内部由 DSL 收报文、DSD 检查并分发、DSP 或应用执行；响应方向由 Dcm 调用 PduR_DcmTransmit，PduR 调用 CanTp_Transmit，CanTp 通过 PduR_CanTpCopyTxData 从 Dcm 拷贝数据，经 CanIf_Transmit 发到控制器；Dcm 另向 ComM 报告诊断活动">
+<svg viewBox="0 0 900 470" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="d6a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#70d5d0"/></marker><marker id="d6b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#f2c18b"/></marker></defs>
+<rect x="0" y="0" width="900" height="470" fill="#0d1726"/>
+<g font-size="13" fill="#dfe8f1">
+<rect x="250" y="20" width="400" height="120" rx="8" fill="#14243a" stroke="#b9c8ff"/>
+<text x="262" y="40" fill="#b9c8ff">Dcm（服务层）</text>
+<rect x="265" y="52" width="110" height="74" rx="6" fill="#1a2f4a" stroke="#70d5d0"/><text x="300" y="75">DSL</text><text x="272" y="95" font-size="11">会话 · 计时</text><text x="272" y="112" font-size="11">连接 · 0x78</text>
+<rect x="395" y="52" width="110" height="74" rx="6" fill="#1a2f4a" stroke="#70d5d0"/><text x="430" y="75">DSD</text><text x="402" y="95" font-size="11">服务表检查</text><text x="402" y="112" font-size="11">分发 · 抑制</text>
+<rect x="525" y="52" width="110" height="74" rx="6" fill="#1a2f4a" stroke="#70d5d0"/><text x="560" y="75">DSP</text><text x="532" y="95" font-size="11">具体服务处理</text><text x="532" y="112" font-size="11">调用数据提供者</text>
+<rect x="690" y="52" width="180" height="74" rx="6" fill="#1a2f4a" stroke="#8fe3c5"/><text x="702" y="75">ComM</text><text x="702" y="95" font-size="11">ComM_DCM_ActiveDiagnostic</text><text x="702" y="112" font-size="11">诊断期间保持完整通信</text>
+<line x1="636" y1="89" x2="688" y2="89" stroke="#8fe3c5" marker-end="url(#d6a)"/>
+<rect x="250" y="180" width="400" height="56" rx="8" fill="#14243a" stroke="#b9c8ff"/><text x="262" y="200" fill="#b9c8ff">PduR（服务层）</text><text x="262" y="222" font-size="12">按路由路径把 TP 调用转给 Dcm；不缓存整条报文（直通 1:1 路由）</text>
+<rect x="250" y="276" width="400" height="56" rx="8" fill="#14243a" stroke="#b9c8ff"/><text x="262" y="296" fill="#b9c8ff">CanTp（服务层 · 通信）</text><text x="262" y="318" font-size="12">单帧/首帧/连续帧/流控帧；N_As…N_Cr 计时；STmin、BS</text>
+<rect x="250" y="372" width="400" height="42" rx="8" fill="#14243a" stroke="#b9c8ff"/><text x="262" y="398" fill="#b9c8ff">CanIf（ECU 抽象层）</text>
+<rect x="250" y="426" width="190" height="34" rx="6" fill="#1a2f4a" stroke="#8fe3c5"/><text x="262" y="448" font-size="12">CAN0_0 → 总线 A（CANA）</text>
+<rect x="460" y="426" width="190" height="34" rx="6" fill="#1a2f4a" stroke="#8fe3c5"/><text x="472" y="448" font-size="12">CAN1_0 → 总线 B（CANB）</text>
+<line x1="300" y1="372" x2="300" y2="334" stroke="#70d5d0" marker-end="url(#d6a)"/>
+<line x1="300" y1="276" x2="300" y2="238" stroke="#70d5d0" marker-end="url(#d6a)"/>
+<line x1="300" y1="180" x2="300" y2="128" stroke="#70d5d0" marker-end="url(#d6a)"/>
+<line x1="600" y1="128" x2="600" y2="178" stroke="#f2c18b" marker-end="url(#d6b)"/>
+<line x1="600" y1="238" x2="600" y2="274" stroke="#f2c18b" marker-end="url(#d6b)"/>
+<line x1="600" y1="334" x2="600" y2="370" stroke="#f2c18b" marker-end="url(#d6b)"/>
+<g font-size="11" fill="#9fb3c8">
+<text x="20" y="262">接收（青色）：</text><text x="20" y="280">CanTp_RxIndication</text><text x="20" y="298">→ PduR_CanTpStartOfReception</text><text x="20" y="316">→ PduR_CanTpCopyRxData …</text><text x="20" y="334">→ PduR_CanTpRxIndication</text><text x="20" y="352">→ Dcm_StartOfReception 等</text>
+<text x="668" y="262">发送（橙色）：</text><text x="668" y="280">PduR_DcmTransmit</text><text x="668" y="298">→ CanTp_Transmit</text><text x="668" y="316">← PduR_CanTpCopyTxData</text><text x="668" y="334">← Dcm_CopyTxData</text><text x="668" y="352">→ CanIf_Transmit</text><text x="668" y="370">确认：…TpTxConfirmation</text>
+</g>
+</g></svg>
+<figcaption>图 1：诊断往返路径的分层位置。简化图；依据 Dcm 规范 §7.4.3（第 61 页）、CanTp 规范 §7.3（第 30–39 页）、PduR 规范 §7.1.2.2（第 40 页附近）。功能寻址、周期响应、网关路由未画出。</figcaption></figure>
+<p>这张图里有三个容易被忽视的事实：</p>
+<ul>
+<li><strong>CanTp 自己不存整条报文。</strong>规范 §7.3.3 写明 CanTp 没有缓冲能力：接收时每到一帧就调 <code>PduR_CanTpCopyRxData()</code> 把这一段拷进上层缓冲，发送时每发一帧就调 <code>PduR_CanTpCopyTxData()</code> 从上层缓冲取一段（第 37 页）。所以“缓冲有多大”是 Dcm 的配置问题，“对方发得多快”才是 CanTp 的问题。</li>
+<li><strong>缓冲被“锁”的时间跨越整个传输。</strong>上层对 <code>PduR_CanTpStartOfReception()</code> 返回 <code>BUFREQ_OK</code>、或 <code>CanTp_Transmit()</code> 返回 <code>E_OK</code> 起，到收到 <code>PduR_CanTpRxIndication()</code> 或 <code>PduR_CanTpTxConfirmation()</code> 为止，上层不得读写这块缓冲（第 37 页）。很多“响应里混进了上一条请求的字节”的问题，就是有人在这段时间里改了缓冲。</li>
+<li><strong>Dcm 的“开始处理”晚于“收完”。</strong>Dcm 只在 <code>Dcm_TpRxIndication</code> 带着 <code>E_OK</code> 到来之后才把请求交给 DSD 检查；之前的 <code>Dcm_StartOfReception</code>、<code>Dcm_CopyRxData</code> 只是在接收数据。服务回调从未被调用，不能说明服务配置有错，先看传输是否完成。</li>
+</ul>
+
+<h2 id="cantp">四、CanTp：四种帧与分段</h2>
+<p>CanTp 实现 ISO 15765-2 的网络层（规范 §1 与需求追踪表，第 24 页）。它在 CAN 帧的数据区开头放一个“协议控制信息”（N_PCI），据此区分四种帧。规范图 7.2 给出了 N_PCI 的汇总（第 31 页，图为位图，文字未能提取），下表按 ISO 15765-2 的通行理解整理<span class="ev todo">待核实</span>：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>帧</th><th>N_PCI 高 4 位</th><th>携带的信息</th><th>经典 CAN（8 字节，正常寻址）可装载数据</th></tr></thead><tbody>
+<tr><td>单帧 SF</td><td>0</td><td>本帧数据长度 SF_DL</td><td>最多 7 字节</td></tr>
+<tr><td>首帧 FF</td><td>1</td><td>整条报文长度 FF_DL（12 位）</td><td>6 字节</td></tr>
+<tr><td>连续帧 CF</td><td>2</td><td>序号 SN（0–15 循环）</td><td>7 字节</td></tr>
+<tr><td>流控帧 FC</td><td>3</td><td>流状态 FS（继续发送 / 等待 / 溢出）、块大小 BS、最小间隔 STmin</td><td>不携带报文数据</td></tr>
+</tbody></table></div>
+<p>由此得到一个后面反复用到的公式：一条长度为 <var>L</var> 字节、超过 7 字节的报文，在经典 CAN、正常寻址下需要 1 个首帧和 <var>n</var><sub>CF</sub> = ⌈(<var>L</var> − 6) / 7⌉ 个连续帧。60 字节需要 ⌈54/7⌉ = 8 个连续帧；200 字节需要 ⌈194/7⌉ = 28 个连续帧。扩展寻址或混合寻址时，每帧第一个字节被目标地址 N_TA 或地址扩展 N_AE 占用（SWS_CanTp_00281，第 41 页），每帧可装数据各少 1 字节。</p>
+<p>CAN FD 改变的是“每帧能装多少”。规范 SWS_CanTp_00350（第 30 页）规定：接收方从第一帧的实际负载长度 CAN_DL 推出数据链路层长度 RX_DL——CAN_DL 不超过 8 时 RX_DL 取 8，超过 8 时 RX_DL 等于 CAN_DL。也就是说，一条连接采用 64 字节帧还是 8 字节帧，由发送方的第一帧决定，后续连续帧必须保持一致。按 ISO 15765-2：CAN FD 64 字节帧下，单帧使用 2 字节逃逸 PCI（首字节 <code>0x00</code>，次字节 8 位 <code>SF_DL</code>），最多装 <strong>62 字节</strong>；标准首帧（≤ 4095 B）2 字节 PCI 装 62 字节，长首帧（&gt; 4095 B）6 字节 PCI 装 58 字节；每个连续帧 1 字节 PCI 装 <strong>63 字节</strong><span class="ev ds">公开标准</span>。课堂板 HB-1 的诊断例子仍用经典帧：诊断仪通常以兼容性为先，这也让本篇的数字更容易复核。</p>
+<p>还有两条与寻址有关的规则：</p>
+<ul>
+<li><strong>功能寻址只允许单帧。</strong>SWS_CanTp_00092 规定功能寻址（1 对 n）只用单帧；SWS_CanTp_00093 规定，若以功能寻址的句柄出现多帧传输，CanTp 拒绝并上报运行时错误 <code>CANTP_E_INVALID_TATYPE</code>（第 41 页）。诊断仪用功能寻址广播“进入扩展会话”可以，用功能寻址发长报文不行。</li>
+<li><strong>一个 N-SDU 只绑定一个 L-SDU。</strong>SWS_CanTp_00035 规定，一个 CAN N-SDU 只能关联一个用于发送 SF、FF、FC、CF 的 L-SDU（第 41 页）。所以“请求走 0x7B2、响应走 0x7BA”这一对标识，在 CanTp 配置里是两个方向上的 N-SDU 各自引用自己的 N-PDU，流控帧则另有 <code>CanTpRxFcNPdu</code>、<code>CanTpTxFcNPdu</code> 引用。</li>
+</ul>
+<p>填充也属于 CanTp：<code>CanTpRxPaddingActivation</code>、<code>CanTpTxPaddingActivation</code> 决定未用满的帧是否补齐到 8 字节，<code>CanTpPaddingByte</code> 给出填充值。接收方若要求填充而收到短帧，CanTp 上报运行时错误 <code>CANTP_E_PADDING</code>（0x70，第 48 页）。诊断仪与 ECU 在填充设置上不一致时，表现往往是“单帧请求有响应、长请求失败”，因为不同帧型的长度检查时机不同。</p>
+
+<h2 id="timers">五、CanTp：六个计时器与流控</h2>
+<p>ISO 15765-2 给多帧传输定义了六个时间量，CanTp 规范逐个沿用（缩写表第 13 页）。记忆方法是：字母 A、B、C 表示“等什么”，s/r 表示“发送方/接收方”。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>量</th><th>谁计</th><th>从何时到何时</th><th>CanTp 配置参数（所在容器）</th><th>到期后果（CanTp 规范）</th></tr></thead><tbody>
+<tr><td>N_As</td><td>发送方</td><td>请求 CanIf 发任意一帧，到收到该帧的发送确认</td><td><code>CanTpNas</code>（<code>CanTpTxNSdu</code>）</td><td>以 <code>E_NOT_OK</code> 调 <code>PduR_CanTpTxConfirmation()</code>（SWS_CanTp_00310，第 36 页）</td></tr>
+<tr><td>N_Bs</td><td>发送方</td><td>首帧或一块最后一个连续帧发完、或收到“等待”流控后，到收到下一个流控帧</td><td><code>CanTpNbs</code>（<code>CanTpTxNSdu</code>）</td><td>中止发送，<code>E_NOT_OK</code>（SWS_CanTp_00315/00316，第 36 页）</td></tr>
+<tr><td>N_Cs</td><td>发送方</td><td>允许 CanTp 向上层要下一个连续帧数据的时间</td><td><code>CanTpNcs</code>（<code>CanTpTxNSdu</code>）</td><td>数据仍未就绪则中止，<code>E_NOT_OK</code>（SWS_CanTp_00280，第 36 页）</td></tr>
+<tr><td>N_Ar</td><td>接收方</td><td>请求发送流控帧，到收到它的发送确认</td><td><code>CanTpNar</code>（<code>CanTpRxNSdu</code>）</td><td>中止接收，<code>PduR_CanTpRxIndication(E_NOT_OK)</code>（SWS_CanTp_00311，第 33 页）</td></tr>
+<tr><td>N_Br</td><td>接收方</td><td>收到首帧或一块最后一个连续帧后，到请求发送下一个流控帧</td><td><code>CanTpNbr</code>（<code>CanTpRxNSdu</code>）</td><td>缓冲仍不够则再发一个“等待”流控并重装 N_Br（SWS_CanTp_00341，第 33 页）</td></tr>
+<tr><td>N_Cr</td><td>接收方</td><td>收到一个连续帧（块内非最后一个）或发出“继续”流控后，到收到下一个连续帧</td><td><code>CanTpNcr</code>（<code>CanTpRxNSdu</code>）</td><td>中止接收，<code>E_NOT_OK</code>（SWS_CanTp_00312/00313，第 34 页）</td></tr>
+</tbody></table></div>
+<p>这六个量并不独立。规范在两处转述了 ISO 15765-2 的性能要求：接收方 <b>(N_Br + N_Ar) &lt; 0.9 × N_Bs</b>（第 33 页），发送方 <b>(N_Cs + N_As) &lt; 0.9 × N_Cr</b>（第 35 页）。读法是：我方的“准备时间 + 发帧时间”必须明显短于对方愿意等的时间。<code>CanTpNbr</code> 的参数说明也直接写成“(N_Br + N_Ar) 的性能要求值”（第 84 页），而不是一个超时——它是 CanTp 自己约束自己的上限。</p>
+<figure class="diagram inline-svg" role="img" aria-label="多帧接收时序图：诊断仪发首帧，HB-1 在 N_Br 内回继续发送流控帧（块大小 8，最小间隔 1 毫秒），诊断仪按最小间隔发 8 个连续帧，HB-1 在每个连续帧之间监视 N_Cr，一块结束后若缓冲不足则发等待流控，最多 WFTmax 次，缓冲就绪后再发继续流控；诊断仪一侧在每次等待流控时监视 N_Bs">
+<svg viewBox="0 0 900 400" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="d6c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#70d5d0"/></marker><marker id="d6d" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#f2c18b"/></marker></defs>
+<rect width="900" height="400" fill="#0d1726"/>
+<g font-size="13" fill="#dfe8f1">
+<text x="70" y="28" fill="#b9c8ff">诊断仪（发送方）</text><text x="640" y="28" fill="#b9c8ff">HB-1 CanTp（接收方）</text>
+<line x1="130" y1="40" x2="130" y2="390" stroke="#4a5d78" stroke-dasharray="4 4"/><line x1="700" y1="40" x2="700" y2="390" stroke="#4a5d78" stroke-dasharray="4 4"/>
+<line x1="130" y1="60" x2="698" y2="74" stroke="#70d5d0" marker-end="url(#d6c)"/><text x="330" y="60">FF（FF_DL = 200，6 字节数据）</text>
+<rect x="706" y="74" width="10" height="34" fill="#f2c18b" opacity=".6"/><text x="722" y="96" font-size="12">N_Br：StartOfReception → 判断缓冲</text>
+<line x1="698" y1="110" x2="132" y2="124" stroke="#f2c18b" marker-end="url(#d6d)"/><text x="300" y="112">FC(CTS, BS = 8, STmin = 1 ms)</text>
+<rect x="116" y="124" width="10" height="16" fill="#70d5d0" opacity=".6"/><text x="20" y="138" font-size="12">N_Bs 停止</text>
+<line x1="130" y1="146" x2="698" y2="158" stroke="#70d5d0" marker-end="url(#d6c)"/><text x="330" y="146">CF SN=1</text>
+<line x1="130" y1="170" x2="698" y2="182" stroke="#70d5d0" marker-end="url(#d6c)"/><text x="330" y="170">CF SN=2 … （间隔 ≥ STmin）</text>
+<rect x="706" y="158" width="10" height="24" fill="#8fe3c5" opacity=".6"/><text x="722" y="176" font-size="12">每帧重启 N_Cr</text>
+<line x1="130" y1="200" x2="698" y2="212" stroke="#70d5d0" marker-end="url(#d6c)"/><text x="330" y="200">CF SN=8（本块最后一帧）</text>
+<rect x="706" y="212" width="10" height="40" fill="#f2c18b" opacity=".6"/><text x="722" y="232" font-size="12">缓冲不够下一块 → N_Br 内</text><text x="722" y="248" font-size="12">反复 CopyRxData(长度 0)</text>
+<line x1="698" y1="256" x2="132" y2="268" stroke="#f2c18b" marker-end="url(#d6d)"/><text x="330" y="256">FC(WAIT)（最多 CanTpRxWftMax 个）</text>
+<rect x="116" y="268" width="10" height="44" fill="#70d5d0" opacity=".6"/><text x="12" y="294" font-size="12">重启 N_Bs</text>
+<line x1="698" y1="312" x2="132" y2="324" stroke="#f2c18b" marker-end="url(#d6d)"/><text x="330" y="312">FC(CTS) → 下一块 8 个 CF</text>
+<line x1="130" y1="344" x2="698" y2="356" stroke="#70d5d0" marker-end="url(#d6c)"/><text x="330" y="344">… 最后一个 CF</text>
+<text x="560" y="384" font-size="12">PduR_CanTpRxIndication(E_OK)</text>
+</g></svg>
+<figcaption>图 2：多帧接收与流控的时序（经典 CAN，正常寻址）。简化图；依据 CanTp 规范 §7.3.1、图 7.5（第 33–39 页）。BS、STmin 为<span class="ev hyp">假想示例</span>，帧间距未按比例。</figcaption></figure>
+<p>流控的三个参数各有归属，这是最容易配反的地方：</p>
+<ul>
+<li><strong>BS 和 STmin 由接收方定，写进接收方发出的流控帧。</strong>CanTp 规范把 <code>CanTpBs</code>、<code>CanTpSTmin</code>、<code>CanTpRxWftMax</code> 都放在 <code>CanTpRxNSdu</code> 容器里（第 83–87 页），即 HB-1 作为接收方时告诉诊断仪“每块最多发几帧、两帧之间至少隔多久”。HB-1 发响应时，这两个值来自诊断仪的流控帧，与 HB-1 自己的 <code>CanTpSTmin</code> 无关。</li>
+<li><strong>BS 是上限，不是承诺。</strong>SWS_CanTp_00091 注明，BS 只是最大值，CanTp 可以因缓冲长度在这个上限内调小（第 40 页）。图 7.5 的例子正是：上层只给 25 字节缓冲，CanTp 就把块切小，并在缓冲不足时发“等待”流控（第 39 页）。</li>
+<li><strong>“等待”流控有次数上限。</strong>SWS_CanTp_00223：连续发出 WFTmax 个等待流控后，接收方不再发流控、直接中止；对方会因 N_Bs 到期而中止发送（第 33 页）。<code>CanTpRxWftMax</code> 的说明强调它“是本节点的本地量，不在流控帧中传送”（第 86 页）。</li>
+<li><strong>接收方在 N_Br 期间轮询上层。</strong>SWS_CanTp_00222：N_Br 运行期间，每次主函数都以长度 0、空指针调一次 <code>PduR_CanTpCopyRxData()</code>，只为问“现在缓冲有多少”（第 33 页）。这也是为什么 Dcm 的 <code>Dcm_CopyRxData</code> 要能接受零长度调用。</li>
+</ul>
+<p>STmin 的取值编码在 ISO 15765-2 中明确定义：<code>0x00–0x7F</code> 表示 0–127 ms，<code>0xF1–0xF9</code> 表示 100–900 µs（即 <code>(STmin − 0xF0) × 100 µs</code>），其余保留值接收方按 127 ms（<code>0x7F</code>）处理<span class="ev ds">公开标准</span>；CanTp 规范的配置参数 <code>CanTpSTmin</code> 用的是以秒为单位的浮点数（第 87 页），换算由配置工具或实现完成。还要注意一个工程事实：多数实现由 <code>CanTp_MainFunction</code> 计时，STmin 的实际最小分辨率不会小于主函数周期。STmin 配 1 ms、主函数 2 ms 时，连续帧实际间隔会是 2 ms 的整数倍——这不违反标准（STmin 是“至少”），但会让传输比纸面估算慢。连续帧是在主函数里发还是在上一帧发送确认的上下文里立即发，规范没有强制，属于实现差异<span class="ev todo">待核实</span>。</p>
+<p>CanTp 的错误上报分两类（§7.4，第 47–48 页）：开发错误如 <code>CANTP_E_PARAM_POINTER</code>（0x03）、<code>CANTP_E_UNINIT</code>（0x20）、<code>CANTP_E_INVALID_TX_ID</code>（0x30）、<code>CANTP_E_INVALID_RX_ID</code>（0x40）；运行时错误包括 <code>CANTP_E_PADDING</code>（0x70）、<code>CANTP_E_INVALID_TATYPE</code>（0x90）、<code>CANTP_E_OPER_NOT_SUPPORTED</code>（0xA0）、<code>CANTP_E_COM</code>（0xB0）、<code>CANTP_E_RX_COM</code>（<code>0xC0</code>，接收侧 Ar/Br/Cr 超时）、<code>CANTP_E_TX_COM</code>（<code>0xD0</code>，发送侧 As/Bs/Cs 超时）<span class="ev ds">AUTOSAR 规范</span>。规范内部有一处措辞不一致：SWS_CanTp_00229 说计时器超时“上报开发错误 <code>CANTP_E_RX_COM</code>/<code>CANTP_E_TX_COM</code>”，而这两个错误码却列在运行时错误表里（第 48 页）。实现会选其中一种通道上报到 Det，排查时两种都要看。</p>
+
+<h2 id="pdur">六、PduR：传输协议路由</h2>
+<p>PduR 对诊断做的事很少，但必须做对。它为每个下层传输模块提供一组同名但带模块前缀的接口，规范里用占位符写成 <code>PduR_&lt;User:LoTp&gt;…</code>，对 CanTp 就是 <code>PduR_CanTp…</code>：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>接口（PduR 规范写法）</th><th>服务号</th><th>同步 / 可重入</th><th>返回</th><th>转给 Dcm 的</th></tr></thead><tbody>
+<tr><td><code>BufReq_ReturnType PduR_&lt;User:LoTp&gt;StartOfReception(PduIdType id, const PduInfoType* info, PduLengthType TpSduLength, PduLengthType* bufferSizePtr)</code></td><td>0x46</td><td>同步 / 可重入</td><td><code>BUFREQ_OK</code>、<code>BUFREQ_E_NOT_OK</code>、<code>BUFREQ_E_OVFL</code></td><td><code>Dcm_StartOfReception</code></td></tr>
+<tr><td><code>BufReq_ReturnType PduR_&lt;User:LoTp&gt;CopyRxData(PduIdType id, const PduInfoType* info, PduLengthType* bufferSizePtr)</code></td><td>0x44</td><td>同步 / 可重入</td><td><code>BUFREQ_OK</code>、<code>BUFREQ_E_NOT_OK</code></td><td><code>Dcm_CopyRxData</code></td></tr>
+<tr><td><code>void PduR_&lt;User:LoTp&gt;RxIndication(PduIdType id, Std_ReturnType result)</code></td><td>0x45</td><td>同步 / 可重入</td><td>无</td><td><code>Dcm_TpRxIndication</code></td></tr>
+<tr><td><code>BufReq_ReturnType PduR_&lt;User:LoTp&gt;CopyTxData(PduIdType id, const PduInfoType* info, const RetryInfoType* retry, PduLengthType* availableDataPtr)</code></td><td>0x43</td><td>同步 / 可重入</td><td><code>BUFREQ_OK</code>、<code>BUFREQ_E_BUSY</code>、<code>BUFREQ_E_NOT_OK</code></td><td><code>Dcm_CopyTxData</code></td></tr>
+<tr><td><code>void PduR_&lt;User:LoTp&gt;TxConfirmation(PduIdType id, Std_ReturnType result)</code></td><td>0x48</td><td>同步 / 可重入</td><td>无</td><td><code>Dcm_TpTxConfirmation</code></td></tr>
+<tr><td><code>Std_ReturnType PduR_&lt;User:Up&gt;Transmit(PduIdType TxPduId, const PduInfoType* PduInfoPtr)</code>（对 Dcm 即 <code>PduR_DcmTransmit</code>）</td><td>0x49</td><td>同步 / 同一 PduId 不可重入</td><td><code>E_OK</code>、<code>E_NOT_OK</code></td><td>反方向：转给 <code>CanTp_Transmit</code></td></tr>
+</tbody></table></div>
+<p>（PduR 规范第 76–83 页；参数列表照各 API 表与 CanTp 规范中对应调用的写法核对。）</p>
+<p>PduR 规范 §7.1.2.2 描述的“1:1 路由”就是诊断的标准情形：首帧或单帧到达时，传输模块先调 StartOfReception，PduR 立即转给唯一的上层；之后每段数据走 CopyRxData，最后一段之后走 RxIndication（SWS_PduR_00673，第 40 页附近）。PduR 在这里不缓存整条报文，缓冲由 Dcm 提供。只有网关场景（把一条 TP 报文从一条总线转到另一条）才需要 PduR 自己的缓冲，并可能用 <code>PduRTpThreshold</code> 在收满之前就开始向目标总线转发（“边收边转”，第 51–54 页）。HB-1 不做诊断网关，所以它的 PduR 配置里每条诊断路由路径（<code>PduRRoutingPath</code>）只有一个 <code>PduRSrcPdu</code> 和一个 <code>PduRDestPdu</code>。</p>
+<p>一个常见的配置坑：PduR 的路由路径、CanTp 的 N-SDU、Dcm 的 <code>DcmDslProtocolRxPduId</code> 三者是靠“引用同一个全局 PDU 对象”连起来的，生成后变成各自模块内的数字句柄。三个模块里的数字往往不同，看日志时不能用“都是 3 号”来判断是同一条路由，要回到生成的映射表逐级对照。</p>
+
+<h2 id="dcmrx">七、Dcm 接收：四个回调与缓冲</h2>
+<p>Dcm 对下的六个接口签名与 PduR 那一组一一对应（Dcm 规范 §8，第 239–243 页）：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>Dcm 接口</th><th>服务号</th><th>关键返回值及含义</th></tr></thead><tbody>
+<tr><td><code>Dcm_StartOfReception(PduIdType id, const PduInfoType* info, PduLengthType TpSduLength, PduLengthType* bufferSizePtr)</code></td><td>0x46</td><td><code>BUFREQ_OK</code>：接受连接，<code>bufferSizePtr</code> 报可用缓冲（CanTp 据此算块大小）；<code>BUFREQ_E_NOT_OK</code>：拒绝；<code>BUFREQ_E_OVFL</code>：没有这么大的缓冲</td></tr>
+<tr><td><code>Dcm_CopyRxData(PduIdType id, const PduInfoType* info, PduLengthType* bufferSizePtr)</code></td><td>0x44</td><td><code>BUFREQ_OK</code>：已拷贝；<code>BUFREQ_E_NOT_OK</code>：出错未拷贝</td></tr>
+<tr><td><code>Dcm_TpRxIndication(PduIdType id, Std_ReturnType result)</code></td><td>0x45</td><td>无返回；<code>result</code> 为 <code>E_OK</code> 才代表报文完整</td></tr>
+<tr><td><code>Dcm_CopyTxData(PduIdType id, const PduInfoType* info, const RetryInfoType* retry, PduLengthType* availableDataPtr)</code></td><td>0x43</td><td><code>BUFREQ_OK</code>：按要求拷完；<code>BUFREQ_E_BUSY</code>：数据暂不够（分页缓冲时常见）；<code>BUFREQ_E_NOT_OK</code>：未拷贝</td></tr>
+<tr><td><code>Dcm_TpTxConfirmation(PduIdType id, Std_ReturnType result)</code></td><td>0x48</td><td>响应传输的最终结果</td></tr>
+<tr><td><code>Dcm_TxConfirmation(PduIdType TxPduId, Std_ReturnType result)</code></td><td>0x40</td><td>经接口模块（非 TP）发送的报文的确认，用于周期响应等</td></tr>
+</tbody></table></div>
+<p>Dcm 在 <code>Dcm_StartOfReception</code> 这一步就做了不少决定，规范 §7.4.4.2.1 列了几条（第 64 页）：</p>
+<ul>
+<li>请求长度大于 Dcm 缓冲时返回 <code>BUFREQ_E_OVFL</code>（SWS_Dcm_00444）。CanTp 收到首帧时遇到这个返回值，会回一个“溢出”流控帧并中止（SWS_CanTp_00318，第 32 页），诊断仪看到的就是 FC(OVFLW)；</li>
+<li><code>TpSduLength</code> 为 0 时返回 <code>BUFREQ_E_NOT_OK</code>（SWS_Dcm_00642）；</li>
+<li>正在处理一条请求时，同一连接上的新请求一律 <code>BUFREQ_E_NOT_OK</code>（SWS_Dcm_00557）。唯一例外是并发的“保持会话”请求（TesterPresent）：返回 <code>BUFREQ_OK</code> 但不处理，因为正在处理的请求已经在刷新会话计时；</li>
+<li>不同连接上的新请求如何处理取决于 <code>DcmDslDiagRespOnSecondDeclinedRequest</code>：为 FALSE 时直接 <code>BUFREQ_E_NOT_OK</code>（SWS_Dcm_00790）；为 TRUE 时先接收，再回 NRC 0x21“忙，请重试”（SWS_Dcm_00788/00789）。</li>
+</ul>
+<p>注意 CanTp 对 StartOfReception 三种“不行”的反应各不相同（SWS_CanTp_00081/00318/00353/00339，第 32 页）：首帧遇到 <code>BUFREQ_E_NOT_OK</code> 时，CanTp 不发流控、也不调 RxIndication，对方只能等 N_Bs 到期；遇到 <code>BUFREQ_E_OVFL</code> 时，首帧回溢出流控、单帧直接中止；返回 <code>BUFREQ_OK</code> 但缓冲连已收到的数据都装不下时，中止并以 <code>E_NOT_OK</code> 调 RxIndication。所以“第二台诊断仪看到的是 FC(OVFLW)、还是对方 N_Bs 超时、还是 NRC 0x21”，直接暴露了 Dcm 的哪条规则在起作用。</p>
+
+<h2 id="dcm">八、Dcm 内部：DSL、DSD、DSP</h2>
+<p>Dcm 规范把模块分成三个功能子模块（§7.4–§7.6）。它们不一定对应三个源文件，但职责边界非常清楚：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>子模块</th><th>负责</th><th>规范依据</th></tr></thead><tbody>
+<tr><td>DSL（诊断会话层）</td><td>与 PduR 交换报文；会话状态与会话超时；应用层计时（P2、P2*）和“请稍候”响应；连接管理与并发请求；认证状态；通知 ComM 保持通信</td><td>§7.4.2–§7.4.3，第 61 页；SWS_Dcm_00030 要求 DSL 符合 ISO 14229-1、ISO 14229-2 与 ISO 15765-3 的网络无关部分</td></tr>
+<tr><td>DSD（诊断服务分发）</td><td>检查请求是否有效（服务是否支持、会话、安全级别、认证、模式规则），抑制肯定响应，把请求交给 DSP 或外部模块，跟踪处理进度</td><td>§7.5.1，第 86 页；§7.5.4，第 90–95 页</td></tr>
+<tr><td>DSP（诊断服务处理）</td><td>具体实现各项 UDS 服务：读写数据标识符、例程控制、读故障码等；向应用或其他 BSW（如 Dem）取数</td><td>§7.6，第 101 页起</td></tr>
+</tbody></table></div>
+<p>DSD 对每条请求做的检查有固定顺序。SWS_Dcm_01535 规定，只有以下检查依次全部通过，请求才会被执行（第 92–93 页）：</p>
+<ol>
+<li>整车厂许可（调用整车厂接口的指示操作）；</li>
+<li>服务标识符是否在当前激活的服务表里——不在则回 NRC 0x11（SWS_Dcm_00197，第 91 页）；</li>
+<li>按当前认证状态检查服务访问权限（仅在配置了 <code>DcmDspAuthentication</code> 时，SWS_Dcm_01537）；</li>
+<li>诊断会话；</li>
+<li>服务的安全访问级别；</li>
+<li>供应商许可（调用供应商接口的指示操作）；</li>
+<li>服务标识符的模式规则。</li>
+</ol>
+<p>任何一步失败就停止并发送对应的否定响应（SWS_Dcm_00827 要求 NRC 检查顺序符合 ISO 14229-1，第 88 页）。这个顺序有直接的排障价值：同一条请求在默认会话下收到“服务不支持”还是“当前会话不支持”，说明问题分别在服务表和会话配置两处。</p>
+<p>DSD 还处理两个细节：</p>
+<ul>
+<li><strong>抑制肯定响应。</strong>带子功能的服务，若请求的子功能字节最高位（suppressPosRspMsgIndicationBit）为 1，DSD 不发肯定响应并把该位屏蔽掉（SWS_Dcm_00200/00201，第 92 页）。但一旦进入“请稍候”流程，必须清掉这一位并给出最终响应（SWS_Dcm_00203）——因为诊断仪已经被告知“在处理”，就必须等到结果。</li>
+<li><strong>功能寻址下的否定响应抑制。</strong>功能寻址时，DSD 对 NRC 0x11、0x12、0x31、0x7E、0x7F 不发否定响应（§7.5.2.3，第 88 页）。所以诊断仪广播一条某些节点不支持的服务时，总线上安静是正常的。</li>
+</ul>
+<p>服务处理可以是同步也可以是异步。异步时，服务接口第一次以 <code>DCM_INITIAL</code> 调用（SWS_Dcm_00732，第 91 页）；若返回 <code>DCM_E_PENDING</code>，Dcm 在后续主函数中以 <code>DCM_PENDING</code> 再调，直到不再返回 <code>DCM_E_PENDING</code>（SWS_Dcm_00530，第 60 页）；若返回 <code>DCM_E_FORCE_RCRRP</code>，Dcm 先发一个 NRC 0x78，确认发出后再以 <code>DCM_FORCE_RCRRP_OK</code> 调用（SWS_Dcm_00528，第 60 页）；超时或被抢占时以 <code>DCM_CANCEL</code> 调用，让应用收尾（SWS_Dcm_00735，第 92 页）。服务返回 <code>DCM_E_PENDING</code> 期间，Dcm 不接受同优先级或更低优先级的新请求（SWS_Dcm_00733）。</p>
+
+<h2 id="timing">九、响应时间：P2、P2* 与 NRC 0x78</h2>
+<p>诊断仪发出请求后，只愿意等一段有限的时间。ISO 14229 把服务器“开始响应”的上限叫 P2<sub>server</sub>，把发出“请稍候”之后的上限叫 P2*<sub>server</sub>。Dcm 规范用每个会话行上的两个参数表达它们：<code>DcmDspSessionP2ServerMax</code> 和 <code>DcmDspSessionP2StarServerMax</code>，单位为秒，并且“这个值会在会话控制服务的响应里报告给诊断仪”（配置说明，第 653 页）。</p>
+<p>SWS_Dcm_00024 是这一节的核心（第 69 页）：如果应用或 DSP 能完成请求，但需要更多时间，DSL 在到达 <b>P2ServerMax − DcmTimStrP2ServerAdjust</b> 时发出 NRC 0x78（请求已正确接收，响应待定）；之后每到 <b>P2StarServerMax − DcmTimStrP2StarServerAdjust</b> 再发一次。两个 <code>Adjust</code> 参数是给“Dcm 决定发 0x78”到“帧真正上总线”之间的软件与传输延迟留的余量。</p>
+<p>三条配套规则：</p>
+<ul>
+<li>0x78 从独立的缓冲发出（SWS_Dcm_00119），不覆盖应用正在准备的响应数据；</li>
+<li>一个请求最多发多少次 0x78 由 <code>DcmDslDiagRespMaxNumRespPend</code> 限制；不配置则无限（SWS_Dcm_01567，第 69 页）。达到上限后，Dcm 按 <code>SWS_Dcm_00120</code> 取消服务处理（以 <code>DCM_CANCEL</code> 通知应用）并向诊断仪发送否定响应 <strong>NRC <code>0x10</code>（<code>generalReject</code>）</strong><span class="ev ds">AUTOSAR 规范</span>；</li>
+<li>计时的分辨率是 Dcm 主函数周期 <code>DcmTaskTime</code>。P2 预算里必须扣除一个主函数周期的不确定性，否则“偶尔超时”几乎必然出现。</li>
+</ul>
+<p>会话本身也有超时。非默认会话下，若在 S3<sub>server</sub> 时间内没有收到任何诊断请求，DSL 退回默认会话，并通过 <code>SchM_Switch_&lt;bsnp&gt;_DcmDiagnosticSessionControl(RTE_MODE_DcmDiagnosticSessionControl_DEFAULT_SESSION)</code> 通知模式切换（SWS_Dcm_00140，第 76 页）。这就是诊断仪在长时间操作期间周期发送“保持会话”请求的原因。ISO 14229-2 规定的 <strong>S3<sub>server</sub> 默认值为 5000 ms</strong>（默认 P2<sub>server</sub> 常为 50 ms，P2*<sub>server</sub> 常为 5000 ms）<span class="ev ds">公开标准</span>。</p>
+<p>Dcm 还管“诊断期间网络别睡”。收到诊断请求或进入非默认会话时，Dcm 进入“活动”诊断状态，并在每次请求时调用 <code>ComM_DCM_ActiveDiagnostic(NetworkId)</code>；回到默认会话且请求处理完毕后，调用 <code>ComM_DCM_InactiveDiagnostic(NetworkId)</code>（SWS_Dcm_01373–01377，第 86 页）。这条链接到 <a href="a11.html#comm">a11 的 ComM</a>：诊断活动是 ComM 保持完整通信的一个理由，与应用的通信请求并列。应用可以用 <code>Dcm_SetActiveDiagnostic(boolean active)</code>（服务号 0x56，第 238 页）关闭这种行为，让 Dcm 不再调用 <code>ComM_DCM_ActiveDiagnostic</code>。</p>
+
+<h2 id="session">十、会话、安全访问与认证：只讲框架</h2>
+<div class="warnbox"><strong>边界：</strong>本节只讲标准规定的状态与计数框架。任何具体的种子/密钥算法、密钥长度与内容、安全级别划分、解锁或刷写流程都不在本篇范围内，也不能从芯片带加密引擎推断出“诊断授权已经安全”。见 <a href="a07.html">a07 密码与 HSM</a>。</div>
+<p><strong>会话。</strong>DSL 保存当前激活的会话（SWS_Dcm_00022，第 73 页），对外提供 <code>Dcm_GetSesCtrlType(Dcm_SesCtrlType* SesCtrlType)</code>（服务号 0x06，第 237 页），其值就是会话控制请求里的 diagnosticSessionType。应用或 BSW 可调用 <code>Dcm_ResetToDefaultSession()</code>（0x2a，第 237 页）强制回到默认会话，例如电源模式改变时。每个会话在 <code>DcmDspSessionRow</code> 里定义自己的会话级别和 P2/P2*；服务表里每个服务通过会话引用声明“在哪些会话里可用”。</p>
+<p><strong>安全访问。</strong>标准规定的是“状态 + 计数 + 延时”框架：</p>
+<ul>
+<li>当前安全级别可用 <code>Dcm_GetSecurityLevel(Dcm_SecLevelType* SecLevel)</code>（0x0d，第 236 页）读取。规范给出了从诊断仪请求的 SecurityAccessType 到级别的换算：<b>SecurityLevel = (SecurityAccessType + 1) / 2</b>，即请求种子的奇数子功能 2n−1 对应级别 n。</li>
+<li>每个安全级别（<code>DcmDspSecurityRow</code>）可配置失败尝试次数上限 <code>DcmDspSecurityNumAttDelay</code> 和延时 <code>DcmDspSecurityDelayTime</code>；达到上限后启动延时，期间拒绝请求。</li>
+<li>启用 <code>DcmDspSecurityAttemptCounterEnabled</code> 时，计数可以跨复位保存：初始化时调用应用的 <code>Xxx_GetSecurityAttemptCounter</code> 读回计数（SWS_Dcm_01154，第 72 页），读取失败则按上限处理（SWS_Dcm_01156），读回值已达上限时启动 <code>DcmDspSecurityDelayTimeOnBoot</code> 与 <code>DcmDspSecurityDelayTime</code> 中较大者的延时（SWS_Dcm_01355，第 73 页）。计数读回完成之前，任何请求种子都回 NRC 0x22（SWS_Dcm_01354）。</li>
+<li>成功的发送密钥请求清零该级别的计数（SWS_Dcm_01357，第 73 页）。</li>
+</ul>
+<p>这个框架的价值在于防暴力尝试：计数若只存在 RAM 里，攻击者每次失败后让 ECU 复位就能绕过延时。至于种子怎样生成、密钥怎样比对，规范只规定了接口（<code>DcmDspSecurityGetSeedFnc</code>、<code>DcmDspSecurityCompareKeyFnc</code> 等由应用实现），算法与密钥管理属于产品安全设计。</p>
+<p><strong>认证。</strong>R22-11 的 Dcm 支持 ISO 14229-1:2018 的认证服务（0x29）：DSL 为每个连接维护认证状态（§7.4.2，第 61 页），DSD 在配置了 <code>DcmDspAuthentication</code> 时按“角色 + 白名单”检查服务访问权（SWS_Dcm_01537–01542，第 93–94 页）。去认证状态下使用 <code>DcmDspAuthenticationDeauthenticatedRoleRef</code> 配置的默认角色；应用可用 <code>Dcm_SetDeauthenticatedRole(uint16 connectionId, Dcm_AuthenticationRoleType deauthenticatedRole)</code>（0x79，第 236 页）按连接修改它，但这个设置不跨复位保留（SWS_Dcm_01489，第 76 页）。非默认会话下 S3 超时会让连接退回去认证状态（SWS_Dcm_01483，第 75 页）。证书校验需要密码服务，经 Csm 完成，属于 a07 的话题。</p>
+
+<h2 id="chip">十一、落到 CYT2BL：哪些是芯片的事</h2>
+<p>诊断栈从 CanTp 往上都是纯软件，芯片只在最底下一层出现。但这一层决定了上面几个计时器能不能守住。对照 <a href="../chip/c08.html">c08 CAN FD</a> 的内容，有五点与诊断直接相关：</p>
+<ol>
+<li><strong>接收过滤落到消息 RAM。</strong>诊断请求标识（物理寻址与功能寻址）要在 M_CAN 的标准标识过滤器里放行，进入专用接收缓冲或接收 FIFO（见 <a href="../chip/c08.html#mram">c08 第五节</a>）。功能寻址标识往往与其他节点共享，过滤器写错时“物理请求有响应、功能请求没反应”是典型现象。CanIf 的硬件接收对象（HRH）怎样映射到这些缓冲，见 <a href="a03.html#hoh">a03 第六节</a>。</li>
+<li><strong>发送确认的时刻决定 N_As。</strong>N_As 从 CanTp 请求发送算到 CanIf 回调发送确认。确认来自 M_CAN 的发送完成中断或主函数轮询（<a href="a03.html#mode">a03 第七节</a>）。轮询模式下，确认延迟最多一个 <code>Can_MainFunction_Write</code> 周期；总线负载高、诊断响应标识优先级低时，仲裁等待也算在 N_As 里。</li>
+<li><strong>接收指示可能在中断上下文。</strong>CanTp 规范第 30 页注明：接收指示可按 CanIf 配置在中断上下文中执行。这意味着 <code>CanTp_RxIndication</code> → <code>PduR_CanTpCopyRxData</code> → <code>Dcm_CopyRxData</code> 这条链可能跑在中断里，Dcm 的拷贝函数必须短，并与主函数对缓冲的访问互斥。</li>
+<li><strong>收发器模式是前提。</strong>CANB 的独立收发器 STB 脚、CANA 的 SBC 内置收发器都必须处在正常模式，诊断帧才能上总线。诊断请求本身也可能是唤醒源（<a href="a11.html#wakeup">a11 第九节</a>）。</li>
+<li><strong>消息 RAM 的 ECC 错误是故障源。</strong>CAN 报文 RAM 的可纠正与不可纠正 ECC 错误进入故障表第 80–83 号（见 <a href="../chip/c15.html#fault">c15 故障结构</a>）。这类事件怎样变成一条诊断记录，是 <a href="a13.html">a13</a> 的内容。</li>
+</ol>
+<p>反过来，芯片<b>不做</b>的事同样要说清：M_CAN 没有任何 ISO 15765-2 硬件支持，不会自动回流控帧、不会按 STmin 发连续帧、也不会重组报文。“控制器支持的最高数据相位速率”“FD 帧 64 字节”这类芯片指标，不能直接写成诊断吞吐量——吞吐量由 STmin、BS、对方反应时间和 CanTp 调度共同决定，下面的算例会显示它们往往比总线速率更重要。</p>
+
+<h2 id="hb1">十二、课堂板 HB-1：两条总线、一个 Dcm</h2>
+<div class="board-card">
+<h3>假想诊断配置一览 <span class="ev board">假想板卡</span><span class="ev hyp">假想示例</span></h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>层</th><th>总线 B（CANB，CAN1_0，P14.0/P14.1）</th><th>总线 A（CANA，CAN0_0，P8.0/P8.1）</th></tr></thead><tbody>
+<tr><td>物理寻址请求 / 响应标识</td><td>0x7B2 / 0x7BA</td><td>0x7B4 / 0x7BC</td></tr>
+<tr><td>功能寻址请求标识</td><td>0x7DF（仅单帧）</td><td>0x7DF（仅单帧）</td></tr>
+<tr><td>帧格式与速率</td><td>经典 CAN，250 kbit/s</td><td>经典 CAN，250 kbit/s</td></tr>
+<tr><td>CanTp 接收侧（HB-1 作接收方）</td><td colspan="2"><code>CanTpBs</code> = 8，<code>CanTpSTmin</code> = 0.001 s，<code>CanTpRxWftMax</code> = 4，<code>CanTpNar</code> = 0.07 s，<code>CanTpNbr</code> = 0.02 s，<code>CanTpNcr</code> = 0.15 s</td></tr>
+<tr><td>CanTp 发送侧（HB-1 作发送方）</td><td colspan="2"><code>CanTpNas</code> = 0.07 s，<code>CanTpNbs</code> = 0.15 s，<code>CanTpNcs</code> = 0.02 s；填充启用，填充值 0xCC；<code>CanTpMainFunctionPeriod</code> = 0.002 s</td></tr>
+<tr><td>Dcm 连接</td><td>连接 B：主连接，引用总线 B 的接收/发送 PDU</td><td>连接 A：同一协议行下的第二个连接</td></tr>
+<tr><td>Dcm 公共</td><td colspan="2">一个 UDS 协议行；诊断缓冲 256 字节；<code>DcmTaskTime</code> = 0.005 s；默认会话 P2 = 0.04 s、P2* = 4.5 s；<code>DcmTimStrP2ServerAdjust</code> = 0.008 s、<code>DcmTimStrP2StarServerAdjust</code> = 0.3 s；<code>DcmDslDiagRespMaxNumRespPend</code> = 8；<code>DcmDslDiagRespOnSecondDeclinedRequest</code> = TRUE</td></tr>
+</tbody></table></div>
+</div>
+<p>先检查这组数字自身是否自洽：</p>
+<ul>
+<li>接收侧性能要求 (N_Br + N_Ar) = 20 + 70 = 90 ms，要小于诊断仪 N_Bs 的 0.9 倍。诊断仪的 N_Bs 由诊断仪决定，HB-1 无法配置；按 ISO 15765-2 规定，N_Bs 与 N_Cr 的标准默认最大值均为 <strong>1000 ms</strong><span class="ev ds">公开标准</span>。只要诊断仪 N_Bs 不小于 100 ms，这组数就成立。</li>
+<li>发送侧 (N_Cs + N_As) = 20 + 70 = 90 ms &lt; 0.9 × 诊断仪 N_Cr，同理。</li>
+<li><code>CanTpNbr</code> = 20 ms 远大于 CanTp 主函数周期 2 ms，留出了“Dcm 腾缓冲”的时间；若改成 1 ms，N_Br 会在第一次主函数调度之前就到期，CanTp 只能立刻发“等待”流控，白白浪费一次 WFTmax 配额。</li>
+<li><code>DcmTimStrP2ServerAdjust</code> = 8 ms 大于 <code>DcmTaskTime</code> 5 ms 加一帧发送时间 0.54 ms，说明 Dcm 即使在最坏相位才发现“要超时”，0x78 仍能在 40 ms 之内上总线。</li>
+</ul>
+<p><strong>两条总线共享一个 Dcm 的后果。</strong>Dcm 一次只处理一条请求（同一协议行）。总线 B 上的长写请求正在接收时，总线 A 上来了一条新请求：由于 <code>DcmDslDiagRespOnSecondDeclinedRequest</code> = TRUE，Dcm 对 A 的 <code>Dcm_StartOfReception</code> 返回 <code>BUFREQ_OK</code>，收下后回 NRC 0x21（SWS_Dcm_00788/00789）。若把它设为 FALSE，A 上的诊断仪会看到：单帧请求石沉大海，多帧请求的首帧没有流控（CanTp 收到 <code>BUFREQ_E_NOT_OK</code> 后不发流控，SWS_CanTp_00081），只能等自己的 N_Bs 到期。两种行为都符合标准，选哪种是系统需求问题；但无论选哪种，都要在测试报告里写明，否则“偶发无响应”会被当成通信故障去查。</p>
+<p><strong>功能寻址的单帧约束。</strong>0x7DF 上只允许单帧，所以 HB-1 的功能寻址只用于会话切换、保持会话这类短请求。若诊断仪用功能寻址发了一条超过 7 字节的请求，CanTp 拒绝并上报 <code>CANTP_E_INVALID_TATYPE</code>（SWS_CanTp_00093），Dcm 什么也看不到。</p>
+<p><strong>诊断与网络管理。</strong>诊断仪在 HB-1 睡眠时发请求，总线 B 的收发器检测到总线活动并唤醒 MCU（a11 第九节）；Dcm 收到第一条请求后进入“活动”诊断状态，调用 <code>ComM_DCM_ActiveDiagnostic</code> 让 ComM 保持完整通信。诊断仪停止发送、HB-1 在 S3 超时后回到默认会话，Dcm 调用 <code>ComM_DCM_InactiveDiagnostic</code>，ComM 才可能放行睡眠。若 HB-1 在诊断期间睡着了，先查这条链有没有被 <code>Dcm_SetActiveDiagnostic(FALSE)</code> 关掉。</p>
+
+<h2 id="vendor">十三、标准与供应商实现的边界</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>问题</th><th>标准规定了什么</th><th>依实现而定（逐项核实）</th></tr></thead><tbody>
+<tr><td>连续帧在哪里发出</td><td>STmin 是最小间隔；N_Cs 约束取数时间</td><td>在主函数里发，还是在上一帧发送确认的上下文里立即发；STmin 的实际分辨率</td></tr>
+<tr><td>Dcm 缓冲怎样划分</td><td>请求过长返回 <code>BUFREQ_E_OVFL</code>；0x78 用独立缓冲</td><td>接收与发送是否共用缓冲；分页缓冲（<code>DcmPagedBufferEnabled</code>）的实现方式</td></tr>
+<tr><td>达到 0x78 上限后</td><td>由 <code>DcmDslDiagRespMaxNumRespPend</code> 限制次数；取消时以 <code>DCM_CANCEL</code> 通知</td><td>最终发出的 NRC；取消后应用回调的上下文</td></tr>
+<tr><td>数据标识符的数据提供者</td><td><code>DcmDspDataUsePort</code> 区分经 RTE 端口或直接 C 函数</td><td>生成的回调名称与签名风格；同步/异步的选择</td></tr>
+<tr><td>多核与分区</td><td>Dcm 规范对主函数与回调上下文有要求</td><td>Dcm 是否可拆分到不同核；跨核取数据的机制</td></tr>
+<tr><td>CanTp 计时错误上报</td><td>SWS_CanTp_00229 与错误表措辞不一致</td><td>报到开发错误还是运行时错误通道</td></tr>
+</tbody></table></div>
+<p>供应商配置工具往往还会提供标准之外的便利项，比如“把保持会话请求在 CanTp 或 Dcm 更底层直接吸收”“按标识自动生成过滤器”。它们的名称与行为以所用工具手册为准，不应写进跨项目的设计文档；本站不列举任何具体供应商的参数名。</p>
+
+<h2 id="lab">十四、交互实验：多帧传输时间计算器</h2>
+<div class="lab" id="tp-lab">
+<p>按下面的保守模型估算一条报文在经典 CAN（8 字节，正常寻址）上的传输时间：首帧 → 等对方流控 → 每块连续帧 → 再等流控……。若“CanTp 主函数周期”填 0，表示连续帧在上一帧发送确认后立即发出；否则按“每帧至少等一个主函数周期”计。所有默认值都是本篇的<span class="ev hyp">假想示例</span>。</p>
+<div class="lab-row"><label>报文长度 L（字节）<input id="tp-len" type="number" min="1" max="4095" value="60"></label><label>总线速率（kbit/s）<input id="tp-rate" type="number" min="10" max="1000" value="250"></label><label><input id="tp-worst" type="checkbox" checked> 按最坏位填充（135 位/帧）</label></div>
+<div class="lab-row"><label>块大小 BS（0 = 不再流控）<input id="tp-bs" type="number" min="0" max="255" value="0"></label><label>STmin（ms）<input id="tp-stmin" type="number" min="0" max="127" step="0.1" value="0"></label><label>接收方流控反应时间（ms）<input id="tp-react" type="number" min="0" step="0.1" value="2"></label></div>
+<div class="lab-row"><label>发送方 CanTp 主函数周期（ms，0 = 立即）<input id="tp-main" type="number" min="0" step="0.5" value="2"></label><label>发送方 N_Bs（ms）<input id="tp-nbs" type="number" min="1" value="150"></label><label>接收方 N_Cr（ms）<input id="tp-ncr" type="number" min="1" value="150"></label><button id="tp-run" type="button">计算</button></div>
+<output id="tp-out" aria-live="polite">（启用脚本后显示结果）</output>
+<noscript><p>纸面版：帧时间 t<sub>f</sub> = 每帧位数 ÷ 速率；L ≤ 7 时只有单帧。否则 n<sub>CF</sub> = ⌈(L − 6)/7⌉，流控帧数 n<sub>FC</sub> = 1（BS = 0）或 1 + ⌊(n<sub>CF</sub> − 1)/BS⌋。每个连续帧之前的等待 w = max(主函数周期, ⌈STmin/周期⌉ × 周期)（周期为 0 时 w = STmin）。总时间 ≈ t<sub>f</sub> + n<sub>FC</sub> × (反应时间 + t<sub>f</sub>) + n<sub>CF</sub> × (w + t<sub>f</sub>)。检查：反应时间 + t<sub>f</sub> &lt; N_Bs；w + t<sub>f</sub> &lt; N_Cr。</p></noscript>
+</div>
+
+<h2 id="uds-ota-sm">进阶实战：Dcm 驱动的 UDS 刷写服务链、UML 状态机与 $11 01 确认激活</h2>
+<p>学会了 Dcm 的 DSL / DSD / DSP 与 <code>NRC 0x78</code> 机制后，真实车规项目最重头的应用场景就是 <strong>UDS 车载 OTA 刷写状态机</strong> <span class="ev hyp">假想示例</span>。把所有刷写交互画成一张 <strong>9 主态 + 3 下载子态 UML 状态机图</strong>，你就彻底明白 Dcm 回调、<code>DCM_E_PENDING</code>、<code>DCM_CANCEL</code> 与 <code>DCM_CONFIRMED_OK</code> 如何咬合运转：</p>
+
+<figure class="diagram inline-svg" role="img" aria-label="Dcm 驱动的 UDS OTA 主状态机 UML 图：IDLE 经 FF00 到 PREPARING 到 WAIT_DOWNLOAD，经 $34 到 DOWNLOADING（内部含 DL_WAIT_BLOCK、DL_PROCESSING、DL_COMPLETE），经 $37 到 WAIT_VERIFY，经 FF01 到 VERIFYING 到 WAIT_ACTIVATE，经 $11 01 先回 $51 01 等 DCM_CONFIRMED_OK 才进入 ACTIVATING，异常或 DCM_CANCEL 经 ABORTING 清场回 IDLE">
+<svg viewBox="0 0 900 390" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="a6smA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#70d5d0"/></marker>
+    <marker id="a6smE" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#ff9f9f"/></marker>
+    <marker id="a6smW" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#f2c18b"/></marker>
+  </defs>
+  <rect width="900" height="390" fill="#0d1726" rx="8"/>
+  <g font-size="11.5" fill="#e6f0f8">
+    <circle cx="24" cy="60" r="7" fill="#8fe3c5"/>
+    <line x1="31" y1="60" x2="54" y2="60" stroke="#70d5d0" stroke-width="1.8" marker-end="url(#a6smA)"/>
+    <rect x="56" y="38" width="84" height="44" rx="10" fill="#173a3c" stroke="#8fe3c5" stroke-width="2"/><text x="98" y="64" text-anchor="middle" font-weight="700">IDLE</text>
+    <rect x="196" y="38" width="114" height="44" rx="10" fill="#14293d" stroke="#70d5d0" stroke-width="1.8"/><text x="253" y="64" text-anchor="middle" font-weight="700">PREPARING</text>
+    <rect x="372" y="38" width="136" height="44" rx="10" fill="#14293d" stroke="#70d5d0" stroke-width="1.8"/><text x="440" y="64" text-anchor="middle" font-weight="700">WAIT_DOWNLOAD</text>
+    <line x1="140" y1="60" x2="194" y2="60" stroke="#70d5d0" stroke-width="1.8" marker-end="url(#a6smA)"/><text x="167" y="51" text-anchor="middle" font-size="10.5" fill="#9bd8ff">FF00</text>
+    <line x1="310" y1="60" x2="370" y2="60" stroke="#70d5d0" stroke-width="1.8" marker-end="url(#a6smA)"/><text x="340" y="51" text-anchor="middle" font-size="10.5" fill="#8fe3c5">擦除 OK</text>
+
+    <rect x="558" y="18" width="324" height="162" rx="12" fill="#112236" stroke="#3ddbd9" stroke-width="2"/>
+    <text x="572" y="38" font-weight="700" fill="#8df3ee">DOWNLOADING（3 子态 + BSC 保护）</text>
+    <rect x="574" y="50" width="116" height="38" rx="8" fill="#17344a" stroke="#70d5d0"/><text x="632" y="73" text-anchor="middle" font-weight="600">DL_WAIT_BLOCK</text>
+    <rect x="744" y="50" width="122" height="38" rx="8" fill="#17344a" stroke="#f2c18b"/><text x="805" y="73" text-anchor="middle" font-weight="600">DL_PROCESSING</text>
+    <rect x="652" y="128" width="132" height="38" rx="8" fill="#173a35" stroke="#8fe3c5"/><text x="718" y="151" text-anchor="middle" font-weight="600">DL_COMPLETE</text>
+    <line x1="508" y1="60" x2="556" y2="60" stroke="#70d5d0" stroke-width="1.8" marker-end="url(#a6smA)"/><text x="532" y="51" text-anchor="middle" font-size="10.5" fill="#9bd8ff">$34→$74</text>
+    <path d="M690,64 H742" stroke="#70d5d0" stroke-width="1.6" marker-end="url(#a6smA)"/><text x="716" y="57" text-anchor="middle" font-size="9.5" fill="#9bd8ff">新 $36</text>
+    <path d="M744,78 H692" stroke="#8fe3c5" stroke-width="1.6" marker-end="url(#a6smA)"/><text x="718" y="94" text-anchor="middle" font-size="9.5" fill="#8fe3c5">块完回 $76</text>
+    <path d="M805,88 V147 H786" stroke="#8fe3c5" stroke-width="1.6" fill="none" marker-end="url(#a6smA)"/><text x="838" y="124" text-anchor="middle" font-size="9.5" fill="#8fe3c5">整包终</text>
+
+    <rect x="572" y="224" width="126" height="44" rx="10" fill="#14293d" stroke="#70d5d0" stroke-width="1.8"/><text x="635" y="250" text-anchor="middle" font-weight="700">WAIT_VERIFY</text>
+    <rect x="406" y="224" width="112" height="44" rx="10" fill="#14293d" stroke="#f2c18b" stroke-width="1.8"/><text x="462" y="250" text-anchor="middle" font-weight="700">VERIFYING</text>
+    <rect x="216" y="224" width="134" height="44" rx="10" fill="#14293d" stroke="#b9c8ff" stroke-width="1.8"/><text x="283" y="250" text-anchor="middle" font-weight="700">WAIT_ACTIVATE</text>
+    <rect x="34" y="224" width="116" height="44" rx="10" fill="#1d3c2b" stroke="#a6e36f" stroke-width="2"/><text x="92" y="250" text-anchor="middle" font-weight="700" fill="#d9ffc0">ACTIVATING</text>
+    <path d="M718,166 V246 H700" stroke="#70d5d0" stroke-width="1.8" fill="none" marker-end="url(#a6smA)"/><text x="752" y="208" text-anchor="middle" font-size="10.5" fill="#9bd8ff">$37→$77</text>
+    <line x1="572" y1="246" x2="520" y2="246" stroke="#70d5d0" stroke-width="1.8" marker-end="url(#a6smA)"/><text x="546" y="236" text-anchor="middle" font-size="10.5" fill="#9bd8ff">FF01</text>
+    <line x1="406" y1="246" x2="352" y2="246" stroke="#70d5d0" stroke-width="1.8" marker-end="url(#a6smA)"/><text x="379" y="236" text-anchor="middle" font-size="10.5" fill="#8fe3c5">PASS/NOK</text>
+    <line x1="216" y1="246" x2="152" y2="246" stroke="#f2c18b" stroke-width="1.8" marker-end="url(#a6smW)"/><text x="184" y="232" text-anchor="middle" font-size="9.5" fill="#f2c18b">$11→$51</text><text x="184" y="262" text-anchor="middle" font-size="9.5" fill="#a6e36f">CONFIRMED_OK</text>
+
+    <rect x="312" y="320" width="230" height="48" rx="10" fill="#3a1922" stroke="#ff9f9f" stroke-width="2"/><text x="427" y="341" text-anchor="middle" font-weight="700" fill="#ffd2d2">ABORTING（异步排空清场）</text><text x="427" y="358" text-anchor="middle" font-size="10.5" fill="#f4b6b6">期间新 FF00 回 NRC 0x21 · 排空回 IDLE</text>
+    <path d="M253,82 V150 H427 V318" stroke="#ff9f9f" stroke-width="1.4" stroke-dasharray="5 3" fill="none" marker-end="url(#a6smE)"/>
+    <path d="M805,180 V344 H544" stroke="#ff9f9f" stroke-width="1.4" stroke-dasharray="5 3" fill="none" marker-end="url(#a6smE)"/>
+    <text x="696" y="336" text-anchor="middle" font-size="10.5" fill="#ff9f9f">跳号 NRC 0x73 / 写败 NRC 0x72 / DCM_CANCEL</text>
+    <path d="M312,344 H16 V130 H98 V84" stroke="#ff9f9f" stroke-width="1.8" fill="none" marker-end="url(#a6smE)"/><text x="184" y="336" text-anchor="middle" font-size="10.5" fill="#ffd2d2">ABORT_DONE → IDLE</text>
+  </g>
+</svg>
+<figcaption>图 4：AUTOSAR Dcm 上层 UDS 刷写主状态机 UML 状态图 <span class="ev hyp">假想示例</span>。牢记 <code>$11 01</code> 避坑规则：接管 <code>ECUReset</code> 外部回调，验签 <code>PASS</code> 时先回 <code>$51 01</code>，直到 Dcm 回调 <code>DCM_CONFIRMED_OK</code> 才触发切 Bank 与复位；若 <code>DCM_CONFIRMED_NOK</code>（总线丢包）则清除提交标记允许重发 <code>$11 01</code>！</figcaption>
+</figure>
+
+<div class="ota-expert">
+  <span class="tag">Dcm 刷写最容易踩的 3 个真实工程坑</span>
+  <p>1. <strong><code>$11 01</code> 被 Dcm 默认复位抢跑</strong>：如果不把 <code>$11 01</code> 改成两段式（先发 <code>$51 01</code>，等发送确认后再启动激活计划），主控刚发完响应就硬复位了，来不及切 Bank 也来不及复位片外从节点！<br>
+  2. <strong><code>DCM_CANCEL</code> 后违规写响应缓冲</strong>：当 <code>NRC 0x78</code> 达到最大续命次数上限，Dcm 会以 <code>DCM_CANCEL</code> 通知上层中止——此时事务已被 Dcm 终结，适配器绝不能再写入正/负响应，只需驱动状态机经 <code>ABORTING</code> 排空回 <code>IDLE</code>。<br>
+  3. <strong>BSC 第 256 块回绕与重复块幂等</strong>：<code>$36</code> 块序号从 <code>0x01</code> 递增到 <code>0xFF</code> 后，下一块必须是 <strong><code>0x00</code></strong>（不是 <code>0x01</code>）；收到与刚提交块相同的 BSC 时，必须直接返回缓存的 <code>$76</code> 而绝不重复写 Flash！</p>
+</div>
+
+<h2 id="lab-uds-sm">交互动画：活的 UML 状态机模拟器 &amp; UDS 诊断仪控制台</h2>
+<section class="lab ota-lab" id="a06-lab-o01" aria-labelledby="a06-lab-o01-h">
+  <h3 id="a06-lab-o01-h">交互动画实验室：亲自扮演诊断仪，按序通关或故意乱发 UDS 帧测试 Dcm 守门！</h3>
+  <p>你可以按 <strong>①→②→③(连点3次)→④→⑤(PASS)→⑥→✓确认OK</strong> 跑通完整刷写激活；也可以故意捣乱（跳过 FF00 先发 <code>$34</code>、点“重复块重传”、点“故意跳号”、验签 NOK 还强点 <code>$11 01</code>、或随时触发 <code>DCM_CANCEL</code>），实时看左边 UML 状态机亮灯和右边标准 NRC 报文！</p>
+  <div class="ota-ctrl">
+    <button type="button" id="o1-ff00" class="pri">① 发 31 01 FF 00（准备）</button>
+    <button type="button" id="o1-34" class="pri">② 发 34（请求下载）</button>
+    <button type="button" id="o1-36-ok" class="pri">③ 发 36（正常块）</button>
+    <button type="button" id="o1-36-dup">↻ 发 36（重复块重传）</button>
+    <button type="button" id="o1-36-jump" class="bad">⚡ 发 36（故意跳号）</button>
+    <button type="button" id="o1-37" class="pri">④ 发 37（退出下载）</button>
+    <button type="button" id="o1-ff01-ok" class="pri">⑤ 发 FF01（验签 PASS）</button>
+    <button type="button" id="o1-ff01-nok" class="warn">✗ 发 FF01（验签 NOK）</button>
+    <button type="button" id="o1-11" class="pri">⑥ 发 11 01（激活）</button>
+    <button type="button" id="o1-txok" class="pri">✓ $51 发送确认 OK</button>
+    <button type="button" id="o1-txnok" class="warn">✗ $51 发送失败</button>
+    <button type="button" id="o1-cancel" class="bad">✂ 触发 DCM_CANCEL</button>
+    <button type="button" id="o1-reset">⟲ 复位到 IDLE</button>
+  </div>
+  <div class="ota-grid">
+    <div class="ota-stage" id="o1-stage"></div>
+    <div>
+      <div class="ota-badges" id="o1-kv"></div>
+      <div class="ota-explain" id="o1-note" aria-live="polite"></div>
+      <div class="ota-log" id="o1-log" aria-label="状态机报文日志"></div>
+    </div>
+  </div>
+</section>
+
+<h2 id="calc">十五、纸面算例</h2>
+<p><strong>算例 1：60 字节响应要多久。</strong><span class="ev hyp">假想示例</span>250 kbit/s 下，一个 8 字节标准帧不计填充为 111 位（含 3 位帧间隔），最坏位填充时为 135 位：</p>
+<div class="calc">帧位数（标准标识，8 字节）：1+11+1+1+1+4+64+15+1+2+7+3 = 111 位
+可被填充的区段（帧起始到 CRC）：1+11+1+1+1+4+64+15 = 98 位 → 最多 ⌊(98−1)/4⌋ = 24 个填充位
+最坏 135 位 ÷ 250 kbit/s = 0.54 ms
+60 字节 → 1 个首帧 + ⌈(60−6)/7⌉ = 8 个连续帧；诊断仪流控：BS = 0，STmin = 0，反应 2 ms
+情形 a（连续帧在发送确认里立即发）：0.54 + (2 + 0.54) + 8 × 0.54 = 7.4 ms
+情形 b（每个连续帧等一个 2 ms 主函数周期）：0.54 + 2.54 + 8 × (2 + 0.54) = 23.4 ms</div>
+<p>同一份 Dcm 配置、同一条总线，实现方式不同就差三倍。若 P2 预算是从“请求收完”到“响应首帧发出”，这两种情形都不影响 P2；但若诊断仪测的是整条响应的完成时间，情形 b 就可能成为瓶颈。</p>
+<p><strong>算例 2：200 字节写请求、HB-1 控流。</strong><span class="ev hyp">假想示例</span>请求总长 200 字节（含服务标识与数据标识符），HB-1 的流控为 BS = 8、STmin = 1 ms，HB-1 的流控反应约 2 ms（一个 CanTp 主函数周期），诊断仪在发送确认后立即按 STmin 发下一帧：</p>
+<div class="calc">n_CF = ⌈(200 − 6)/7⌉ = 28；n_FC = 1 + ⌊(28 − 1)/8⌋ = 4（首帧后 1 个，第 8、16、24 帧后各 1 个）
+总时间 ≈ 0.54 + 4 × (2 + 0.54) + 28 × (1 + 0.54) = 0.54 + 10.16 + 43.12 ≈ 53.8 ms
+检查：连续帧间隔 1.54 ms ≪ N_Cr = 150 ms；HB-1 的 (N_Br + N_Ar) = 90 ms 只要求诊断仪 N_Bs ≥ 100 ms
+缓冲：200 字节 ≤ 256 字节，Dcm_StartOfReception 返回 BUFREQ_OK，不会出现等待流控</div>
+<p>如果把 Dcm 缓冲改成 128 字节，<code>Dcm_StartOfReception</code> 会因请求过长返回 <code>BUFREQ_E_OVFL</code>，CanTp 回溢出流控，整条请求被拒；Dcm 不会“先收一半”。要支持比缓冲更长的写入，要么加大缓冲，要么改用以多条请求分段传输的服务设计。</p>
+<p><strong>算例 3：9 秒的后台操作发几次 0x78。</strong><span class="ev hyp">假想示例</span>假定计时从请求收完开始，操作在 9.0 s 完成：</p>
+<div class="calc">第 1 次 0x78：P2 − Adjust = 40 − 8 = 32 ms
+之后间隔：P2* − Adjust* = 4500 − 300 = 4200 ms → 第 2 次 4232 ms，第 3 次 8432 ms
+9000 ms 时给出最终响应；共 3 次 0x78 ≤ 上限 8，诊断仪每次等待都不超过其 P2*（4.5 s）
+若操作延长到 40 s：0x78 发在 32 + 4200k ms（k = 0, 1, …, 9）→ 共 10 次 &gt; 上限 8 → 第 8 次之后 Dcm 中止服务并以 DCM_CANCEL 通知应用</div>
+<p>“计时从哪一刻开始”是标准与诊断仪之间的约定（ISO 14229-2<span class="ev todo">待核实</span>），算例只演示参数之间的约束关系。</p>
+
+<h2 id="debug">十六、排障：症状 → 证据 → 下一步</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>症状</th><th>先拿的证据</th><th>下一步</th></tr></thead><tbody>
+<tr><td>单帧请求完全没有响应，总线上也看不到 HB-1 的任何帧</td><td>总线波形上请求帧是否被应答（ACK 位）；CanIf 接收计数；控制器状态</td><td>无 ACK：查收发器模式、位时序（<a href="../chip/c08.html#timing">c08</a>）；有 ACK 无接收指示：查过滤器与 HRH 映射；有指示：查 PduR 路由与 Dcm 接收标识</td></tr>
+<tr><td>首帧发出后 HB-1 不回流控</td><td>CanTp 是否收到首帧；<code>Dcm_StartOfReception</code> 返回值</td><td>返回 <code>BUFREQ_E_NOT_OK</code>：Dcm 正忙（同一连接或另一连接、FALSE 配置）；返回 <code>BUFREQ_E_OVFL</code> 应看到溢出流控；都没调到：查 CanTp 的接收 N-SDU 配置</td></tr>
+<tr><td>诊断仪收到溢出流控 FC(OVFLW)</td><td>请求长度与 Dcm 缓冲大小</td><td>请求过长（SWS_Dcm_00444）；加大缓冲或拆分服务</td></tr>
+<tr><td>长请求在中途中断，Dcm 收到 <code>Dcm_TpRxIndication(E_NOT_OK)</code></td><td>中断前最后一帧的序号与时间；CanTp 上报的运行时错误</td><td>两帧间隔超过 N_Cr：诊断仪发送慢或总线负载高；序号跳变：丢帧（SWS_CanTp_00314）；N_Ar 到期：HB-1 的流控帧发不出去</td></tr>
+<tr><td>长响应发到一半中止，<code>Dcm_TpTxConfirmation(E_NOT_OK)</code></td><td>诊断仪是否发了流控；HB-1 每帧的发送确认时刻</td><td>N_Bs 到期：诊断仪没回流控；N_As 到期：发送确认迟到（总线仲裁、轮询周期）；N_Cs 到期：Dcm 没及时供数据（分页缓冲）</td></tr>
+<tr><td>传输都正常，但服务回调从未被调用</td><td><code>Dcm_TpRxIndication</code> 的 result；Dcm 发出的否定响应码</td><td>按 DSD 七步检查顺序对 NRC：0x11 查服务表；会话类 NRC 查会话引用；安全类 NRC 查安全级别</td></tr>
+<tr><td>收到一串 0x78 后诊断仪报超时</td><td>相邻两次 0x78 的间隔；诊断仪的 P2* 设置</td><td>间隔超过诊断仪 P2*：增大 <code>DcmTimStrP2StarServerAdjust</code> 或核对两侧 P2* 是否一致</td></tr>
+<tr><td>偶发“首个响应超过 P2”</td><td>请求最后一帧到响应首帧的时间分布</td><td><code>DcmTimStrP2ServerAdjust</code> 小于 <code>DcmTaskTime</code> + 发送延迟；或 Dcm 主函数被高优先级任务推迟</td></tr>
+<tr><td>功能寻址请求时有时无</td><td>请求是单帧还是多帧；Det 中的 <code>CANTP_E_INVALID_TATYPE</code></td><td>功能寻址只允许单帧；或过滤器没放行功能寻址标识</td></tr>
+<tr><td>长时间诊断过程中 HB-1 自己睡着了</td><td>ComM 通道状态；Dcm 是否调用过 <code>ComM_DCM_ActiveDiagnostic</code></td><td>查 <code>Dcm_SetActiveDiagnostic</code> 是否被设为 FALSE；查 <code>DcmDslProtocolComMChannelRef</code> 是否指向正确通道</td></tr>
+<tr><td>只有长报文失败，短报文正常；或只对某一款诊断仪失败</td><td>两侧填充设置；Det 中的 <code>CANTP_E_PADDING</code></td><td>统一 <code>CanTpRxPaddingActivation</code> / <code>CanTpTxPaddingActivation</code> 与诊断仪设置</td></tr>
+</tbody></table></div>
+
+<h2 id="quiz">十七、自测</h2>
+<div class="quiz">
+<details><summary>1. HB-1 发响应时，连续帧间隔受 HB-1 自己的 <code>CanTpSTmin</code> 约束吗？</summary><p>不受。<code>CanTpSTmin</code> 在 <code>CanTpRxNSdu</code> 容器里，是 HB-1 作接收方时写进自己流控帧的值。HB-1 作发送方时遵守的是诊断仪流控帧里的 STmin（再加上实现自己的调度分辨率）。</p></details>
+<details><summary>2. 100 字节的报文在经典 CAN、正常寻址下需要几个连续帧？BS = 4 时诊断接收方要发几个流控帧？</summary><p>n<sub>CF</sub> = ⌈(100 − 6)/7⌉ = ⌈13.4⌉ = 14。流控帧 = 1 + ⌊(14 − 1)/4⌋ = 1 + 3 = 4（首帧后 1 个，第 4、8、12 个连续帧后各 1 个）。</p></details>
+<details><summary>3. <code>Dcm_StartOfReception</code> 对首帧返回 <code>BUFREQ_E_NOT_OK</code> 和返回 <code>BUFREQ_E_OVFL</code>，诊断仪看到的现象有什么不同？</summary><p><code>BUFREQ_E_NOT_OK</code>：CanTp 中止接收、不发任何流控，诊断仪等到自己的 N_Bs 到期才中止（SWS_CanTp_00081）。<code>BUFREQ_E_OVFL</code>：CanTp 立即回溢出流控 FC(OVFLW) 并中止（SWS_CanTp_00318），诊断仪马上知道“报文太长”。</p></details>
+<details><summary>4. 一个带子功能的请求置了“抑制肯定响应”位，但服务处理需要 6 秒。诊断仪最终能收到肯定响应吗？</summary><p>能。一旦进入“请稍候”流程，Dcm 必须清除抑制位（SWS_Dcm_00203），因为诊断仪已收到 0x78、必须等到最终响应。</p></details>
+<details><summary>5. 诊断仪请求子功能 0x07 的种子，对应哪个安全级别？</summary><p>SecurityLevel = (SecurityAccessType + 1)/2 = (7 + 1)/2 = 4。这只是标准的编号换算，与“级别 4 能做什么”无关；后者由产品配置的服务访问条件决定。</p></details>
+<details><summary>6. 为什么安全访问失败计数需要能跨复位保存？</summary><p>如果计数只在 RAM，失败后让 ECU 复位就能清零计数、绕过延时，暴力尝试的代价大大降低。启用 <code>DcmDspSecurityAttemptCounterEnabled</code> 后，Dcm 初始化时读回计数，读回值已达上限则启动延时；读取完成前请求种子一律回 NRC 0x22（SWS_Dcm_01354/01355）。</p></details>
+</div>
+
+<h2 id="sources">十八、来源与边界</h2>
+<p class="source">AUTOSAR CP R22-11：<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_CANTransportLayer.pdf">CAN Transport Layer</a>（缩写表第 13 页；SWS_CanTp_00350 第 30 页；N_PCI 图 7.2 第 31 页；接收与计时 SWS_CanTp_00081/00318/00222/00223/00311/00312 第 32–34 页；发送与计时 SWS_CanTp_00280/00310/00315/00316 第 36 页；§7.3.3 缓冲与图 7.4/7.5 第 37–39 页；SWS_CanTp_00091 第 40 页；SWS_CanTp_00035/00092/00093/00281 第 41 页；错误表与 SWS_CanTp_00229 第 47–48 页；API 第 51–60 页；配置参数第 83–92 页）、<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_PDURouter.pdf">PDU Router</a>（§7.1.2.2 与 SWS_PduR_00673 第 40 页；§7.1.4.2 第 51 页；API 第 76–83 页）、<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_DiagnosticCommunicationManager.pdf">Diagnostic Communication Manager</a>（DCM_E_PENDING/FORCE_RCRRP 第 60 页；§7.4 DSL 第 61 页；SWS_Dcm_00444/00557/00788–00790/00642 第 64 页；SWS_Dcm_00024/01567 第 69 页；安全访问尝试计数第 72–73 页；会话超时 SWS_Dcm_00140 第 76 页；诊断活动与 ComM 第 86 页；§7.5 DSD 第 86–94 页，其中 SWS_Dcm_01535 第 92–93 页；API 第 233–261 页；P2 参数说明第 653 页）、<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_CANInterface.pdf">CAN Interface</a>、<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_COMManager.pdf">Communication Manager</a>。</p>
+<p class="source">芯片侧：CYT2BL 的 CAN FD 控制器、消息 RAM、故障源见 <a href="../chip/c08.html#sources">c08 来源</a>、<a href="../chip/c15.html#fault">c15 故障结构</a>；相关 AUTOSAR 篇：<a href="a03.html">a03 CAN 通信栈</a>、<a href="a11.html">a11 网络状态与收发器</a>、<a href="a13.html">a13 错误与运行监测</a>、<a href="a07.html">a07 密码与 HSM</a>。</p>
+<p class="source"><strong>边界：</strong>ISO 14229-1/-2 与 ISO 15765-2 关键编码/默认超时/NRC 规则已按公开标准与 AUTOSAR R22-11 核实并标注；课堂板 HB-1 是据真实原理图改写的假想板卡，所有 CAN 标识、数据标识符、计时参数、缓冲大小、会话与安全级别示例都是假想示例。连续帧发送上下文、CanTp 计时错误的上报通道依实现而定。本篇不包含任何安全访问算法、密钥或解锁步骤，也没有做实板验证。</p>
+<div class="tipbox" hidden><strong>延伸专题 · 交互动画版：</strong>想在活的 UML 状态机控制台里亲手发 <code>FF00 / $34 / $36 / $37 / FF01 / $11 01</code>，看 <code>NRC 0x78</code> 续命与 <code>DCM_CANCEL</code> 异步排空？直达第 7 卷 <a href="../ota/o01.html">o01 UDS 刷写与主状态机</a> 或 <a href="../ota/index.html">车载 OTA 互动专题（6 章）</a>。</div>
+<div class="pager"><a href="a05.html">← 非易失存储与看门狗</a><a class="nx" href="a07.html">密码与 HSM →</a></div></main></div></body></html>

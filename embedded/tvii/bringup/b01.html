@@ -1,0 +1,429 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="ROM、保护设置、Flash Boot、向量表和复位入口各做什么？"><title>b01 复位到 CM0+ 运行 | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="../chip/deep.css"><script src="b01.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script>  <link rel="stylesheet" href="../shared/v3-stage.css"/>
+</head>
+<body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录"><header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ 本卷目录</a><a class="home" href="../index.html">⌂ 总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell"><aside id="sidebar" aria-label="从上电到正常运行 · 8 篇"><div class="vol-h">从上电到正常运行 · 8 篇</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li><li><a href="b00.html"><span class="no">b00</span><span>上电准备</span></a></li><li><a href="b01.html" class="active" aria-current="page"><span class="no">b01</span><span>CM0+ 启动</span></a></li><li><a href="b02.html"><span class="no">b02</span><span>CM4 与 IPC</span></a></li><li><a href="b03.html"><span class="no">b03</span><span>AUTOSAR 调度</span></a></li><li><a href="b04.html"><span class="no">b04</span><span>时钟配置</span></a></li><li><a href="b05.html"><span class="no">b05</span><span>GPIO 配置</span></a></li><li><a href="b06.html"><span class="no">b06</span><span>CAN 收发</span></a></li><li><a href="b07.html"><span class="no">b07</span><span>运行与诊断</span></a></li></ol><div class="vol-nav"><a href="../minimum/index.html">最小系统原理</a><a href="../index.html">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">配置实操 · b01</div><h1>从复位到 CM0+ 运行<br><em>镜像布局、向量表、启动代码，一步一步做到 main</em></h1>
+<p class="lede">上一篇确认了板子可以通电。本篇让第一个核真正跑起来：先决定镜像和 SRAM 怎么分，再构造向量表、读懂 TOC2 怎样把控制权交出来，然后按顺序写好 CM0+ 启动代码的每一步，最后用一根引脚的翻转证明“到了 main”，并顺便测出引导交给你的时钟是多少。</p>
+<div class="notice"><strong>证据范围：</strong>启动机制、地址、寄存器和时间参数来自 Infineon 公开资料，标 <span class="ev ds">原厂手册</span>；课堂板 HB-1 标 <span class="ev board">假想板卡</span>；镜像布局、段大小、栈大小、循环周期数都是独立构造的教学数值，标 <span class="ev hyp">假想示例</span>，不对应任何真实产品；查不到的标 <span class="ev todo">待核实</span>。伪代码标“不可直接执行”。本篇属于“可手工推导的示意”一档：未用实际工具生成或编译，未上板；不修改 TOC2、SFlash、保护或生命周期。</div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#goal">本篇目标与完成标志</a></li>
+<li><a href="#pre">先决条件</a></li>
+<li><a href="#overview">原理速览：四棒接力</a></li>
+<li><a href="#layout">步骤 1：决定镜像与 SRAM 布局</a></li>
+<li><a href="#vector">步骤 2：构造 CM0+ 向量表</a></li>
+<li><a href="#toc2">步骤 3：读懂 TOC2（只读）</a></li>
+<li><a href="#startup">步骤 4：写 CM0+ 启动代码</a></li>
+<li><a href="#sysinit">SystemInit 的边界与两种复位的走法</a></li>
+<li><a href="#wdt">步骤 5：处理复位后已在运行的 WDT</a></li>
+<li><a href="#main">步骤 6：在 main 里证明自己到了</a></li>
+<li><a href="#calc">算例：启动预算与交接时钟测量</a></li>
+<li><a href="#review">启动代码评审清单</a></li>
+<li><a href="#verify">验收清单</a></li>
+<li><a href="#lab">交互：启动停点定位器</a></li>
+<li><a href="#debug">失败排查</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#sources">来源与边界</a></li>
+</ol></nav>
+
+
+
+
+
+<div class="v3-intro-banner" id="b01-cm0-microscope-sec">
+  <span class="v3-badge">V3 显微镜标杆 · 大白话 → 芯片/工程级实战</span>
+  <h2>🔬 互动实验室：CM0+ 复位起跑取证显微镜</h2>
+  <p>追踪 XRES 释放后 ROM Boot → SFlash TOC2 → Flash Boot → CM0+ 用户入口的全链硬证据，一秒拆穿空片与看门狗循环！</p>
+</div>
+
+<div id="b01-cm0-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🧪 实验 ① · b01 复位释放 → ROM/FlashBoot → CM0+ 取证链</h3>
+    <div class="v3-controls">
+      <select class="v3-select" id="v3b01-sc" aria-label="选择实战剧本">
+          <option value="ok">✅ 正常路径：XRES 释放 → Flash Boot 验向量 → CM0+ 断点命中</option>
+          <option value="bad_vec">💥 惨案 1：0x1000_0000 空白 0xFF 或栈顶错位，Flash Boot 拒跳</option>
+          <option value="wdt_loop">💥 惨案 2：CM0+ 刚进 main 就被片内 WDT 咬死无限重启</option>
+          <option value="ecc_boot">💥 惨案 3：冷启动未做 64 位写穿建 SRAM ECC 立刻 HardFault</option>
+      </select>
+      <button type="button" class="v3-btn primary" id="v3b01-auto">▶ 自动慢放 CM0+ 取证</button>
+      <button type="button" class="v3-btn" id="v3b01-next">⏭ 下一步</button>
+      <button type="button" class="v3-btn" id="v3b01-reset">↺ 重置</button>
+    </div>
+  </div>
+  <div class="v3-microscope-stage">
+    <svg class="v3-stage-svg" viewBox="0 0 680 185" role="img" aria-label="b01 复位释放 → ROM/FlashBoot → CM0+ 取证链">
+      <rect width="680" height="185" rx="10" fill="#0B131E"/>
+          <path id="w-b1-1" class="v3-wire" d="M 166 86 L 270 86" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="218" y="76" fill="#8FB0D0" font-size="10.5" text-anchor="middle">TOC2 指针</text>
+          <path id="w-b1-2" class="v3-wire" d="M 410 86 L 514 86" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="462" y="76" fill="#8FB0D0" font-size="10.5" text-anchor="middle">MSP+ResetVec</text>
+          <path id="w-b1-3" class="v3-wire" d="M 584 124 L 584 156 L 96 156 L 96 124" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="340" y="148" fill="#8FB0D0" font-size="10.5" text-anchor="middle">64位建ECC + 读 RES_CAUSE</text>
+          <g id="b-b1-rom" class="v3-box"><rect x="26" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#2EC4B6" stroke-width="1.8"/><text x="96" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">ROM Boot + TOC2</text><text x="96" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">复位后首个执行体</text></g>
+          <g id="b-b1-fb" class="v3-box"><rect x="270" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#4CC9F0" stroke-width="1.8"/><text x="340" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">Flash Boot 核验</text><text x="340" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">查 0x1000_0000</text></g>
+          <g id="b-b1-cm0" class="v3-box"><rect x="514" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#F7B801" stroke-width="1.8"/><text x="584" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">CM0+ 用户入口</text><text x="584" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">RES_CAUSE+断点</text></g>
+      <g id="v3b01-orb" class="v3-orb" style="opacity:0">
+        <rect x="-76" y="-14" width="152" height="28" rx="14" fill="#1B3B5A" stroke="#7DE8F8" stroke-width="1.6"/>
+        <text id="v3b01-orb-txt" x="0" y="4" fill="#E6F1FF" font-size="11" font-weight="700" text-anchor="middle">准备就绪</text>
+      </g>
+    </svg>
+    <small id="v3b01-svg-cap" class="v3-svg-caption">点击“自动慢放”或切换实战剧本，用显微镜透视关键信号与工程边界。</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="v3b01-m-res"><small>复位原因</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3b01-m-boot"><small>Boot 状态</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3b01-m-pc"><small>CM0+ PC</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3b01-m-ev"><small>取证结论</small><strong>—</strong></div>
+  </div>
+  <div id="v3b01-verdict" class="v3-verdict">提示：切换不同惨案剧本，直观对比合规做法与量产高频踩坑。</div>
+</div>
+
+<div id="b01-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🛡 实验 ② · 逐行工程审计器（合规做法 vs 血泪反例）</h3>
+    <div style="display:flex;gap:.4rem;flex-wrap:wrap">
+      <button type="button" class="v3-btn primary" data-audit-mode="good">✅ 合规标杆配置</button>
+      <button type="button" class="v3-btn danger" data-audit-mode="bad">💥 高危排雷反例</button>
+    </div>
+  </div>
+  <div class="v3-audit-grid">
+    <div class="v3-audit-list" data-audit-list></div>
+    <div class="v3-verdict" data-audit-detail>点击左侧任一行配置/代码，查看逐行工程裁决。</div>
+  </div>
+</div>
+
+<div class="v3-diagram-grid">
+  <figure class="v3-diagram-card">
+    <img src="diagrams/v3-b01-cm0boot.svg" alt="b01 复位释放 → ROM/FlashBoot → CM0+ 取证链" loading="lazy">
+    <figcaption>
+      <span><strong>高清 PlantUML 图解：</strong>b01 复位释放 → ROM/FlashBoot → CM0+ 取证链</span>
+      <span class="v3-diagram-actions">
+        <button type="button" class="v3-btn primary" data-v3-zoom-src="diagrams/v3-b01-cm0boot.svg" data-v3-zoom-title="b01 复位释放 → ROM/FlashBoot → CM0+ 取证链">🔍 180% 放大查看</button>
+        <a class="v3-btn" href="diagrams/v3-b01-cm0boot.puml" download style="text-decoration:none">⬇ .puml 源码</a>
+      </span>
+    </figcaption>
+  </figure>
+</div>
+
+
+<h2 id="goal">一、本篇目标与完成标志</h2>
+<p>目标是让 CM0+ 执行到你自己写的 main，并且确认它在 main 里以可预期的方式运行。这里的“到了 main”有严格含义：不是调试器在某个地址停住了，而是满足下面四条证据：</p>
+<ol>
+<li>CM0+ 的复位入口断点被命中，而且命中时 SP 等于你在向量表第 0 项写的栈顶；</li>
+<li>复位原因寄存器在启动代码的第一步就被读出并保存，保存值和调试器直接读到的一致；</li>
+<li>一个有初值的全局变量在 main 里读出来等于源码初值，一个无初值的全局变量读出来是 0——证明拷贝和清零都做对了；</li>
+<li>一根测试引脚在 main 里持续翻转，脱离调试器、连续运行超过 2 s 也不再复位——证明片内看门狗已经被处理。</li>
+</ol>
+<p><strong>完成标志：</strong>四条证据齐全，并记录下用示波器测得的引脚翻转频率，据此推算出 Flash 引导交给你的 CPU 时钟。CM4 此时仍处于复位，这是正确的；释放 CM4 是 <a href="b02.html">b02</a> 的任务。</p>
+
+<h2 id="pre">二、先决条件</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>前提</th><th>来自</th><th>为什么需要</th></tr></thead><tbody>
+<tr><td>b00 核对表无阻断项；第一次上电时 XRES_L 一次释放后保持高；调试器能停住 CM0+ 并读到 RES_CAUSE</td><td><a href="b00.html#first-power">b00 第七节</a></td><td>否则启动问题和板级问题混在一起，无法分辨</td></tr>
+<tr><td>知道 Flash 引导、TOC2、监听窗口、状态字是什么</td><td><a href="../minimum/s01.html#flashboot">s01 第六节</a></td><td>本篇只讲“怎么做”，原理不重复</td></tr>
+<tr><td>知道装载地址与运行地址、SRAM 的 ECC 与保持规则</td><td><a href="../minimum/s03.html#startup">s03 第七节</a>、<a href="../minimum/s03.html#ecc">第八节</a></td><td>启动代码的步骤顺序由它们决定</td></tr>
+<tr><td>能读懂向量表的前两个字</td><td><a href="../chip/c04.html#vector">c04 向量表</a></td><td>验收第 1 条</td></tr>
+<tr><td>工具：编译器与链接器、调试器、示波器</td><td>—</td><td>只泛称，不涉及具体工具与版本</td></tr>
+</tbody></table></div>
+
+<h2 id="overview">三、原理速览：四棒接力</h2>
+<p>CYT2BL 任何复位后，先由 CM0+ 执行片内 ROM 引导，再执行 SFlash 中的 Flash 引导；Flash 引导读取 TOC2，校验用户程序入口，把 CPUSS_CM0_VECTOR_TABLE_BASE 设为你的向量表，然后<strong>复位一次 CM0+ 内核</strong>；ROM 引导识别出这是内核复位，直接从你的向量表取 SP 和 PC——于是你的 Reset_Handler 开始执行（D3 §34.3.3.36，第 727 页）<span class="ev ds">原厂手册</span>。完整的接力过程与逐指令动画见 <a href="../minimum/s01.html#mainline">s01 第四节</a> 和 <a href="../minimum/s06.html#boot">s06 第四节</a>。本篇关心的是图 1 里右边两棒：你提供什么，Flash 引导就交出什么。</p>
+<figure class="diagram inline-svg" role="img" aria-label="假想镜像与 SRAM 布局：Code Flash 起点放 CM0+ 向量表与代码，其后从 0x1001_0000 起放 CM4 向量表与代码；SRAM 前 2 KB 保留，CM0+ 区在首个 32 KB 块内，CM4 区和共享区在后面，末尾 6 KB 不放保持数据。">
+<svg viewBox="0 0 760 330" width="100%" xmlns="http://www.w3.org/2000/svg">
+<text x="150" y="22" fill="#e2eaf2" font-size="14" text-anchor="middle">Code Flash（假想布局）</text>
+<rect x="40" y="35" width="220" height="40" fill="#1f5f4a" stroke="#8fe3c5"/><text x="150" y="52" fill="#e2eaf2" font-size="12" text-anchor="middle">CM0+ 向量表（256 B 对齐）</text><text x="150" y="68" fill="#9fb3c8" font-size="11" text-anchor="middle">0x1000_0000</text>
+<rect x="40" y="75" width="220" height="60" fill="#18463a" stroke="#8fe3c5"/><text x="150" y="100" fill="#e2eaf2" font-size="12" text-anchor="middle">CM0+ 代码、常量、.data 初值镜像</text><text x="150" y="118" fill="#9fb3c8" font-size="11" text-anchor="middle">64 KB 内</text>
+<rect x="40" y="135" width="220" height="25" fill="#132238" stroke="#9fb3c8" stroke-dasharray="4 3"/><text x="150" y="152" fill="#9fb3c8" font-size="11" text-anchor="middle">填充</text>
+<rect x="40" y="160" width="220" height="40" fill="#3d5a80" stroke="#b9c8ff"/><text x="150" y="177" fill="#e2eaf2" font-size="12" text-anchor="middle">CM4 向量表（1024 B 对齐）</text><text x="150" y="193" fill="#9fb3c8" font-size="11" text-anchor="middle">0x1001_0000</text>
+<rect x="40" y="200" width="220" height="80" fill="#2e4766" stroke="#b9c8ff"/><text x="150" y="235" fill="#e2eaf2" font-size="12" text-anchor="middle">CM4 代码与初值镜像（b02）</text>
+<text x="560" y="22" fill="#e2eaf2" font-size="14" text-anchor="middle">SRAM（假想布局）</text>
+<rect x="440" y="35" width="240" height="22" fill="#4a2f2f" stroke="#ff9f9f"/><text x="560" y="51" fill="#ff9f9f" font-size="11" text-anchor="middle">0x0800_0000 前 2 KB：原厂保留</text>
+<rect x="440" y="57" width="240" height="58" fill="#1f5f4a" stroke="#8fe3c5"/><text x="560" y="80" fill="#e2eaf2" font-size="12" text-anchor="middle">CM0+ 区：栈、.data、.bss、保持段</text><text x="560" y="98" fill="#9fb3c8" font-size="11" text-anchor="middle">0x0800_0800–0x0800_7FFF（首个 32 KB 块）</text>
+<rect x="440" y="115" width="240" height="90" fill="#2e4766" stroke="#b9c8ff"/><text x="560" y="150" fill="#e2eaf2" font-size="12" text-anchor="middle">CM4 区（b02 使用）</text><text x="560" y="168" fill="#9fb3c8" font-size="11" text-anchor="middle">0x0800_8000–0x0806_FFFF</text>
+<rect x="440" y="205" width="240" height="30" fill="#3a3a5a" stroke="#b9c8ff"/><text x="560" y="224" fill="#e2eaf2" font-size="12" text-anchor="middle">核间共享区 0x0807_0000 起 4 KB</text>
+<rect x="440" y="235" width="240" height="35" fill="#2e4766" stroke="#b9c8ff"/><text x="560" y="257" fill="#e2eaf2" font-size="12" text-anchor="middle">CM4 栈，栈顶 0x0807_8000</text>
+<rect x="440" y="270" width="240" height="40" fill="#132238" stroke="#ff9f9f" stroke-dasharray="4 3"/><text x="560" y="287" fill="#ff9f9f" font-size="11" text-anchor="middle">余量（含末尾 6 KB 原厂改写区）</text><text x="560" y="303" fill="#9fb3c8" font-size="11" text-anchor="middle">0x0807_8000–0x0807_FFFF</text>
+</svg>
+<figcaption>图 1 · 本教程使用的假想镜像与 SRAM 布局 <span class="ev hyp">假想示例</span>。结构依据 D3 图 34-12（基本应用格式，第 728 页）与 D1 图 2 地址图；所有边界为教学取值，不对应任何真实产品。</figcaption></figure>
+<p>图 2 是 CM0+ 启动代码的流程，每个方框旁的字母对应 <a href="../minimum/s01.html#stops">s01 第十二节</a>的失败停点，后面“交互”一节的定位器也使用同一套字母。</p>
+<figure class="diagram inline-svg" role="img" aria-label="CM0+ 启动代码流程：Flash 引导复位 CM0+ 内核后，ROM 引导从用户向量表取 SP 和 PC，进入 Reset_Handler；依次读复位原因、初始化本核 SRAM 的 ECC、拷贝 data、清零 bss、处理保持段、处理看门狗、调用 SystemInit、进入 main 并翻转测试引脚。">
+<svg viewBox="0 0 760 300" width="100%" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="b01a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#9fb3c8"/></marker></defs>
+<g font-size="12" fill="#e2eaf2" text-anchor="middle">
+<rect x="20" y="20" width="160" height="44" rx="6" fill="#3d5a80"/><text x="100" y="38">Flash 引导</text><text x="100" y="55">写 CM0 向量表基址</text>
+<rect x="210" y="20" width="160" height="44" rx="6" fill="#3d5a80"/><text x="290" y="38">CM0+ 内核复位</text><text x="290" y="55">ROM 取 SP、PC</text>
+<rect x="400" y="20" width="160" height="44" rx="6" fill="#1f5f4a"/><text x="480" y="38">Reset_Handler</text><text x="480" y="55">SP = 向量表[0]</text>
+<rect x="590" y="20" width="150" height="44" rx="6" fill="#1f5f4a"/><text x="665" y="38">① 读 RES_CAUSE</text><text x="665" y="55">存入寄存器</text>
+<rect x="590" y="100" width="150" height="44" rx="6" fill="#1f5f4a"/><text x="665" y="118">② 本核 SRAM</text><text x="665" y="135">32 位写建立 ECC</text>
+<rect x="400" y="100" width="160" height="44" rx="6" fill="#1f5f4a"/><text x="480" y="118">③ 拷贝 .data</text><text x="480" y="135">④ 清零 .bss</text>
+<rect x="210" y="100" width="160" height="44" rx="6" fill="#1f5f4a"/><text x="290" y="118">⑤ 保持段判定</text><text x="290" y="135">按复位类别</text>
+<rect x="20" y="100" width="160" height="44" rx="6" fill="#5a4a2f"/><text x="100" y="118">⑥ WDT 处理</text><text x="100" y="135">≤ 约 0.95 s</text>
+<rect x="20" y="190" width="160" height="44" rx="6" fill="#1f5f4a"/><text x="100" y="208">⑦ SystemInit</text><text x="100" y="225">只做最少的事</text>
+<rect x="210" y="190" width="160" height="44" rx="6" fill="#1f5f4a"/><text x="290" y="208">⑧ main</text><text x="290" y="225">翻转测试引脚</text>
+<rect x="400" y="190" width="160" height="44" rx="6" fill="#2e4766"/><text x="480" y="208">⑨ 释放 CM4</text><text x="480" y="225">（b02）</text>
+</g>
+<g stroke="#9fb3c8" fill="none"><path d="M180,42 H208" marker-end="url(#b01a)"/><path d="M370,42 H398" marker-end="url(#b01a)"/><path d="M560,42 H588" marker-end="url(#b01a)"/><path d="M665,64 V98" marker-end="url(#b01a)"/><path d="M590,122 H562" marker-end="url(#b01a)"/><path d="M400,122 H372" marker-end="url(#b01a)"/><path d="M210,122 H182" marker-end="url(#b01a)"/><path d="M100,144 V188" marker-end="url(#b01a)"/><path d="M180,212 H208" marker-end="url(#b01a)"/><path d="M370,212 H398" marker-end="url(#b01a)"/></g>
+<g font-size="12" fill="#ff9f9f"><text x="100" y="80" text-anchor="middle">停点 D/E</text><text x="480" y="80" text-anchor="middle">停点 F</text><text x="290" y="160" text-anchor="middle">停点 F</text><text x="100" y="250" text-anchor="middle">看门狗复位</text><text x="290" y="250" text-anchor="middle">完成标志</text><text x="480" y="250" text-anchor="middle">停点 G–I</text></g>
+</svg>
+<figcaption>图 2 · CM0+ 启动代码流程与失败停点。依据 D3 §34.3.3.36（第 727 页）、§10.3（SRAM ECC，第 159–161 页）、表 19-1（第 254 页）；步骤编号是本教程的约定，不是唯一标准顺序。</figcaption></figure>
+
+<h2 id="layout">四、步骤 1：决定镜像与 SRAM 布局</h2>
+<p>第一件事不是写代码，而是在纸上画出图 1，并把每一条边界写成一张配置项卡。链接脚本只是把这张卡翻译成工具能读的语法。每一项都要能回答“取值依据是什么、和谁有依赖、怎么验证”。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>配置项</th><th>用途</th><th>必需</th><th>取值 <span class="ev hyp">假想示例</span></th><th>范围与依据</th><th>依赖</th><th>验证</th></tr></thead><tbody>
+<tr><td>CM0+ 镜像起点</td><td>Flash 引导找应用的位置</td><td>是</td><td>0x1000_0000</td><td>TOC2 为 ERASED 时默认应用地址就是 0x1000_0000，格式为基本应用格式（D3 第 722、727 页）</td><td>TOC2 的应用地址字段</td><td>map 中向量表段起点；调试器读 0x1000_0000 头两个字</td></tr>
+<tr><td>CM0+ Flash 长度</td><td>CM0+ 代码、常量、初值镜像</td><td>是</td><td>64 KB</td><td>Code Flash 容量见 <a href="../minimum/s03.html#map">s03 第四节</a>；CM0+ 的职责越少越小</td><td>CM4 镜像起点</td><td>map 中 CM0+ 各段末地址小于 0x1001_0000</td></tr>
+<tr><td>CM4 镜像起点</td><td>CM4 向量表与代码</td><td>双核时是</td><td>0x1001_0000</td><td>CM4 向量表 1024 B 对齐（D3 第 728 页）；0x1001_0000 满足</td><td>b02 写入 CPUSS_CM4_VECTOR_TABLE_BASE</td><td>地址低 10 位为 0</td></tr>
+<tr><td>SRAM 保留区</td><td>原厂使用</td><td>是（禁止分配）</td><td>0x0800_0000–0x0800_07FF</td><td>D1 图 2：前 2 KB 内部保留</td><td>—</td><td>链接脚本的 SRAM 起点 ≥ 0x0800_0800</td></tr>
+<tr><td>CM0+ SRAM 区</td><td>CM0+ 栈、.data、.bss、保持段</td><td>是</td><td>0x0800_0800–0x0800_7FFF（30 KB）</td><td>放在首个 32 KB 块内：该块在 Active 到 DeepSleep 必须保持上电（<a href="../minimum/s03.html#map">s03</a>）</td><td>CM4 区起点</td><td>map；栈底到 .bss 末之间留余量</td></tr>
+<tr><td>CM0+ 栈大小</td><td>函数调用、异常压栈</td><td>是</td><td>4 KB</td><td>估算最深调用链 + 异常帧（每次 32 字节起）</td><td>中断嵌套深度</td><td>栈底填充特征值，运行后检查水位</td></tr>
+<tr><td>CM4 SRAM 区与栈顶</td><td>CM4 使用</td><td>双核时是</td><td>0x0800_8000 起；栈顶 0x0807_8000</td><td>栈顶避开末尾 6 KB（0x0807_E800 起，D3 第 255 页）</td><td>b02</td><td>CM4 向量表第 0 项</td></tr>
+<tr><td>核间共享区</td><td>两核交换数据与标志</td><td>双核时是</td><td>0x0807_0000 起 4 KB</td><td>只由一方初始化（<a href="../minimum/s03.html#startup">s03 第 7.1 节</a>）</td><td>b02 的同步协议</td><td>两核 map 中该区都标为 NOLOAD/不初始化</td></tr>
+</tbody></table></div>
+<p>这张表里没有一个数字来自“抄某个样例工程”：0x1000_0000 来自 TOC2 默认值，1024 B 对齐来自原厂手册，0x0800_0800 来自保留区，首个 32 KB 块来自低功耗保持规则，栈顶避开末尾 6 KB 来自原厂改写区。<strong>布局里每一条边界都应该能追溯到一条规则</strong>，追溯不到的就是将来的隐患。</p>
+<p>翻译成链接脚本时，概念上就是三件事：声明存储区（起点、长度、属性），把输入段归到输出段并指定运行地址和装载地址，导出若干符号（.data 的装载起点、运行起止，.bss 起止，栈顶）给启动代码使用。下面是语法无关的示意：</p>
+<div class="calc">/* 概念示意，不可直接执行；语法随工具链不同 */
+存储区  FLASH_CM0  起 0x1000_0000  长 64 KB   可读、可执行
+存储区  SRAM_CM0   起 0x0800_0800  长 30 KB   可读写
+输出段  向量表     → FLASH_CM0 开头，256 B 对齐，必须保留（不被优化掉）
+输出段  代码+常量  → FLASH_CM0
+输出段  .data      运行于 SRAM_CM0，装载于 FLASH_CM0；导出 装载起点、运行起点、运行终点
+输出段  .bss       运行于 SRAM_CM0，不占 Flash；导出 起点、终点
+输出段  保持段     运行于 SRAM_CM0，不初始化（NOLOAD）
+符号    栈顶 = SRAM_CM0 末端（0x0800_8000）</div>
+<p>MemMap 的段标记怎样落到这些输出段，见 <a href="../autosar/a08.html">a08</a>；最小系统的三层地图见 <a href="../minimum/s03.html#layers">s03 第三节</a>。</p>
+
+<h3 id="mapcheck">链接之后、下载之前：四步对账</h3>
+<p>布局写进链接脚本之后，在下载到板子之前先做一次纸面对账。它不需要硬件，却能挡掉一大半“下载后不启动”的问题：</p>
+<ol>
+<li><strong>对起点。</strong>在 map 文件里找到向量表输出段，确认起点正好是 0x1000_0000，且该段没有被链接器的“未引用即删除”优化掉。很多工具链需要显式声明“保留”，否则一个没有被任何代码引用的向量表会被整段丢弃，镜像开头就变成了普通代码。</li>
+<li><strong>对边界。</strong>CM0+ 所有输出段的末地址都小于 0x1001_0000；所有运行在 SRAM 的段都落在 0x0800_0800–0x0800_7FFF 之内；栈底到 .bss 末之间至少留出预定余量。</li>
+<li><strong>对符号。</strong>启动代码用到的五个符号（.data 装载起点、运行起点、运行终点，.bss 起点、终点）在 map 里各有一个值，并且“运行终点 − 运行起点”等于 map 里 .data 段的长度。</li>
+<li><strong>对镜像。</strong>把生成的二进制或十六进制文件的前 8 个字节解码出来：第一个字应等于栈顶 0x0800_8000，第二个字应等于 map 里 Reset_Handler 的地址加 1。这一步和验收第 1 条用的是同一个判据，只是提前到了下载之前。</li>
+</ol>
+<p>四步里任何一步对不上，都不要下载“试一试”：下载后看到的只会是停点 D 或 F，而原因其实在纸面上就能找到。对账的结果建议和链接脚本一起存档，作为“这一版布局为什么这样”的记录。</p>
+<h2 id="vector">五、步骤 2：构造 CM0+ 向量表</h2>
+<p>Cortex-M 的向量表第 0 项是初始主栈指针，第 1 项是复位处理函数地址（最低位为 1 表示 Thumb 状态），之后是 NMI、HardFault 等系统异常和外部中断项（D3 第 39–40、180–182 页）<span class="ev ds">原厂手册</span>。CYT2BL 的 CM0+ 只有 8 根外部中断线 IRQ0–IRQ7，另有软件中断项，具体项数见 <a href="../chip/c07.html">c07</a>。向量表必须 256 B 对齐（D3 第 728 页）。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>项</th><th>内容</th><th>本教程取值 <span class="ev hyp">假想示例</span></th><th>验证</th></tr></thead><tbody>
+<tr><td>[0] 初始 SP</td><td>栈顶地址</td><td>0x0800_8000</td><td>落在 CM0+ SRAM 区末端，8 字节对齐</td></tr>
+<tr><td>[1] Reset</td><td>复位处理函数地址 | 1</td><td>例如 0x1000_0201</td><td>最低位为 1；地址落在 Code Flash（Flash 引导会做范围检查，D3 第 723 页）</td></tr>
+<tr><td>[2] NMI、[3] HardFault</td><td>系统异常处理</td><td>各自的处理函数</td><td>不能为 0；启动初期也可能进入</td></tr>
+<tr><td>其余系统异常与 IRQ 项</td><td>中断处理</td><td>默认指向一个“停住并记录”的处理函数</td><td>未用的项不留 0，避免跳到地址 0 的 ROM</td></tr>
+</tbody></table></div>
+<p>一个容易犯的错是把第 1 项写成不带 Thumb 位的地址。Cortex-M 只支持 Thumb 状态，加载最低位为 0 的地址会立即触发 HardFault——而这时 HardFault 处理函数还不一定能正常工作。用调试器读 0x1000_0000 起的两个字是最便宜的检查：第一个字应等于栈顶，第二个字应是奇数。推导示例见 <a href="../chip/c04.html#vector">c04 向量表</a>。</p>
+
+<h2 id="toc2">六、步骤 3：读懂 TOC2（只读）</h2>
+<p>TOC2 是 SFlash 里一张描述用户程序的表，位于 0x1700_7C00（D3 第 722 页）<span class="ev ds">原厂手册</span>。本教程只读不写：改 TOC2 属于 SFlash 写入，需要授权和恢复方案。读它的目的是回答三个问题：Flash 引导会去哪里找你的程序、用什么格式解析、交给你时 CPU 跑在什么时钟上。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>字段（偏移）</th><th>含义</th><th>ERASED 时的行为</th><th>对本篇的影响</th></tr></thead><tbody>
+<tr><td>TOC2_FIRST_USER_APP_ADDR（0x0C）</td><td>CM0+ 第一个应用的地址</td><td>使用默认 0x1000_0000</td><td>步骤 1 的镜像起点</td></tr>
+<tr><td>TOC2_FIRST_USER_APP_FORMAT（0x10）</td><td>应用格式：0 = 基本应用格式（无头无尾）；1 = 带签名的安全格式</td><td>默认 0</td><td>基本格式下向量表就在应用起点，没有额外头部（D3 第 727–728 页）</td></tr>
+<tr><td>TOC2_FLAGS（0x1F8）[1:0] CLOCK_CONFIG</td><td>0 = IMO 8 MHz；1 = IMO+FLL 25 MHz；2 = IMO+FLL 50 MHz；3 = 沿用 ROM 引导的时钟配置；引导结束后保持不变</td><td>Body Entry 出厂默认 <code>3</code>（沿用 ROM Boot 100 MHz）<span class="ev ds">原厂手册</span></td><td>启动代码运行的时钟，决定步骤 4 的耗时（第十节）</td></tr>
+<tr><td>TOC2_FLAGS [4:2] LISTEN_WINDOW</td><td>0 = 20 ms（默认）；1 = 10 ms；2 = 1 ms；3 = 0 ms；4 = 100 ms</td><td>同上</td><td>从复位到 Reset_Handler 的延时</td></tr>
+<tr><td>TOC2_FLAGS [6:5] SWJ_PINS_CTL</td><td>2 = 引导中配置调试脚（默认）；其他值不配置且跳过监听窗口</td><td>同上</td><td>调试器能否在用户代码前连接</td></tr>
+</tbody></table></div>
+<p>表中位定义来自 D3 表 34-8（第 733–734 页），字段偏移来自表 34-7（第 732 页）。TOC2_FLAGS 的绝对地址是 0x1700_7C00 + 0x1F8 = 0x1700_7DF8。如果读到的整片 TOC2 都是擦除值，说明 TOC2 处于 ERASED 状态，Body Entry 器件默认按 <code>CLOCK_CONFIG=3</code>（100 MHz）、<code>LISTEN_WINDOW=0</code>（20 ms）、<code>SWJ_PINS_CTL=2</code>（启用调试口）运行<span class="ev ds">原厂手册</span>。解码练习见 <a href="../minimum/s01.html#flashboot">s01 第 6.1 节</a>；本页的定位器也带一个解码器。</p>
+<p><strong>为什么交接时钟值得专门测一次？</strong>启动代码在 Mcu 驱动之前运行，它用的时钟就是 Flash 引导留下的。很多资料默认它是 IMO 8 MHz，但按 TOC2_FLAGS 它也可能是 25 MHz、50 MHz 或沿用 ROM 引导的配置。这个值影响三件事：启动代码拷贝和清零的耗时；任何在 Mcu 初始化之前用到的软件延时；Mcu 驱动在切换时钟时对“当前时钟源”的假设（<a href="../minimum/s02.html">s02</a>）。步骤 6 给出一个不改任何配置就能测出它的方法。</p>
+
+<h2 id="startup">七、步骤 4：写 CM0+ 启动代码</h2>
+<p>启动代码的顺序由三条硬约束决定：第一，冷上电后 SRAM 的内容和 ECC 都未定义，读一个未初始化的字就可能触发 ECC 错误，所以在用 32 位写初始化之前不能读 SRAM，最好连栈都不用（D3 §10.3，第 159–161 页）；第二，复位原因只能从硬件寄存器判断，不能从 SRAM 里的“魔术字”判断；第三，HV 类复位后 SRAM 不保持，LV 类复位后有条件保持（D3 表 19-1，第 254 页）<span class="ev ds">原厂手册</span>。按这三条排出的顺序如下：</p>
+<div class="calc">/* CM0+ 复位入口，概念示意，不可直接执行 */
+Reset_Handler:
+  ; 进入时：SP 已由 ROM 引导从向量表[0] 装载；CPU 时钟 = Flash 引导留下的时钟
+  ① r_cause  ← 读 RES_CAUSE  (0x4026_1800)      ; 外设寄存器，不碰 SRAM
+     r_cause2 ← 读 RES_CAUSE2 (0x4026_1804)      ; 先放在 CPU 寄存器里
+  ② 若 r_cause 含 HV 类位（POR、XRES、BOD、WDT …）：
+        用 32 位写把 CM0+ SRAM 区（0x0800_0800–0x0800_7FFF）全部写一遍，建立 ECC
+     否则（LV 类复位）：
+        只初始化栈区和 .data/.bss 区；保持段不动
+  ③ 拷贝 .data：从装载起点逐字复制到运行起点，直到运行终点
+  ④ 清零 .bss：从起点逐字写 0 到终点
+  ⑤ 保持段：HV 类复位 → 清零并写入版本号；LV 类复位 → 保留，交给应用做校验
+  ⑥ 把 r_cause、r_cause2 存进一个 .bss 中的全局变量（此时 SRAM 已可用）
+  ⑦ 处理片内 WDT（见步骤 5）
+  ⑧ 调用 SystemInit：只做最少的事（例如设置向量表、不切时钟）
+  ⑨ 调用 main</div>
+<p>每一步都对应一张配置项卡里的一行，下面逐步说明“为什么这样做”和“怎么验证”。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>步</th><th>为什么</th><th>常见错误</th><th>验证方法</th></tr></thead><tbody>
+<tr><td>① 读复位原因</td><td>必须在任何 SRAM 访问之前；读到的值决定 ② 和 ⑤ 的分支</td><td>先清 RES_CAUSE 再读；或在 main 里才读（此前的代码可能已触发新的复位原因）</td><td>步骤 ⑥ 保存的值与调试器直接读到的一致</td></tr>
+<tr><td>② 建立 ECC</td><td>冷上电后 SRAM 的 ECC 未定义；8/16 位写在硬件里是“读整字—合并—写回”，读那一步也会检查 ECC</td><td>为了省事清零整片 512 KB：覆盖 CM4 的区域，且按 8 MHz 估算要近 50 ms（<a href="../minimum/s03.html#startup">s03 第 7.2 节</a>）</td><td>只初始化本核区域；启动后读 SRAM 不产生 ECC 故障记录</td></tr>
+<tr><td>③ 拷贝 .data</td><td>有初值的变量运行地址在 SRAM，初值在 Flash</td><td>用了运行地址当源地址；长度按字节算却按字搬</td><td>验收第 3 条：读一个有初值的变量</td></tr>
+<tr><td>④ 清零 .bss</td><td>C 语言要求静态存储期、无显式初值的对象在程序开始前为 0</td><td>清零范围越界覆盖栈</td><td>验收第 3 条：读一个无初值的变量</td></tr>
+<tr><td>⑤ 保持段</td><td>只有 LV 类复位后才可能保留；HV 类复位后内容不可信</td><td>用 SRAM 里的标志判断“是不是热复位”</td><td>分别做一次上电和一次软件复位，比较保持段</td></tr>
+<tr><td>⑥ 保存复位原因</td><td>后续 Mcu_GetResetReason 或诊断需要</td><td>保存后立即清寄存器，失去现场</td><td>本篇不清；何时清由诊断策略决定（<a href="../chip/c15.html#rescause">c15</a>）</td></tr>
+<tr><td>⑧ SystemInit</td><td>放芯片级必须在 main 前完成的少量设置</td><td>在这里切 PLL、配外设，变成第二个 Mcu 驱动</td><td>时钟切换留给 b04 的 Mcu 初始化</td></tr>
+</tbody></table></div>
+<p>关于 ② 有一个细节：进入 Reset_Handler 时 SP 已经指向栈顶，如果启动代码是 C 写的，第一次函数调用就会压栈，而栈所在的 SRAM 还没有建立 ECC。所以 ①② 通常用汇编写，或者确认原厂引导已经初始化了栈所在区域。D3 §34.3.3.2–3（第 721 页）提到 Flash 引导会初始化它自己用到的“用户 SRAM 顶端”那段 SRAM 的 ECC，但这段是否覆盖你的栈区要按目标版本核实 <span class="ev todo">待核实</span>。最稳妥的做法是 ①② 不使用栈。</p>
+<p>和 AUTOSAR 的关系：R22-11 EcuM §7.3（PDF 第 43–47 页）假定进入 EcuM_Init 之前，最小 MCU 初始化、栈和 C 变量初始化已经完成。也就是说，本篇的 ①–⑨ 全部在 AUTOSAR 之外，由启动代码负责；EcuM 从 b03 开始接手。</p>
+
+<h3 id="sysinit">SystemInit 里该放什么、不该放什么</h3>
+<p>很多启动代码模板在 main 之前调用一个 SystemInit。它的边界如果不清楚，就会慢慢变成“第二个 Mcu 驱动”，把本该由 AUTOSAR 配置控制的事情偷偷做掉，导致配置文件里写的和芯片实际状态不一致。本教程的划分如下：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>动作</th><th>放在 SystemInit？</th><th>理由</th></tr></thead><tbody>
+<tr><td>确认向量表基址、设置本核 VTOR</td><td>可以</td><td>与 C 运行环境同属“能执行代码”的前提</td></tr>
+<tr><td>使能 FPU（仅 CM4）</td><td>可以（b02）</td><td>编译器生成的浮点指令在 main 之前就可能出现</td></tr>
+<tr><td>按方案 A 服务一次 WDT</td><td>可以</td><td>不改 WDT 配置，只延长期限</td></tr>
+<tr><td>切换 PLL、改 CLK_HF 分频</td><td>不放</td><td>属于 Mcu_Init / Mcu_InitClock（b04），否则 Mcu 驱动对“当前时钟”的假设失效</td></tr>
+<tr><td>配置引脚复用与驱动模式</td><td>不放（main 中的测试引脚除外）</td><td>属于 Port_Init（b05）；b01 的测试引脚只是临时验收手段</td></tr>
+<tr><td>释放 CM4</td><td>不放</td><td>放在 CM0+ 的 main 或其后的初始化中，并有明确的同步条件（b02）</td></tr>
+<tr><td>修改 WDT 锁、保护单元、TOC2</td><td>不放</td><td>属于受控操作，需要授权；本教程不涉及</td></tr>
+</tbody></table></div>
+<p>判断标准只有一条：<strong>这个动作是否已经有一个标准模块或后续配置负责？</strong>有，就留给它；没有，且它是执行 C 代码的前提，才放进 SystemInit。</p>
+<h3 id="walk">同一段启动代码，两种复位后的走法</h3>
+<p>把步骤 ①–⑨ 分别按“冷上电”和“软件复位”各走一遍，可以检查分支是否写对 <span class="ev hyp">假想示例</span>：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>步</th><th>冷上电（RES_CAUSE = 0x4000_0000，HV 类）</th><th>软件复位（RES_CAUSE = 0x0000_0010，LV 类）</th></tr></thead><tbody>
+<tr><td>①</td><td>读到 bit30 RESET_PORVDDD</td><td>读到 bit4 RESET_SOFT；之前积累的 LV 位也可能还在</td></tr>
+<tr><td>②</td><td>整块 CM0+ 区 30 KB 用 32 位写建立 ECC</td><td>SRAM 保持且 ECC 有效，只初始化栈、.data、.bss 范围</td></tr>
+<tr><td>③④</td><td>拷贝 .data、清零 .bss</td><td>同样执行：上次运行留下的变量值不能沿用</td></tr>
+<tr><td>⑤</td><td>保持段清零，写入版本号</td><td>保持段保留，交给应用校验版本号与校验和</td></tr>
+<tr><td>⑥</td><td>保存 0x4000_0000</td><td>保存 0x0000_0010</td></tr>
+<tr><td>⑦</td><td>WDT 从复位后重新计数，期限约 0.95 s 起算</td><td>同左：任何复位后 WDT 都重新使能并上锁</td></tr>
+<tr><td>⑧⑨</td><td>相同</td><td>相同</td></tr>
+</tbody></table></div>
+<p>两列只在 ②⑤ 不同。如果你的启动代码在软件复位后也把整块区域重新写了一遍，保持段就永远不会被保留；如果在冷上电后跳过了 ②，第一次读保持段就可能触发 ECC 错误。这两种错误都只在特定复位类型下出现，必须分别各做一次实验才能发现。</p>
+<h2 id="wdt">八、步骤 5：处理复位后已在运行的 WDT</h2>
+<p>片内基本看门狗 WDT 在任何复位后都会使能并上锁：WDT_CTL 默认 0x8000_0001（已使能），WDT_LOCK 默认 3（已锁），WDT_UPPER_LIMIT 默认 32768 个 ILO0 周期；按 ILO0 的 ±5% 换算，大约 0.952–1.050 s 后复位（D2 第 1738–1747 页，D3 第 261 页；<a href="../chip/c15.html#wdt">c15</a>）<span class="ev ds">原厂手册</span>。Flash 引导只在进入内置加载器的分支里关 WDT（D3 §34.3.3.32，第 727 页），正常启动用户程序时 WDT 一直在计数。</p>
+<p>所以启动代码有两个选择：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>方案</th><th>做法</th><th>优点</th><th>代价</th></tr></thead><tbody>
+<tr><td>A：先服务，后交给 Wdg 驱动</td><td>启动代码和 main 早期在最晚 0.95 s 之前服务一次 WDT；之后由 b07 的 Wdg 驱动按配置接管</td><td>不改 WDT 设置，复位后保护一直有效</td><td>要算清从复位到 Wdg 初始化之间所有路径的最坏时间</td></tr>
+<tr><td>B：启动代码按授权重新配置</td><td>解锁后改上限或暂时关闭，等 Wdg 驱动初始化时再按配置打开</td><td>早期时间不再受 1 s 限制</td><td>关闭期间没有保护；解锁和配置序列属于受控操作，本教程不给可执行步骤</td></tr>
+</tbody></table></div>
+<p>本教程选方案 A，原因是它不需要修改任何保护相关的寄存器。服务 WDT 的具体寄存器操作也需要先解锁（<a href="../chip/c15.html#regs">c15 寄存器入口</a>），在 AUTOSAR 系统里由 Wdg 驱动完成；在 b01 阶段，你可以只验证“不服务时大约 1 s 复位一次、RES_CAUSE 出现 bit0”，确认 WDT 确实在跑，然后把服务动作留到 Wdg 驱动就位。时间预算见第十节算例 1。</p>
+<div class="warnbox">调试器连接时，WDT 的计数和动作可能被暂停（WDT_CONFIG 的 DEBUG_RUN、DEBUG_TRIGGER_EN，见 <a href="../chip/c15.html#debug">c15 排障</a>）。所以“接着调试器一切正常、拔掉就每秒复位”是典型现象，验收第 4 条必须脱离调试器做。</div>
+
+<h2 id="main">九、步骤 6：在 main 里证明自己到了</h2>
+<p>main 里最小的可观察动作是翻转一根引脚。HB-1 上合适的选择是调试串口的发送脚 P7.1（19 脚），它只接测试点，没有连到别的器件 <span class="ev board">假想板卡</span>；在调试串口还没启用的 b01 阶段，把它当普通 GPIO 输出用不会影响任何外设。这一步故意不经过 Port/Dio 驱动：它们属于 b05，此时只用最少的寄存器操作（HSIOM 选 GPIO、驱动模式选推挽、写输出翻转寄存器），寄存器入口见 <a href="../chip/c06.html#regs">c06</a>。</p>
+<div class="calc">/* main，概念示意，不可直接执行 */
+main:
+  检查：一个初值为 0x5A5A_1234 的全局变量 == 0x5A5A_1234 ?   ; 拷贝正确
+  检查：一个无初值的全局数组的前 16 字 == 0 ?                   ; 清零正确
+  若任一检查失败 → 进入“停住并记录”循环
+  把 P7.1 设为 GPIO、推挽输出
+  循环：
+     翻转 P7.1
+     （b01 阶段不做其他事）</div>
+<p>引脚翻转的频率同时是一把“尺子”：在固定的循环里，翻转频率正比于 CPU 时钟。不改任何时钟配置，测一次频率，就能推算 Flash 引导交给你的时钟是 8、25、50 MHz 还是更高——这正是步骤 3 里那个待核实的默认值的现场证据。算例 2 给出换算。</p>
+
+<h2 id="calc">十、算例：启动预算与交接时钟测量</h2>
+<h3>算例 1：从复位到 main，WDT 和 SBC 看门狗各剩多少余量 <span class="ev hyp">假想示例</span></h3>
+<p>条件：NORMAL 保护状态、基本应用格式不鉴别、监听窗口默认 20 ms；CM0+ 区 30 KB 全部建立 ECC，.data 4 KB、.bss 12 KB；每字平均 3 个周期（拷贝按读写两次计 6 个周期）；交接时钟分别按 8 MHz 和 50 MHz 计算。</p>
+<div class="calc">① XRES_L 释放 → ROM 引导开始          ≤ 0.265 ms   (SID70)
+② ROM 引导                            ≤ 1.800 ms   (SID80A，100 MHz 条件)
+③ Flash 引导                          ≤ 0.080 ms   (SID81A，100 MHz 条件)
+   监听窗口（默认）                     + 20.000 ms
+④ ECC 初始化 30 KB = 7 680 字 × 3 周期  = 23 040 周期
+   拷贝 .data 4 KB = 1 024 字 × 6 周期   =  6 144 周期
+   清零 .bss 12 KB = 3 072 字 × 3 周期   =  9 216 周期
+   合计 38 400 周期
+     @ 8 MHz  → 4.80 ms        @ 50 MHz → 0.77 ms
+到 main：8 MHz 时约 0.265 + 1.8 + 0.08 + 20 + 4.8 ≈ 26.9 ms
+         50 MHz 时约 22.9 ms
+
+片内 WDT 最早复位 ≈ 952 ms → 到 main 时剩余 ≈ 925 ms
+SBC 看门狗：首次窗口取 b03 / s05 统一的假想值 32 ms（实际查 SBC 手册）
+   → 8 MHz 时剩余约 5 ms，50 MHz 时剩余约 9 ms</div>
+<p>三个观察。第一，ROM 和 Flash 引导的时间是在 100 MHz 条件下给出的，交接时钟更低时它们也会更长，所以这里的 ②③ 是乐观值。第二，对片内 WDT 来说 b01 阶段余量很大；但 b03 之后 EcuM 早期初始化、OS 启动都在这 0.95 s 之内，最终的预算要在 b03 重新做。第三，SBC 看门狗通常紧得多：按假想的 32 ms 首次窗口，到 main 时只剩几毫秒，Spi 驱动必须在 EcuM 早期就可用，监听窗口和交接时钟也要认真评估，这就是 <a href="../minimum/s05.html">s05</a> 里“Spi 放在哪个初始化块”问题的源头。在 b01 阶段，如果 SBC 支持调试模式下不要求服务，台架上可以先这样做；这依赖 SBC 的功能与授权 <span class="ev todo">待核实</span>。</p>
+
+<h3>算例 2：用引脚翻转频率推算交接时钟 <span class="ev hyp">假想示例</span></h3>
+<p>设 main 的翻转循环每次迭代 6 个 CPU 周期（一次写翻转寄存器加一次跳转，含 Flash 等待周期的估计值）。每两次迭代构成一个完整方波周期，所以引脚频率 = f_CPU / 12：</p>
+<div class="calc">CLOCK_CONFIG = 0（IMO 8 MHz）        → 8 MHz / 12   ≈ 0.67 MHz
+CLOCK_CONFIG = 1（IMO+FLL 25 MHz）   → 25 MHz / 12  ≈ 2.08 MHz
+CLOCK_CONFIG = 2（IMO+FLL 50 MHz）   → 50 MHz / 12  ≈ 4.17 MHz
+CLOCK_CONFIG = 3（沿用 ROM 引导时钟，手册条件为 100 MHz）→ ≈ 8.3 MHz
+
+示波器读到 2.0 MHz：最接近 2.08 MHz → 判定交接时钟为 25 MHz
+  反推每次迭代周期数 = 25 MHz / 2.0 MHz / 2 ≈ 6.25 周期（与假设 6 周期吻合）</div>
+<p>每次迭代的周期数随编译优化和 Flash 等待周期变化，所以这个方法不用来“精确测频”，只用来区分几个相差 2 倍以上的候选值。相邻候选值之间至少差 2 倍，即使周期数估错 30%，判定也不会错。更精确的测量要等 b04 把时钟引到可测的输出上，或用定时器对已知参考计数。IMO 本身有 ±4% 的误差（SID310A），测到的频率与标称值差几个百分点是正常的。</p>
+
+<h3>算例 3：保持段的判定 <span class="ev hyp">假想示例</span></h3>
+<p>启动代码读到 RES_CAUSE = 0x0000_0010（只有 bit4 RESET_SOFT，软件复位，LV 类）。按表 19-1，软件复位属于 LV 类，在写缓冲已排空的前提下 SRAM 保持，所以保持段的内容是“候选有效”，交给应用做版本号与校验和检查。若读到 0x0001_0000（XRES，HV 类），SRAM 不保持，保持段直接清零——即使里面恰好还留着看起来正确的版本号，也不能信。HB-1 上 SBC 看门狗复位就是经 XRES_L 进来的，所以“SBC 复位后保持段仍有效”这种设计在 HB-1 上不成立（<a href="../minimum/s03.html#retain">s03 第五节</a>）。</p>
+
+<h3 id="review">启动代码评审清单</h3>
+<p>把启动代码交给别人评审时，下面十个问题每一个都应该能用一行代码位置或一条 map 记录回答：</p>
+<ol>
+<li>复位原因在第几条指令被读出？在此之前有没有任何 SRAM 访问（包括压栈）？</li>
+<li>建立 ECC 的范围是否只覆盖本核区域？起止地址从哪里来？</li>
+<li>.data 的装载地址、运行地址、长度分别来自哪个链接符号？</li>
+<li>.bss 清零是否按字进行？结束条件是“小于终点”还是“不等于终点”？长度不是 4 的倍数时会怎样？</li>
+<li>保持段的判定依据是否只来自 RES_CAUSE？LV 类复位后是否还有版本号与校验检查？</li>
+<li>保存的复位原因放在哪个变量？谁负责在什么时候清除硬件寄存器？</li>
+<li>从复位到第一次服务 WDT 的最坏时间是多少？算的时候用的是哪个交接时钟？</li>
+<li>向量表中未使用的项指向哪里？</li>
+<li>SystemInit 里有没有做属于 Mcu、Port 驱动的事？</li>
+<li>CM4 的区域在 CM0+ 启动代码里有没有被碰过？</li>
+</ol>
+<h2 id="verify">十一、验收清单</h2>
+<p>全部是只读或只观察的检查，不改写任何保护、TOC2 或 SFlash。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>#</th><th>检查</th><th>方法</th><th>期望</th></tr></thead><tbody>
+<tr><td>1</td><td>镜像落在预期地址</td><td>调试器读 0x1000_0000 头两个字</td><td>第一个字 = 栈顶 0x0800_8000；第二个字为奇数且在 Code Flash 内</td></tr>
+<tr><td>2</td><td>Flash 引导成功交接</td><td>读 IPC_STRUCT2_DATA0（0x4022_004C）</td><td><code>0xA100_0100</code>（SUCCESS）；须在 <code>Reset_Handler</code> 入口、首次 SROM/IPC 调用前读，避免被后续通信覆写<span class="ev ds">原厂手册</span></td></tr>
+<tr><td>3</td><td>CM0+ 向量表基址</td><td>读 CPUSS_CM0_VECTOR_TABLE_BASE（0x4020_1120）</td><td>等于你的向量表地址</td></tr>
+<tr><td>4</td><td>复位入口命中</td><td>Reset_Handler 断点，读 SP</td><td>SP = 向量表[0]</td></tr>
+<tr><td>5</td><td>复位原因被保存</td><td>比较保存值与 RES_CAUSE</td><td>一致</td></tr>
+<tr><td>6</td><td>拷贝与清零</td><td>main 的两项自检</td><td>都通过</td></tr>
+<tr><td>7</td><td>CM4 仍在复位</td><td>读 CPUSS_CM4_VECTOR_TABLE_BASE（0x4020_0200）</td><td>仍为 0xFFFF_0000（Flash 引导写的占位值，D3 第 724 页）</td></tr>
+<tr><td>8</td><td>交接时钟</td><td>示波器测 P7.1 频率</td><td>与某个 CLOCK_CONFIG 候选值吻合（算例 2）</td></tr>
+<tr><td>9</td><td>WDT 在跑</td><td>不服务 WDT，脱离调试器运行</td><td>约 1 s 复位一次，RES_CAUSE 含 bit0；之后按方案 A 服务后不再复位</td></tr>
+<tr><td>10</td><td>启动时间</td><td>示波器测 XRES_L 上升沿到 P7.1 第一个翻转</td><td>与算例 1 同一量级；明显多出约 20 ms 说明监听窗口在起作用</td></tr>
+</tbody></table></div>
+
+<h2 id="lab">十二、交互：启动停点定位器</h2>
+<section class="lab" aria-labelledby="b01-lab-h">
+<h3 id="b01-lab-h">按观察结果定位启动停在哪一棒</h3>
+<p>按你在台架上看到的现象逐项选择，定位器按 <a href="../minimum/s01.html#stops">s01 停点 A–I</a> 给出最可能的停点和下一步。下方另有 TOC2_FLAGS 解码器。全部为纸面推理，不连接硬件。</p>
+<div class="lab-row"><label for="b01-xres">XRES_L 上电后</label><select id="b01-xres"><option value="ok">一次上升后保持高</option><option value="low">一直为低</option><option value="pulse">周期性出现低脉冲</option></select></div>
+<div class="lab-row"><label for="b01-dbg">调试器</label><select id="b01-dbg"><option value="halt">能停住 CM0+</option><option value="ap">能连 DP，但访问 CM0+ 受限</option><option value="none">完全连不上</option></select></div>
+<div class="lab-row"><label for="b01-pc">停住时 PC 所在区域</label><select id="b01-pc"><option value="user">用户 Flash 0x10xx_xxxx</option><option value="rom">ROM 0x0000_xxxx</option><option value="sflash">SFlash 0x17xx_xxxx</option><option value="sram">SRAM 0x08xx_xxxx</option></select></div>
+<div class="lab-row"><label for="b01-st">IPC_STRUCT2_DATA0</label><select id="b01-st"><option value="ok">0xA100_0100 成功</option><option value="busy">0xA100_0101 空转/加载器</option><option value="toc">0xF100_0101 TOC 无效</option><option value="app">0xF100_0107 应用结构无效</option><option value="err">其他 0xF100_01xx</option><option value="na">没有读</option></select></div>
+<div class="lab-row"><label for="b01-head">0x1000_0000 头两个字</label><select id="b01-head"><option value="valid">栈顶 + 奇数入口</option><option value="ff">都是 0xFFFF_FFFF</option><option value="even">第二个字是偶数</option></select></div>
+<div class="lab-row"><label for="b01-bp">Reset_Handler 断点</label><select id="b01-bp"><option value="hit">命中</option><option value="late">约 20 ms 后才命中</option><option value="miss">不命中</option></select></div>
+<div class="lab-row"><label for="b01-main">main 中 P7.1</label><select id="b01-main"><option value="toggle">持续翻转</option><option value="none">从不翻转</option><option value="reset">翻转约 1 s 后复位，周而复始</option><option value="fault">进入 HardFault</option></select></div>
+<div class="lab-row"><button type="button" id="b01-run">定位</button></div>
+<output id="b01-out" class="lab-out" aria-live="polite">选择观察结果后按“定位”。</output>
+<div class="lab-row"><label for="b01-flags">TOC2_FLAGS（十六进制）</label><input id="b01-flags" type="text" value="0x2CF" size="10" inputmode="text" aria-describedby="b01-fout"><button type="button" id="b01-dec">解码</button></div>
+<output id="b01-fout" class="lab-out" aria-live="polite">输入例如 0x2CF、0x24F、0x2C3。</output>
+<noscript><p>浏览器未启用 JavaScript。纸面规则：XRES_L 一直低 → 停点 A（电源/复位）；周期低脉冲 → 停点 B（多为 SBC 看门狗）；连不上调试器 → 先回 A，再查线序；DP 可连 AP 受限 → 停点 C（保护状态，只读确认）；PC 在 ROM/SFlash 且状态字非成功或头两字为 0xFFFF_FFFF → 停点 D（镜像位置或格式）；断点约 20 ms 后才命中 → 停点 E（监听窗口，正常）；入口命中但 main 不翻转或 HardFault → 停点 F（启动代码、栈、ECC）；翻转约 1 s 后复位 → 片内 WDT 未服务。TOC2_FLAGS 解码：[1:0] 时钟、[4:2] 监听窗口、[6:5] 调试脚、[8:7] 鉴别、[10:9] 内置加载器，取值含义见第六节表格。</p></noscript>
+</section>
+
+<h2 id="debug">十三、失败排查</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>症状</th><th>证据</th><th>下一步</th></tr></thead><tbody>
+<tr><td>下载后上电，PC 停在 ROM/SFlash，状态字不是成功</td><td>0x1000_0000 头两个字；状态字</td><td>头两字为 0xFFFF_FFFF：镜像没有落到 0x1000_0000，查下载地址与链接起点；状态字 0xF100_0107：格式不符或入口不在合法区域</td></tr>
+<tr><td>Reset_Handler 断点从不命中，但 PC 在用户 Flash 的别处</td><td>CPUSS_CM0_VECTOR_TABLE_BASE；向量表第二个字</td><td>向量表不在你以为的地址（例如被链接器放到了别处），或第二个字指向的不是你的入口</td></tr>
+<tr><td>一进入 Reset_Handler 就 HardFault</td><td>SP 值；向量表第二个字最低位</td><td>SP 落在保留区或非法地址；入口地址最低位为 0</td></tr>
+<tr><td>在 ①② 之间出现总线错误或故障记录</td><td>故障地址；是否在 SRAM</td><td>建立 ECC 之前读了 SRAM 或做了字节写（含函数调用压栈）；①② 改为不使用栈</td></tr>
+<tr><td>main 自检：有初值变量不对</td><td>map 中 .data 装载与运行地址</td><td>拷贝源/目的颠倒，或链接脚本未导出正确符号</td></tr>
+<tr><td>main 自检：无初值变量非 0</td><td>.bss 起止符号</td><td>清零范围不对；或变量被放进了不初始化的段</td></tr>
+<tr><td>接调试器正常，拔掉后每秒复位</td><td>RES_CAUSE bit0；WDT_CONFIG 调试位</td><td>片内 WDT 在调试时被暂停；按步骤 5 方案 A 服务</td></tr>
+<tr><td>每隔几十毫秒复位，RES_CAUSE 只有 XRES</td><td>XRES_L 波形</td><td>SBC 看门狗未被服务；按算例 1 核对首次期限</td></tr>
+<tr><td>启动比算例 1 慢很多</td><td>Flash 引导版本（0x1700_2018）；TOC2_FLAGS</td><td>交接时钟比假设低，或监听窗口更长；按实际字段重算</td></tr>
+<tr><td>引脚翻转频率与所有候选值都不吻合</td><td>反汇编循环、Flash 等待周期</td><td>先确认每次迭代周期数；若仍不符，检查是否在 SystemInit 里意外改了时钟</td></tr>
+<tr><td>软件复位后保持段内容丢了最后一次写入</td><td>写入宽度；复位前是否排空写缓冲</td><td>8/16 位写会进写缓冲；保持段一律用 32 位写，复位前确认写缓冲为空（<a href="../minimum/s03.html#retain">s03</a>）</td></tr>
+</tbody></table></div>
+
+<h2 id="quiz">十四、自测</h2>
+<div class="quiz">
+<details><summary>1. 为什么启动代码的第一步是读 RES_CAUSE，而不是建立栈或拷贝数据？</summary><p>RES_CAUSE 是外设寄存器，读它不碰 SRAM；而 SRAM 在冷上电后 ECC 未建立，读或字节写都可能触发错误。读到的复位类别又决定了后面是否要初始化整个本核 SRAM、保持段是否可信，所以必须最先读。</p></details>
+<details><summary>2. 全新芯片 TOC2 为擦除状态，你的镜像应该放在哪里、用什么格式？</summary><p>TOC2 为 ERASED 时，Flash 引导使用默认应用地址 0x1000_0000、基本应用格式（D3 第 722、727 页）。基本格式没有头部，CM0+ 向量表就在应用起点，必须 256 B 对齐。</p></details>
+<details><summary>3. 步骤 7 的验收读到 CPUSS_CM4_VECTOR_TABLE_BASE = 0xFFFF_0000，这是错误吗？</summary><p>不是。Flash 引导在启动 CM0+ 应用前把它设为 0xFFFF_0000，表示 CM4 还没有被分配程序。b01 阶段 CM4 本来就应处于复位；由 b02 写入真实地址后再释放。</p></details>
+<details><summary>4. 示波器测得 P7.1 翻转 4.0 MHz，按算例 2 的假设，交接时钟是多少？</summary><p>4.0 MHz × 12 ≈ 48 MHz，最接近 50 MHz 候选，即 CLOCK_CONFIG = 2（IMO+FLL 50 MHz）。考虑到循环周期数的估计误差和 IMO ±4%，这个判定可靠，因为相邻候选 25 MHz 和 100 MHz 都差 2 倍。</p></details>
+<details><summary>5. 为什么验收第 9 条必须脱离调试器做？</summary><p>调试器连接时 WDT 的计数和动作可能被暂停，接着调试器看不到 WDT 复位；同时监听窗口、测试模式也只在调试器连接时影响启动路径。只有脱离调试器的结果才代表产品行为。</p></details>
+<details><summary>6. 有人建议“SBC 复位后，用保持段里的计数器统计 SBC 看门狗复位次数”，在 HB-1 上可行吗？</summary><p>不可行。SBC 看门狗复位经 XRES_L 进入 MCU，属于 HV 类复位，SRAM 不保证保持（D3 表 19-1）。启动代码看到 RESET_XRES 就应把保持段当作不可信并清零。要统计，只能读 SBC 自己的状态寄存器，或用 Work Flash 等非易失存储。</p></details>
+<details><summary>7. 启动代码在软件复位后也把 CM0+ 区整块重写了一遍，会有什么后果？</summary><p>功能上程序仍能运行，但保持段在任何复位后都被清掉，设计中“跨 LV 类复位保留数据”的能力就不存在了；而且这个错误在冷上电测试中完全看不出来，只有专门做一次软件复位才能发现。正确做法是 ② 按复位类别分支，LV 类复位只初始化栈、.data、.bss 的范围。</p></details>
+</div>
+
+<h2 id="sources">十五、来源与边界</h2>
+<p class="source">原厂资料：CYT2BL Datasheet 002-28876 Rev. *J（D1）§8 第 26 页；图 2 地址图第 21 页；表 30 SID68/80A/81A 第 146–147 页；表 31 SID70 第 148 页；表 50 SID310A 第 194 页。Body Entry Architecture TRM 002-19314 Rev. *J（D3）向量表第 39–40、180–182 页；§10.3 SRAM ECC 第 159–161 页；§19 表 19-1 第 254 页、第 255 页（SRAM 末尾 6 KB）；WDT 第 261 页；§34 Flash 引导第 719–734 页（含 §34.3.3.32 第 727 页、§34.3.3.36 第 727 页、§34.3.4.1 基本应用格式第 727–728 页、表 34-7 第 732 页、表 34-8 第 733–734 页）。Registers TRM 002-29852 Rev. *E（D2）RES_CAUSE 第 1698 页；IPC_STRUCT2 第 1040 页；WDT 第 1738–1747 页。AUTOSAR CP R22-11 ECU State Manager §7.3，PDF 第 43–47 页。页码为 PDF 页码。</p>
+<p><strong>三档标识：</strong>本篇全部内容属于“可手工推导的示意”。镜像与 SRAM 布局、段大小、栈大小、每字周期数、循环周期数、SBC 首次期限均为假想示例；未使用实际工具生成或编译，未上板。TOC2 出厂默认时钟与 <code>IPC_STRUCT2_DATA0</code> 读取时机已按原厂文档核实，链接脚本须避开 SRAM 末尾 6 KB（Errata [138]/[229]）。待核实：Flash 引导初始化的 SRAM 范围与具体链接配置；SBC 看门狗首次期限与调试模式。本篇不提供修改 TOC2、SFlash、保护设置或看门狗锁定状态的可执行步骤。</p>
+<div class="pager"><a href="b00.html">← 上电前检查</a><a class="nx" href="b02.html">启动 CM4 与双核协作 →</a></div>
+
+<section class="v4-bench-check" id="v4-bench-b01" data-check-key="b01">
+  <h3><span class="v4-badge">工位核对清单</span> b01 首次点板与连上调试器工位清单</h3>
+  <p class="v4-lead">边点板边打勾（进度自动保存在当前浏览器，支持离线工位复核）：</p>
+  <ul class="v4-check-list">
+    <li><input type="checkbox" id="v4chk-b01-1"><label for="v4chk-b01-1">【上电电流基线】直流稳压源限流上电，观察静态电流无异常飙升、芯片无发烫，复测 VCCD ≈ 1.1 V。</label></li>
+    <li><input type="checkbox" id="v4chk-b01-2"><label for="v4chk-b01-2">【示波器抓 XRES】上电抓 XRES_L 波形，确认无几百毫秒周期的外部 SBC 看门狗循环拉低。</label></li>
+    <li><input type="checkbox" id="v4chk-b01-3"><label for="v4chk-b01-3">【低速 SWD 握手】调试器先设 SWD ≤ 1 MHz 连 System-AP，读回 IDCODE 与表 59 封装完全吻合。</label></li>
+    <li><input type="checkbox" id="v4chk-b01-4"><label for="v4chk-b01-4">【只读核对 RES_CAUSE】连上后先只读 SRSS_RES_CAUSE / RES_CAUSE2，确认无 BOD 或 CSV 复位。</label></li>
+    <li><input type="checkbox" id="v4chk-b01-5"><label for="v4chk-b01-5">【调试期看门狗策略】若 SBC 持续拉复位，确认是否按手册处理调试脚（如 TCAN2451-Q1 SW 脚）或缩短停机。</label></li>
+  </ul>
+  <div class="v4-check-bar"><span class="v4-check-stat">工位已核对：0 / 5</span><button type="button" class="v4-check-reset">清空本页勾选</button></div>
+</section>
+
+</main></div><script src="../shared/v3-stage.js" defer></script>
+<script src="wave5a-v3.js" defer></script>
+</body></html>

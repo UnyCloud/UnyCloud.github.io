@@ -1,0 +1,26 @@
+@startuml
+skinparam backgroundColor #0D1726
+skinparam shadowing false
+title c05 · CYT2BL 160 MHz 时钟树加压管网与升频安全顺序架构图
+
+package "① 时钟源 (Sources)" as Z0 { }
+package "② 锁相倍频 (PLL / FLL)" as Z1 { }
+package "③ 根时钟与外设限速域 (CLK_HF & Dividers)" as Z2 { }
+package "④ 升频必守 4 步硬件安全顺序（反序立刻 BusFault 炸机！）" as Z3 { }
+component "IMO (片内 8 MHz)\n冷启动默认源，无需外部元件\n精度±2%，供 Boot/应急" as N0
+component "ECO (外部 16 MHz)\nP21.2/P21.3 + 双10pF\n精度±50ppm，CAN FD 刚需!" as N1
+component "ILO0/1 (32.768 kHz)\n专供 WDT/DeepSleep 定时\n由时钟监视器 CSV 互检" as N2
+component "PLL0 (主锁相环)\n输入 ECO 16 MHz → 160 MHz\n需等 CLK_PLL_STATUS.LOCKED=1" as N3
+component "FLL / PLL1 (副路径)\nFLL 100 MHz / CAN 专用80MHz\n实现 CAN FD 独立精确波特率" as N4
+component "CLK_HF0 → CM4F (FAST)\n上限 160 MHz (1:1)\n超100MHz必设 MAIN_WS=1!" as N5
+component "CLK_PERI → 外设总线\n强制 ÷2 → 80 MHz\n超 80/100MHz 违例炸总线!" as N6
+component "CLK_SLOW → CM0+ / Flash\n相对 PERI 再分频 ≤100MHz\n供 CM0+ 与 SROM 稳定运行" as N7
+component "CLK_HF1 → CAN FD\n独立 40 / 80 MHz 源\n与 CM4 降频解耦不丢帧" as N8
+component "CSV 时钟监视器 (RES_CAUSE2)\n持续监测 ECO/PLL 停振与频偏；进入休眠切换前务必先停 CSV！\n" as N9
+component "Step1: 设 FLASH_CTL\nMAIN_WS=1 (先降速加等待!)\n" as N10
+component "Step2: 配好分频器\n先设 PERI÷2 / SLOW≤100M\n" as N11
+component "Step3: 等 ECO+PLL 锁\n轮询 ECO_OK & PLL_LOCKED\n" as N12
+component "Step4: 切 CLK_HF0\n选 PATH1(160MHz) + 关旧源\n" as N13
+
+note bottom : 升频铁律：加 Flash 等待周期(MAIN_WS) + 设好外设分频，必须绝对早于切高主频；降频则完全反序！
+@enduml

@@ -1,0 +1,498 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="一个模块如何选择协议、时钟和引脚？"><title>c09 SCB：UART / SPI / I²C | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="deep.css"><link rel="stylesheet" href="../shared/v3-stage.css"><script src="../shared/v3-stage.js" defer></script><script src="wave2-v3.js" defer></script><script src="c09.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script>  <script src="../shared/v4-wave-labs.js" defer></script>
+</head>
+<body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录"><header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ 芯片专题</a><a class="home" href="../index.html">⌂ 总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell"><aside id="sidebar" aria-label="芯片与模块原理"><div class="vol-h">芯片与模块原理 · 18 章</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li>
+<li><a href="c01.html"><span class="no">c01</span><span>芯片总览与框图</span></a></li>
+<li><a href="c02.html"><span class="no">c02</span><span>双核与核间通信</span></a></li>
+<li><a href="c03.html"><span class="no">c03</span><span>内存和地址空间</span></a></li>
+<li><a href="c04.html"><span class="no">c04</span><span>复位与启动</span></a></li>
+<li><a href="c05.html"><span class="no">c05</span><span>时钟树</span></a></li>
+<li><a href="c06.html"><span class="no">c06</span><span>GPIO 和 HSIOM</span></a></li>
+<li><a href="c07.html"><span class="no">c07</span><span>中断与异常</span></a></li>
+<li><a href="c08.html"><span class="no">c08</span><span>CAN FD</span></a></li>
+<li><a href="c09.html" class="active" aria-current="page"><span class="no">c09</span><span>SCB：UART / SPI / I²C</span></a></li>
+<li><a href="c10.html"><span class="no">c10</span><span>LIN 与 CXPI</span></a></li>
+<li><a href="c11.html"><span class="no">c11</span><span>TCPWM</span></a></li>
+<li><a href="c12.html"><span class="no">c12</span><span>SAR ADC</span></a></li>
+<li><a href="c13.html"><span class="no">c13</span><span>DMA 与触发</span></a></li>
+<li><a href="c14.html"><span class="no">c14</span><span>电源和低功耗</span></a></li>
+<li><a href="c15.html"><span class="no">c15</span><span>看门狗与故障</span></a></li>
+<li><a href="c16.html"><span class="no">c16</span><span>Flash 编程和 OTA 基础</span></a></li>
+<li><a href="c17.html"><span class="no">c17</span><span>安全与保护</span></a></li>
+<li><a href="c18.html"><span class="no">c18</span><span>RTC、Smart I/O、eFuse、其他资源</span></a></li>
+</ol><div class="vol-nav"><a href="../index.html">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">芯片与模块原理 · c09</div><h1>c09 · SCB：同一块串行外设，怎样分别变成 SPI、UART 和 I²C</h1><p class="lede">从时钟分频、过采样、FIFO、片选时序到引脚复用，逐级把“波特率对不上”“片选不对”“换了装配就不通”拆成可以查表、可以计算、可以测量的问题。</p>
+<div class="notice"><strong>证据范围：</strong>芯片事实来自 Infineon 公开的 CYT2BL Datasheet、Body Entry 架构 TRM 和 TVII-B-E-4M 寄存器 TRM，均注明章节和 PDF 页码。课堂板 HB-1 是据一份真实原理图改写的<span class="ev board">假想板卡</span>，只保留引脚和连接关系。所有频率、波特率、时序余量都是<span class="ev hyp">假想示例</span>，不代表任何产品的配置；没有在实板上测量过。</div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#v3-c09-microscope">🔬 00 V3 显微镜：SCB 协议引擎 + 片外 64 Mbit SPI NOR 剧场</a></li>
+<li><a href="#q">本篇解决什么问题</a></li>
+<li><a href="#concept">一句话概念与资料</a></li>
+<li><a href="#hw">硬件原理：从时钟到引脚</a></li>
+<li><a href="#params">关键参数与封装限制</a></li>
+<li><a href="#spi">SPI：模式、片选和 MISO 采样</a></li>
+<li><a href="#uart">UART：过采样与误差预算</a></li>
+<li><a href="#i2c">I²C：开漏、速率和脚注</a></li>
+<li><a href="#regs">寄存器入口</a></li>
+<li><a href="#board">课堂板 HB-1：四个 SCB 的用法</a></li>
+<li><a href="#lab">纸面算例与交互计算</a></li>
+<li><a href="#autosar">AUTOSAR 关联</a></li>
+<li><a href="#debug">排障：症状、证据、下一步</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#src">来源与边界</a></li>
+</ol></nav>
+
+
+  <section id="v4-lab-c09-spi" class="v4-wave-lab lab" aria-label="c09 · SPI 4 模式示波器与 PY25Q64HA-Auto 解码"></section>
+<h2 id="v3-c09-microscope">零、串行显微镜：SCB 三协议引擎与片外 64 Mbit SPI NOR 擦写剧场</h2>
+<div class="v3-hero-badges">
+  <span class="v3-pill">🔬 分频 → OVS → 256B FIFO → 片外 NOR 显微镜</span>
+  <span class="v3-pill">⚡ 5 套 NOR 擦写/CPOL错位/LATE_MISO/忘等WIP/串口漂移剧本</span>
+  <span class="v3-pill">📐 2 张UML 图解（可放大）</span>
+  <span class="v3-pill warn">🛡 SPI NOR 与 I²C 逐行审计器</span>
+</div>
+
+<div id="c09-scb-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ① · SCB 串行引擎 &amp; 片外 64 Mbit SPI NOR 擦写时序显微镜</h3>
+    <span class="ev ds">Datasheet §3.3 · TRM §27 · 公开 SPI NOR 特征</span>
+  </div>
+  <div class="v3-controls">
+    <label for="c09-sc" style="color:#9cb8d4;font-size:.88rem">通信/存储剧本：</label>
+    <select id="c09-sc">
+      <option value="ok">✅ 正常全通：SCB4 Mode 0 + LATE_MISO → WREN(0x06) → 页写(0x02) → 等 WIP=0</option>
+      <option value="cpol_wrong">💥 惨案 1：同总线挂 NOR(Mode0) 与安全芯片(Mode3) 未切 CPOL/CPHA → 全读 0xFF！</option>
+      <option value="no_wip">💥 惨案 2：4KB 扇区擦除(0x20) 没等 RDSR.WIP=0 就狂写 → 写命令全被静默丢弃！</option>
+      <option value="late_miso">💥 惨案 3：SPI 高速未开 LATE_MISO_SAMPLE → 低速全对、高速随机跳错 1 bit！</option>
+      <option value="uart_drift">💥 惨案 4：UART 拿 ±2% IMO 供钟 → 停止位滑出采样窗，换 USB 线乱码时好时坏！</option>
+    </select>
+    <button type="button" id="c09-auto" class="v3-btn primary">▶ 自动慢放 SCB/NOR</button>
+    <button type="button" id="c09-next" class="v3-btn">下一拍 →</button>
+    <button type="button" id="c09-reset" class="v3-btn">重置</button>
+  </div>
+  <div class="v3-svg-stage" aria-label="SCB 分频、FIFO 与片外 SPI NOR 通信流动画">
+    <svg viewBox="0 -8 680 180" width="680" height="180" role="img" aria-label="CYT2BL SCB 分频器、256B FIFO 与片外 64Mbit SPI NOR 擦写显微镜">
+      <defs><marker id="c09m-cy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#3DDBD9"/></marker></defs>
+      <path id="w-c9-1" d="M 186 84 L 246 84" fill="none" stroke="#60A5FA" stroke-width="3" class="v3-wire idle" marker-end="url(#c09m-cy)"/>
+      <path id="w-c9-2" d="M 436 84 L 494 84" fill="none" stroke="#3DDBD9" stroke-width="3" class="v3-wire idle" marker-end="url(#c09m-cy)"/>
+      <path id="w-c9-3" d="M 580 130 L 580 154 L 340 154 L 340 130" fill="none" stroke="#34D399" stroke-width="2.4" class="v3-wire idle" marker-end="url(#c09m-cy)"/>
+
+      <rect x="14"  y="36" width="172" height="94" rx="10" fill="#13253A" stroke="#60A5FA" stroke-width="1.6"/>
+      <text x="100" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#93C5FD">分频 + 过采样</text>
+      <text x="100" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">16.5/24.5 小数分频</text>
+      <text x="100" y="110" text-anchor="middle" font-size="10" fill="#8FE3C5">位率 = CLK_SCB/OVS</text>
+
+      <rect x="248" y="36" width="188" height="94" rx="10" fill="#102C32" stroke="#3DDBD9" stroke-width="1.6"/>
+      <text x="342" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#3DDBD9">SCB + 256B FIFO</text>
+      <text x="342" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">CPOL/CPHA · LATE_MISO</text>
+      <text x="342" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">SCB0 唯一 DeepSleep</text>
+
+      <g id="b-c9-nor"><rect x="496" y="36" width="170" height="94" rx="10" fill="#132F26" stroke="#34D399" stroke-width="1.6"/>
+        <text x="581" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#6EE7B7">片外 64Mbit NOR</text>
+        <text x="581" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">0x06/0x20/0x02/0x05</text>
+        <text x="581" y="110" text-anchor="middle" font-size="10" fill="#FF9F9F">禁跨 256B · 必等 WIP</text></g>
+
+      <g id="c09-orb" class="v3-orb" style="opacity:0">
+        <rect x="-52" y="-13" width="104" height="26" rx="13" fill="#156B70" stroke="#8FE3C5" stroke-width="2"/>
+        <text id="c09-orb-txt" x="0" y="4" text-anchor="middle" font-size="10.5" font-weight="700" font-family="Consolas,monospace" fill="#FFFFFF">待命</text>
+      </g>
+    </svg>
+    <small id="c09-svg-cap" class="v3-svg-caption">待命</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="c09-m-clk"><small>时钟与过采样</small><strong>—</strong></div>
+    <div class="v3-metric" id="c09-m-mode"><small>协议相位 / 采样</small><strong>—</strong></div>
+    <div class="v3-metric" id="c09-m-fifo"><small>FIFO / 传输态</small><strong>—</strong></div>
+    <div class="v3-metric" id="c09-m-nor"><small>从机 / NOR 状态</small><strong>—</strong></div>
+  </div>
+  <div id="c09-verdict" class="v3-verdict"></div>
+</div>
+
+<div id="c09-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ② · 片外 SPI NOR 擦写与 I²C 电气逐行审计器</h3>
+    <div class="v3-chip-row" style="margin:0">
+      <button type="button" class="v3-chip danger active" data-audit-mode="broken">❌ 问题代码原稿（3 大丢数/锁死坑）</button>
+      <button type="button" class="v3-chip" data-audit-mode="fixed">✅ 安全修复版</button>
+    </div>
+  </div>
+  <div data-audit-list class="v3-audit-list"></div>
+  <div data-audit-detail class="v3-verdict"></div>
+</div>
+
+<div class="v3-diagram-grid">
+  <article class="v3-diagram-card">
+    <header><strong>PlantUML 架构图 · SCB 统一 FIFO 引擎</strong><small>点击 180% 高清放大</small></header>
+    <button type="button" class="v3-diagram-preview" data-v3-zoom-src="diagrams/c09-scb-fifo-arch.svg" data-v3-zoom-title="CYT2BL SCB 分频、过采样、256B FIFO 与协议引擎架构图">
+      <img src="diagrams/c09-scb-fifo-arch.svg" width="940" height="310" alt="CYT2BL SCB 统一 FIFO 架构图">
+      <span class="v3-zoom-hint">🔍 点击 180% 放大预览</span>
+    </button>
+    <div class="v3-diagram-foot">一图串起小数分频、过采样、256B FIFO 与三协议。<a href="diagrams/c09-scb-fifo-arch.puml">下载 .puml 源码</a></div>
+  </article>
+  <article class="v3-diagram-card">
+    <header><strong>PlantUML 时序图 · 64 Mbit SPI NOR 擦写与 WIP 轮询</strong><small>点击 180% 高清放大</small></header>
+    <button type="button" class="v3-diagram-preview" data-v3-zoom-src="diagrams/c09-spi-nor-seq.svg" data-v3-zoom-title="SCB4 SPI 主机驱动片外 64 Mbit SPI NOR 擦写与 WIP 轮询时序图">
+      <img src="diagrams/c09-spi-nor-seq.svg" width="920" height="350" alt="片外 64 Mbit SPI NOR 擦写与 WIP 轮询时序图">
+      <span class="v3-zoom-hint">🔍 点击 180% 放大预览</span>
+    </button>
+    <div class="v3-diagram-foot">覆盖 WREN→扇区擦→WIP=0→重发 WREN→256B 不跨页编程。<a href="diagrams/c09-spi-nor-seq.puml">下载 .puml 源码</a></div>
+  </article>
+</div>
+
+<h2 id="q">本篇解决什么问题</h2>
+<p>课堂板 HB-1 上，一颗 64 脚的 CYT2BL3CAS 同时用了四个 SCB：SCB0 以 SPI 主机身份连接射频协处理器 A；SCB4 也是 SPI 主机，一条总线挂了 SBC、外部 SPI NOR Flash 和安全元件三个从机；SCB5 作为调试串口，引到两个测试点；SCB3 连接无线协处理器 B，板上留了一组 0 Ω 装配位置，可以在 SPI 和带流控的 UART 两种接法之间切换。</p>
+<p>新同事接手这块板子时，通常会碰到几类问题：</p>
+<ul>
+<li>调试串口能打印，但偶尔出现乱码；换一台 USB 转串口工具后乱码变多或消失。</li>
+<li>SPI 读 Flash 的 ID 正常，读安全元件却总是返回 0xFF，或者在某个速率以上开始出错。</li>
+<li>硬件同事说“SCB3 这一版改成 UART 了”，软件把模式改成 UART 后仍然收不到数据。</li>
+<li>有人提议“再加一个 I²C 传感器，随便找个 SCB”，但 64 脚封装里到底哪些 SCB 能出 I²C，没人说得清。</li>
+</ul>
+<p>这些问题看起来分属不同协议，追到底都落在同一套硬件上：<strong>外设时钟是怎么分出来的、每一位被采样几次、数据在 FIFO 里排队多久、片选什么时候拉低、引脚复用选的是哪一列</strong>。本章就按这条链路把 SCB 拆开。</p>
+
+<h2 id="concept">一句话概念与资料</h2>
+<p><strong>SCB（Serial Communication Block，串行通信块）</strong>是一个可以在 SPI、UART、I²C 三种协议之间切换的通用串行外设，<strong>同一时刻只能工作在一种协议</strong>。它从外设时钟分频器得到工作时钟 CLK_SCB，用“过采样倍数”把 CLK_SCB 变成位时钟，用一块 256 字节的专用 RAM 做收发缓冲，再经过 HSIOM（高速 I/O 矩阵）连到具体引脚。<span class="ev ds">原厂手册</span></p>
+<p>CYT2BL 共有 8 个 SCB（SCB0–SCB7）。其中 SCB0 是唯一能在 DeepSleep 下作为 I²C/SPI 从机工作的实例，支持外部时钟（由主机的 SCL/SCLK 驱动）的从机模式，以及 EZ、CMD_RESP 两种免 CPU 干预的缓冲模式。<span class="ev ds">原厂手册</span></p>
+<h3>先修知识</h3>
+<ul>
+<li><a href="c05.html">c05 时钟树</a>：知道 CLK_PERI 从哪来，外设分频器怎样选。</li>
+<li><a href="c06.html">c06 GPIO 和 HSIOM</a>：知道一个引脚的“ACT 列”是什么意思、驱动模式怎么选。</li>
+<li><a href="c07.html">c07 中断与异常</a>：知道外设中断号怎样经过路由到达 CPU。</li>
+</ul>
+<h3>本章用到的资料</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">资料</th><th scope="col">章节 / 表</th><th scope="col">PDF 页</th><th scope="col">用来查什么</th></tr></thead><tbody>
+<tr><td>CYT2BL Datasheet 002-28876 Rev. *J</td><td>Table 1、Table 2</td><td>8、10</td><td>各封装的 SCB/UART、I²C、SPI 通道数和实例号</td></tr>
+<tr><td>同上</td><td>§3.3.5 Serial communication blocks</td><td>17</td><td>三种协议的能力、SCB0 的特殊功能、I²C 脚注</td></tr>
+<tr><td>同上</td><td>Table 4 Clock dividers；Table 23 Peripheral clock assignments</td><td>15、97–98</td><td>分频器数量；PCLK_SCB0…7 的输出编号</td></tr>
+<tr><td>同上</td><td>Figure 13 64-LQFP 引脚复用；§10 HSIOM</td><td>36–37</td><td>每个引脚能复用成哪个 SCB 信号</td></tr>
+<tr><td>同上</td><td>Table 38 SCB specifications</td><td>165–169</td><td>fSCB、SPI 时序、I²C 时序、UART 最高速率</td></tr>
+<tr><td>同上</td><td>中断表</td><td>70、73</td><td>scb_0…7_interrupt 的中断号</td></tr>
+<tr><td>Body Entry Architecture TRM 002-19314 Rev. *J</td><td>§24 SCB</td><td>396–456</td><td>结构、缓冲、时钟、SPI/UART/I²C 细节、中断</td></tr>
+<tr><td>同上</td><td>§18.6 Peripheral clock dividers</td><td>241</td><td>整数与小数分频器的行为</td></tr>
+<tr><td>TVII-B-E-4M Registers TRM 002-29852 Rev. *E</td><td>内存映射；§23 SCB；§20.30 PERI 分频器</td><td>7、1357–1460、1162–1165</td><td>基地址、寄存器偏移、位域、复位值</td></tr>
+</tbody></table></div>
+
+<h2 id="hw">硬件原理：从时钟到引脚</h2>
+<p>把 SCB 想成五段串起来的流水线。任何一段出问题，现象都会表现为“通信失败”，所以排查时要能说清当前怀疑的是哪一段。</p>
+<figure class="diagram inline-svg" role="img" aria-label="SCB 内部结构简化图：CLK_PERI 经外设分频器得到 CLK_SCB，再按过采样倍数产生位时钟；256 字节 RAM 分成收发 FIFO；协议控制器经 HSIOM 连到引脚；中断和 DMA 触发从块内引出">
+<svg viewBox="0 0 900 360" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="a9" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#70d5d0"/></marker></defs>
+<g font-size="13" fill="#e2eaf2">
+<rect x="10" y="40" width="120" height="56" rx="8" fill="#13253a" stroke="#70d5d0"/><text x="70" y="64" text-anchor="middle">CLK_PERI</text><text x="70" y="84" text-anchor="middle" fill="#aabbd0" font-size="11">最高 100 MHz</text>
+<rect x="170" y="40" width="150" height="56" rx="8" fill="#13253a" stroke="#70d5d0"/><text x="245" y="62" text-anchor="middle">外设分频器</text><text x="245" y="82" text-anchor="middle" fill="#aabbd0" font-size="11">div_8 / div_16 / div_24_5</text>
+<rect x="360" y="40" width="130" height="56" rx="8" fill="#13253a" stroke="#70d5d0"/><text x="425" y="62" text-anchor="middle">CLK_SCB</text><text x="425" y="82" text-anchor="middle" fill="#aabbd0" font-size="11">PCLK_SCBx_CLOCK</text>
+<rect x="530" y="40" width="150" height="56" rx="8" fill="#13253a" stroke="#70d5d0"/><text x="605" y="62" text-anchor="middle">过采样 OVS+1</text><text x="605" y="82" text-anchor="middle" fill="#aabbd0" font-size="11">位时钟 = CLK_SCB ÷ N</text>
+<rect x="720" y="40" width="160" height="56" rx="8" fill="#13253a" stroke="#70d5d0"/><text x="800" y="62" text-anchor="middle">协议控制器</text><text x="800" y="82" text-anchor="middle" fill="#aabbd0" font-size="11">SPI / UART / I²C 三选一</text>
+<line x1="130" y1="68" x2="168" y2="68" stroke="#70d5d0" marker-end="url(#a9)"/><line x1="320" y1="68" x2="358" y2="68" stroke="#70d5d0" marker-end="url(#a9)"/><line x1="490" y1="68" x2="528" y2="68" stroke="#70d5d0" marker-end="url(#a9)"/><line x1="680" y1="68" x2="718" y2="68" stroke="#70d5d0" marker-end="url(#a9)"/>
+<rect x="360" y="150" width="320" height="80" rx="8" fill="#13253a" stroke="#b5c5ea"/><text x="520" y="172" text-anchor="middle">256 字节专用 RAM</text>
+<rect x="375" y="182" width="140" height="36" rx="5" fill="#0f1d2f" stroke="#b5c5ea"/><text x="445" y="205" text-anchor="middle" font-size="12">TX FIFO 128×8</text>
+<rect x="525" y="182" width="140" height="36" rx="5" fill="#0f1d2f" stroke="#b5c5ea"/><text x="595" y="205" text-anchor="middle" font-size="12">RX FIFO 128×8</text>
+<line x1="760" y1="96" x2="680" y2="180" stroke="#b5c5ea" marker-end="url(#a9)"/>
+<rect x="720" y="260" width="160" height="56" rx="8" fill="#13253a" stroke="#f2c18b"/><text x="800" y="283" text-anchor="middle">HSIOM 选列</text><text x="800" y="303" text-anchor="middle" fill="#aabbd0" font-size="11">ACT#5 UART / #6 I²C / #7 SPI</text>
+<line x1="800" y1="96" x2="800" y2="258" stroke="#f2c18b" marker-end="url(#a9)"/>
+<text x="800" y="340" text-anchor="middle" fill="#f2c18b">引脚</text>
+<rect x="10" y="260" width="300" height="56" rx="8" fill="#13253a" stroke="#ff9f9f"/><text x="160" y="283" text-anchor="middle">中断：INTR_M / S / TX / RX（+ EC）</text><text x="160" y="303" text-anchor="middle" fill="#aabbd0" font-size="11">DMA 触发：TX_TR_OUT / RX_TR_OUT</text>
+<line x1="360" y1="215" x2="312" y2="275" stroke="#ff9f9f" marker-end="url(#a9)"/>
+<text x="20" y="20" fill="#aabbd0" font-size="12">简化图，依据 Architecture TRM §24.2–24.3（第 397–401 页）重画，省略 EZ/CMD_RESP 和外部时钟路径</text>
+</g></svg>
+<figcaption>图 1：SCB 的五段流水线。简化图，来源 002-19314 Rev. *J 图 24-1 与 §24.2.4。</figcaption></figure>
+<h3>第一段：CLK_SCB 从哪里来</h3>
+<p>SCB 只接收 CLK_PERI 一个高频时钟。块内用两个“使能”从 CLK_PERI 派生出两路时钟：总线接口用的 CLK_SYS，以及协议逻辑用的 CLK_SCB。CLK_SCB 的使能来自 PERI 里的外设时钟分频器，也就是说<strong>CLK_SCB 实际上是“CLK_PERI 每隔若干拍放行一拍”</strong>。<span class="ev ds">原厂手册</span>（TRM §24.2.4，第 398 页）</p>
+<p>CYT2BL 提供 32 个 8 位整数分频器、16 个 16 位整数分频器和 8 个 24.5 位小数分频器（Datasheet Table 4，第 15 页）。小数分频器的分频比可以带 0–31/32 的小数部分，代价是输出周期不均匀：例如 CLK_PERI ÷ 3.5 时，一半周期是 3 个 CLK_PERI 拍、一半是 4 个拍（TRM §18.6.1，第 241 页举的是 48 MHz ÷ 3.5 的例子）。TRM 明确规定：<strong>I²C 和 SPI 这类同步接口必须用整数分频器；UART 是异步接口，整数和小数分频器都可以用</strong>（§24.2.4，第 398 页）。<span class="ev ds">原厂手册</span></p>
+<p>把哪个分频器接给哪个 SCB，由 PERI_CLOCK_CTL 寄存器决定：Datasheet Table 23 给出 PCLK_SCB0_CLOCK 到 PCLK_SCB7_CLOCK 分别是外设时钟输出 30–37（第 97–98 页）。分频器本身用 PERI_DIV_xxx_CTL 设分频值，再用 PERI_DIV_CMD 使能。寄存器的整数字段含义是“除以 (1 + INT)”，所以想除以 43 要写 42，这是第一处常见的“差一”错误（Registers TRM §20.30.7，第 1165 页）。<span class="ev ds">原厂手册</span></p>
+<h3>第二段：过采样</h3>
+<p>SCB 在内部时钟模式下，用“每位占几个 CLK_SCB 拍”来产生和采样位流。这个倍数由 SCBx_CTRL.OVS 决定，<strong>实际倍数 N = OVS + 1</strong>。不同协议对 OVS 的允许范围不同：</p>
+<ul>
+<li>SPI 主机：OVS 的有效范围是 [3, 15]，即 N = 4–16；如果不用 MISO（只发不收），N 最小可以到 2（TRM §24.4.5.3，第 415 页；Registers TRM SCB_CTRL.OVS，第 1399 页）。</li>
+<li>UART 标准子模式（含 LIN）和 SmartCard 子模式：OVS 的有效范围是 [7, 15]，即 N = 8–16（TRM §24.5.4，第 433 页）。</li>
+<li>IrDA 子模式：OVS 有专门的编码（正常模式只能用 16 倍），不按上面的规则算。</li>
+<li>SPI 从机：不用 OVS，但 CLK_SCB 与接口时钟之比必须满足最低要求（见 SPI 一节）。</li>
+</ul>
+<p>OVS 还有一个细节：OVS 为奇数时 N 为偶数，SCLK 高低电平各占一半；OVS 为偶数时 N 为奇数，高低电平会差一个 CLK_SCB 拍（Registers TRM 第 1399 页）。对占空比敏感的从机，优先选偶数 N。<span class="ev ds">原厂手册</span></p>
+<h3>第三段：256 字节 RAM 和三种缓冲模式</h3>
+<p>每个 SCB 有一块 256 字节的专用 RAM，可以配置成三种用法（TRM §24.3.1，第 400–401 页）：</p>
+<ul>
+<li><strong>FIFO 模式</strong>：分成 TX 和 RX 两个 FIFO。SCBx_CTRL.MEM_WIDTH 决定每个元素的宽度：8 位时各 128 项，16 位时各 64 项，32 位时各 32 项。主机只能用 FIFO 模式，UART 也只能用 FIFO 模式。</li>
+<li><strong>EZ 模式</strong>：整块 RAM 当成一个 256 字节的可寻址存储器，外部主机先写地址再读写数据。只用于 SPI/I²C 从机，只有 SCB0 支持。</li>
+<li><strong>CMD_RESP 模式</strong>：和 EZ 类似，但基地址由 CPU 设定。同样只用于从机、只有 SCB0 支持。</li>
+</ul>
+<p>FIFO 的“触发水位”（TX_FIFO_CTRL / RX_FIFO_CTRL 的 TRIGGER_LEVEL）决定什么时候产生中断或 DMA 请求：TX FIFO 中的数据少于水位时触发“可以再写”，RX FIFO 中的数据多于水位时触发“可以读了”。这两个电平信号同时以 SCB_TX_TR_OUT[x] 和 SCB_RX_TR_OUT[x] 的形式送往 DMA（TRM §24.2.2.1，第 397 页）。<span class="ev ds">原厂手册</span></p>
+<h3>第四段：协议控制器和启用顺序</h3>
+<p>SCBx_CTRL.MODE 选择协议：0 = I²C，1 = SPI，2 = UART，复位值 3 是保留值（Registers TRM SCB_CTRL，第 1398–1402 页）。TRM 给出的初始化顺序在三种协议里是一致的（SPI 见 §24.4.9 第 418 页，UART 见 §24.5.6 第 433 页）：</p>
+<ol>
+<li>写协议专用寄存器（SPI_CTRL，或 UART_TX_CTRL / UART_RX_CTRL / UART_FLOW_CTRL，或 I2C_CTRL）。</li>
+<li>写通用收发设置：TX_CTRL / RX_CTRL 中的数据宽度和高位先发还是低位先发。</li>
+<li>写 FIFO 设置：触发水位，并用 CLEAR 位清空 FIFO 和移位寄存器。</li>
+<li>最后置位 SCBx_CTRL.ENABLED。</li>
+</ol>
+<p><strong>使能之后不要再改控制位</strong>。要改模式（比如从 SPI 改成 UART，或从内部时钟改成外部时钟），必须先关闭再重新使能；重新使能会重新初始化，FIFO 内容会丢失（§24.4.9）。另外，带 “NonRetention” 标记的寄存器（包括各 INTR 寄存器）在块关闭时会回到默认值（§24.2.5，第 399 页）。<span class="ev ds">原厂手册</span></p>
+<h3>第五段：HSIOM 和引脚驱动</h3>
+<p>协议信号要经过 HSIOM 才能到引脚。CYT2BL 的 HSIOM 为每个引脚提供多列“有效功能”（ACT#0–ACT#15）。对 SCB 来说，规律很整齐：<strong>UART 信号在 ACT#5，I²C 在 ACT#6，SPI 在 ACT#7</strong>（Datasheet Table 16 表头，第 54 页起）。HSIOM 寄存器 HSIOM_PRTx_PORT_SEL0/1 中，每个引脚占 5 位 IOn_SEL，取值 17、18、19 分别对应 ACT_5、ACT_6、ACT_7（Datasheet Table 13，第 37 页；Registers TRM HSIOM_PRT_PORT_SEL0）。<span class="ev ds">原厂手册</span></p>
+<p>驱动模式也要配合：SPI 主机的 SCLK、SELECT、MOSI 通常用强驱动（GPIO_PRTx_CFG.DRIVE_MODE = 6），MISO 只作输入；UART 的 TX 用强驱动，RX 只作输入；I²C 的 SCL/SDA 必须用开漏驱动低。一个容易忽略的细节是：<strong>SCB 关闭时，它控制的输出使能为 0，引脚会变成高阻</strong>。如果从机在片选浮空时可能误动作，要用 GPIO 先驱动到空闲电平、启用内部上下拉，或者在板上加外部上下拉（TRM §24.4.10，第 418–419 页）。</p>
+<p>多个从机共享 MISO 时，所有从机都没被选中，MISO 就是高阻。TRM 建议在 MISO 上加上拉，避免主机采到不确定的电平（第 419 页）。课堂板 HB-1 的 SCB4 总线上就留了一个 100 kΩ 上拉位置，见后文。</p>
+
+<h2 id="params">关键参数与封装限制</h2>
+<h3>“系列有 8 个 SCB”不等于“64 脚能用 8 个”</h3>
+<p>Datasheet Table 1 按封装给出的通道数是：64-LQFP 有 7 路 SCB/UART、6 路 SCB/I²C、3 路 SCB/SPI；更大的封装分别可以到 8 路（第 8 页）。Table 2 进一步列出 64-LQFP 上<strong>具备最少引脚</strong>的实例号（第 10 页）：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">协议</th><th scope="col">最少需要的引脚</th><th scope="col">64-LQFP 可用实例</th><th scope="col">176-LQFP 可用实例</th></tr></thead><tbody>
+<tr><td>SCB/UART</td><td>TX、RX</td><td>0/1/2/3/4/5/7</td><td>0–7</td></tr>
+<tr><td>SCB/I²C</td><td>SCL、SDA</td><td>0/2/3/4/5/7</td><td>0–7</td></tr>
+<tr><td>SCB/SPI</td><td>MISO、MOSI、SCK、SELECT0</td><td>0/3/4</td><td>0–7</td></tr>
+</tbody></table></div>
+<p>这张表的判断标准是“最少引脚是否都引出”。例如 SCB5 在 64-LQFP 上有 P7.0/P7.1/P7.2 三个脚可以做 MISO/MOSI/CLK，但没有 SCB5_SEL0，所以它不算“可用的 SPI 实例”。如果从机允许用 GPIO 软件控制片选，SCB5 仍然可以做 SPI，只是不属于 Datasheet 认定的硬件片选组合。<span class="ev ds">原厂手册</span> 这种“表外用法”需要自己核实时序，并在设计文档里写清楚。</p>
+<h3>电气与时序参数</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">参数（Spec ID）</th><th scope="col">数值</th><th scope="col">条件 / 说明</th></tr></thead><tbody>
+<tr><td>fSCB，SCB 工作频率（SID129）</td><td>最大 100 MHz</td><td>即 CLK_SCB 上限</td></tr>
+<tr><td>fSPI，SPI 主机频率（SID190）</td><td>最大 12.5 MHz</td><td>全时钟模式 LATE_MISO_SAMPLE = 1；表中明确“不要使用半时钟模式”</td></tr>
+<tr><td>tDSI，主机 MISO 建立时间（SID192）</td><td>最小 40 ns</td><td>MISO 在 SCLK 采样沿之前有效</td></tr>
+<tr><td>tDMO，主机 MOSI 输出延迟（SID191）</td><td>最大 15 ns</td><td>SCLK 驱动沿之后</td></tr>
+<tr><td>tEN_SETUP / tEN_SHOLD（SID198/199）</td><td>最小 0.5 × (1/fSPI)</td><td>SELECT 相对第一个 / 最后一个采样沿</td></tr>
+<tr><td>fSPI_EXT，外部时钟从机（SID220）</td><td>最大 12.5 MHz</td><td>仅 SCB0</td></tr>
+<tr><td>fBPS，UART 数据率（SID240）</td><td>最大 10 Mbps</td><td>实际上限还受 CLK_SCB 和 N 约束</td></tr>
+<tr><td>I²C 标准 / 快速 / 快速+</td><td>100 kHz / 400 kHz / 1 MHz</td><td>脚注说明不完全符合 I²C 规范，见 I²C 一节</td></tr>
+</tbody></table></div>
+<p class="source">来源：Datasheet Table 38（第 165–169 页）。电气参数要连同条件一起读：例如 SPI 时序表的条件是 drive_sel&lt;1:0&gt; = 0x，换了驱动强度或负载电容，表中的值就不能直接套用。</p>
+
+<h2 id="spi">SPI：模式、片选和 MISO 采样</h2>
+<h3>四种 Motorola 模式</h3>
+<p>SPI 的 CPOL 决定 SCLK 空闲电平，CPHA 决定在第几个沿采样。SCB 的 Motorola 子模式支持全部四种组合，此外还支持 TI SSP（在第一位前加一个同步脉冲）和 National Microwire（半双工）两种子模式（TRM §24.4.3，第 404–408 页）。主机最多带四个硬件片选 SELECT0–3，由 SPI_CTRL.SSEL 选择本次传输用哪一个，每个片选的极性由 SSEL_POLARITY0–3 单独设定。<span class="ev ds">原厂手册</span></p>
+<p>“模式”必须以从机手册为准，而不是“大家都用模式 0”。很多 SPI Flash 同时支持模式 0 和 3；有些安全元件或射频芯片只支持其中一种。HB-1 的 SCB4 上挂着三个不同的从机，如果它们的模式不一致，软件就必须在切换片选之前先关闭 SCB、改 CPOL/CPHA、再使能——前面说过，使能状态下不能改控制位。</p>
+<h3>片选时序：建立、保持和帧间隔</h3>
+<p>SCB 主机的 SELECT 输出时序有三个可调参数（TRM §24.4.6，第 416–417 页）：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">参数</th><th scope="col">寄存器位</th><th scope="col">CPHA = 0</th><th scope="col">CPHA = 1</th></tr></thead><tbody>
+<tr><td>建立时间：片选有效到第一个 SCLK 沿</td><td>SPI_CTRL.SSEL_SETUP_DEL</td><td>0.75 或 1.75 个 SCLK 周期</td><td>0.25 或 1.25 个周期</td></tr>
+<tr><td>保持时间：最后一个 SCLK 沿到片选无效</td><td>SPI_CTRL.SSEL_HOLD_DEL</td><td>0.25 或 1.25 个周期</td><td>0.75 或 1.75 个周期</td></tr>
+<tr><td>帧间无效时间</td><td>SPI_CTRL.SSEL_INTER_FRAME_DEL</td><td colspan="2">1.5 或 2.5 个周期</td></tr>
+</tbody></table></div>
+<p>这三个时间都以 SCLK 周期为单位，所以<strong>降低 SCLK 会同时拉长片选建立、保持和帧间隔</strong>。如果从机要求片选拉高至少 500 ns，在 4 MHz（周期 250 ns）下，1.5 个周期只有 375 ns，不够；改成 2.5 个周期是 625 ns，满足。反过来，提高速率时也要重新核对这些时间。<span class="ev hyp">假想示例</span></p>
+<p>另一个开关是 SPI_CTRL.SSEL_CONTINUOUS：为 1 时，FIFO 里连续的数据帧之间片选保持有效；为 0 时，每一帧之间片选都会拉高一次。很多从机（尤其是 Flash 的“命令 + 地址 + 数据”序列）要求整个事务期间片选一直有效，这时要么打开 SSEL_CONTINUOUS 并保证 FIFO 不断流，要么改用 GPIO 软件控制片选。</p>
+<figure class="diagram inline-svg" role="img" aria-label="SPI 模式 0 时序简化图：片选拉低后 0.75 个周期出现第一个 SCLK 上升沿；正常采样在上升沿，晚采样推迟到下一个下降沿；最后一个沿后 0.25 个周期片选拉高；两帧之间片选至少保持 1.5 个周期无效">
+<svg viewBox="0 0 900 300" xmlns="http://www.w3.org/2000/svg">
+<g font-size="12" fill="#e2eaf2" stroke-width="2" fill-opacity="1">
+<text x="10" y="60">SELECT</text><text x="10" y="130">SCLK</text><text x="10" y="200">MOSI</text><text x="10" y="260">MISO 采样</text>
+<polyline points="90,40 150,40 150,75 640,75 640,40 760,40 760,75 880,75" fill="none" stroke="#f2c18b"/>
+<polyline points="90,145 210,145 210,110 260,110 260,145 310,145 310,110 360,110 360,145 410,145 410,110 460,110 460,145 510,145 510,110 560,110 560,145 880,145" fill="none" stroke="#70d5d0"/>
+<polyline points="90,200 150,200 160,185 250,185 260,215 350,215 360,185 450,185 460,215 550,215 560,200 880,200" fill="none" stroke="#b5c5ea"/>
+<text x="200" y="200" fill="#b5c5ea">D7</text><text x="300" y="210" fill="#b5c5ea">D6</text><text x="400" y="200" fill="#b5c5ea">…</text><text x="500" y="210" fill="#b5c5ea">D0</text>
+<g stroke="#8fe3c5" stroke-dasharray="3 3"><line x1="210" y1="95" x2="210" y2="270"/><line x1="310" y1="95" x2="310" y2="270"/><line x1="510" y1="95" x2="510" y2="270"/></g>
+<g stroke="#ff9f9f" stroke-dasharray="3 3"><line x1="260" y1="95" x2="260" y2="270"/><line x1="360" y1="95" x2="360" y2="270"/><line x1="560" y1="95" x2="560" y2="270"/></g>
+<text x="212" y="285" fill="#8fe3c5">正常采样（上升沿）</text><text x="400" y="285" fill="#ff9f9f">晚采样（下一个下降沿）</text>
+<line x1="150" y1="25" x2="210" y2="25" stroke="#f2c18b"/><text x="152" y="20" fill="#f2c18b" font-size="11">建立 0.75T</text>
+<line x1="560" y1="25" x2="640" y2="25" stroke="#f2c18b"/><text x="566" y="20" fill="#f2c18b" font-size="11">保持 0.25T</text>
+<line x1="640" y1="92" x2="760" y2="92" stroke="#f2c18b"/><text x="650" y="105" fill="#f2c18b" font-size="11">帧间 ≥ 1.5T</text>
+</g></svg>
+<figcaption>图 2：CPOL = 0、CPHA = 0 时的片选与采样点。简化图，依据 TRM 图 24-14、24-15、24-16（第 415–417 页）重画；SSEL_SETUP_DEL = SSEL_HOLD_DEL = SSEL_INTER_FRAME_DEL = 0。</figcaption></figure>
+<h3>MISO 晚采样：为什么默认打开</h3>
+<p>主机发出 SCLK 沿以后，这个沿要先走过 PCB 到达从机，从机经过内部延迟 tDSO 才更新 MISO，MISO 再走回主机，并且要在主机采样沿之前满足建立时间 tDSI。TRM 用下面的关系判断 SCLK 能跑多快（§24.4.5.3，第 415 页）：</p>
+<div class="calc">正常采样：0.5 × tSCLK ≥ tSCLK_PCB + tDSO + tMISO_PCB + tDSI
+晚采样：  1.0 × tSCLK ≥ tSCLK_PCB + tDSO + tMISO_PCB + tDSI</div>
+<p>晚采样（SPI_CTRL.LATE_MISO_SAMPLE = 1）让主机在下一个 SCLK 沿才采 MISO，多出半个周期的余量。这个位的复位值就是 1，TRM 建议一直保持打开，而且 Datasheet 里的 tDSI 就是按晚采样条件给出的。<span class="ev ds">原厂手册</span> 注：公式中的系数 0.5 和 1.0 是按 TRM 的文字“晚采样多出半个 SCLK 周期”整理的；PDF 文本提取时公式符号有缺失，引用前请对照原图核实。<span class="ev todo">待核实</span></p>
+<p>算一个例子：假设从机 tDSO = 60 ns，SCLK 和 MISO 走线各 2 ns，主机 tDSI = 40 ns，总和 104 ns。正常采样要求 tSCLK ≥ 208 ns，即 SCLK ≤ 4.8 MHz；晚采样要求 tSCLK ≥ 104 ns，即 ≤ 9.6 MHz。再和 Datasheet 的 12.5 MHz 上限比较，取较小值 9.6 MHz，最后还要留出温度、电压和走线容差带来的余量。<span class="ev hyp">假想示例</span></p>
+<h3>SPI 从机：不用 OVS，但有时钟比</h3>
+<p>SCB 作 SPI 从机时不使用 OVS，但 CLK_SCB 与外部 SCLK 之比要满足最低要求。Registers TRM 在 SCB_CTRL.OVS 的说明里列了四种情况（第 1399 页）：RX_CTRL.MEDIAN = 0 且外部主机不支持晚采样时，比值至少 6；主机支持晚采样时至少 3；MEDIAN = 1 时分别至少 8 和 4。以 CLK_SCB = 48 MHz 为例，这四种情况下的最高速率分别是 8、16、6、12 Mbps。HB-1 上 MCU 都是主机，这一条主要用于你将来把 MCU 当从机的设计。<span class="ev ds">原厂手册</span></p>
+<h3>硬件片选还是 GPIO 片选</h3>
+<p>SCB 的硬件片选时序精确、和数据流天然同步，但有两个限制：一个 SCB 最多四路；“哪个片选能用”受引脚复用约束。软件用 GPIO 控制片选更灵活，代价是 CPU 要在传输前后各操作一次引脚，片选建立和保持时间取决于软件执行时间，而且在中断或 DMA 驱动的传输里要格外注意“最后一个字节真正移出移位寄存器”以后才能拉高片选——FIFO 空了不等于移位寄存器也空了。真实项目里两种做法都很常见，选择时要把时序要求和软件路径一起评估。</p>
+
+<h2 id="uart">UART：过采样与误差预算</h2>
+<h3>帧格式与能力</h3>
+<p>SCB 的 UART 支持标准 UART、多处理器模式（9 位地址）、SmartCard（ISO 7816）、IrDA，以及 LIN 从机。停止位长度以“半个位”为单位设定，UART_TX_CTRL.STOP_BITS 的含义是“(STOP_BITS + 1) 个半位”，有效范围 [1, 7]，所以 1 个停止位要写 1，2 个停止位要写 3（TRM §24.5.2，第 422 页；Registers TRM SCB_UART_TX_CTRL）。数据帧宽方面，Infineon AN218629 与 CYT2BL Datasheet 明确：<strong>TRAVEO™ T2G SCB 的 SPI 与 UART 均支持 4–16 位可编程数据帧宽</strong>（TRM 局部“4–9 位”为沿用早期架构文档的文字遗留；若使用标准异步 8N1/9 位多机通信则常用 8/9 位）<span class="ev ds">原厂手册</span>。</p>
+<p>UART 不支持外部时钟，所以只能在 Active 和 Sleep 模式下工作，而且只能用 FIFO 缓冲。RX 输入可以打开 3 抽头中值滤波（RX_CTRL.MEDIAN），用来滤掉单拍毛刺；IrDA 接收必须打开它。<span class="ev ds">原厂手册</span></p>
+<h3>接收端怎样采样</h3>
+<p>接收器看到起始位的下降沿后开始计数，在每一位的中间取样。因为每个字节都会用起始位重新对齐，所以误差不会跨字节累积，只在一个字节内部累积：到最后一个停止位时，累积误差不能超过约半个位，否则就会采到相邻的位。以 8N1（共 10 位）为例，总的允许偏差大约是 ±5%，这是收发双方时钟误差之和的上限；再扣掉起始沿检测的量化误差（约 1/N 位）和线路上的边沿畸变，常见的经验做法是把单侧误差控制在 ±2% 以内。<span class="ev hyp">假想示例</span>（这里的 ±2% 是工程经验值，不是原厂规格。）</p>
+<h3>波特率怎么算</h3>
+<div class="calc">波特率 = CLK_PERI ÷ 分频比 ÷ N
+分频比 = (INT + 1) + FRAC / 32      （24.5 位小数分频器）
+N      = OVS + 1                     （UART：8–16）</div>
+<p>用一个假想条件走一遍：CLK_PERI = 80 MHz，目标 115 200 bps，N = 16。理想分频比 = 80 000 000 ÷ (115 200 × 16) = 43.4028。<span class="ev hyp">假想示例</span></p>
+<ul>
+<li>只用整数分频 43：CLK_SCB = 1.860 47 MHz，波特率 116 279 bps，误差 +0.94%。</li>
+<li>用小数分频 43 + 13/32 = 43.406 25：CLK_SCB = 1.843 06 MHz，波特率 115 191 bps，误差 −0.008%。寄存器里写 INT24_DIV = 42、FRAC5_DIV = 13。</li>
+<li>换一个 N 能否得到整数？80 000 000 ÷ 115 200 = 694.44，对 N = 8–16 逐个试，没有整除的情况，所以这个条件下只能靠小数分频或接受 0.9% 左右的误差。</li>
+</ul>
+<p>小数分频的代价是 CLK_SCB 周期抖动一个 CLK_PERI 拍（12.5 ns）。对 115 200 bps 来说，一位约 8.68 µs，这点抖动可以忽略；但对同步接口（SPI、I²C）不允许使用小数分频，这就是 TRM 把两类接口分开规定的原因。</p>
+<h3>流控</h3>
+<p>RTS/CTS 只影响发送方向：CTS 是输入，告诉本端“对方可以收”；RTS 是输出，告诉对方“本端可以收”。SCB 用 UART_FLOW_CTRL 设定 RTS 在 RX FIFO 达到多少项时撤销、CTS 的极性以及是否启用 CTS 检测（TRM §24.5，第 421 页起）。<span class="ev ds">原厂手册</span> HB-1 的 SCB3 在 UART 接法下用到了 RTS/CTS；调试串口 SCB5 只引出 TX/RX，没有流控，所以接收端必须靠中断或 DMA 及时把数据从 RX FIFO 取走。</p>
+<p>算一下 RX FIFO 能扛多久：115 200 bps、8N1，每字节 86.8 µs；128 项的 RX FIFO 可以缓冲约 11.1 ms。如果把触发水位设在 64，中断响应只需要在剩下的 64 个字节、约 5.6 ms 内完成。和 OS 中最长的关中断时间、最高优先级任务的执行时间对一下，就知道会不会丢数据。<span class="ev hyp">假想示例</span></p>
+
+<h2 id="i2c">I²C：开漏、速率和脚注</h2>
+<p>SCB 可以做完整的 I²C 主机（支持多主仲裁）或从机，速率支持标准模式 100 kHz、快速模式 400 kHz 和快速+ 1 MHz。I²C 的位时钟不是用 OVS 算的，而是由 I2C_CTRL 中高、低电平各占多少个 CLK_SCB 拍决定（TRM §24.6.6，第 444 页起）；时钟源同样必须用整数分频器。<span class="ev ds">原厂手册</span></p>
+<p>Datasheet §3.3.5 的脚注很关键（第 17 页）：</p>
+<ul>
+<li>I/O 驱动能力不足以在快速+ 模式下驱动满负载的总线电容（脚注 7）。</li>
+<li>不是 100% 符合 I²C 规范：I/O 不耐高压，不支持快速+ 的 20 mA 灌电流，掉电时漏电流不满足规范（脚注 8）。</li>
+<li>只有开启 slow 功能的 Port 0 满足最小下降时间要求（脚注 9）。</li>
+</ul>
+<p>Table 38 也给出了对应的限制：快速模式下 3 mA 灌电流对应 VOL ≤ 0.4 V，要驱动满负载需要 6 mA @ 0.6 V；快速+ 模式下满负载需要 20 mA @ 0.4 V，而“本器件不支持”（第 169 页脚注 1、2）。<span class="ev ds">原厂手册</span> 所以在 CYT2BL 上做 1 MHz 的 I²C，要么把总线做得很短、负载很轻，要么降到 400 kHz。</p>
+<p>在 64-LQFP 上，I²C 可用的实例是 SCB0/2/3/4/5/7。HB-1 没有 I²C 设备，SCB0/3/4/5 已经被占用，剩下的 SCB2（P14.0–P14.2）和 SCB7（P2.0/P2.1 或 P23.x）的引脚也分别被 CAN、SBC 中断和调试口占着。如果真要加 I²C，需要先改板，而不是“随便找个 SCB”。</p>
+
+<h2 id="regs">寄存器入口</h2>
+<p>SCB 的寄存器基地址为 0x4060_0000 + x × 0x1_0000（SCB0 到 SCB7 依次为 0x4060_0000 到 0x4067_0000），每个实例占 64 KB 地址窗口（Registers TRM 内存映射，第 7 页；§23.1，第 1357 页）。<span class="ev ds">原厂手册</span></p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">寄存器</th><th scope="col">偏移</th><th scope="col">复位值</th><th scope="col">关键字段</th><th scope="col">读写注意</th></tr></thead><tbody>
+<tr><td>CTRL</td><td>0x000</td><td>0x0300_400F</td><td>OVS[3:0]、EC_AM_MODE[8]、EC_OP_MODE[9]、EZ_MODE[10]、CMD_RESP_MODE[12]、MEM_WIDTH[15:14]、BLOCK[17]、MODE[25:24]、EC_ACCESS[28]、ENABLED[31]</td><td>MODE 复位值 3 为保留值；使能后不要改其他位</td></tr>
+<tr><td>SPI_CTRL</td><td>0x020</td><td>0x0300_0010</td><td>SSEL_CONTINUOUS[0]、SELECT_PRECEDE[1]、CPHA[2]、CPOL[3]、LATE_MISO_SAMPLE[4]、SCLK_CONTINUOUS[5]、SSEL_POLARITY0–3[11:8]、SSEL_SETUP_DEL[12]、SSEL_HOLD_DEL[13]、SSEL_INTER_FRAME_DEL[14]、LOOPBACK[16]、MODE[25:24]、SSEL[27:26]、MASTER_MODE[31]</td><td>LATE_MISO_SAMPLE 复位为 1</td></tr>
+<tr><td>UART_CTRL</td><td>0x040</td><td>0x0300_0000</td><td>LOOPBACK[16]、MODE[25:24]（标准 / SmartCard / IrDA）</td><td>子模式复位值 3 为保留</td></tr>
+<tr><td>UART_TX_CTRL</td><td>0x044</td><td>0x0000_0002</td><td>STOP_BITS[2:0]、PARITY[4]、PARITY_ENABLED[5]、RETRY_ON_NACK[8]</td><td>STOP_BITS 以半位计</td></tr>
+<tr><td>UART_RX_CTRL</td><td>0x048</td><td>0x000A_0002</td><td>STOP_BITS、PARITY、POLARITY[6]、DROP_ON_PARITY_ERROR[8]、DROP_ON_FRAME_ERROR[9]、MP_MODE[10]、LIN_MODE[12]、SKIP_START[13]</td><td></td></tr>
+<tr><td>UART_FLOW_CTRL</td><td>0x050</td><td>—</td><td>RTS 触发水位、RTS/CTS 极性、CTS 使能</td><td>只影响发送方向</td></tr>
+<tr><td>TX_CTRL / RX_CTRL</td><td>0x200 / 0x300</td><td>RX_CTRL 0x107</td><td>DATA_WIDTH[4:0]（+1 为位数）、MSB_FIRST[8]、RX_CTRL.MEDIAN[9]</td><td>DATA_WIDTH 受 MEM_WIDTH 限制</td></tr>
+<tr><td>TX_FIFO_CTRL / RX_FIFO_CTRL</td><td>0x204 / 0x304</td><td>0</td><td>TRIGGER_LEVEL、CLEAR[16]、FREEZE[17]</td><td>CLEAR 置 1 期间一直清空，需再写 0</td></tr>
+<tr><td>TX_FIFO_STATUS / RX_FIFO_STATUS</td><td>0x208 / 0x308</td><td>0</td><td>USED、读写指针、移位寄存器有效标志</td><td>判断“发完”要看移位寄存器</td></tr>
+<tr><td>TX_FIFO_WR / RX_FIFO_RD / RX_FIFO_RD_SILENT</td><td>0x240 / 0x340 / 0x344</td><td>—</td><td>写一项 / 读一项 / 只看不取</td><td>读 RX_FIFO_RD 会弹出数据，调试器窗口刷新也会</td></tr>
+<tr><td>INTR_CAUSE；INTR_I2C_EC / INTR_SPI_EC；INTR_M / INTR_S / INTR_TX / INTR_RX 及 _SET/_MASK/_MASKED</td><td>0xE00；0xE80 / 0xEC0；0xF00 / 0xF40 / 0xF80 / 0xFC0</td><td>0</td><td>TRIGGER、NOT_FULL、EMPTY、OVERFLOW、UNDERFLOW、BLOCKED 等</td><td>请求位硬件置位、软件写 1 清除（RW1C）</td></tr>
+</tbody></table></div>
+<p class="source">来源：Registers TRM §23.9.1–23.9.43（第 1398–1460 页）。中断寄存器偏移取自各寄存器详情页的 Address 行（SCB0 实例）。</p>
+<div class="warnbox"><strong>只读讲解，不是初始化代码。</strong>SCB 寄存器只接受 32 位对齐访问，非 32 位或非对齐访问会产生总线错误（TRM §24.2.1，第 397 页）。中断请求位是 RW1C：读-改-写整个寄存器会把你没打算清的位也清掉，应只写要清除的那一位。在调试器里展开 RX_FIFO_RD 也会弹出 FIFO 数据，看现象时用 RX_FIFO_RD_SILENT 或只看 RX_FIFO_STATUS。</div>
+<p>使能中断屏蔽位之前，TRM 建议先把对应的请求位清掉，否则会立刻收到一个上一次事务遗留的中断（§24.2.6，第 400 页）。SCB 的中断号：scb_0_interrupt 是 17（DeepSleep 可用），scb_1 到 scb_7 是 89–95（Datasheet 中断表，第 70、73 页）。<span class="ev ds">原厂手册</span></p>
+
+<h2 id="board">课堂板 HB-1：四个 SCB 的用法</h2>
+<div class="board-card">
+<h3>从原理图到引脚复用 <span class="ev board">假想板卡</span></h3>
+<p>下表把 HB-1 原理图上的 SCB 相关网络，与 Datasheet 64-LQFP 引脚复用表（第 36 页）逐一对照。HSIOM 列说明这个引脚要选哪一列。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">脚号</th><th scope="col">端口</th><th scope="col">课堂板信号</th><th scope="col">选用的复用功能</th><th scope="col">HSIOM 列</th></tr></thead><tbody>
+<tr><td>1</td><td>P0.0</td><td>COPA_SPI_MISO</td><td>SCB0_MISO</td><td>ACT#7</td></tr>
+<tr><td>2</td><td>P0.1</td><td>COPA_SPI_MOSI</td><td>SCB0_MOSI</td><td>ACT#7</td></tr>
+<tr><td>3</td><td>P0.2</td><td>COPA_SPI_CLK</td><td>SCB0_CLK</td><td>ACT#7</td></tr>
+<tr><td>4</td><td>P0.3</td><td>COPA_SPI_CS_N</td><td>SCB0_SEL0</td><td>ACT#7</td></tr>
+<tr><td>9</td><td>P6.0</td><td>SPI4_MISO</td><td>SCB4_MISO</td><td>ACT#7</td></tr>
+<tr><td>10</td><td>P6.1</td><td>SPI4_MOSI</td><td>SCB4_MOSI</td><td>ACT#7</td></tr>
+<tr><td>11</td><td>P6.2</td><td>SPI4_CLK</td><td>SCB4_CLK</td><td>ACT#7</td></tr>
+<tr><td>12 / 13 / 14</td><td>P6.3 / P6.4 / P6.5</td><td>SPI4_CS0（SBC）/ CS1（Flash）/ CS2（安全元件）</td><td>SCB4_SEL0 / SEL1 / SEL2，或 GPIO</td><td>ACT#7 或 GPIO</td></tr>
+<tr><td>18 / 19</td><td>P7.0 / P7.1</td><td>DBG_UART_RX / TX</td><td>SCB5_RX / SCB5_TX</td><td>ACT#5</td></tr>
+<tr><td>34–37</td><td>P13.0–P13.3</td><td>COPB_LINK_0…3</td><td>UART：RX/TX/RTS/CTS；SPI：MISO/MOSI/CLK/SEL0</td><td>ACT#5 或 ACT#7</td></tr>
+</tbody></table></div>
+<p>P6.6（第 15 脚）还有 SCB4_SEL3，HB-1 上只接了一个测试点，相当于给 SCB4 总线预留了第四个片选。</p>
+</div>
+<figure class="diagram inline-svg" role="img" aria-label="课堂板 HB-1 的 SCB 连接图：SCB0 一对一连接协处理器 A；SCB4 一条总线带三个片选连接 SBC、外部 Flash 和安全元件，MISO 有 100 千欧上拉位置；SCB5 引到调试测试点；SCB3 经过八个 0 欧位置的交叉网络连接协处理器 B">
+<svg viewBox="0 0 900 380" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="b9" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#b9c8ff"/></marker></defs>
+<g font-size="12" fill="#e2eaf2">
+<rect x="20" y="20" width="200" height="340" rx="10" fill="#13253a" stroke="#70d5d0"/><text x="120" y="45" text-anchor="middle" font-size="14">CYT2BL3CAS 64-LQFP</text>
+<rect x="40" y="70" width="160" height="40" rx="6" fill="#0f1d2f" stroke="#70d5d0"/><text x="120" y="95" text-anchor="middle">SCB0 · SPI 主机</text>
+<rect x="40" y="140" width="160" height="40" rx="6" fill="#0f1d2f" stroke="#70d5d0"/><text x="120" y="165" text-anchor="middle">SCB4 · SPI 主机</text>
+<rect x="40" y="230" width="160" height="40" rx="6" fill="#0f1d2f" stroke="#70d5d0"/><text x="120" y="255" text-anchor="middle">SCB5 · UART</text>
+<rect x="40" y="300" width="160" height="40" rx="6" fill="#0f1d2f" stroke="#70d5d0"/><text x="120" y="325" text-anchor="middle">SCB3 · SPI 或 UART</text>
+<rect x="640" y="65" width="230" height="50" rx="8" fill="#13253a" stroke="#b9c8ff"/><text x="755" y="95" text-anchor="middle">射频协处理器 A</text>
+<line x1="200" y1="90" x2="638" y2="90" stroke="#b9c8ff" marker-end="url(#b9)"/><text x="410" y="83" text-anchor="middle" fill="#aabbd0">P0.0–P0.3：MISO/MOSI/CLK/CS，一对一</text>
+<line x1="200" y1="160" x2="440" y2="160" stroke="#b9c8ff"/><text x="300" y="152" text-anchor="middle" fill="#aabbd0">P6.0–P6.2：共享 MISO/MOSI/CLK</text>
+<line x1="440" y1="135" x2="440" y2="215" stroke="#b9c8ff"/>
+<rect x="640" y="125" width="230" height="30" rx="6" fill="#13253a" stroke="#b9c8ff"/><text x="755" y="145" text-anchor="middle">SBC（CS0 · P6.3）</text>
+<rect x="640" y="163" width="230" height="30" rx="6" fill="#13253a" stroke="#b9c8ff"/><text x="755" y="183" text-anchor="middle">外部 SPI NOR Flash（CS1 · P6.4）</text>
+<rect x="640" y="201" width="230" height="30" rx="6" fill="#13253a" stroke="#b9c8ff"/><text x="755" y="221" text-anchor="middle">安全元件（CS2 · P6.5）</text>
+<line x1="440" y1="140" x2="638" y2="140" stroke="#b9c8ff" marker-end="url(#b9)"/><line x1="440" y1="178" x2="638" y2="178" stroke="#b9c8ff" marker-end="url(#b9)"/><line x1="440" y1="216" x2="638" y2="216" stroke="#b9c8ff" marker-end="url(#b9)"/>
+<text x="452" y="232" fill="#f2c18b" font-size="11">MISO 上拉 100 kΩ（装配可选）</text>
+<rect x="640" y="240" width="230" height="36" rx="6" fill="#13253a" stroke="#b9c8ff"/><text x="755" y="263" text-anchor="middle">调试测试点（TX / RX）</text>
+<line x1="200" y1="252" x2="638" y2="258" stroke="#b9c8ff" marker-end="url(#b9)"/><text x="400" y="248" text-anchor="middle" fill="#aabbd0">P7.0 / P7.1</text>
+<rect x="380" y="292" width="160" height="56" rx="6" fill="#0f1d2f" stroke="#f2c18b" stroke-dasharray="4 3"/><text x="460" y="315" text-anchor="middle" fill="#f2c18b">8 个 0 Ω 位置</text><text x="460" y="335" text-anchor="middle" fill="#f2c18b" font-size="11">只焊其中 4 个</text>
+<line x1="200" y1="320" x2="378" y2="320" stroke="#b9c8ff" marker-end="url(#b9)"/><text x="290" y="312" text-anchor="middle" fill="#aabbd0">P13.0–P13.3</text>
+<rect x="640" y="295" width="230" height="50" rx="8" fill="#13253a" stroke="#b9c8ff"/><text x="755" y="325" text-anchor="middle">无线协处理器 B</text>
+<line x1="540" y1="320" x2="638" y2="320" stroke="#b9c8ff" marker-end="url(#b9)"/>
+</g></svg>
+<figcaption>图 3：课堂板 HB-1 的 SCB 连接。<span class="ev board">假想板卡</span>，据一份真实原理图改写，省略串联电阻和测试点编号。</figcaption></figure>
+<h3>SCB0：一对一的 SPI，为什么还要串小电阻</h3>
+<p>SCB0 只连一个从机，片选直接用硬件 SEL0。原理图在 MOSI、CLK、CS 三条输出线上各串了一个 0402 封装的小阻值电阻位置，MISO 线上没有。这是常见的做法：输出线上的串联电阻用来做源端匹配、抑制过冲和振铃，必要时可以换成几十欧的电阻；输入线上的匹配应由对方的输出端负责。这些位置目前装的是极小阻值，相当于直连，留给调试信号完整性时使用。</p>
+<p>SCB0 是唯一支持 DeepSleep 从机的 SCB。HB-1 把它用作主机，意味着这个“深睡唤醒”能力在本板上用不到。设计评审时可以问一句：协处理器 A 是否需要在 MCU 深睡时主动通知 MCU？如果需要，靠的是握手线（P18.5 COPA_HS_IN）的 GPIO 中断，而不是 SCB0 的从机唤醒功能。</p>
+<h3>SCB4：一条总线，三个从机</h3>
+<p>SCB4 的三个从机特性差异很大：SBC 通常是短帧寄存器读写；外部 Flash 有“命令 + 地址 + 长数据”的长事务，并且在擦写时需要轮询状态；安全元件往往有自己的帧格式和较长的处理时间，并且对片选时序有特别要求。三者共享 MISO、MOSI、CLK，意味着：</p>
+<ul>
+<li><strong>同一时刻只能有一个事务</strong>。如果 Flash 正在读一大块数据，访问 SBC 的看门狗或状态寄存器就要排队。驱动层要有仲裁和优先级，AUTOSAR 的 Spi 模块用 Job 优先级和 Sequence 来管理这件事。</li>
+<li><strong>SPI 模式和速率可能不同</strong>。如果三个从机的 CPOL/CPHA 或最高速率不同，每次切换片选前都要关闭 SCB、改配置、再使能。</li>
+<li><strong>MISO 需要上拉</strong>。三个从机都不选中时 MISO 浮空，原理图上的 100 kΩ 上拉位置正是为此预留的。</li>
+<li><strong>片选可以是硬件也可以是 GPIO</strong>。P6.3–P6.5 恰好是 SCB4_SEL0–2，可以用硬件片选；但如果需要在整个长事务期间保持片选，或者需要更灵活的时序，也可以把这三个引脚配置成 GPIO 由驱动控制。原理图本身不决定用哪种，要看软件配置。</li>
+</ul>
+<p>此外，外部 Flash 还有一条写保护线 FLASH_WP_N（P18.3），安全元件有复位线 SE_RST_N（P11.0），这两条都是普通 GPIO。它们和 SPI 时序无关，但会影响“写不进去”“没有响应”这类现象的判断，排查时要一起看。</p>
+<h3>SCB5：只引到测试点的调试串口</h3>
+<p>P7.0/P7.1 复用为 SCB5_RX/SCB5_TX（ACT#5）。注意 Datasheet 在这两个脚的 SCB5 信号后标的是“(1)”，表示这是 SCB5 的第二组引脚位置；同一实例在不同端口上可能有多组引脚，配置时要对准正确的那一组。调试串口只引到测试点，没有电平转换和保护器件，测量或接线时要使用 3.3 V 电平的工具，并注意接地。</p>
+<h3>SCB3：装配选项决定协议</h3>
+<p>这是本板最有教学价值的一处设计。P13.0–P13.3 在 MCU 一侧的复用是固定的：选 ACT#5 时是 RX/TX/RTS/CTS，选 ACT#7 时是 MISO/MOSI/CLK/SEL0。但无线协处理器 B 的同一组引脚，在 SPI 模式和 UART 模式下的功能排列不同。原理图上的网络名把这种双重身份都写出来了，比如“对方的 MISO 脚在 UART 模式下是 CTS 输入”。于是板上放了 8 个 0 Ω 位置，组成一个交叉网络：按 SPI 方案焊一组 4 个，按 UART 方案焊另一组 4 个。</p>
+<p>这带来一条很重要的结论：<strong>“改成 UART”需要硬件、MCU 配置、对端固件三方一致</strong>。</p>
+<ol>
+<li>硬件：确认实物焊的是哪一组 0 Ω，最好看装配图或拍照，不要只看原理图的默认标注。</li>
+<li>MCU：HSIOM 从 ACT#7 改成 ACT#5，SCB3 的 MODE 从 SPI 改成 UART，RTS/CTS 的极性、流控使能按对端要求设置，分频器可以从整数分频器换成小数分频器。</li>
+<li>对端：协处理器 B 的固件也要工作在 UART 模式，波特率、流控一致。</li>
+</ol>
+<p>任何一方不一致都表现为“收不到数据”。排查时先用万用表通断档确认焊接组合，再用示波器看 TX 线上有没有起始位，最后才去查软件。</p>
+
+<h2 id="lab">纸面算例与交互计算</h2>
+<div class="worked-example">
+<h3>算例一：SCB4 以 4 MHz 访问外部 Flash <span class="ev hyp">假想示例</span></h3>
+<p>假设：CLK_PERI = 80 MHz；Flash 支持模式 0 和 3，tDSO 最大 8 ns；走线延迟各 1 ns；安全元件要求帧间片选拉高 ≥ 500 ns。</p>
+<ol>
+<li><strong>选 N 和分频器。</strong>SPI 必须用整数分频器，SCLK = 80 MHz ÷ D ÷ N。要得到 4 MHz，D × N = 20，N 在 4–16 之间：N = 4、D = 5，N = 5、D = 4，N = 10、D = 2 都可以。选 N = 4（偶数，SCLK 高低各半），D = 5，分频器整数字段写 4，CTRL.OVS 写 3。</li>
+<li><strong>查 MISO 时序。</strong>1 + 8 + 1 + 40 = 50 ns。正常采样要求 tSCLK ≥ 100 ns，晚采样要求 ≥ 50 ns；4 MHz 的周期是 250 ns，两种都有余量。</li>
+<li><strong>查片选时序。</strong>CPHA = 0、SSEL_SETUP_DEL = 0 时建立时间 0.75 × 250 = 187.5 ns；帧间默认 1.5 × 250 = 375 ns，不满足安全元件 500 ns 的要求，访问安全元件时要把 SSEL_INTER_FRAME_DEL 设为 1（625 ns），或在片选切换间加软件延时。</li>
+<li><strong>查 FIFO 与吞吐。</strong>8 位宽时 TX/RX FIFO 各 128 项，4 MHz 下一个字节 2 µs，一次填满可以连续发 256 µs。读 4 KB 的块需要约 8.2 ms 的纯传输时间，这期间 SBC 的访问要排队——如果 SBC 看门狗的喂狗窗口比这短，就必须把长读分段。</li>
+</ol>
+</div>
+<div class="worked-example">
+<h3>算例二：调试串口的误差 <span class="ev hyp">假想示例</span></h3>
+<p>MCU 侧用上文的小数分频得到 115 191 bps（−0.008%）。USB 转串口工具标称 115 200 bps，但它自己也有误差，假设为 +1.5%。双方合计偏差约 1.5%，在 8N1 约 ±5% 的总预算内。若 MCU 侧图省事只用整数分频（+0.94%），而工具偏差恰好是 −1.5%，合计 2.44%，仍在预算内，但余量明显变小；再叠加线缆边沿畸变，就可能出现“换一个工具就乱码”的现象。</p>
+</div>
+<div class="lab" id="scb-lab">
+<h3>交互计算：UART 波特率与 SPI 时钟</h3>
+<p>输入假想的 CLK_PERI 和目标值，页面会列出可行的分频组合和误差。只做纸面推导，不读写任何硬件。</p>
+<div class="lab-row"><label for="u-peri">CLK_PERI（MHz）</label><input id="u-peri" type="number" value="80" min="1" max="100" step="any"><label for="u-baud">目标波特率（bps）</label><input id="u-baud" type="number" value="115200" min="300" step="1"><button type="button" id="u-run">计算 UART</button></div>
+<output id="u-out" aria-live="polite">等待计算。</output>
+<div class="lab-row"><label for="s-peri">CLK_PERI（MHz）</label><input id="s-peri" type="number" value="80" min="1" max="100" step="any"><label for="s-sclk">目标 SCLK（MHz）</label><input id="s-sclk" type="number" value="4" min="0.01" step="any"><label for="s-path">MISO 路径总延迟（ns）</label><input id="s-path" type="number" value="50" min="0" step="any"><button type="button" id="s-run">计算 SPI</button></div>
+<output id="s-out" aria-live="polite">等待计算。</output>
+<noscript><p>脚本已关闭。纸面方法：UART 理想分频比 = CLK_PERI ÷ (波特率 × N)，N 取 8–16，可带 1/32 的小数；SPI 必须整数分频，D × N = CLK_PERI ÷ SCLK，N 取 4–16，再用“晚采样：tSCLK ≥ 路径延迟”检查 MISO。</p></noscript>
+</div>
+
+<h2 id="autosar">AUTOSAR 关联</h2>
+<h3>SPI：Spi Handler/Driver</h3>
+<p>AUTOSAR Classic 为 SPI 定义了标准的 MCAL 模块 Spi（SPI Handler/Driver）。它不按“SCB”组织，而是按三层抽象组织：<strong>Channel</strong>（一段数据缓冲，内部缓冲 IB 或外部缓冲 EB）、<strong>Job</strong>（一次片选有效期间传输的若干 Channel，绑定一个硬件单元、一个片选、一套时序参数）、<strong>Sequence</strong>（若干 Job 的有序集合，作为一次传输请求的单位）。<span class="ev ds">已对照 R22-11 Spi SWS 原文</span>：下列服务名和三个功能等级的定义与规范一致；逐条签名、服务号、返回值和调用上下文见 <a href="../autosar/a10.html">a10 SPI、串行外设与片选</a>。</p>
+<ul>
+<li>典型服务：Spi_Init、Spi_WriteIB / Spi_ReadIB、Spi_SetupEB、Spi_SyncTransmit、Spi_AsyncTransmit、Spi_GetStatus、Spi_GetJobResult、Spi_GetSequenceResult、Spi_Cancel、Spi_SetAsyncMode，以及轮询方式下的 Spi_MainFunction_Handling。</li>
+<li>功能等级：Level 0 只支持同步、Level 1 只支持异步、Level 2 两者都支持，由配置决定。</li>
+<li>Job 的配置项里会出现波特率、片选极性、片选是硬件还是软件控制、数据宽度、移位方向、时钟极性和相位等参数；这些参数和本章的 SPI_CTRL、CTRL.OVS、分频器一一对应，但名称和取值范围由供应商实现决定。</li>
+</ul>
+<p>HB-1 的 SCB4 正好体现了 Job 优先级的意义：访问 SBC 的短 Job 应能插在 Flash 长读的两个 Job 之间，而不是等整段读完。真实项目里，大块传输常配合 DMA，降低中断次数；是否使用 DMA、用哪条 DMA 通道，是供应商扩展参数，不属于标准。</p>
+<h3>UART：标准里没有通用的 MCAL 驱动</h3>
+<p>AUTOSAR Classic 的 MCAL 没有一个面向通用 UART 的标准驱动模块（LIN 驱动除外）。调试串口、与协处理器的 UART 链路，通常由供应商提供的 UART 驱动或复杂设备驱动（CDD）实现，再由上层应用或诊断组件调用。这意味着它的接口、缓冲策略和错误处理完全由供应商或项目定义，阅读时要区分“标准模块”和“供应商扩展”。<span class="ev todo">待核实</span>（具体是否有供应商模块、其名称和接口，以所用 MCAL 包为准。）</p>
+<h3>引脚和时钟的配合</h3>
+<p>SCB 的引脚复用不由 Spi 模块配置，而由 Port 模块完成（参见 <a href="../autosar/a02.html">a02 时钟与引脚</a>）；外设时钟分频器的分配，通常在 Mcu 模块或供应商的时钟配置里完成。Spi 模块初始化之前，Port 和 Mcu 必须已经把引脚和时钟准备好。更完整的 Spi 模块讲解见 <a href="../autosar/a10.html">a10 SPI、串行外设与片选</a>。</p>
+
+<h2 id="debug">排障：症状、证据、下一步</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">现象</th><th scope="col">先看的证据</th><th scope="col">下一步</th></tr></thead><tbody>
+<tr><td>SCLK 上完全没有波形</td><td>SCB CTRL.ENABLED、MODE；HSIOM 列；PERI_CLOCK_CTL 是否指向已使能的分频器</td><td>任一项不对都表现为“没波形”；按时钟 → 使能 → 复用的顺序查</td></tr>
+<tr><td>SCLK 频率是预期的整数倍或分数</td><td>分频器 INT 字段是否差一；OVS 是否差一</td><td>两个“+1”最容易写错；用示波器测 SCLK，反推 D × N</td></tr>
+<tr><td>读回全是 0xFF</td><td>片选是否真的拉低；MISO 是否浮空被上拉；从机是否在复位中</td><td>先看片选和从机复位线，再看 MISO 是否有任何翻转</td></tr>
+<tr><td>某个速率以上开始出错</td><td>MISO 路径延迟和 LATE_MISO_SAMPLE；从机 tDSO；驱动强度和负载</td><td>按 MISO 时序公式算余量；确认晚采样已打开</td></tr>
+<tr><td>Flash 长读中间数据错位</td><td>SSEL_CONTINUOUS；FIFO 是否断流导致片选中途拉高</td><td>打开连续片选或改用 GPIO 片选；用 DMA 防止断流</td></tr>
+<tr><td>调试串口偶发乱码</td><td>实测位宽；双方误差合计；是否用了整数分频</td><td>用示波器量 10 个位的总宽度，算出实际误差</td></tr>
+<tr><td>UART 丢字节、RX OVERFLOW 置位</td><td>RX FIFO 触发水位；中断响应时间；有无流控</td><td>算出 FIFO 能扛的时间，与最长关中断时间对比</td></tr>
+<tr><td>SCB3 改 UART 后收不到</td><td>0 Ω 实际焊接组合；HSIOM 是否改成 ACT#5；对端固件模式</td><td>三方一致才能通；先查硬件再查软件</td></tr>
+<tr><td>使能中断后立刻进一次中断</td><td>使能屏蔽位之前是否清了请求位</td><td>先写 1 清请求位，再开屏蔽</td></tr>
+<tr><td>调试时 RX 数据“凭空消失”</td><td>调试器是否在刷新 RX_FIFO_RD</td><td>改看 RX_FIFO_STATUS 或 RX_FIFO_RD_SILENT</td></tr>
+</tbody></table></div>
+
+<h2 id="quiz">自测</h2>
+<div class="quiz">
+<details><summary>1. 64-LQFP 有 7 路 SCB/UART，为什么 SPI 只有 3 路？</summary><p>Datasheet Table 2 以“最少引脚是否全部引出”为准。SPI 至少需要 MISO、MOSI、SCK、SELECT0 四个信号，64 脚封装上只有 SCB0、SCB3、SCB4 的这四个信号都能引出；其他实例缺 SELECT0 或其他信号。</p></details>
+<details><summary>2. SPI 为什么不能用小数分频器？</summary><p>小数分频器的输出周期不均匀，相邻周期相差一个 CLK_PERI 拍。同步接口的 SCLK 直接由 CLK_SCB 产生，周期抖动会直接破坏建立和保持时间，所以 TRM 规定 SPI 和 I²C 必须用整数分频器；UART 在接收端重新同步，可以容忍这点抖动。</p></details>
+<details><summary>3. CTRL.OVS 写 15，N 是多少？对 UART 合法吗？</summary><p>N = OVS + 1 = 16。UART 标准子模式的 OVS 有效范围是 [7, 15]，所以合法，对应 16 倍过采样。</p></details>
+<details><summary>4. TX FIFO 空了，能立刻拉高 GPIO 片选吗？</summary><p>不能。FIFO 空只说明数据已经搬进移位寄存器，最后一个字节可能还在移出。要等移位寄存器也空（看 TX_FIFO_STATUS 中的相关标志或“传输完成”类中断），再拉高片选。</p></details>
+<details><summary>5. HB-1 的 SCB3 从 SPI 改成 UART，MCU 侧至少要改哪些东西？</summary><p>HSIOM 从 ACT#7 改为 ACT#5；SCB3 的 CTRL.MODE 从 SPI 改为 UART，并重新配置 UART_TX/RX/FLOW_CTRL、OVS；时钟分频器可改用小数分频器以获得准确波特率；整个过程要在 SCB 关闭的状态下进行。此外还要确认 0 Ω 焊接组合和对端固件。</p></details>
+<details><summary>6. 在 CYT2BL 上做 1 MHz I²C 有什么风险？</summary><p>Datasheet 脚注说明 I/O 不支持快速+ 模式要求的 20 mA 灌电流，也不能驱动满负载的总线电容。只有总线短、负载轻时才可能工作，否则应降到 400 kHz，并按 Table 38 核对上升、下降时间。</p></details>
+</div>
+
+<h2 id="src">来源与边界</h2>
+<p class="source"><strong>原厂资料：</strong>Infineon CYT2BL Datasheet 002-28876 Rev. *J：Table 1（第 8 页）、Table 2（第 10 页）、§3.3.1 Table 4（第 15 页）、§3.3.5（第 17 页）、64-LQFP 引脚复用 Figure 13 与 HSIOM Table 13（第 36–37 页）、Table 16（第 54 页起）、中断表（第 70、73 页）、Table 23（第 97–98 页）、Table 38（第 165–169 页）。Body Entry Architecture TRM 002-19314 Rev. *J：§18.6（第 241 页）、§24（第 396–456 页）。TVII-B-E-4M Registers TRM 002-29852 Rev. *E：内存映射（第 7 页）、§20.30（第 1162–1165 页）、§23（第 1357–1460 页）。</p>
+<p class="source"><strong>假想内容：</strong>课堂板 HB-1 的连接关系据一份真实原理图改写，去掉了所有元件编号、外围器件型号和产品信息；所有频率、波特率、延迟和吞吐数字都是为教学构造的假想值。<strong>待核实：</strong>MISO 时序公式中的系数（PDF 文本提取缺失符号）、UART 数据位宽 4–9 与 4–16 的出入、供应商 UART 驱动的存在与接口（AUTOSAR Spi 接口已对照 R22-11 SWS）。本章没有在实板上测量任何波形。</p>
+<p>相关阅读：<a href="c05.html">c05 时钟树</a> · <a href="c06.html">c06 GPIO 和 HSIOM</a> · <a href="c13.html">c13 DMA 与触发</a> · <a href="../autosar/a10.html">a10 SPI、串行外设与片选</a> · <a href="../minimum/s02.html">s02 时钟树全链路</a></p>
+<div class="pager"><a href="c08.html">← CAN FD</a><a class="nx" href="c10.html">LIN 与 CXPI →</a></div>
+<section class="v4-reg-card" id="v4-reg-c09">
+  <h3><span class="v4-badge">工位速查卡</span> SCB（SPI / UART / I2C）高频寄存器 <span class="ev ds">原厂手册</span></h3>
+  <p class="v4-lead">上板排障时无需临时翻千页 Registers TRM：先按这张速查卡核对 4 个核心寄存器与第一取证动作。</p>
+  <div class="table-wrap"><table class="regtbl">
+    <thead><tr><th>寄存器</th><th>基址 / 偏移</th><th>关键位域</th><th>正常预期与含义</th><th>异常排障第一动作</th></tr></thead>
+    <tbody>
+<tr><td><code>SCBx_CTRL</code></td><td><code>SCB 基址+0x00</code></td><td>OVS[3:0] / MODE[25:24] / ENABLED[31]</td><td>MODE=0 I2C / 1 SPI / 2 UART；配参前先关 ENABLED</td><td>SPI/UART 波特率不准核对 OVS 与外设分频器</td></tr>
+<tr><td><code>SCBx_SPI_CTRL</code></td><td><code>SCB 基址+0x20</code></td><td>CPHA[2] / CPOL[3] / MASTER_MODE[31]</td><td>决定 SPI Mode 0–3；须与 NOR/SBC 手册完全一致</td><td>读 JEDEC ID 错位 1 bit 优先核对 CPHA/CPOL</td></tr>
+<tr><td><code>SCBx_TX_FIFO_STATUS / RX_FIFO_STATUS</code></td><td><code>SCB 基址+0x204/+0x304</code></td><td>USED[8:0] / SR_VALID[15]</td><td>实时显示 FIFO 中待发/待取字节数</td><td>丢字节或死等时先看 RX_FIFO 是否已溢出</td></tr>
+<tr><td><code>SCBx_INTR_RX / INTR_TX</code></td><td><code>SCB 基址+0xF80/+0xF40</code></td><td>OVERFLOW / UNDERFLOW / TRIGGER</td><td>写 1 清除（W1C）；溢出会卡死后续状态机</td><td>通讯偶发断流检查 INTR_RX.OVERFLOW 标志</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+</main></div></body></html>

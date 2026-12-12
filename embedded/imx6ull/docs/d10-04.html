@@ -1,0 +1,140 @@
+<!doctype html><html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>进程间通信：管道、共享内存、消息队列、信号 · 卷 10 | i.MX6ULL 学习手册</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/viz.css">
+<link rel="stylesheet" href="../assets/iviz.css">
+<link rel="stylesheet" href="../assets/anim2.css">
+<link rel="stylesheet" href="../assets/anim.css">
+<link rel="stylesheet" href="../assets/cpu3.css">
+<link rel="stylesheet" href="../assets/ikit.css">
+<link rel="stylesheet" href="../assets/doc-compat.css">
+<link rel="stylesheet" href="../assets/mobile.css">
+<script src="../assets/readmode.js"></script>
+<script src="../assets/ikit.js" defer></script>
+<script src="../assets/anime.iife.min.js" defer></script>
+<script src="../assets/viz.js" defer></script>
+<script src="../assets/iviz.js" defer></script>
+<script src="../assets/anim2.js" defer></script>
+<script src="../assets/cpu3.js" defer></script>
+<script src="../assets/cpu-cycle.js" defer></script>
+<script src="../assets/catalog.js" defer></script>
+<script src="../assets/sidebar.js" defer></script>
+</head><body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+    <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+    <div class="spacer"></div>
+    <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home hide-sm" href="../juan/j10.html">☰ 本卷目录</a>
+  <a class="home" href="../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+<aside id="sidebar" data-root="../" data-page="docs/d10-04.html"></aside>
+<main class="doc">
+  <div class="doc-kicker">卷 10<span>·</span>用户态<span>·</span>10.04</div>
+  <h1>进程间通信：管道、共享内存、消息队列、信号</h1>
+  
+  <div class="doc-chips">
+    <span class="hot">★ 一读</span>
+    <span>纯读约 2 小时</span>
+    <span>左侧是本卷目录</span>
+    <span>理论为主 · 实作可跳</span>
+  </div>
+
+<p class="lead">进程之间默认互相看不见：各有各的地址空间，各有各的 fd 表。要传数据，必须让内核在中间当一次「中间人」。</p>
+
+<p>四种 IPC 的差别，其实只有四个维度：<strong>要不要拷贝、有没有同步、能不能跨机、谁负责生命周期</strong>。把这四个维度记住，选型就不用背表格。</p>
+
+<h2 id="s1">先玩一下：共享内存为什么必须配信号量</h2>
+
+<p>共享内存是唯一「零拷贝」的 IPC：两个进程的页表指向同一块物理页。但也正因为没有内核参与，谁先写、谁后读，全靠你们自己约定。</p>
+
+<div class="ikit" data-type="hop" data-json='{"title":"共享内存的一次写与读","badge":"hop","packet":"数据",
+"nodes":[{"n":"进程 A","s":"生产者"},{"n":"共享页","s":"物理内存"},{"n":"进程 B","s":"消费者"},{"n":"信号量","s":"通知"}],
+"hops":[
+{"at":"进程 A","pkt":"write","label":"直接写映射地址","note":"没有系统调用，没有拷贝，就是一次内存写。"},
+{"at":"共享页","pkt":"数据","label":"物理页被两个进程共享","note":"页表里两个虚拟地址指向同一个物理页帧。"},
+{"at":"进程 B","pkt":"read","label":"直接读同一地址","note":"读到的是同一份字节，但没有任何「数据已就绪」的保证。"},
+{"at":"信号量","pkt":"sem_post","label":"通知对端","note":"没有这一步，B 可能读到写了一半的数据（撕裂读）。"}]}'></div>
+
+<p>「撕裂读」是共享内存最典型的问题：A 写了结构体的前 4 字节，还没来得及写后 4 字节，B 就读走了。解决要么用信号量/原子标志做发布，要么用双缓冲 + 原子切换。</p>
+
+<h2 id="s2">一、四种机制，四个维度</h2>
+
+<table>
+<thead><tr><th>机制</th><th>拷贝次数</th><th>同步</th><th>跨机</th><th>典型用途</th></th></tr></thead>
+<tbody>
+<tr><td><b>pipe / FIFO</b></td><td>2 次（写进内核 + 读出）</td><td>内核自带（阻塞）</td><td>不能（FIFO 同机）</td><td>父子进程、shell 管道、日志流转</td></tr>
+<tr><td><b>共享内存</b></td><td>0 次</td><td>需要自己加（信号量/原子）</td><td>不能</td><td>大块数据、帧缓冲、数据库缓冲池</td></tr>
+<tr><td><b>消息队列</b></td><td>2 次</td><td>内核自带（优先级/阻塞）</td><td>不能（POSIX mq 仅同机）</td><td>离散消息、需要优先级、解耦生产消费</td></tr>
+<tr><td><b>信号</b></td><td>0 次（只传一个编号）</td><td>异步，随时打断</td><td>不能</td><td>通知、终止、超时；不能用来传数据</td></tr>
+</tbody></table>
+
+<p>另外两个值得知道的：<b>unix domain socket</b>（可双向、可传 fd，比 TCP 回环快）、<b>eventfd</b>（专用于事件通知，常配 epoll）。</p>
+
+<h2 id="s3">二、pipe：最古老也最实用</h2>
+
+<p>匿名管道只能用于有亲缘关系的进程（fork 之后继承 fd），命名管道 FIFO 可以给任意进程用。它的内核实现是一个环形缓冲（默认 16 页左右），写满就阻塞，读空也阻塞——这就是它「自带同步」的来源。</p>
+
+<pre data-lang="c"><code>int p[2]; pipe(p);
+if (fork() == 0) { close(p[0]); write(p[1], buf, n); _exit(0); }
+close(p[1]); read(p[0], buf, n);   /* 阻塞直到有数据或写端全关 */</code></pre>
+
+<p>注意「写端全关」这个细节：读端会读到 EOF（返回 0），而不是永远阻塞。这也是为什么父进程必须 <code>close(p[1])</code>——忘了关，读端就永远等不到 EOF。这类 bug 在守护进程里非常常见。</p>
+
+<h2 id="s4">三、消息队列与信号：各自的边界</h2>
+
+<ul>
+  <li><b>POSIX mq</b>：<code>mq_open/mq_send/mq_receive</code>，有优先级、有消息边界（不会像 pipe 那样粘在一起）。适合「一条一条命令」的场景。</li>
+  <li><b>信号</b>：只传编号，不传数据。处理器里能安全调用的函数极少（async-signal-safe），<code>printf</code>、<code>malloc</code> 都不在其中。正确做法是「信号里只置一个标志或写 eventfd，真正的处理回到主循环」。</li>
+  <li><b>不要用信号做同步</b>：它会打断任意指令，可能在你持锁时到达，导致死锁。</li>
+</ul>
+
+<div class="ikit" data-type="drag" data-json='{"title":"一次 pipe 写入的顺序","badge":"drag",
+"items":[{"id":"w","text":"写端 write：数据拷进内核环形缓冲"},
+{"id":"c","text":"内核检查读端是否有等待者，有则唤醒"},
+{"id":"r","text":"读端 read：copy_to_user 把数据拷出"},
+{"id":"e","text":"缓冲空，读端再次阻塞（写端关闭则返回 EOF）"}],
+"answer":["w","c","r","e"],
+"explain":"pipe 的两次拷贝就发生在这里：写进内核一次，读出内核一次。内核缓冲是它自带同步的物理基础。"}'></div>
+
+<p>上面这道题故意把「答案」写成顺序，因为真实的选型往往不是单选：共享内存通常还要配一个信号量或 eventfd，pipe 常常配一个线程。工具是组合用的。</p>
+
+<div class="cal warn"><span class="h">误解：共享内存一定比 socket 快</span>单次大数据传输它确实快；但如果每次只传几十字节、还高频，信号量/原子操作的开销会盖过省下的拷贝。小消息用 mq 或 unix socket 往往更省心。</div>
+
+<div class="cal tip"><span class="h">一个立刻能用的检查</span><code>ipcs -m</code> 看 System V 共享内存有没有残留（进程崩了不会自动删）；<code>lsof | grep FIFO</code> 看谁还开着管道。这两条能解决一大半「资源莫名泄漏」。</div>
+
+<h2 id="s5">动手（可选）：三种 IPC 各写一遍</h2>
+
+<div class="cal q"><span class="h">只在 🔧 实作模式展开</span>PC 上即可。</div>
+
+<ol>
+  <li>pipe：父写子读 1 MB，计时；再把读端故意不读，观察写端阻塞。</li>
+  <li>shm：<code>shm_open</code> + <code>ftruncate</code> + <code>mmap</code>，两个进程各映射同一名字，一个写一个读；再用 <code>sem_open</code> 加通知。</li>
+  <li>mq：<code>mq_send</code> 三条不同优先级的消息，<code>mq_receive</code> 看取出的顺序。</li>
+  <li>信号：<code>sigaction</code> 注册 <code>SIGUSR1</code>，处理器里只 <code>write(eventfd)</code>，主循环 <code>epoll_wait</code> 收到后再打印——这是唯一安全的写法。</li>
+</ol>
+
+<h2 id="s6">离开这一篇，你应该能</h2>
+
+<ul class="qa">
+  <li>用「拷贝/同步/跨机/生命周期」四个维度比较四种 IPC。</li>
+  <li>解释共享内存为什么必须配同步，以及「撕裂读」是什么。</li>
+  <li>说出信号处理器里为什么不能 <code>printf</code>，正确做法是什么。</li>
+</ul>
+
+<p>用户态这一卷收口。接下来进入排障：内核崩了，怎么从一串十六进制读出行号。</p>
+
+
+<nav class="pager">
+  <a href="d10-03.html"><span>← 上一篇</span><b>socket 与 epoll：一个能扛住千连接的事件循环</b></a>
+  <a class="nx" href="course-43.html"><span>下一篇 →</span><b>排障方法论</b></a>
+</nav>
+<footer class="doc-foot">本篇属于《i.MX6ULL · 从比特到产品》十四卷主线，共 113 篇。左侧是本卷篇目；「动手 / 实作」段落默认折叠，右下角可一键展开。</footer>
+</main>
+</div>
+</body></html>

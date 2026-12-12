@@ -1,0 +1,509 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="链接地址、镜像格式、下载地址之间是什么关系？"><title>p03 存储和镜像基础 | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="../chip/deep.css"><link rel="stylesheet" href="../ota/ota.css"><script src="p03.js" defer></script><script src="../ota/o00.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script>  <link rel="stylesheet" href="../shared/v3-stage.css"/>
+</head>
+<body style="--acc:#72c8ff"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn">☰ 目录</label><a class="home hide-sm" href="index.html">实践卷目录</a><a class="home" href="../index.html">⌂ 总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell"><aside id="sidebar" aria-label="通用实践"><div class="vol-h">通用实践 · 6 章</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li><li><a href="p01.html"><span class="no">p01</span><span>开发资料怎么分工</span></a></li><li><a href="p02.html"><span class="no">p02</span><span>双核启动分析方法</span></a></li><li><a href="p03.html" class="active" aria-current="page"><span class="no">p03</span><span>存储和镜像基础</span></a></li><li><a href="p04.html"><span class="no">p04</span><span>调试接口、符号与 SVD</span></a></li><li><a href="p05.html"><span class="no">p05</span><span>时钟、引脚和 CAN 的核对方法</span></a></li><li><a href="p06.html"><span class="no">p06</span><span>安全/HSM 与 OTA 的常见边界</span></a></li></ol><div class="vol-nav"><a href="../minimum/index.html">最小系统</a><a href="../index.html#part-p">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">脱敏的通用实践 · p03</div><h1>存储和镜像基础：同一个变量，为什么有五个“地址”</h1>
+<p class="lede">接手别人的项目，下载完镜像，一个本该从 100 开始数的计数器却读出 0，或者读出一串看不懂的数。这一篇不教你猜，而是教你<strong>按层取证</strong>：链接器决定的运行地址、镜像里的装载地址、文件里的偏移、工具写进去的目标地址、调试器显示的地址，把这五个数一个一个对上账，哪一层先对不上，问题就在哪一层。</p>
+<div class="notice"><strong>证据范围：</strong>本篇只讲通用方法。芯片的存储事实取自 Datasheet 002-28876 Rev. *J 与 Body Entry Architecture TRM 002-19314 Rev. *J（页码见各节）；例子里的“假想项目 Q-Demo”的目录、段名、符号名、地址布局和数值全部是为教学新造的，<span class="ev hyp">假想示例</span>，不对应任何真实项目；课堂板 HB-1 <span class="ev board">假想板卡</span> 是据一份真实原理图改写的教学板卡。没有在实板上下载或运行过任何东西。</div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#why">场景：加载之后变量不对</a></li>
+<li><a href="#concept">五个“地址”和证据的等级</a></li>
+<li><a href="#path">取证路径总图</a></li>
+<li><a href="#formats">四种文件各能告诉你什么</a></li>
+<li><a href="#journey">一个变量的四次旅行</a></li>
+<li><a href="#layout">假想项目 Q-Demo 的布局</a></li>
+<li><a href="#forensics">加载后变量不对：逐步取证</a></li>
+<li><a href="#traps">十条常见误判</a></li>
+<li><a href="#calc">纸面算例</a></li>
+<li><a href="#hb1">课堂板 HB-1：镜像放在哪里</a></li>
+<li><a href="#exercise">动手练习</a></li>
+<li><a href="#lab">交互：布局核对器与 HEX 解码器</a></li>
+<li><a href="#ota-mirror-theater">进阶实战：双 Bank 镜像的“+0x0200_0000 偏移”与 8 幕全生命周期交互剧场</a></li>
+<li><a href="#ledger">证据账本与结论措辞</a></li>
+<li><a href="#debug">排障：症状、证据、下一步</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#sources">来源与边界</a></li>
+</ol></nav>
+
+
+
+
+
+<div class="v3-intro-banner" id="p03-image-microscope-sec">
+  <span class="v3-badge">V3 显微镜标杆 · 大白话 → 芯片/工程级实战</span>
+  <h2>🔬 互动实验室：存储布局与双 Bank 镜像对账显微镜</h2>
+  <p>先在显微镜里把运行视图 0x10xx、烧写偏移 +0x0200_0000、大小扇区与 HEX/BIN 空洞核对清，再联动下方双 Bank 8 幕剧场！</p>
+</div>
+
+<div id="p03-image-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🧪 实验 ① · p03 多镜像地址映射、物理扇区对齐与双 Bank 视图</h3>
+    <div class="v3-controls">
+      <select class="v3-select" id="v3p03-sc" aria-label="选择实战剧本">
+          <option value="ok">✅ 正常路径：按 0x10xx 链接 → 校验 HEX/扇区 → +0x0200_0000 写非活动 Bank</option>
+          <option value="wrong_link">💥 惨案 1：错按 0x12xx 链接候选包，切 Bank 重启后绝对地址全飞</option>
+          <option value="sector_mix">💥 惨案 2：把末段 8KB 小扇区当 32KB 擦，一刀擦穿制造数据区</option>
+          <option value="bin_bloat">⚠ 惨案 3：跨段 ELF 直接转 BIN，空洞填 0 撑爆出几百 MB 废包</option>
+      </select>
+      <button type="button" class="v3-btn primary" id="v3p03-auto">▶ 自动慢放镜像对账</button>
+      <button type="button" class="v3-btn" id="v3p03-next">⏭ 下一步</button>
+      <button type="button" class="v3-btn" id="v3p03-reset">↺ 重置</button>
+    </div>
+  </div>
+  <div class="v3-microscope-stage">
+    <svg class="v3-stage-svg" viewBox="0 0 680 185" role="img" aria-label="p03 多镜像地址映射、物理扇区对齐与双 Bank 视图">
+      <rect width="680" height="185" rx="10" fill="#0B131E"/>
+          <path id="w-p3-1" class="v3-wire" d="M 166 86 L 270 86" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="218" y="76" fill="#8FB0D0" font-size="10.5" text-anchor="middle">.map 越界核查</text>
+          <path id="w-p3-2" class="v3-wire" d="M 410 86 L 514 86" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="462" y="76" fill="#8FB0D0" font-size="10.5" text-anchor="middle">写入 0x12xx</text>
+          <path id="w-p3-3" class="v3-wire" d="M 584 124 L 584 156 L 96 156 L 96 124" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="340" y="148" fill="#8FB0D0" font-size="10.5" text-anchor="middle">切 Bank 后重映射回 0x10xx</text>
+          <g id="b-p3-ld" class="v3-box"><rect x="26" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#2EC4B6" stroke-width="1.8"/><text x="96" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">链接脚本 .ld</text><text x="96" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">VMA=0x10xx 运行态</text></g>
+          <g id="b-p3-hex" class="v3-box"><rect x="270" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#4CC9F0" stroke-width="1.8"/><text x="340" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">HEX/S19/三层包</text><text x="340" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">对齐大小扇区+0xFF</text></g>
+          <g id="b-p3-bank" class="v3-box"><rect x="514" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#F7B801" stroke-width="1.8"/><text x="584" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">非活动 Bank 烧写</text><text x="584" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">+0x0200_0000+Seal</text></g>
+      <g id="v3p03-orb" class="v3-orb" style="opacity:0">
+        <rect x="-76" y="-14" width="152" height="28" rx="14" fill="#1B3B5A" stroke="#7DE8F8" stroke-width="1.6"/>
+        <text id="v3p03-orb-txt" x="0" y="4" fill="#E6F1FF" font-size="11" font-weight="700" text-anchor="middle">准备就绪</text>
+      </g>
+    </svg>
+    <small id="v3p03-svg-cap" class="v3-svg-caption">点击“自动慢放”或切换实战剧本，用显微镜透视关键信号与工程边界。</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="v3p03-m-link"><small>链接视图</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3p03-m-burn"><small>镜像格式</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3p03-m-bank"><small>烧写目标</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3p03-m-align"><small>扇区/Seal</small><strong>—</strong></div>
+  </div>
+  <div id="v3p03-verdict" class="v3-verdict">提示：切换不同惨案剧本，直观对比合规做法与量产高频踩坑。</div>
+</div>
+
+<div id="p03-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🛡 实验 ② · 逐行工程审计器（合规做法 vs 血泪反例）</h3>
+    <div style="display:flex;gap:.4rem;flex-wrap:wrap">
+      <button type="button" class="v3-btn primary" data-audit-mode="good">✅ 合规标杆配置</button>
+      <button type="button" class="v3-btn danger" data-audit-mode="bad">💥 高危排雷反例</button>
+    </div>
+  </div>
+  <div class="v3-audit-grid">
+    <div class="v3-audit-list" data-audit-list></div>
+    <div class="v3-verdict" data-audit-detail>点击左侧任一行配置/代码，查看逐行工程裁决。</div>
+  </div>
+</div>
+
+<div class="v3-diagram-grid">
+  <figure class="v3-diagram-card">
+    <img src="diagrams/v3-p03-memimg.svg" alt="p03 多镜像地址映射、物理扇区对齐与双 Bank 视图" loading="lazy">
+    <figcaption>
+      <span><strong>高清 PlantUML 图解：</strong>p03 多镜像地址映射、物理扇区对齐与双 Bank 视图</span>
+      <span class="v3-diagram-actions">
+        <button type="button" class="v3-btn primary" data-v3-zoom-src="diagrams/v3-p03-memimg.svg" data-v3-zoom-title="p03 多镜像地址映射、物理扇区对齐与双 Bank 视图">🔍 180% 放大查看</button>
+        <a class="v3-btn" href="diagrams/v3-p03-memimg.puml" download style="text-decoration:none">⬇ .puml 源码</a>
+      </span>
+    </figcaption>
+  </figure>
+</div>
+
+
+<h2 id="why">一、场景：加载之后变量不对</h2>
+<p>设想这样一个星期一的早晨。你刚接手一个双核项目，同事留下了三样东西：一个能编译出镜像的工程、一份已经下载过的板子、一句话——“板子上能跑，但是上电之后 <code>g_counter</code> 不是 100”。你用调试器连上板子，在 <code>main</code> 的第一行停住，看到 <code>g_counter</code> 的值是 0。这时你面前至少有五种可能：</p>
+<ol>
+<li>源码里的初值根本没写对（只是你以为它是 100）；</li>
+<li>链接器没有把初值放进镜像，镜像里这一段是空的；</li>
+<li>镜像里有初值，但下载工具没有把这一段写进 Flash；</li>
+<li>Flash 里有初值，但启动代码没有把它拷贝到 SRAM，或者拷贝了错误的长度；</li>
+<li>拷贝成功了，但在 <code>main</code> 之前又被别的东西覆盖——另一个段、另一个核、栈，或者一次不该发生的清零。</li>
+</ol>
+<p>新手最常见的做法是“凭感觉改一处再试一次”：改链接脚本、改初始化、重新下载，看现象有没有变。这种做法的问题不是慢，而是<strong>每改一次就换掉了一部分证据</strong>：你永远不知道是哪一处改动起了作用，也就无法写进交接记录。本篇的方法是反过来的：在不改任何东西的前提下，用只读手段把这五种可能一个个排除，每一步都留下“看到了什么、据此能说什么、不能说什么”。</p>
+<p>要完成这个方法，需要先把“地址”这个词拆开，因为同一个变量在不同阶段、不同工具里显示的数并不是同一个东西。接下来用的假想项目叫 Q-Demo，它与 <a href="../chip/c03.html">c03</a>、<a href="../minimum/s03.html">s03</a>、<a href="../bringup/b01.html">b01</a> 中的布局都不一样（那几篇的布局也是各自独立构造的），目的是让你习惯“每个项目的数字都要自己查”。</p>
+
+<h2 id="concept">二、五个“地址”和证据的等级</h2>
+<p>一句话概念：<strong>镜像分析就是把同一个对象在不同阶段的位置一一对应起来，并标明每个对应关系的证据来源。</strong>下表列出五个最容易混淆的数。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">名称</th><th scope="col">谁决定</th><th scope="col">在哪里能看到</th><th scope="col">回答的问题</th></tr></thead><tbody>
+<tr><td>运行地址（VMA）</td><td>链接器，依据链接脚本里的存储区和段放置规则</td><td>map 文件、ELF 符号表、调试器的变量窗口</td><td>程序运行时，这个对象在哪个地址上被读写？</td></tr>
+<tr><td>装载地址（LMA）</td><td>链接器，对“需要从非易失存储拷贝到 RAM”的段才与运行地址不同</td><td>map 文件、ELF 的程序头、启动代码使用的符号</td><td>这个对象的初值被存放在镜像的哪个位置？</td></tr>
+<tr><td>文件偏移</td><td>导出工具，由段在文件中的排列顺序决定</td><td>十六进制查看器、镜像文件大小</td><td>要读文件的第几个字节才是这个对象的初值？</td></tr>
+<tr><td>目标地址</td><td>下载工具，依据文件格式里的地址记录，或你给它的基址</td><td>下载工具的日志和配置，调试器对 Flash 的读回</td><td>这一段文件内容被写到芯片的哪个地址？</td></tr>
+<tr><td>调试器显示地址</td><td>调试器，依据符号文件和当前选中的目标核</td><td>调试器的内存窗口、变量窗口、反汇编窗口</td><td>此刻我看到的是哪颗核、哪份符号上的哪个地址？</td></tr>
+</tbody></table></div>
+<p>这五个数在理想情况下可以互相推出来：运行地址与装载地址只在需要初始化拷贝的段上不同；文件偏移加基址等于目标地址；调试器显示的地址等于运行地址。可是任何一环都可能出岔子，而且岔子往往不会报错，只是让“能对上账”的假设悄悄失效。</p>
+<h3>证据等级：不要拿低一级的证据下高一级的结论</h3>
+<p>在 <a href="../manual/m00.html#layers">m00 资料地图</a>里，我们把资料分成了手册事实、源码事实、配置意图、生成物、运行事实。镜像分析里这条原则更重要，因为<strong>每一层证据能证明的东西都不一样</strong>：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">证据</th><th scope="col">能证明</th><th scope="col">不能证明</th></tr></thead><tbody>
+<tr><td>链接脚本</td><td>设计者的意图：想把哪个段放到哪个区域</td><td>最终产物就是这样（链接器可能因空间不够报错，也可能因为选项不同而放到别处）</td></tr>
+<tr><td>map 文件</td><td>这一次链接实际把每个输入段放在了哪里，各符号的地址</td><td>下载工具就把它们写进去了；也不能证明它与板上的程序同一次构建</td></tr>
+<tr><td>ELF 文件</td><td>段、符号、程序头、可能还有调试信息，与同一次链接一致</td><td>板上是不是这份 ELF 对应的程序</td></tr>
+<tr><td>HEX / BIN 镜像</td><td>送给下载工具的字节内容及（HEX）地址</td><td>下载工具实际写入了哪些区间，写成功了没有</td></tr>
+<tr><td>只读读回（Flash、RAM）</td><td>此刻芯片里这个地址上有什么字节</td><td>这些字节是怎么来的；是否会在下次复位后保持</td></tr>
+<tr><td>多次、不同状态下的读回对比</td><td>某一阶段（拷贝前、拷贝后、使用中）内容怎样变化</td><td>变化的原因，除非同时排除了其他写入者</td></tr>
+</tbody></table></div>
+<p>本篇的所有取证步骤都沿着这张表从上往下走：<strong>先用便宜、不碰板子的证据排除，再用只读读回确认</strong>。每得出一个结论，都要在 <a href="#ledger">证据账本</a>里标上它依据的是哪一格。</p>
+<p>芯片相关的硬事实有这些（后面的布局都要遵守，都在 <a href="../minimum/s03.html#map">s03</a> 中逐页核对过）：<span class="ev ds">原厂手册</span> ROM 从 0x0000_0000 起，32 KB，复位后 CM0+ 首先执行；SRAM0 从 0x0800_0000 起，前 2 KB 为原厂保留，用户段从 0x0800_0800 起，末尾约 6 KB 会被原厂固件使用（D3 第 255 页）；Code Flash 从 0x1000_0000 起，擦除单位为 32 KB 大扇区或 8 KB 小扇区，写入用 512 B 的写缓冲（D1 表 6、7，第 22 页；c16 的 <a href="../chip/c16.html#geometry">几何一节</a>）；Work Flash 从 0x1400_0000 起；外设从 0x4000_0000 起并有地址空洞。CYT2BL 没有把外部 SPI 存储器映射进地址空间的接口。</p>
+<p class="source">先修：<a href="../chip/c03.html">c03 内存和地址空间</a>、<a href="../minimum/s03.html">s03 三类内存映射</a>、<a href="../autosar/a08.html">a08 MemMap</a>、<a href="../bringup/b01.html#layout">b01 镜像与 SRAM 布局</a>；资料证据等级见 <a href="../manual/m00.html#trust">m00 资料的可信度</a>。</p>
+
+<h2 id="path">三、取证路径总图</h2>
+<p>下面这张图是本篇的主线。它的用法是：从左上角的“现象”开始，每个菱形是一个<strong>只读就能回答</strong>的问题；答“否”就在这一层找原因，答“是”就进入下一层。</p>
+<figure class="diagram inline-svg" role="img" aria-label="加载后变量不对的取证路径：现象、读的是哪个地址、是否同一构建、Flash 里是否有初值、拷贝是否执行、谁覆盖了它"><svg viewBox="0 0 760 430" xmlns="http://www.w3.org/2000/svg" font-size="13" fill="#e2eaf2">
+<defs><marker id="p3a" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8z" fill="#aabbd0"/></marker></defs>
+<rect x="10" y="12" width="150" height="46" rx="8" fill="none" stroke="#f2c18b"/><text x="24" y="40">现象：变量值不对</text>
+<path d="M160,35 H196" stroke="#aabbd0" marker-end="url(#p3a)"/>
+<rect x="198" y="12" width="170" height="46" rx="8" fill="none" stroke="#70d5d0"/><text x="210" y="32">① 读的是哪个地址？</text><text x="210" y="50" fill="#aabbd0">哪颗核、哪份符号</text>
+<path d="M368,35 H404" stroke="#aabbd0" marker-end="url(#p3a)"/>
+<rect x="406" y="12" width="170" height="46" rx="8" fill="none" stroke="#70d5d0"/><text x="418" y="32">② 符号与板上同构建？</text><text x="418" y="50" fill="#aabbd0">入口与首字节对账</text>
+<path d="M576,35 H612" stroke="#aabbd0" marker-end="url(#p3a)"/>
+<rect x="614" y="12" width="136" height="46" rx="8" fill="none" stroke="#70d5d0"/><text x="626" y="32">③ Flash 里有初值？</text><text x="626" y="50" fill="#aabbd0">只读读回 LMA</text>
+<path d="M682,58 V96 H520" stroke="#aabbd0" fill="none" marker-end="url(#p3a)"/>
+<rect x="350" y="76" width="170" height="46" rx="8" fill="none" stroke="#70d5d0"/><text x="362" y="96">④ 拷贝执行了？范围对？</text><text x="362" y="114" fill="#aabbd0">main 之前的 RAM 内容</text>
+<path d="M350,99 H312" stroke="#aabbd0" marker-end="url(#p3a)"/>
+<rect x="142" y="76" width="170" height="46" rx="8" fill="none" stroke="#70d5d0"/><text x="154" y="96">⑤ 之后被谁覆盖？</text><text x="154" y="114" fill="#aabbd0">重叠、栈、DMA、另一核</text>
+<g stroke="#ff9f9f" fill="none"><path d="M283,58 V70"/><path d="M491,58 V70"/><path d="M682,58 V70"/></g>
+<text x="14" y="160" fill="#f2c18b">答“否”时，问题落在哪一层：</text>
+<rect x="14" y="172" width="170" height="62" rx="8" fill="none" stroke="#ff9f9f"/><text x="26" y="194">① 否 → 看错核/看错符号</text><text x="26" y="214" fill="#aabbd0">换 AP、换 ELF，不改工程</text>
+<rect x="198" y="172" width="170" height="62" rx="8" fill="none" stroke="#ff9f9f"/><text x="210" y="194">② 否 → 产物不同构建</text><text x="210" y="214" fill="#aabbd0">重新对账 map/ELF/镜像</text>
+<rect x="382" y="172" width="170" height="62" rx="8" fill="none" stroke="#ff9f9f"/><text x="394" y="194">③ 否 → 镜像或下载问题</text><text x="394" y="214" fill="#aabbd0">空洞、地址记录、范围</text>
+<rect x="566" y="172" width="170" height="62" rx="8" fill="none" stroke="#ff9f9f"/><text x="578" y="194">④ 否 → 启动拷贝问题</text><text x="578" y="214" fill="#aabbd0">符号、长度、顺序、ECC</text>
+<rect x="14" y="252" width="722" height="62" rx="8" fill="none" stroke="#ff9f9f"/><text x="26" y="274">⑤ 否 → 运行期覆盖：段重叠、栈溢出、DMA 或另一颗核写到同一块 RAM；</text><text x="26" y="296" fill="#aabbd0">“拷贝后立刻读”正确、“用了一会儿再读”不对，是这一类的特征</text>
+<text x="14" y="352" fill="#aabbd0">每个“是”都要在证据账本里写：看了什么、在哪看、结论能到哪一级（已证实 / 推断 / 未证实）。</text>
+<text x="14" y="376" fill="#aabbd0">原则：先便宜（文件、map）后昂贵（读回），先只读后动手，先排除外因后怀疑代码。</text>
+</svg><figcaption>图 1：加载后变量不对的取证路径（简化图，教学用；顺序是推荐顺序，不是唯一顺序）。</figcaption></figure>
+<p>这条路径有两个特点。第一，前三个问题（①②③）完全不涉及“程序有没有跑起来”，只涉及“你看的东西和下载的东西是不是同一回事”。很多“诡异的启动问题”其实在这三步就被解释了。第二，第④⑤步需要读板子上的内存，但这仍然是<strong>只读</strong>：停在 <code>main</code> 第一行读，和程序跑了一会儿再读，是两次不同的证据，要分别记录。</p>
+
+<h2 id="formats">四、四种文件各能告诉你什么</h2>
+<p>项目里常见四种与镜像相关的文件。它们不是同一个东西的四种“后缀”，而是承载了不同信息。先看总表，再逐个说明容易误判的地方。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">文件类型</th><th scope="col">有地址吗</th><th scope="col">有符号吗</th><th scope="col">有入口吗</th><th scope="col">有校验吗</th><th scope="col">空洞怎么处理</th></tr></thead><tbody>
+<tr><td>ELF（带调试信息）</td><td>有，每个段都带运行和装载地址</td><td>有（符号表，可能还有类型和行号）</td><td>文件头里有入口字段</td><td>通常没有对内容的校验</td><td>段之间的空隙不在文件里，由程序头描述</td></tr>
+<tr><td>十六进制记录（HEX / S-record）</td><td>有，每条记录带地址（可能要结合扩展地址记录）</td><td>没有</td><td>可能有一条“起始地址”记录，取决于导出工具</td><td>每条记录有传输校验</td><td>没有数据的地址就没有记录，工具不一定填充</td></tr>
+<tr><td>裸二进制（BIN）</td><td>没有，只有偏移</td><td>没有</td><td>没有</td><td>没有</td><td>要么被填充成固定值，要么被压缩掉，取决于导出选项</td></tr>
+<tr><td>带头镜像（含自定义头）</td><td>头里可能描述加载地址与长度</td><td>没有</td><td>头里可能给出入口或向量表位置</td><td>头里可能有 CRC、哈希或签名字段</td><td>由制作镜像的工具决定</td></tr>
+</tbody></table></div>
+<h3>ELF：段和符号都在，但“存在”不等于“已下载”</h3>
+<p>ELF 里有两张表很容易被当成一回事：<strong>节（section）表</strong>描述链接器看到的输入单位——<code>.text</code>、<code>.data</code>、<code>.bss</code>；<strong>程序头（segment）表</strong>描述加载器应该把什么从文件放到哪个地址。调试器主要用符号表和调试信息来解释变量名和源码行；编程工具如果直接吃 ELF，则通常根据程序头取出要写的区间。这里有三个陷阱：</p>
+<ul>
+<li>符号表里有 <code>g_counter</code> 并不说明板上有它：符号表只是“这份 ELF 当时的链接结果”。</li>
+<li><code>.bss</code> 在节表里有大小，但<strong>不占文件空间</strong>，所以文件里找不到它的内容，这是正常的。</li>
+<li>对 Thumb 指令集的函数，符号表里记录的地址最低位是 1。把它直接当成“函数在 Flash 里的字节地址”会差一个字节；而向量表里存的也是最低位为 1 的值（<a href="p04.html#symbols">p04 第四节</a>还会讲到）。</li>
+</ul>
+<p>另外，同一份工程往往生成<strong>两份</strong> ELF，一份给 CM0+，一份给 CM4（见 <a href="../bringup/b02.html">b02</a>）。它们各自有符号表，地址也各自在自己的区域里。把 CM4 的 ELF 装进调试器，却连到 CM0+ 的访问端口，会看到一堆“格式对但内容不对”的变量。</p>
+<h3>十六进制记录：看懂一行，就看懂了整份文件</h3>
+<p>Intel HEX 的每一行是一条记录，格式为：冒号，1 字节数据长度，2 字节地址（本记录起点的低 16 位），1 字节记录类型，数据，1 字节校验和。常用类型有：00 数据，01 文件结束，02 扩展段地址，04 扩展线性地址（给出地址的高 16 位），05 起始线性地址。<strong>校验和</strong>的算法是把本行除冒号外所有字节相加，取低 8 位，再取二进制补码，使整行字节之和的低 8 位为 0。</p>
+<p>下面是 Q-Demo 的 CM0+ 镜像的一段<span class="ev hyp">假想示例</span>：</p>
+<pre class="calc">:020000041000EA                       类型 04：高 16 位 = 0x1000，之后的地址都在 0x1000_xxxx
+:0800000000500008010100108E           地址 0x1000_0000，8 字节：00500008 01010010
+                                        小端读法：字 0 = 0x0800_5000（栈顶），字 1 = 0x1000_0101（复位入口，最低位 1 = Thumb）
+:1050A0000100000050C300000000000000000000EC   地址 0x1000_50A0 起 16 字节：.data 初值的前 16 字节
+:1050B00064000000FFFFFFFF000000000000000090   地址 0x1000_50B0：字 0 = 0x0000_0064 = 100（这就是 g_counter 的初值）
+:0400000510000101E5                   类型 05：起始线性地址 0x1000_0101（四字节按大端书写）
+:00000001FF                           类型 01：文件结束</pre>
+<p>注意两种字节序并存：数据记录里的字节就是内存里的字节，所以 32 位的字是小端存放的（0x64 排在最前面）；而类型 04、05 记录里的地址字段按大端书写。把这两者弄反是手工读 HEX 时最常见的错误。</p>
+<p>用这一段你可以立刻做三件事：确认镜像的第 0 字是栈顶、第 1 字是复位入口（对应 <a href="../bringup/b01.html#vector">b01 的向量表</a>）；确认初值 100 就在地址 0x1000_50B0；确认起始地址记录与向量表里的复位入口一致。<strong>HEX 的行校验只能说明这一行传输没被破坏</strong>，不能说明这份镜像是对的版本，更不能说明它被认证过。</p>
+<h3>裸二进制：只有“基址 + 偏移”，没有别的</h3>
+<p>BIN 里没有任何地址信息：第 n 个字节的目标地址是“基址 + n”，基址要靠下载工具的配置告诉它。因此同一个 BIN，基址写 0x1000_0000 是对的，写成 0x1001_8000 就整个错位了，而且<strong>每个字节单独看都是合法的</strong>。导出 BIN 时还有三个变量：段之间的空洞是否填充、填充值是多少、文件是否从最低地址开始。这三项都要从导出工具的设置里确认，不能靠猜。</p>
+<h3>带头镜像：头里的每个字段都要回到文档去查</h3>
+<p>很多系统会在镜像前面加一个自定义的头，写明镜像长度、入口、版本，有时还有校验。<strong>头的格式是项目或工具自己的约定，不是芯片的约定</strong>。芯片原厂引导只认它自己规定的应用格式（见 <a href="../minimum/s01.html">s01</a> 对 Flash 引导的说明）：基本应用格式“没有头也没有尾，也没有预留的数字签名位置”，CM0+ 向量表通常就在 Code Flash 的开头，要不要校验由用户自己决定（D3 第 727–728 页）；原厂的安全应用格式则要用 RSA 签名认证，不在本篇讨论范围。所以看到“头”，先问两个问题：这是谁定义的？谁会读它？如果答案是“某个只有项目内部知道的工具”，那么本篇的方法只能告诉你怎样验证它与映像内容是否一致，而不能代替那份文档。</p>
+
+<h2 id="journey">五、一个变量的四次旅行</h2>
+<p>回到那个计数器。在 Q-Demo 的 CM0+ 代码里有这样一行 <span class="ev hyp">假想示例</span>：</p>
+<pre class="calc">/* 概念示意，不对应任何真实工程 */
+uint32_t g_counter = 100;      /* 有非零初值，属于“已初始化数据”   */
+uint32_t g_last;               /* 没有初值，属于“零初始化数据”     */</pre>
+<p>这两个变量在整个生命周期里要经过四次“换位置”，每一次都对应一个可以对账的证据：</p>
+<figure class="diagram inline-svg" role="img" aria-label="一个有初值的变量从源码到运行的四次旅行：编译成目标文件的数据段、链接分配运行地址和装载地址、导出到镜像文件、下载写入 Flash、启动时拷贝到 SRAM"><svg viewBox="0 0 760 330" xmlns="http://www.w3.org/2000/svg" font-size="13" fill="#e2eaf2">
+<defs><marker id="p3b" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8z" fill="#aabbd0"/></marker></defs>
+<rect x="8" y="14" width="140" height="92" rx="8" fill="none" stroke="#b9c8ff"/><text x="20" y="36">① 编译</text><text x="20" y="58" fill="#aabbd0">g_counter = 100</text><text x="20" y="78" fill="#aabbd0">→ 目标文件 .data</text><text x="20" y="96" fill="#aabbd0">（4 字节，对齐 4）</text>
+<path d="M148,60 H176" stroke="#aabbd0" marker-end="url(#p3b)"/>
+<rect x="178" y="14" width="170" height="92" rx="8" fill="none" stroke="#70d5d0"/><text x="190" y="36">② 链接</text><text x="190" y="58" fill="#aabbd0">运行地址 0x0800_0810</text><text x="190" y="78" fill="#aabbd0">装载地址 0x1000_50B0</text><text x="190" y="96" fill="#aabbd0">二者差一个“存放”和“使用”</text>
+<path d="M348,60 H376" stroke="#aabbd0" marker-end="url(#p3b)"/>
+<rect x="378" y="14" width="170" height="92" rx="8" fill="none" stroke="#f2c18b"/><text x="390" y="36">③ 导出与下载</text><text x="390" y="58" fill="#aabbd0">文件偏移 0x50B0（BIN）</text><text x="390" y="78" fill="#aabbd0">目标地址 0x1000_50B0</text><text x="390" y="96" fill="#aabbd0">Flash 里存放 0x64</text>
+<path d="M548,60 H576" stroke="#aabbd0" marker-end="url(#p3b)"/>
+<rect x="578" y="14" width="174" height="92" rx="8" fill="none" stroke="#8fe3c5"/><text x="590" y="36">④ 启动拷贝</text><text x="590" y="58" fill="#aabbd0">64 字节 Flash→SRAM</text><text x="590" y="78" fill="#aabbd0">SRAM 0x0800_0810 = 100</text><text x="590" y="96" fill="#aabbd0">之后才是 main</text>
+<text x="8" y="140" fill="#f2c18b">每一次旅行对应的“能看到什么”：</text>
+<rect x="8" y="152" width="170" height="70" rx="8" fill="none" stroke="#2c3e55"/><text x="18" y="172">源码、目标文件段表</text><text x="18" y="192" fill="#aabbd0">只证明“想要什么”</text>
+<rect x="190" y="152" width="170" height="70" rx="8" fill="none" stroke="#2c3e55"/><text x="200" y="172">map / ELF</text><text x="200" y="192" fill="#aabbd0">证明“这次链接的结果”</text>
+<rect x="372" y="152" width="170" height="70" rx="8" fill="none" stroke="#2c3e55"/><text x="382" y="172">HEX/BIN + 读回 Flash</text><text x="382" y="192" fill="#aabbd0">证明“写进去了什么”</text>
+<rect x="554" y="152" width="198" height="70" rx="8" fill="none" stroke="#2c3e55"/><text x="564" y="172">main 之前读 SRAM</text><text x="564" y="192" fill="#aabbd0">证明“拷贝成功了没有”</text>
+<text x="8" y="258" fill="#aabbd0">g_last 没有初值：它在 .bss，不占镜像空间，只在启动时被清零（第 ④ 步清零而不是拷贝）。</text>
+<text x="8" y="282" fill="#aabbd0">“有初值”和“没有初值”走不同的路，所以“带初值的变量错、不带初值的正常”几乎总是指向 ③ 或 ④。</text>
+</svg><figcaption>图 2：一个带初值变量的四次旅行（数字为假想）。</figcaption></figure>
+<h3>第一次：编译</h3>
+<p>编译器把 <code>g_counter</code> 放进目标文件的数据节，并给它 4 字节、4 字节对齐的要求；<code>g_last</code> 则放进“零初始化”节。此刻还没有任何“地址”。这一步最容易出的问题是源码与你的认知不一致，比如这个变量实际上被定义成了 <code>const</code>，会被放进只读数据节，根本不进 RAM。可以靠 map 文件里的符号所属段来确认。</p>
+<h3>第二次：链接</h3>
+<p>链接器读链接脚本，给每个输出段分配<strong>运行地址</strong>（对象在运行时的位置）和<strong>装载地址</strong>（初值在镜像里的位置）。对 <code>.data</code> 来说，两者必然不同：运行在 SRAM，存放在 Flash。链接器还会导出若干符号，让启动代码知道“从哪里拷到哪里、拷多长”。这些符号的名称由链接脚本决定；在 Q-Demo 里它们叫 <code>qd_data_load</code>、<code>qd_data_start</code>、<code>qd_data_end</code>、<code>qd_bss_start</code>、<code>qd_bss_end</code>。<strong>启动代码和链接脚本之间靠这几个符号握手</strong>：符号名对不上，要么链接失败，要么（更糟）链接到一个同名但含义不同的东西。</p>
+<h3>第三次：导出与下载</h3>
+<p>构建系统把 ELF 转成下载工具能吃的格式（HEX 或 BIN 或带头镜像），下载工具再按格式里的地址（或你给的基址）写入 Flash。这一步有三类典型岔子：段被转换工具丢掉（比如因为它没有被标为“要加载”）；多段之间的空洞被填成了意料之外的值；基址配置与实际布局不一致。无论哪种，<strong>读回 Flash 就是最终裁判</strong>：地址 0x1000_50B0 处该是 0x0000_0064。</p>
+<h3>第四次：启动拷贝</h3>
+<p>CM0+ 的复位入口被执行后，启动代码按那几个符号把 Flash 里的 64 字节拷到 SRAM，再把 <code>.bss</code> 范围清零，然后才进入 <code>main</code>。拷贝和清零的<strong>顺序、范围、单位</strong>都可能出错：范围算错一个字（4 字节）、单位把“字”当成“字节”、清零范围把 <code>.noinit</code> 也盖掉、或者启动代码根本没有使用你以为它使用的那个符号。这一环的细节见 <a href="../minimum/s03.html#startup">s03 第七节</a>与 <a href="../bringup/b01.html#startup">b01 的启动代码</a>。</p>
+<p>需要强调的是，这条链上的每一环都能被<strong>独立地</strong>检查，所以取证的最小单位不是“程序有没有跑通”，而是“这一环的输入和输出对不对”。</p>
+
+<h2 id="layout">六、假想项目 Q-Demo 的布局</h2>
+<p>为了让后面的算例、练习和交互有统一的对象，下面是 Q-Demo 的 CM0+ 部分布局。它遵守芯片的硬约束（第二节列出的那几条），其余数字都是这一篇临时定的 <span class="ev hyp">假想示例</span>。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">存储区</th><th scope="col">起点</th><th scope="col">长度</th><th scope="col">说明与规则来源</th></tr></thead><tbody>
+<tr><td>FLASH_M0</td><td>0x1000_0000</td><td>0x1_8000（96 KB）</td><td>CM0+ 镜像区。起点是 Flash 引导默认的应用地址；长度取 3 个 32 KB 大扇区，使下一镜像的起点落在扇区边界上</td></tr>
+<tr><td>FLASH_M4</td><td>0x1001_8000</td><td>0x8_0000（512 KB）</td><td>CM4 镜像区。0x1001_8000 的低 10 位为 0，满足 CM4 向量表 1024 B 对齐（D3 第 728 页）</td></tr>
+<tr><td>SRAM 保留</td><td>0x0800_0000</td><td>0x800（2 KB）</td><td>原厂保留，链接脚本里不能把任何段放进来（D1 图 2）</td></tr>
+<tr><td>SRAM_M0</td><td>0x0800_0800</td><td>0x4800（18 KB）</td><td>CM0+ 的 .data、.bss、保持段与栈。放在首个 32 KB 块内（s03 的保持规则）</td></tr>
+<tr><td>SRAM_M4</td><td>0x0800_8000</td><td>0x4_0000（256 KB）</td><td>CM4 使用。避开 SRAM 末尾约 6 KB（D3 第 255 页）</td></tr>
+<tr><td>SHARED</td><td>0x0806_E000</td><td>0x800（2 KB）</td><td>两核共享，两个核的链接脚本里都要声明为“不初始化”，只由一方清零</td></tr>
+</tbody></table></div>
+<p>CM0+ 的输出段：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">输出段</th><th scope="col">运行地址（VMA）</th><th scope="col">装载地址（LMA）</th><th scope="col">大小</th><th scope="col">对齐</th><th scope="col">说明</th></tr></thead><tbody>
+<tr><td>.isr_table</td><td>0x1000_0000</td><td>同左</td><td>0xC0</td><td>256</td><td>向量表；起点必须是镜像开头</td></tr>
+<tr><td>.text</td><td>0x1000_0100</td><td>同左</td><td>0x4C20</td><td>4</td><td>代码，Reset_Handler 在此段开头</td></tr>
+<tr><td>.rodata</td><td>0x1000_4D20</td><td>同左</td><td>0x0380</td><td>4</td><td>只读常量</td></tr>
+<tr><td>.data</td><td>0x0800_0800</td><td>0x1000_50A0</td><td>0x40</td><td>8</td><td>有初值的变量，运行在 SRAM，初值存放在 Flash</td></tr>
+<tr><td>.bss</td><td>0x0800_0840</td><td>—</td><td>0x210</td><td>8</td><td>零初始化，不占镜像</td></tr>
+<tr><td>.noinit</td><td>0x0800_0A50</td><td>—</td><td>0x20</td><td>8</td><td>不初始化的保持段（复位后希望保留）</td></tr>
+<tr><td>.stack</td><td>0x0800_4000</td><td>—</td><td>0x1000</td><td>8</td><td>栈，向下增长，栈顶 0x0800_5000</td></tr>
+</tbody></table></div>
+<p>把它们画在地址尺上，更容易发现“有没有地方不对劲”：</p>
+<figure class="diagram inline-svg" role="img" aria-label="假想项目 Q-Demo 的 CM0+ 布局：左侧 Flash 依次是向量表、代码、只读常量和 .data 初值，右侧 SRAM 依次是保留区、.data、.bss、保持段、空闲、栈"><svg viewBox="0 0 760 420" xmlns="http://www.w3.org/2000/svg" font-size="13" fill="#e2eaf2">
+<text x="14" y="20" fill="#f2c18b">Flash（FLASH_M0，0x1000_0000 起）</text>
+<rect x="14" y="30" width="330" height="26" fill="#12263d" stroke="#70d5d0"/><text x="24" y="48">.isr_table  0x1000_0000  0xC0（对齐 256）</text>
+<rect x="14" y="56" width="330" height="104" fill="#12263d" stroke="#70d5d0"/><text x="24" y="76">.text  0x1000_0100  0x4C20</text><text x="24" y="96" fill="#aabbd0">Reset_Handler 的复位入口（含 Thumb 位）</text><text x="24" y="116" fill="#aabbd0">= 0x1000_0101，向量表第 1 字指向它</text>
+<rect x="14" y="160" width="330" height="40" fill="#12263d" stroke="#70d5d0"/><text x="24" y="184">.rodata  0x1000_4D20  0x0380</text>
+<rect x="14" y="200" width="330" height="30" fill="#2a1f12" stroke="#f2c18b"/><text x="24" y="220">.data 装载区  0x1000_50A0  0x40（初值在这里）</text>
+<rect x="14" y="230" width="330" height="56" fill="#0f1d2f" stroke="#2c3e55" stroke-dasharray="4 3"/><text x="24" y="252" fill="#aabbd0">未使用 / 擦除态（到 0x1000_5200 是 512 B 填充）</text><text x="24" y="272" fill="#aabbd0">再往后一直到 0x1001_8000 都是 CM0+ 区的空闲</text>
+<rect x="14" y="286" width="330" height="30" fill="#17142c" stroke="#b9c8ff"/><text x="24" y="306">0x1001_8000 起：CM4 镜像区（FLASH_M4）</text>
+<text x="400" y="20" fill="#f2c18b">SRAM（SRAM_M0，0x0800_0000 起）</text>
+<rect x="400" y="30" width="350" height="28" fill="#2b1414" stroke="#ff9f9f"/><text x="410" y="49">保留 0x0800_0000–0x0800_07FF（不得使用）</text>
+<rect x="400" y="58" width="350" height="26" fill="#2a1f12" stroke="#f2c18b"/><text x="410" y="76">.data  0x0800_0800  0x40（运行位置）</text>
+<rect x="400" y="84" width="350" height="26" fill="#12263d" stroke="#70d5d0"/><text x="410" y="102">.bss  0x0800_0840  0x210</text>
+<rect x="400" y="110" width="350" height="26" fill="#12263d" stroke="#8fe3c5"/><text x="410" y="128">.noinit  0x0800_0A50  0x20（不清零）</text>
+<rect x="400" y="136" width="350" height="100" fill="#0f1d2f" stroke="#2c3e55" stroke-dasharray="4 3"/><text x="410" y="160" fill="#aabbd0">空闲（0x0800_0A70–0x0800_3FFF）</text><text x="410" y="180" fill="#aabbd0">在栈和 .bss 之间留的余量；</text><text x="410" y="200" fill="#aabbd0">栈溢出就是从栈底往这里吃，再吃到 .noinit</text>
+<rect x="400" y="236" width="350" height="50" fill="#12263d" stroke="#70d5d0"/><text x="410" y="256">.stack  0x0800_4000  0x1000</text><text x="410" y="276" fill="#aabbd0">栈顶 0x0800_5000（8 字节对齐）</text>
+<rect x="400" y="286" width="350" height="30" fill="#17142c" stroke="#b9c8ff"/><text x="410" y="306">0x0800_8000 起：CM4 的 SRAM（SRAM_M4）</text>
+<path d="M344,215 C372,215 372,70 400,70" stroke="#f2c18b" fill="none" stroke-dasharray="5 3"/><text x="352" y="338" fill="#f2c18b">虚线：启动时把 .data 的初值从 Flash 拷到 SRAM</text>
+<text x="14" y="372" fill="#aabbd0">Flash 里的 .data 装载区和 SRAM 里的 .data 运行区大小相同（0x40），地址完全不同；</text>
+<text x="14" y="394" fill="#aabbd0">读调试器显示的 g_counter，看的是右侧 0x0800_0810；读下载后的 Flash，看的是左侧 0x1000_50B0。</text>
+</svg><figcaption>图 3：Q-Demo 的 CM0+ 布局（假想；比例仅示意）。</figcaption></figure>
+<p>这一份布局里的每一条边界，都应该能“追溯到一条规则”：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">边界</th><th scope="col">来自哪条规则</th><th scope="col">违反时的表现</th></tr></thead><tbody>
+<tr><td>镜像起点 0x1000_0000</td><td>Flash 引导默认的应用起点（D3 第 727–728 页）</td><td>引导找不到有效向量表，停在原厂引导或加载器</td></tr>
+<tr><td>向量表 256 B 对齐</td><td>CM0+ 向量表要求（D3 第 728 页）</td><td>复位后取不到正确的 SP/PC，或第一次中断就跑飞</td></tr>
+<tr><td>CM4 起点 0x1001_8000</td><td>1024 B 对齐 + 落在扇区边界</td><td>CM4 起不来；更新一个镜像时擦掉另一个</td></tr>
+<tr><td>SRAM 起点 0x0800_0800</td><td>前 2 KB 保留（D1 图 2）</td><td>覆盖原厂使用的内容，行为不可预测</td></tr>
+<tr><td>栈顶 8 字节对齐</td><td>Arm 过程调用标准要求公共接口处栈 8 字节对齐</td><td>用到 64 位数据或浮点的函数偶发出错</td></tr>
+<tr><td>CM4 避开末尾 6 KB</td><td>原厂固件会使用（D3 第 255 页）</td><td>数据被意外改写，且跨复位不保证保持</td></tr>
+<tr><td>.data 装载区紧跟 .rodata</td><td>链接器自动计算，无外部规则</td><td>—（但要用 map 核对：装载区不应与其他段的装载区重叠）</td></tr>
+</tbody></table></div>
+<p>看完这张表你应该注意到：<strong>只有最后一行是“链接器自己算的”，其余每一行都来自一条外部规则</strong>。拿到别人的链接脚本，第一件事是把它的每个数字对着这张“规则来源表”过一遍：能追溯到规则的放心，追溯不到的就是潜在问题，要在账本里标成“未证实”。</p>
+<p>下面是 Q-Demo 的 map 文件摘录（<span class="ev hyp">假想示例</span>；真实 map 文件的格式由工具链决定，这里只保留“段、运行地址、装载地址、大小”四列）：</p>
+<pre class="calc">段          运行地址      装载地址      大小
+.isr_table  0x1000_0000   0x1000_0000   0x00C0
+.text       0x1000_0100   0x1000_0100   0x4C20
+.rodata     0x1000_4D20   0x1000_4D20   0x0380
+.data       0x0800_0800   0x1000_50A0   0x0040
+.bss        0x0800_0840   —             0x0210
+.noinit     0x0800_0A50   —             0x0020
+.stack      0x0800_4000   —             0x1000
+
+符号                地址
+qd_data_load        0x1000_50A0      （.data 在 Flash 中的起点）
+qd_data_start       0x0800_0800      （.data 在 SRAM 中的起点）
+qd_data_end         0x0800_0840
+qd_bss_start        0x0800_0840
+qd_bss_end          0x0800_0A50
+qd_stack_top        0x0800_5000
+g_counter           0x0800_0810      （属于 .data，偏移 0x10）</pre>
+<p>用它能做第一轮纸面对账：<code>qd_data_end − qd_data_start = 0x40</code> 等于 .data 大小；<code>g_counter</code> 的偏移 0x10 加上装载起点就是它的初值在 Flash 里的地址 0x1000_50B0，与前面 HEX 的那条记录一致。三个数字全部对得上，才有资格往下走。</p>
+
+<h2 id="forensics">七、加载后变量不对：逐步取证</h2>
+<p>现在回到那个周一早晨。下面是一次完整的取证记录模板，每一步都写明“看什么、在哪看、得到什么、能下什么结论、不能下什么结论”。表中的“只读读回”指用调试器的内存窗口读取，不写任何值。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">步骤</th><th scope="col">看什么、在哪看</th><th scope="col">正常时应看到</th><th scope="col">能下的结论</th><th scope="col">不能下的结论</th></tr></thead><tbody>
+<tr><td>0 固定对象</td><td>记录目标核、接口、符号文件、镜像文件及其时间/大小/哈希</td><td>两份文件都明确属于同一次构建</td><td>这次取证针对哪一组产物</td><td>这些产物就是板上的程序</td></tr>
+<tr><td>1 地址属于谁</td><td>变量窗口里 g_counter 的地址与所选核</td><td>0x0800_0810，在 CM0+ 的 SRAM 区；所选的是 CM0+</td><td>读的是 CM0+ 的符号（至少地址落在 CM0+ 的区间）</td><td>板上 CM0+ 程序与符号一致</td></tr>
+<tr><td>2 入口对账</td><td>读 0x1000_0000 起两个字，与 map 里 Reset_Handler 比较</td><td>字 0 = 0x0800_5000，字 1 = 0x1000_0101</td><td>板上的向量表与这份 map 吻合</td><td>整份程序都与 map 一致</td></tr>
+<tr><td>3 Flash 初值</td><td>读 0x1000_50B0</td><td>0x0000_0064</td><td>初值已经在 Flash 里，镜像和下载这两环没有问题</td><td>启动拷贝一定会执行</td></tr>
+<tr><td>4 拷贝结果</td><td>在 Reset_Handler 的拷贝之后、main 之前读 0x0800_0810</td><td>0x0000_0064</td><td>拷贝成功</td><td>之后不会被改写</td></tr>
+<tr><td>5 运行期变化</td><td>在 main 停住、运行若干秒后停住，各读一次</td><td>只有程序明确改写时才变</td><td>是否存在未预期的写入者</td><td>写入者是谁</td></tr>
+</tbody></table></div>
+<h3>怎样解读第 2 步和第 3 步的“不正常”</h3>
+<p><strong>入口对不上</strong>说明至少有一个地方不是你以为的那样：板上的程序不是这一次构建的；或者符号文件对应的是另一个核；或者向量表被链接器丢弃了、偏移了。这时不要再往下查变量，因为所有符号都不可信，先回到“固定对象”这一步重新对账。<strong>Flash 里没有初值</strong>有四种常见成因：转换工具丢掉了 <code>.data</code> 的装载区；下载工具按地址记录只写了部分区间；镜像在装载区前后留了空洞而空洞被填成别的值；下载后又被别的操作擦过。区分它们要看<strong>读回的字节具体是什么</strong>：全是擦除态的值，说明没写进去；有内容但不对，说明地址错位；有内容、对但在别的地址，说明基址配置错。</p>
+<p>需要注意 <span class="ev todo">待核实</span>：在 Code Flash 里读一个从未编程的地址，会得到什么、是否触发 ECC 错误，D3 只对 Work Flash 明确写出“读擦除态得到随机数据并引发 ECC 错误”（第 155 页，见 c16），对 Code Flash 的行为没有在本篇用到的页面里找到明确说明。因此取证时对“读到的怪值”要保守记录，不要把它当成“镜像里就有这个值”。</p>
+<h3>怎样解读第 4 步和第 5 步</h3>
+<p>第 4 步要求在 <code>main</code> 之前的某个位置停住，这需要你知道拷贝代码在哪里。通常用一个断点停在拷贝循环之后，或者让程序跑到 <code>main</code> 并且在进入 <code>main</code> 时立刻停住。两者的差别是：前者能证明“拷贝完成瞬间的状态”，后者还包含了从拷贝到 <code>main</code> 之间的一切（构造函数、时钟初始化、RAM 初始化等）。如果 <code>main</code> 入口处不对而拷贝之后是对的，说明被中间的某个东西改了；这正是第 5 步要查的方向。</p>
+<p>第 5 步的结论经常被说得太满。“运行一会儿后变了”不等于“代码写错了”，还有三类很容易漏掉的写入者：<strong>栈</strong>（栈向下增长，如果栈区与 <code>.data</code> 之间没有留够余量，深层调用会把 <code>.data</code> 吃掉）；<strong>DMA</strong>（一个通道的目标描述符地址写错一位，就会把外设数据写进变量）；<strong>另一颗核</strong>（共享区或相邻的区域被另一个核的程序写到）。排除它们的方法是：在栈底填充特征值并检查水位（见 <a href="../bringup/b01.html">b01 的栈检查</a>）；在 <a href="../chip/c13.html">DMA 配置</a>里核对每个通道的目标地址；在两个核的链接脚本里分别核对区间是否重叠。</p>
+
+<h2 id="traps">八、十条常见误判</h2>
+<p>下面这些判断看起来都“很合理”，却都在真实的交接中被证明是错的。每一条后面写了应该怎样改成可验证的说法。</p>
+<ol>
+<li><strong>“链接脚本里这么写了，所以镜像里就是这样。”</strong>链接脚本是意图，map 才是这次链接的结果。改成：“链接脚本声明了……；map 显示实际……（依据：map 第几行）”。</li>
+<li><strong>“ELF 里有这个符号，所以板上有这个函数。”</strong>符号文件和板上程序要靠入口、首字节或哈希对账。改成：“符号 X 在 ELF 中位于……；板上该地址的内容与 ELF 一致 / 不一致（依据：读回）”。</li>
+<li><strong>“HEX 校验通过，所以镜像没问题。”</strong>行校验只能证明传输中没有损坏。改成：“HEX 的每行校验通过，仅说明记录未损坏；镜像是否与构建一致，需要另行对账”。</li>
+<li><strong>“下载工具显示成功，所以每个段都写进去了。”</strong>“成功”通常只说明工具按它理解的范围完成了操作。改成：“工具报告成功；读回 0x1000_50B0 得到……”。</li>
+<li><strong>“<code>.bss</code> 变量不是 0，一定是启动没清零。”</strong>它也可能被别的段覆盖，或者位于 <code>.noinit</code>。改成：先看 map 里它属于哪个段，再看清零范围。</li>
+<li><strong>“BIN 能下载，所以基址是对的。”</strong>每个字节单独看都合法，基址错位时只是整个镜像平移。改成：“用向量表头两个字对账：基址下载后，读回 0x1000_0000 得到栈顶……”。</li>
+<li><strong>“区间末地址是最后一个字节。”</strong>半开区间的末地址是“第一个不属于它的字节”。写成 [起点, 终点) 能避免相邻段被误判为重叠或有缝。</li>
+<li><strong>“符号表里函数的地址和向量表里的值不一样，是有问题。”</strong>Thumb 函数的符号地址最低位是 1，向量表里存的也是最低位为 1 的值，字节地址是它们去掉最低位的结果。改成：对账时先统一是否带 Thumb 位。</li>
+<li><strong>“两个核的符号地址落在不同区间，所以不会冲突。”</strong>区间不同不等于没有共享：共享区、DMA 描述符、外设寄存器、栈溢出都可以越过边界。改成：列出每一对“可能被两个核同时写”的对象，分别核对。</li>
+<li><strong>“改一下链接脚本再试试看。”</strong>不记录当前状态就修改，会毁掉证据。改成：先存档当前的 ELF、map、镜像、读回结果，再改，改完再对账。</li>
+</ol>
+
+<h2 id="calc">九、纸面算例</h2>
+<h3>算例 1：文件偏移、目标地址和 512 B 编程页</h3>
+<p>Q-Demo 的 CM0+ 镜像从 0x1000_0000 起，最后一个有内容的字节是 .data 装载区的末尾，地址 0x1000_50DF（装载区 [0x1000_50A0, 0x1000_50E0)）。所以导出的 BIN 长度是 0x50E0 = 20704 字节。<code>g_counter</code> 的初值在 LMA 0x1000_50B0，文件偏移是 0x50B0 − 0 = 0x50B0 = 20656。</p>
+<pre class="calc">BIN 长度            = 0x50E0 = 20704 B
+编程页（512 B）数   = ceil(20704 / 512) = ceil(40.44) = 41
+按页对齐后的长度     = 41 × 512 = 20992 B = 0x5200
+末页中镜像之外的填充 = 20992 − 20704 = 288 B = 0x120
+g_counter 初值偏移   = 0x50B0 = 20656（落在第 40 页：20656 / 512 = 40.34）</pre>
+<p>如果把基址误设成 0x1001_8000（也就是 CM4 的起点），这 20704 字节会被整体写到 0x1001_8000 起，CM0+ 区没有内容，CM4 区被污染：用读回 0x1000_0000 就能看到“全是擦除态的值”，而 0x1001_8000 起出现一段不该有的向量表。<strong>基址错位时，所有的单字节检查都通过，只有“头两个字”和“读回”才能发现。</strong></p>
+<h3>算例 2：重叠检查（半开区间）</h3>
+<p>团队为了做自测，在 CM0+ 的 SRAM 里加了一个 16 字节的测试缓冲，计划放在 0x0800_0808。写成区间：[0x0800_0808, 0x0800_0818)。与 <code>.data</code> [0x0800_0800, 0x0800_0840) 比较：起点 0x808 ≥ 0x800，终点 0x818 ≤ 0x840，整个区间落在 .data 里面，交集长度 = 0x818 − 0x808 = 0x10 = 16 字节。</p>
+<p>这 16 字节正好包含 <code>g_counter</code>（0x0800_0810，4 字节）和 <code>g_last</code>（0x0800_0814，4 字节）。结果取决于顺序：启动拷贝先执行，测试缓冲里的内容被 Flash 初值覆盖；测试程序再写缓冲，又把 <code>g_counter</code> 改了。两个对象各自“合法”，在同一段物理 RAM 上互相覆盖，所以故障现象是<strong>“变量随测试运行而变”</strong>，而不是启动时就错。排障方向：查 map 里新增的段，而不是启动代码。</p>
+<h3>算例 3：拷贝单位错一次会怎样</h3>
+<p>启动代码要拷贝 <code>qd_data_end − qd_data_start = 0x40</code> 字节。正确的字数是 0x40 / 4 = 16。若把“字节数”直接当“字数”，会拷贝 64 个字 = 256 字节：Flash 里 0x1000_50E0 起的 192 字节被拷到 0x0800_0840 起，覆盖 <code>.bss</code> 的开头 192 字节。后果取决于顺序：如果先拷贝后清零，污染被随后的清零抹掉，问题隐藏起来；如果先清零后拷贝（或者多次启动路径不同），<code>.bss</code> 前 192 字节就有垃圾值。<strong>隐藏起来的错误和暴露出来的错误是同一个错误</strong>：所以不能因为“现在行为正常”就跳过对账。</p>
+<p>顺便给出时间量级：拷 16 个字加清 132 个字（0x210 / 4），每个字按 3 个周期粗算，是 (16 + 132) × 3 = 444 周期；在 8 MHz 的交接时钟下约 55.5 µs，可以忽略。大量 RAM 的 ECC 初始化才是启动时间的大头，见 <a href="../minimum/s03.html#ecc">s03 第八节</a>。</p>
+
+<h2 id="hb1">十、课堂板 HB-1：镜像放在哪里</h2>
+<p>课堂板 HB-1 <span class="ev board">假想板卡</span> 上，镜像相关的存储器有三类：芯片内部的 Code Flash 和 Work Flash（CPU 可直接按地址访问），以及 SCB4 第二个片选上的外部 SPI NOR（经 SPI 命令访问）。对镜像分析来说，这带来三件事。</p>
+<ul>
+<li><strong>外部 NOR 里的“地址”是第六种地址。</strong>它是 NOR 内部的字节偏移，不是 CPU 地址：CYT2BL 没有把外部存储器映射进地址空间的接口 <span class="ev ds">原厂手册</span>（D1 图 1 框图；s03 第四节），所以 NOR 里的内容既不能被取指执行，也不能被当成数组直接寻址。账本里凡是涉及外部 NOR 的条目，都必须写明地址空间，例如“NOR 偏移 0x0002_0000”。</li>
+<li><strong>NOR 里放的镜像要先“进来”才有 VMA。</strong>要么经驱动读入 SRAM 再使用，要么用 Flash 编程流程写进 Code Flash；两种做法的取证对象不同：前者看 SRAM 里的拷贝，后者看内部 Flash 读回。c16 的 <a href="../chip/c16.html#ota">OTA 一节</a>讨论了把 NOR 作为暂存区的风险。</li>
+<li><strong>写保护脚影响的是“写”，不是“读”。</strong>HB-1 上外部 NOR 的写保护由 P18.3 控制，复位期间被上拉，等于“未保护”（b00）。读回取证与它无关；但如果你的取证目的是“确认这份镜像已经写进去了”，要同时确认写入路径没有被拦截（<span class="ev todo">待核实</span>：写保护脚的有效极性与 NOR 的保护位语义要看对应器件手册）。</li>
+</ul>
+<p>HB-1 的“烧录前对账表”：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">检查项</th><th scope="col">依据</th><th scope="col">方法</th></tr></thead><tbody>
+<tr><td>目标器件是 CYT2BL3CAS，64-LQFP</td><td><a href="../manual/m01.html">m01</a></td><td>核对工具选择与板上料号记录</td></tr>
+<tr><td>CM0+ 镜像起点 = 默认应用地址，向量表 256 B 对齐</td><td>D3 第 727–728 页</td><td>map 与镜像头两个字</td></tr>
+<tr><td>CM4 镜像起点 1024 B 对齐，并落在擦除扇区边界</td><td>D3 第 728 页；c16</td><td>map 的段表</td></tr>
+<tr><td>两个核的 SRAM 区间与共享区互不重叠</td><td>两份链接脚本</td><td>用布局核对器分别检查，再人工对比</td></tr>
+<tr><td>SRAM 区间避开前 2 KB 和末尾约 6 KB</td><td>D1 图 2；D3 第 255 页</td><td>布局核对器的“保留区”检查</td></tr>
+<tr><td>镜像里没有指向外部 NOR 的“直接取指”假设</td><td>D1 图 1</td><td>在符号表里找落在 NOR 偏移范围的地址</td></tr>
+</tbody></table></div>
+<p>这张表里没有一项需要上板就能完成。<strong>把“能在纸面和文件上做完的核对”都做完，再接板子</strong>，这是接手项目时最节省时间的顺序。</p>
+
+<h2 id="exercise">十一、动手练习</h2>
+<p>下面的材料都是 <span class="ev hyp">假想示例</span>。先自己找，再点开答案。</p>
+<p><strong>材料 A：一份项目交来的段表（地址的区域同 Q-Demo：FLASH_M0 [0x1000_0000, 0x1001_8000)，SRAM_M0 [0x0800_0800, 0x0800_5000)）</strong></p>
+<pre class="calc">段          VMA            LMA            大小    对齐
+.isr_table  0x1000_0000    =              0x00C0  256
+.text       0x1000_0100    =              0x5000  4
+.rodata     0x1000_5100    =              0x0400  4
+.data       0x0800_0800    0x1000_5400    0x0080  8
+.bss        0x0800_0880    -              0x0300  8
+.cmd_buf    0x0800_0A00    -              0x0100  4
+.stack      0x0800_4800    -              0x1000  8</pre>
+<p><strong>材料 B：对应的 HEX 片段</strong></p>
+<pre class="calc">:020000041000EA
+:0800000000500008010100108E
+:1050A0000100000050C300000000000000000000ED</pre>
+<p><strong>题目：</strong>（1）材料 A 里有三处问题，各是什么？（2）材料 B 的第三行有什么问题？（3）把 <code>:020000041000EA</code> 改成 <code>:020000040800F2</code> 会发生什么？（4）材料 A 修好后，<code>.data</code> 的装载起点最早可以放在哪里？</p>
+<details class="lesson-check"><summary>点开看答案</summary>
+<ol>
+<li>三处：① <code>.data</code> 的装载区 [0x1000_5400, 0x1000_5480) 完全落在 <code>.rodata</code> [0x1000_5100, 0x1000_5500) 里面，与只读常量重叠；② <code>.cmd_buf</code> [0x0800_0A00, 0x0800_0B00) 落在 <code>.bss</code> [0x0800_0880, 0x0800_0B80) 里面，两者重叠；③ <code>.stack</code> 的区间 [0x0800_4800, 0x0800_5800) 末地址 0x0800_5800 超出 SRAM_M0 的末端 0x0800_5000，栈顶也超出了区域。</li>
+<li>这一行的校验和字节是 ED，实际应为 EC（把该行除冒号外所有字节相加，取低 8 位再取补码），说明这一行传输中或编辑后被改动了；工具通常会拒绝这一行或整个文件。</li>
+<li>类型 04 记录给出的是地址高 16 位。改成 0x0800 后，后面所有数据记录的目标地址都会落在 0x0800_xxxx，也就是 SRAM 区域，而不是 Flash：下载工具要么报“地址不在 Flash 范围”，要么（取决于工具）尝试写 RAM，镜像就根本没进 Flash。</li>
+<li>.rodata 的末地址是 0x1000_5500，.data 要求 8 字节对齐，0x1000_5500 本身是 8 的倍数，所以最早可以放在 0x1000_5500。</li>
+</ol></details>
+
+<h2 id="lab">十二、交互：布局核对器与 HEX 解码器</h2>
+<p>下面两个小工具都在浏览器里本地运行，不联网，不访问任何文件。第一个检查一份“存储区 + 段表”是否满足第六节列出的规则；第二个逐行解码 Intel HEX。预设里有正确的 Q-Demo 布局和几种“埋了错”的版本。</p>
+<div class="lab" id="p3-lab-layout">
+<h3>布局核对器</h3>
+<div class="lab-row"><label for="p3-preset">预设</label><select id="p3-preset"></select><label for="p3-core">目标核（决定向量表对齐）</label><select id="p3-core"><option value="CM0">CM0+（256 B）</option><option value="CM4">CM4（1024 B）</option></select><button type="button" id="p3-run">核对</button></div>
+<div class="lab-row"><label for="p3-regions">存储区（每行：名称 起点 长度 类型[nv/ram/rsv]）</label></div>
+<textarea style="width:100%;max-width:100%;box-sizing:border-box;font-family:Consolas,monospace" id="p3-regions" rows="7" cols="70" spellcheck="false" aria-label="存储区列表"></textarea>
+<div class="lab-row"><label for="p3-segs">段表（每行：名称 VMA LMA 大小 对齐；LMA 填 = 表示与 VMA 相同，填 - 表示没有装载内容）</label></div>
+<textarea style="width:100%;max-width:100%;box-sizing:border-box;font-family:Consolas,monospace" id="p3-segs" rows="9" cols="70" spellcheck="false" aria-label="段表"></textarea>
+<output id="p3-out" class="lab-out" aria-live="polite">点“核对”查看结果。</output>
+</div>
+<div class="lab" id="p3-lab-hex">
+<h3>HEX 解码器</h3>
+<div class="lab-row"><label for="p3-hexpreset">预设</label><select id="p3-hexpreset"></select><button type="button" id="p3-hexrun">解码</button></div>
+<textarea style="width:100%;max-width:100%;box-sizing:border-box;font-family:Consolas,monospace" id="p3-hex" rows="9" cols="70" spellcheck="false" aria-label="Intel HEX 文本"></textarea>
+<output id="p3-hexout" class="lab-out" aria-live="polite">点“解码”查看结果。</output>
+</div>
+<noscript><p><strong>纸面版（没有脚本时）：</strong>布局核对器检查八件事：每段运行区间是否完整落在某个存储区；是否碰到保留区；运行区间是否两两不重叠；有装载内容的段，其装载区间是否完整落在非易失存储里并且两两不重叠；运行地址和装载地址是否满足对齐；向量表是否按核要求对齐且在镜像开头；栈顶是否 8 字节对齐并在区域内；以及镜像跨度、空洞和 512 B 页数。HEX 解码器检查每行校验和、记录类型、扩展地址、数据区间的连续性、结束记录，以及头两个字与起始地址是否一致。第九节算例 1、2 是它们对正确布局和一份埋了错的布局给出的结果。</p></noscript>
+
+<h2 id="ota-mirror-theater">进阶实战：双 Bank 镜像的“+0x0200_0000 偏移”与 8 幕全生命周期交互剧场</h2>
+<p>理解了单个变量的五个地址之后，在双 Bank OTA 升级里还会遇到<strong>第六个经典地址换算</strong>：新版本镜像在链接脚本里永远按未来的运行地址（<strong><code>0x10xx_xxxx</code></strong>）编译链接，但在车上旧版本还在跑时，刷写驱动必须统一加上 <strong><code>+0x0200_0000</code></strong> 偏移，把它写进背面的非活动 Bank（<strong><code>0x12xx_xxxx</code></strong>）！<span class="ev ds">原厂手册</span></p>
+<div class="ota-analogy">
+  <span class="tag">大白话秒懂：“边跑边换发动机”的 8 幕全生命周期</span>
+  <p>用下面的交互剧场，从零基础视角亲眼看一遍：一份按 <code>0x10xx</code> 链接的新镜像，怎么变成 UDS 报文从总线传进车里、跳过首页 16 B 启动封印槽写进背面 Bank B、过 HSM 验签盖章、最后反转地址映射上线（以及万一验签失败，如何毫发无伤保住旧版本绝不变砖）！</p>
+</div>
+<section class="lab ota-lab" id="p03-lab-o00" aria-labelledby="p03-lab-o00-h">
+  <h3 id="p03-lab-o00-h">交互动画剧场：双 Bank 镜像 8 幕全生命周期动画（支持双剧本切换）</h3>
+  <div class="ota-ctrl">
+    <button type="button" id="o0-sc-ok" class="pri active">剧本 A：正常升级生效</button>
+    <button type="button" id="o0-sc-fail" class="warn">剧本 B：半路验签失败不换房</button>
+    <button type="button" id="o0-prev">◀ 上一步</button>
+    <button type="button" id="o0-next" class="pri">下一步 ▶</button>
+    <button type="button" id="o0-play">▶ 自动播放</button>
+    <button type="button" id="o0-reset">⟲ 重播</button>
+    <span class="ota-pos" id="o0-pos">第 1 / 8 幕</span>
+  </div>
+  <div class="ota-tl" id="o0-tl" aria-label="升级阶段进度条"></div>
+  <div class="ota-grid">
+    <div class="ota-stage" id="o0-stage"></div>
+    <div>
+      <div class="ota-badges" id="o0-kv"></div>
+      <div class="ota-explain" id="o0-note" aria-live="polite"></div>
+      <div class="ota-log" id="o0-log" aria-label="UDS 报文与系统动作记录"></div>
+    </div>
+  </div>
+</section>
+
+<h2 id="ledger">十三、证据账本与结论措辞</h2>
+<p>取证做完，要给下一个接手的人留下记录。下面是一份最小的账本模板，和一个填好的片段（<span class="ev hyp">假想示例</span>）：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">编号</th><th scope="col">对象</th><th scope="col">证据来源（层）</th><th scope="col">观察</th><th scope="col">结论等级</th><th scope="col">复现方式</th></tr></thead><tbody>
+<tr><td>#1</td><td>构建产物</td><td>文件属性</td><td>ELF、map、HEX 的构建时间与大小互相吻合</td><td>推断（同一次构建）</td><td>对比文件属性</td></tr>
+<tr><td>#2</td><td>向量表头两字</td><td>只读读回</td><td>0x1000_0000 起：0x0800_5000、0x1000_0101，与 map 一致</td><td>已证实（板上向量表与该 map 一致）</td><td>调试器内存窗口，CM0+</td></tr>
+<tr><td>#3</td><td>.data 初值</td><td>只读读回</td><td>0x1000_50B0 = 0x0000_0064</td><td>已证实（Flash 里有初值）</td><td>同上</td></tr>
+<tr><td>#4</td><td>拷贝结果</td><td>只读读回（main 之前）</td><td>0x0800_0810 = 0x0000_0000</td><td>已证实（拷贝后仍为 0）</td><td>断点停在拷贝循环之后</td></tr>
+<tr><td>#5</td><td>拷贝符号</td><td>map + 反汇编</td><td>启动代码引用的符号与 map 导出的符号不同名</td><td>推断（拷贝范围为 0，待用寄存器核实）</td><td>读启动代码中的常量</td></tr>
+</tbody></table></div>
+<p>结论措辞要分三个等级，并且<strong>每个结论都要写出依据的编号</strong>：</p>
+<ul>
+<li><strong>已证实</strong>：有直接的观察支持，别人能用同样方法复现。写法：“已证实：……（依据 #3）”。</li>
+<li><strong>推断</strong>：由已证实的事实合理推出，但还缺一个直接观察。写法：“推断：……（依据 #4、#5；缺：……）”。</li>
+<li><strong>未证实</strong>：只是假设或传闻。写法：“未证实：……（来源：……；需要：……）”。</li>
+</ul>
+<p>应当避免的措辞包括“应该没问题”“肯定是”“一般不会”“我之前试过”。它们看起来像结论，其实是没有写出依据的意见。账本里最宝贵的反而是“未证实”：它告诉下一个人“这里你要自己去查”。</p>
+
+<h2 id="debug">十四、排障：症状、证据、下一步</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">症状</th><th scope="col">先看什么证据</th><th scope="col">下一步</th></tr></thead><tbody>
+<tr><td>带初值的变量启动后为 0，不带初值的正常</td><td>Flash 里的装载区读回；启动代码的拷贝范围</td><td>读回为擦除态 → 查镜像与下载；读回正确 → 查拷贝符号、长度与顺序</td></tr>
+<tr><td>零初始化变量不是 0</td><td>该变量属于哪个段；清零范围；是否在保持段</td><td>在 .noinit 里属于正常；否则查清零的起止符号与单位</td></tr>
+<tr><td>调试器里变量名对，值乱</td><td>所选目标核；加载的符号文件对应哪个核</td><td>换成对应核的符号文件和访问端口（见 <a href="p04.html">p04</a>）</td></tr>
+<tr><td>下载后读回 0x1000_0000 起全是擦除态</td><td>下载工具配置的基址；HEX 的扩展地址记录</td><td>用 HEX 解码器确认地址；确认下载目标不是另一个核的区域</td></tr>
+<tr><td>读回比镜像短一截</td><td>BIN 长度、页对齐后的长度；下载日志的区间</td><td>确认工具是否只写了“有内容”的页，尾部是否被截断</td></tr>
+<tr><td>map 与板上函数地址不一致</td><td>入口对账；符号文件构建时间</td><td>重新对账三份产物；确认是否 Thumb 位造成的差一</td></tr>
+<tr><td>修改链接脚本后现象随机变化</td><td>map 里是否出现重叠或越界；对齐</td><td>用布局核对器检查重叠与对齐，再比较修改前后的 map</td></tr>
+<tr><td>增大一个数组后启动失败</td><td>段末地址；栈余量；镜像是否越过下一核起点</td><td>检查 .bss 末到栈底的余量，以及 Flash 里 CM0+ 镜像末地址与 CM4 起点</td></tr>
+<tr><td>两个核各自能跑，一起跑就坏</td><td>共享区在两个核的脚本里的声明；谁来初始化</td><td>确认只有一方清零；用 IPC 协议代替“谁先谁后”的假设（b02）</td></tr>
+<tr><td>HEX 校验通过但程序行为不对</td><td>入口对账；读回对比</td><td>校验只证明传输，回到“固定对象”重新对账</td></tr>
+</tbody></table></div>
+
+<h2 id="quiz">十五、自测</h2>
+<div class="quiz">
+<details><summary>1. 运行地址和装载地址在什么情况下相同，什么情况下不同？</summary><p>代码、只读常量等“在 Flash 里直接使用”的段，两者相同；<code>.data</code> 这类“初值存放在 Flash、运行时在 RAM”的段，两者不同。<code>.bss</code> 没有装载内容，所以没有装载地址。</p></details>
+<details><summary>2. 一份 BIN 文件里能直接看出每个字节的目标地址吗？</summary><p>不能。BIN 只有偏移，目标地址 = 基址 + 偏移，基址由下载工具的设置给出。</p></details>
+<details><summary>3. 为什么说“HEX 校验通过”不等于“镜像正确”？</summary><p>行校验只检测记录在传输或编辑中是否被破坏，不涉及内容是否来自正确的构建，更不涉及认证；一份完整但版本错误的 HEX 每一行校验都能通过。</p></details>
+<details><summary>4. Q-Demo 的 g_counter 在 Flash 里的初值在哪个地址？在 SRAM 里运行时在哪里？</summary><p>初值在 0x1000_50B0（装载区 0x1000_50A0 + 偏移 0x10），运行时在 0x0800_0810。</p></details>
+<details><summary>5. 为什么“镜像边界要落在擦除扇区边界上”？</summary><p>Flash 擦除以扇区为单位，两个镜像若共用一个扇区，更新其中一个就要先擦掉整个扇区，会破坏另一个。HB-1 上 CM4 起点 0x1001_8000 恰好是三个 32 KB 扇区之后。</p></details>
+<details><summary>6. 外部 SPI NOR 里的镜像，在 CYT2BL 上能直接执行吗？</summary><p>不能：这颗芯片没有把外部存储器映射进地址空间的接口，NOR 里的内容必须先经 SPI 读入 SRAM（或另行写进 Code Flash）才能使用。</p></details>
+</div>
+
+<h2 id="sources">十六、来源与边界</h2>
+<p class="source"><strong>原厂资料：</strong>Infineon CYT2BL Datasheet 002-28876 Rev. *J：图 1 框图（第 11 页）、图 2 与表 6–11（第 21–22 页）；TRAVEO T2G Body Entry Architecture TRM 002-19314 Rev. *J：§34 Flash boot 应用格式（第 727–728 页）、SRAM 末尾保留（第 255 页）、Work Flash 读擦除态限制（第 155 页）。AUTOSAR CP R22-11 Memory Mapping 规范用于 MemMap 与链接布局的关系。</p>
+<p class="source"><strong>假想与边界：</strong>Q-Demo 的目录、段名、符号名、地址布局、HEX 内容和变量值均为教学新造，不对应任何真实项目。本篇没有使用任何真实工程的布局或镜像，没有在实板上下载或读回；所有“读回”都是假想的观察。</p>
+<p class="source"><strong>待核实：</strong>① Code Flash 中读取从未编程的地址会得到什么、是否触发 ECC 错误（D3 只对 Work Flash 明确）；② 外部 NOR 写保护脚的有效极性与保护位语义；③ 各下载工具对 HEX 空洞、起始地址记录的具体处理，依所用工具文档为准。</p>
+<p class="source">相关章节：<a href="../chip/c03.html">c03 内存和地址空间</a> · <a href="../chip/c16.html">c16 Flash 编程和 OTA 基础</a> · <a href="../minimum/s03.html">s03 三类内存映射</a> · <a href="../autosar/a08.html">a08 AUTOSAR MemMap</a> · <a href="../bringup/b01.html">b01 从复位到 CM0+ 运行</a> · <a href="../manual/m00.html">m00 资料地图</a> · 下一篇 <a href="p04.html">p04 调试接口、符号与 SVD</a>。</p>
+<div class="pager"><a href="p02.html">← 双核启动分析方法</a><a class="nx" href="p04.html">调试接口、符号与 SVD →</a></div>
+<section class="v4-bench-check" id="v4-bench-p03" data-check-key="p03">
+  <h3><span class="v4-badge">工位核对清单</span> p03 刷写、Bootloader 与双 Bank OTA 工位清单</h3>
+  <p class="v4-lead">边点板边打勾（进度自动保存在当前浏览器，支持离线工位复核）：</p>
+  <ul class="v4-check-list">
+    <li><input type="checkbox" id="v4chk-p03-1"><label for="v4chk-p03-1">【地址边界四重核对】核对 Boot/App/WorkFlash/Seal 边界，确认无跨区重叠与 32 KB/8 KB 扇区错位。</label></li>
+    <li><input type="checkbox" id="v4chk-p03-2"><label for="v4chk-p03-2">【验证 RWW 隔离】确认执行 SROM 擦写期间代码与中断向量绝不访问同一逻辑 Bank。</label></li>
+    <li><input type="checkbox" id="v4chk-p03-3"><label for="v4chk-p03-3">【清缓存与回读校验】每段写完触发 FLASH_CMD.INV，并对整镜像做 CRC/SHA 与签名验签。</label></li>
+    <li><input type="checkbox" id="v4chk-p03-4"><label for="v4chk-p03-4">【强制断电演练】在擦除中、烧写中、切 Bank 前三个节点拔电重启，验证旧 Bank 仍能秒级回滚启动。</label></li>
+    <li><input type="checkbox" id="v4chk-p03-5"><label for="v4chk-p03-5">【Seal 16B 最后落盘】确认双 Bank 合法性印章（Seal）严格作为最后一步写入，绝不提前置位。</label></li>
+  </ul>
+  <div class="v4-check-bar"><span class="v4-check-stat">工位已核对：0 / 5</span><button type="button" class="v4-check-reset">清空本页勾选</button></div>
+</section>
+
+</main></div><script src="../shared/v3-stage.js" defer></script>
+<script src="wave5-prac-v3.js" defer></script>
+</body></html>

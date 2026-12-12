@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>第 04 章 · 寄存器表怎么逐列读 | i.MX6ULL 学习手册</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/doc-compat.css">
+<link rel="stylesheet" href="../assets/mobile.css">
+<link rel="stylesheet" href="../assets/asm.css">
+</head><body style="--acc:#8b7bff">
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+    <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+    <div class="spacer"></div>
+    <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home hide-sm" href="index.html">☰ 手册目录</a>
+  <a class="home" href="../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+  <aside id="sidebar">
+    <div class="vol-h">看懂一份芯片手册 · 8 篇</div>
+    <ol>
+      <li><a href="index.html"><span class="no">⌂</span><span>路口目录<span class="sub">篇目总览与读法</span></span></a></li>
+      <li><a href="m0.html"><span class="no">00</span><span>六份文档，别拿错<span class="sub">Datasheet / RM / AN / 勘误 / 原理图 / dts 各管什么</span></span></a></li>
+      <li><a href="m1.html"><span class="no">01</span><span>拿到手册，先做四件事<span class="sub">建索引、画内存图、找时钟树、贴引脚表</span></span></a></li>
+      <li><a href="m2.html"><span class="no">02</span><span>Datasheet 怎么读：只读五处<span class="sub">订货型号、绝对最大额定、电气特性、引脚定义、封装</span></span></a></li>
+      <li><a href="m3.html"><span class="no">03</span><span>Reference Manual 一章的固定骨架<span class="sub">概述 → 功能 → 外部信号 → 时钟 → 寄存器 → 初始化流程</span></span></a></li>
+      <li><a href="m4.html" class="active"><span class="no">04</span><span>寄存器表怎么逐列读<span class="sub">偏移、位域、Reserved、R/W、W1C、复位值</span></span></a></li>
+      <li><a href="m5.html"><span class="no">05</span><span>四个真实例子：从手册到代码<span class="sub">CCM、IOMUXC、UART、GPIO 各走一遍</span></span></a></li>
+      <li><a href="m6.html"><span class="no">06</span><span>从板子上的一个脚，查到 dts 一行<span class="sub">原理图 → 引脚名 → 复用功能 → 设备树节点</span></span></a></li>
+      <li><a href="m7.html"><span class="no">07</span><span>八个坑，和一张速查<span class="sub">页码对不上、复位值不算、W1C 写 1 才清…</span></span></a></li>
+    </ol>
+    <div class="vol-nav"><a href="../hardware/index.html">硬件入口</a><a href="../juan/index.html">十四卷总览</a></div>
+  </aside>
+  <main class="doc">
+    <div class="doc-kicker">芯片手册研读 · i.MX6ULL <span>·</span> 第 04 章</div>
+    <div class="ch-head">
+      <h1>寄存器表怎么逐列读</h1>
+      <div class="ch-meta"><span class="hot">第 04 章</span><span>约 26 分钟</span><span>★★ 核心</span><span>含互动工具</span></div>
+    </div>
+<h2 id="s1">一张寄存器表的完整列</h2>
+<p>NXP 的表长这样（列名略有差异，结构一致）：</p>
+<table class="regtbl"><thead><tr><th>列</th><th>例子</th><th>你要读出的东西</th></tr></thead><tbody><tr><td class="nm">Address / Offset</td><td class="nm"><code>Offset: 0x020BC000 + 0x00</code></td><td>访问地址</td></tr><tr><td class="nm">Bit range</td><td class="nm"><code>2</code> / <code>7:4</code></td><td>位的起止</td></tr><tr><td class="nm">Field name</td><td class="nm"><code>WDE</code></td><td>字段语义</td></tr><tr><td class="nm">Description</td><td class="nm"><code>Watchdog Enable</code></td><td>行为</td></tr><tr><td class="nm">Access</td><td class="nm"><code>R/W</code> / <code>RO</code> / <code>W1C</code></td><td>能怎么操作</td></tr><tr><td class="nm">Reset value</td><td class="nm"><code>0x00000000</code></td><td>复位后是什么</td></tr></tbody></table>
+<p>「Address」有两种写法：<b>绝对地址</b>（手册在内存映射表里给），<b>基址 + 偏移</b>（每张寄存器表用这种）。写代码时用「基址 + 偏移」，改模块实例只改基址。</p>
+<h2 id="s2">Reserved 的真正含义</h2>
+<p>表里大量出现 <code>Reserved</code>。三件事必须记住：</p>
+<ol>
+<li><b>Reserved 位不要随便写 1。</b> 有些是「未实现」，写进去被忽略；有些是「有用途但没公开」；有些写完会触发你没预料的行为。稳妥做法是「读—改—写回」，只碰你要的位。</li>
+<li><b>Reserved 的复位值不一定是 0。</b> 表里如果写了 <code>Reset value</code> 那一行有具体数值，就照它。</li>
+<li><b>文档里的 Reserved 常带一句「必须写某个值」。</b> 这句往往藏在寄存器表下方的 Note 里，不在位域行中。<b>不看 Note 是最常见的踩坑点。</b></li>
+</ol>
+<h2 id="s3">Access type 不是只有 R/W</h2>
+<p>这一列是关键，也是最多人读错的地方：</p>
+<table class="regtbl"><thead><tr><th>标记</th><th>含义</th><th>写代码时</th></tr></thead><tbody><tr><td class="nm"><code>R/W</code></td><td>可读可写</td><td>正常</td></tr><tr><td class="nm"><code>RO</code></td><td>只读</td><td>别写；有的写了会触发总线错误</td></tr><tr><td class="nm"><code>WO</code></td><td>只写</td><td>读了返回无意义值</td></tr><tr><td class="nm"><code>W1C</code></td><td><b>写 1 清</b>，写 0 无影响</td><td>清标志要写 1，不是写 0</td></tr><tr><td class="nm"><code>W1S</code></td><td>写 1 置</td><td>置位要写 1</td></tr><tr><td class="nm"><code>RC</code></td><td>读清</td><td>读一次就清零，别读两遍</td></tr><tr><td class="nm"><code>W1C / RO</code></td><td>写 1 清，读给状态</td><td>非常常见</td></tr></tbody></table>
+<p><b><code>W1C</code> 是最大的坑。</b> 经典错误：</p>
+<pre class="asm"><code><span class="c">/* 意图：清中断标志 bit3 */</span>
+writel(0, base + ISR);<span class="c">        /* ✗ 写 0 什么也没发生 */</span>
+writel(1 &lt;&lt; 3, base + ISR);<span class="c">   /* ✓ 写 1 才清 */</span></code></pre>
+<p>更阴险的是「读—改写—写回」在 W1C 上的后果：</p>
+<pre class="asm"><code>v = readl(base + ISR);<span class="c">        /* 读到 bit3 = 1（标志置着） */</span>
+v &amp;= ~(1 &lt;&lt; 3);<span class="c">               /* 把 bit3 清 0 */</span>
+writel(v, base + ISR);<span class="c">        /* ✗ bit3 写 0 = 不动作，标志还在 */</span></code></pre>
+<p>所以遇到 <code>W1C</code>，<b>只能写掩码</b>，绝不能对整个寄存器做读改写。</p>
+<h2 id="s4">Reset value：三种复位，三种结果</h2>
+<p>表里那个 <code>Reset value</code> 通常指「<b>上电复位（POR）</b>后的值」。实际上：</p>
+<ul>
+<li><b>POR</b>（Power-On Reset）：全片复位。</li>
+<li><b>Warm reset</b>：只复位一部分模块（比如看门狗触发的）。</li>
+<li><b>模块自身复位</b>：通过某个控制位触发，只复位该模块内部的寄存器。</li>
+</ul>
+<p><b>关键结论：别指望「复位后寄存器都是我期望的值」。</b> 同一模块可能被 warm reset 留下一半旧配置。稳妥做法：驱动初始化时显式写你关心的每一位，而不是假设默认值。</p>
+<h2 id="s5">位域不是「任意位置」</h2>
+<p>i.MX 的位域大体有三种排布，都要能一眼认出来：</p>
+<ol>
+<li><b>单 bit 标志</b>：<code>bit3 = ENABLE</code>。</li>
+<li><b>连续位域</b>：<code>bit[7:4] = PRESCALE</code>，值是 4 位无符号。</li>
+<li><b>拆散位域</b>：同一个字段拆成两段（比如 <code>bit[5]</code> 与 <code>bit[13]</code> 共同表示），这种最坑，要多段读改写。</li>
+</ol>
+<p>还有一类：<b>位域与「实例号」绑定</b>。比如 <code>CCGR1</code> 里 16 个模块各占 2 位，第 N 个模块就是 <code>bit[2N+1:2N]</code>。这时候别背，直接用宏：</p>
+<pre class="asm"><code>#define CCGR_SLOT(n)  (3u &lt;&lt; (2 * (n)))<span class="c">    /* 取某模块的两位掩码 */</span></code></pre>
+<h2 id="s6">工具：位域解码器</h2>
+<p>自己写一段字段表，把 32 位数拆成字段。<b>这个练习的价值是：你会真正体会到「同一个数，不同字段表解释出完全不同的结果」</b> ——这就是为什么手册的位域表必须逐列读。</p>
+<div class="tool">
+  <h4>位域解码器 · 给一个值和一张字段表</h4>
+  <div class="sim-row">
+    <input id="decVal" type="text" value="0x00000005">
+    <input id="decSpec" type="text" value="0-2:MUX_MODE,4:SION,16-17:DRIVE">
+    <button class="tbtn" id="decGo">解码</button>
+    <button class="tbtn dv" data-v="0x0C000000" data-s="26-27:CG13,24-25:CG12,0-1:CG0">时钟门控</button>
+    <button class="tbtn dv" data-v="0x00000008" data-s="0:DR0,1:DR1,3:DR3,4:GDIR4">GPIO 数据</button>
+  </div>
+  <div class="out" id="decOut"></div>
+</div>
+<p>字段表写法：<code>起始位-结束位:名称</code>，多段用逗号分隔。解码器会告诉你每段取出多少、掩码是什么，以及「字段表没覆盖到的位」还剩哪些——剩下的那些通常就是 Reserved，读改写时不该动它们。</p>
+<h2 id="s7">读表的标准流程（五步）</h2>
+<p>拿到一张寄存器表时，按这个顺序走，不会漏：</p>
+<ol>
+<li><b>先看 Note</b>（表格上下方的说明文字）。跨字段联动、W1C、必须写某值，全在这里。</li>
+<li><b>看 Access</b>，标出哪些是 W1C、哪些是 RO。</li>
+<li><b>看 Reset value</b>，记下「以为 0 其实不是 0」的字段。</li>
+<li><b>看 Reserved</b> 的范围，确定「哪些位能动」。</li>
+<li><b>只在需要改的字段上做读改写</b>，其余位保持原值。</li>
+</ol>
+<h2 id="s8">本篇验收</h2>
+<ul>
+<li>能说出 <code>W1C</code> 的语义，并解释「读改写为什么在 W1C 上会失效」。</li>
+<li>能举出三种复位类型，并说出为什么「不能假设复位值」。</li>
+<li>能解释 Reserved 位为什么不该写 1。</li>
+<li>能用解码器把 <code>0x0C000000</code> 拆成 <code>CG13 = 11</code>，并说出这意味着「模块 13 的时钟开着」。</li>
+<li>能默写读表的五步流程。</li>
+</ul>
+<h2 id="s9">下一篇</h2>
+<p>表会读之后，把四张表连成一条链：时钟（CCM）、引脚（IOMUXC）、串口（UART）、GPIO。05 篇是四个真实例子，每个都从手册某一行走到可执行的代码。</p>
+<div class="pager">
+      <a href="m3.html"><span>上一篇</span><b>← 03 Reference Manual 一章的固定骨架</b></a>
+      <a href="index.html"><span>目录</span><b>篇目总览</b></a>
+      <a class="nx" href="m5.html"><span>下一篇</span><b>05 四个真实例子：从手册到代码 →</b></a>
+    </div>
+  </main>
+</div>
+<script src="../assets/asm-tools.js"></script>
+</body>
+</html>

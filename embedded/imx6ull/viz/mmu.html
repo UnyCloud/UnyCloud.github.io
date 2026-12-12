@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>互动 · MMU 页表翻译（i.MX6ULL / ARMv7）</title>
+<style>
+:root{
+  --bg:#080c18;--bg2:#0d1426;
+  --panel:rgba(255,255,255,.045);--panel-2:rgba(255,255,255,.07);
+  --line:rgba(255,255,255,.09);--line-2:rgba(255,255,255,.16);
+  --txt:#dfe6f5;--txt-dim:#93a1bd;--txt-faint:#66738c;
+  --cy:#3ddbd9;--vi:#8b7bff;--or:#ffb35c;--gr:#5ce1a0;--rd:#ff6b81;
+  --radius:14px;
+}
+*{box-sizing:border-box}
+body{
+  margin:0;color:var(--txt);
+  background:
+    radial-gradient(1100px 700px at 12% -10%,rgba(124,92,255,.20),transparent 60%),
+    radial-gradient(900px 600px at 95% 5%,rgba(61,219,217,.13),transparent 60%),
+    linear-gradient(180deg,var(--bg) 0%,var(--bg2) 45%,#070a12 100%);
+  background-attachment:fixed;
+  font:15px/1.7 "Segoe UI","Microsoft YaHei",system-ui,sans-serif;
+}
+header{
+  position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:14px;
+  padding:12px 24px;background:rgba(8,12,24,.8);backdrop-filter:blur(18px);
+  border-bottom:1px solid var(--line);
+}
+header .dot{width:10px;height:10px;border-radius:50%;background:linear-gradient(135deg,var(--cy),var(--vi));box-shadow:0 0 14px rgba(61,219,217,.8)}
+header h1{font-size:16px;margin:0;font-weight:700;letter-spacing:.4px}
+header .sp{flex:1}
+header a.back{color:var(--txt-dim);text-decoration:none;font-size:13px;padding:6px 14px;border:1px solid var(--line-2);border-radius:999px}
+header a.back:hover{color:#fff;border-color:var(--cy)}
+header a.back{white-space:nowrap;flex:none}
+@media (max-width:900px){
+  header{flex-wrap:wrap;row-gap:8px;gap:8px;padding:10px 12px}
+  header .dot,header .sp{display:none}
+  header h1{flex:1 1 100%;font-size:15px}
+}
+main{max-width:1180px;margin:0 auto;padding:22px 24px 80px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:16px 18px;box-shadow:0 14px 40px rgba(0,0,0,.4);margin-bottom:16px}
+.card h2{margin:0 0 6px;font-size:14px;letter-spacing:.5px;color:var(--cy)}
+.card h2 small{color:var(--txt-faint);font-weight:400;letter-spacing:0;margin-left:8px;font-size:11.5px}
+p.hint{margin:0 0 14px;font-size:12.5px;color:var(--txt-faint)}
+.inrow{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+input#va{
+  background:#0b1120;color:var(--cy);border:1px solid var(--line-2);border-radius:9px;
+  padding:8px 12px;font:600 16px/1.2 ui-monospace,Consolas,monospace;letter-spacing:1px;width:180px;
+}
+button{
+  background:linear-gradient(135deg,rgba(61,219,217,.22),rgba(139,123,255,.22));
+  color:#fff;border:1px solid var(--line-2);border-radius:9px;padding:8px 16px;
+  font:600 13px/1 inherit;cursor:pointer;transition:.18s;
+}
+button:hover{border-color:var(--cy);transform:translateY(-1px)}
+button.ghost{background:rgba(255,255,255,.04);color:var(--txt-dim)}
+.switch{display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--txt-dim);cursor:pointer}
+.switch input{accent-color:var(--cy)}
+.bits{display:flex;margin:16px 0 6px;border-radius:10px;overflow:hidden;border:1px solid var(--line)}
+.bits .seg{padding:12px 10px;font:600 12.5px/1.4 ui-monospace,Consolas,monospace;text-align:center;transition:.25s}
+.bits .seg small{display:block;font:400 10.5px/1.6 inherit;opacity:.65;letter-spacing:.5px}
+.bits .seg.d{background:rgba(92,225,160,.14);color:var(--gr);flex:10}
+.bits .seg.t{background:rgba(139,123,255,.16);color:var(--vi);flex:10}
+.bits .seg.o{background:rgba(255,179,92,.15);color:var(--or);flex:12}
+.bits .seg.flash{box-shadow:inset 0 0 0 2px #fff}
+.caption{font:12px/1.6 ui-monospace,Consolas,monospace;color:var(--txt-faint);display:flex;gap:18px;flex-wrap:wrap}
+.ladder{display:grid;grid-template-columns:minmax(0,1fr) 44px minmax(0,1fr);gap:10px;align-items:start;margin-top:6px}
+@media(max-width:880px){.ladder{grid-template-columns:1fr}.arrow{display:none}}
+.tbl{background:rgba(255,255,255,.028);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+.tbl .th{display:flex;justify-content:space-between;font-size:12px;color:var(--txt-dim);margin-bottom:8px}
+.tbl .th b{color:var(--cy);font-weight:600}
+.slot{
+  display:flex;align-items:center;gap:10px;padding:7px 10px;border-radius:9px;margin-bottom:5px;
+  border:1px solid transparent;background:rgba(255,255,255,.03);
+  font:12.5px/1.4 ui-monospace,Consolas,monospace;transition:.2s;
+}
+.slot .idx{color:var(--txt-faint);width:52px;flex:none}
+.slot .arrowto{color:var(--txt-faint)}
+.slot .addr{color:var(--or);flex:1}
+.slot .meta{color:var(--txt-faint);font-size:11px}
+.slot.empty{opacity:.42}
+.slot.sel{border-color:var(--cy);background:rgba(61,219,217,.12);transform:translateX(3px)}
+.slot.scan{box-shadow:0 0 0 2px rgba(255,179,92,.6)}
+.badges{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;font-size:11.5px}
+.badges span{padding:3px 9px;border-radius:999px;border:1px solid var(--line-2);color:var(--txt-dim);font-variant-numeric:tabular-nums}
+.badges span.on{color:var(--gr);border-color:rgba(92,225,160,.45);background:rgba(92,225,160,.1)}
+.desc{margin-top:10px;font:12px/1.9 ui-monospace,Consolas,monospace;color:var(--txt-dim);background:rgba(0,0,0,.25);border-radius:10px;padding:10px 12px;white-space:pre-wrap}
+.out{margin-top:14px;border-top:1px dashed var(--line);padding-top:12px;font:13.5px/1.9 ui-monospace,Consolas,monospace}
+.out .k{color:var(--txt-faint)}
+.out .v{color:var(--gr);font-weight:700;letter-spacing:.5px}
+.out .warn{color:var(--rd)}
+.log{margin-top:8px;font:12px/1.8 ui-monospace,Consolas,monospace;color:var(--txt-faint);max-height:150px;overflow:auto}
+.log i{color:var(--cy);font-style:normal}
+.note{font-size:12.5px;color:var(--txt-faint);margin-top:12px;border-left:2px solid var(--line-2);padding-left:12px}
+footer{max-width:1180px;margin:0 auto;padding:0 24px 60px;font-size:12px;color:var(--txt-faint)}
+</style>
+</head>
+<body>
+<header>
+  <span class="dot"></span>
+  <h1>MMU 两级页表 · 点一下看它怎么翻译</h1>
+  <span class="sp"></span>
+  <a class="back" href="../docs/course-th03.html">← 回到 T03</a>
+  <a class="back" href="index.html">← 互动台目录</a>
+  <a class="back" href="../index.html">⌂ 学习站入口</a>
+  <a class="back" href="../../../index.html">⌂ 知识库</a>
+</header>
+<main>
+
+<div class="card">
+  <h2>① 输入一个虚拟地址 <small>改数字、按翻译，看它被拆成三段</small></h2>
+  <p class="hint">ARMv7 的「二级页表 + 4KB 小页」结构：高 10 位选页目录项，中 10 位选页表项，低 12 位是页内偏移——偏移原样不动，这是硬件能省事的根本原因。</p>
+  <div class="inrow">
+    <label class="switch">虚拟地址</label>
+    <input id="va" value="0x08123456" spellcheck="false">
+    <button id="go">翻译 ▶</button>
+    <button id="tlbgo" class="ghost">再翻译一次（测 TLB）</button>
+    <label class="switch"><input type="checkbox" id="mmu" checked> MMU 开着</label>
+  </div>
+  <div class="bits" id="bits"></div>
+  <div class="caption" id="cap"></div>
+</div>
+
+<div class="card">
+  <h2>② 两次查表 <small>L1 只查 4 个槽位做演示，真实是 1024 项</small></h2>
+  <p class="hint">点击任意槽位可以看它的描述符位域。翻译动画会依次扫过 L1 → L2，扫过的格子会亮起来。</p>
+  <div class="ladder">
+    <div class="tbl" id="l1"><div class="th"><span>一级页表（页目录）</span><b id="l1base">TTBR0 = 0x7F000000</b></div><div id="l1body"></div></div>
+    <div class="arrow" style="text-align:center;color:var(--txt-faint);font-size:22px;padding-top:40px">→</div>
+    <div class="tbl" id="l2"><div class="th"><span>二级页表（页表）</span><b id="l2base">基址 = 未定</b></div><div id="l2body"></div></div>
+  </div>
+  <div class="desc" id="desc">点上面任意一格，这里显示它的位域含义。</div>
+</div>
+
+<div class="card">
+  <h2>③ 结果与代价 <small>物理地址、访存次数、TLB</small></h2>
+  <div class="out" id="out">— 还没翻译 —</div>
+  <div class="badges">
+    <span id="b-mem">内存访问：0 次</span>
+    <span id="b-tlb">TLB：空</span>
+    <span id="b-lat">耗时：0 ns</span>
+  </div>
+  <div class="log" id="log"></div>
+  <div class="note">把 MMU 关掉再翻译一次：物理地址就等于虚拟地址——裸机程序里指针能直接用，正是因为没人替你做这层翻译；一旦开了 MMU，没有页表映射的地址访问立刻变成异常（段错误的内核侧真身是 data abort）。</div>
+</div>
+
+<div class="card">
+  <h2>④ 换个地址试试 <small>这三个是经典的踩坑样本</small></h2>
+  <div class="inrow">
+    <button class="ghost" data-va="0x08123456">0x08123456 · 已映射的堆区</button>
+    <button class="ghost" data-va="0x00000000">0x00000000 · 空指针</button>
+    <button class="ghost" data-va="0xBE000000">0xBE000000 · 未映射</button>
+    <button class="ghost" data-va="0x3F000008">0x3F000008 · 物理直映</button>
+  </div>
+  <div class="note" style="margin-top:10px">空指针为什么必崩？因为 0 号页目录项通常是空的（内核故意留空挡住野指针）。0xBE000000 落在未映射区间，同样 abort。物理直映区（0x3F000000 起的那段）在 i.MX6ULL 上常被内核做成 1:1 映射，所以它翻译完和输入一样。</div>
+</div>
+
+</main>
+<footer>数据是教学用的模拟映射表，地址与位域格式按 ARMv7-A 短描述符；真实页表由内核在启动时建立，见 T03 / T14。</footer>
+
+<script>
+(function(){
+var $=function(id){return document.getElementById(id)};
+var MMU_ON=true;
+var memAccess=0, tlbReq=0, tlbHit=0;
+var tlb={};
+
+// 模拟一级页表：索引 -> {l2base, desc}
+var L1={
+  0x20:{l2:0x7F001000,desc:'0x7F001001',type:'0b01',dom:'0',xn:0},
+  0x00:{l2:null,desc:'0x00000000',type:'0b00',fault:true},
+  0x2EF:{l2:0x6F002000,desc:'0x6F002001',type:'0b01',dom:'0',xn:0},
+  0xFC :{l2:0x6F004000,desc:'0x6F004001',type:'0b01',dom:'0',xn:0}
+};
+// 模拟二级页表：L1索引 -> {L2索引 -> 物理页基}
+var L2={
+  0x20:{0x123:{pa:0x3F000000,ap:'0b011 (内核 RW / 用户 RW)',xn:0,c:'0b010 写通',ng:0},
+        0x120:{pa:0x3F010000,ap:'0b001 (内核 RW / 用户只读)',xn:0,c:'0b010 写通',ng:1}},
+  0x2EF:{0x1D8:{pa:0xBC000000,ap:'0b011 (内核 RW / 用户 RW)',xn:0,c:'0b001 写回写分配',ng:0}},
+  0xFC :{0x000:{pa:0x3F000000,ap:'0b011 1:1 直映（内核）',xn:0,c:'0b010 写通',ng:1}}
+};
+var PHYS_DIRECT={0x3F000000:{pa:0x3F000000,ap:'1:1 直映',xn:0,c:'写通',ng:0}};
+
+function parseVA(){
+  var s=$('va').value.trim().replace(/[_\s]/g,'');
+  if(!/^0x/i.test(s)) s='0x'+s;
+  var n=parseInt(s,16);
+  if(isNaN(n)) n=0;
+  n=n>>>0;
+  return n;
+}
+function hex(n,w){var s=n.toString(16).toUpperCase();while(s.length<(w||8))s='0'+s;return '0x'+s}
+function appLog(t){
+  $('log').innerHTML='<i>›</i> '+t+'<br>'+$('log').innerHTML;
+}
+function resetCounters(){memAccess=0;tlbReq=0;tlbHit=0;tlb={};$('b-mem').textContent='内存访问：0 次';$('b-tlb').textContent='TLB：空';$('b-lat').textContent='耗时：0 ns';}
+
+function renderBits(va,flash){
+  var pd=(va>>>22)&0x3FF, pt=(va>>>12)&0x3FF, off=va&0xFFF;
+  $('bits').innerHTML=
+    '<div class="seg d'+(flash==='d'?' flash':'')+'"><small>31:22 页目录索引</small>'+pd+' · '+hex(pd,3)+'</div>'+
+    '<div class="seg t'+(flash==='t'?' flash':'')+'"><small>21:12 页表索引</small>'+pt+' · '+hex(pt,3)+'</div>'+
+    '<div class="seg o"><small>11:0 页内偏移</small>'+off+' · '+hex(off,3)+'</div>';
+  $('cap').innerHTML='<span>va &gt;&gt; 22 = '+hex(pd,3)+'</span><span>(va &gt;&gt; 12) &amp; 0x3FF = '+hex(pt,3)+'</span><span>va &amp; 0xFFF = '+hex(off,3)+'</span>';
+  return {pd:pd,pt:pt,off:off};
+}
+
+function renderTables(pd,pt){
+  var idxs=[];
+  for(var i=-1;i<=1;i++){idxs.push(pd+i)}
+  var h='';
+  idxs.forEach(function(k){
+    if(k<0||k>1023) return;
+    var e=L1[k];
+    var cls='slot'+(e?'':' empty')+(k===pd?' sel':'');
+    h+='<div class="'+cls+'" data-lv="1" data-idx="'+k+'"><span class="idx">['+k+']</span>'+
+       (e? '<span class="addr">'+hex(e.l2||0,8)+'</span><span class="arrowto">→ L2</span>' : '<span class="addr" style="color:var(--txt-faint)">— 无效（触发 abort）—</span>')+
+       '</div>';
+  });
+  $('l1body').innerHTML=h;
+  var e=L1[pd];
+  $('l2base').textContent= e&&e.l2? '基址 = '+hex(e.l2,8) : '基址 = 未定';
+  var l2='';
+  if(e&&e.l2&&L2[pd]){
+    for(var j=-1;j<=1;j++){
+      var k=pt+j; if(k<0||k>1023) continue;
+      var p=L2[pd][k];
+      l2+='<div class="slot'+(p?'':' empty')+(k===pt?' sel':'')+'" data-lv="2" data-idx="'+k+'">'+
+          '<span class="idx">['+k+']</span>'+
+          (p? '<span class="addr">'+hex(p.pa,8)+'</span><span class="meta">AP '+p.ap.split(' ')[0]+'</span>'
+             : '<span class="addr" style="color:var(--txt-faint)">— 未映射 —</span>')+
+          '</div>';
+    }
+  } else {
+    l2='<div class="slot empty"><span class="idx">—</span><span class="addr" style="color:var(--txt-faint)">一级项无效，二级页表根本不存在</span></div>';
+  }
+  $('l2body').innerHTML=l2;
+}
+
+function showL1Desc(k){
+  var e=L1[k];
+  if(!e){$('desc').textContent='['+k+'] = 0x00000000 → 类型位 0b00，无效项。访问这个范围的虚拟地址 = data abort（内核里表现为 SIGSEGV）。';return;}
+  $('desc').textContent=
+   'L1['+k+'] 描述符 = '+e.desc+'\n'+
+   '  Bits[31:10]  页表基址   '+hex(e.l2||0,8)+'（1024 字节对齐，低 10 位补零）\n'+
+   '  Bits[9:5]    Domain     '+e.dom+'（域访问控制，决定走 DAP 还是直接 abort）\n'+
+   '  Bits[1:0]    类型       '+e.type+'（0b01 = 指向二级页表的粗页表）';
+}
+function showL2Desc(pd,k){
+  var p=(L2[pd]||{})[k];
+  if(!p){$('desc').textContent='L2['+k+'] 不存在映射。注意：L1 命中不代表 L2 命中，二级页表里每个 4KB 页都要单独建项。';return;}
+  $('desc').textContent=
+   'L2['+k+'] 短描述符（小页 4KB）\n'+
+   '  Bits[31:12]  物理页基址 '+hex(p.pa,8)+'\n'+
+   '  Bit[11]      nG          '+p.ng+'（1 = 非全局，进程切换要刷）\n'+
+   '  Bits[8:6]    TEX          —\n'+
+   '  Bits[5:2]    AP[2:0]      '+p.ap+'\n'+
+   '  Bits[3:2]    C/B          '+p.c+'\n'+
+   '  Bit[0]       XN           '+p.xn+'（1 = 不可执行，防代码注入）';
+}
+
+function highlight(lv,idx,ms){
+  var sel='[data-lv="'+lv+'"][data-idx="'+idx+'"]';
+  var el=document.querySelector(sel);
+  if(!el) return;
+  el.classList.add('scan');
+  setTimeout(function(){el.classList.remove('scan')},ms);
+}
+
+function translate(va,useTlb){
+  var p=renderBits(va);
+  renderTables(p.pd,p.pt);
+  var page=va>>>12;
+  var key=hex(page,5);
+  var lat=0;
+
+  if(!$('mmu').checked){
+    $('out').innerHTML='<span class="k">MMU 关闭：</span>CPU 直接把 <span class="v">'+hex(va,8)+'</span> 当物理地址发上总线，<br><span class="k">没有查表、没有权限检查、没有缓存属性——</span>这就是裸机为什么"能跑"却也"谁都能踩死"。';
+    appLog('MMU 关闭，地址原样送到总线');
+    return;
+  }
+
+  if(tlb[key]){
+    if(useTlb===false){} 
+    tlbHit++;
+    $('b-tlb').textContent='TLB：命中 '+(tlbHit)+' 次 / 共 '+tlbReq+' 次';
+    $('b-tlb').className='on';
+    $('out').innerHTML='<span class="k">TLB 命中：</span>不经页表，直接得到 <span class="v">'+hex(tlb[key].pa|p.off,8)+'</span><br><span class="k">省掉 2 次内存访问</span>（TLB 里存的是「虚拟页号→物理页基+权限」）。';
+    appLog('TLB 命中 key='+key+'，跳过两级查表');
+    return;
+  }
+  tlbReq++;
+
+  // 逐级扫描动画
+  highlight(1,p.pd,900);
+  setTimeout(function(){
+    var e=L1[p.pd];
+    memAccess++;
+    $('b-mem').textContent='内存访问：'+memAccess+' 次';
+    if(!e||!e.l2){
+      $('out').innerHTML='<span class="warn">一级页表 ['+p.pd+'] 无效 → </span>硬件抛 <b>data abort</b>，内核给你递一个 SIGSEGV。<br>这就是空指针必崩的机制：0 号页目录项被故意留空。';
+      appLog('L1 miss / invalid：abort');
+      return;
+    }
+    var base=e.l2||0;
+    $('l2base').textContent='基址 = '+hex(base,8);
+    highlight(2,p.pt,900);
+    setTimeout(function(){
+      var ph=(L2[p.pd]||{})[p.pt];
+      memAccess++;
+      $('b-mem').textContent='内存访问：'+memAccess+' 次';
+      if(!ph){
+        $('out').innerHTML='<span class="warn">二级页表 ['+p.pt+'] 未映射 → </span>同样 abort。<br>注意：一级项有效只是"页表存在"，不代表这 4KB 有页——<b>缺页</b>就是这么被发现的。';
+        appLog('L2 miss：abort 或交给缺页处理');
+        return;
+      }
+      var pa=(ph.pa|p.off)>>>0;
+      tlb[key]={pa:pa};
+      lat=memAccess*40;
+      $('b-lat').textContent='耗时：约 '+lat+' ns（两次访存 ×40ns）';
+      $('out').innerHTML='<span class="k">物理地址 = </span><span class="v">'+hex(pa,8)+'</span>'+
+        '<br><span class="k">= 页基 </span>'+hex(ph.pa,8)+' <span class="k">| 偏移 </span>'+hex(p.off,3)+
+        '<br><span class="k">权限 </span>'+ph.ap+' <span class="k">· 可执行 </span>'+(!ph.xn?'是':'否')+
+        '<br><span class="k">访存 </span>'+memAccess+' 次 <span class="k">· 该页已进 TLB，下次直接命中</span>';
+      appLog('翻译成功：虚拟页 '+key+' → 物理页 '+hex(ph.pa,8));
+      $('desc').textContent='';
+      showL2Desc(p.pd,p.pt);
+    },520);
+  },420);
+}
+
+function bind(){
+  document.querySelector('#l1body').addEventListener('click',function(ev){
+    var s=ev.target.closest('.slot');if(!s)return;
+    document.querySelectorAll('#l1body .slot').forEach(function(x){x.classList.remove('sel')});
+    s.classList.add('sel');
+    showL1Desc(+s.dataset.idx);
+  });
+  document.querySelector('#l2body').addEventListener('click',function(ev){
+    var s=ev.target.closest('.slot');if(!s)return;
+    if(s.classList.contains('empty')){var p=renderBits(parseVA());showL2Desc(p.pd,+s.dataset.idx);return;}
+    document.querySelectorAll('#l2body .slot').forEach(function(x){x.classList.remove('sel')});
+    s.classList.add('sel');
+    var p=renderBits(parseVA());
+    showL2Desc(p.pd,+s.dataset.idx);
+  });
+  $('go').addEventListener('click',function(){var va=parseVA();resetCounters();translate(va,false);});
+  $('tlbgo').addEventListener('click',function(){var va=parseVA();translate(va,true);});
+  $('va').addEventListener('keydown',function(e){if(e.key==='Enter'){var va=parseVA();resetCounters();translate(va,false);}});
+  $('mmu').addEventListener('change',function(){MMU_ON=this.checked;var va=parseVA();renderBits(va);translate(va,false);});
+  document.querySelectorAll('[data-va]').forEach(function(b){
+    b.addEventListener('click',function(){ $('va').value=b.dataset.va; resetCounters(); var va=parseVA(); renderBits(va); renderTables((va>>>22)&0x3FF,(va>>>12)&0x3FF); translate(va,false); });
+  });
+}
+bind();
+var v0=parseVA();
+renderBits(v0);
+renderTables((v0>>>22)&0x3FF,(v0>>>12)&0x3FF);
+$('out').textContent='— 按「翻译 ▶」开始 —';
+})();
+</script>
+</body>
+</html>

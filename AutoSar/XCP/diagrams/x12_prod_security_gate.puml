@@ -1,0 +1,30 @@
+@startuml x12_prod_security_gate
+!include _style.puml
+top to bottom direction
+title 量产 XCP 动态安全门控状态机（ISO/SAE 21434 · VZC-1）
+hide empty description
+
+state "S0 GATE_CLOSED\n上电默认 · Xcp_Control DISABLE\n0x7A0 帧静默丢弃 · 标定页=Page 0" as S0 #1f4d3a
+state "S1 PRECOND_OK\n车速=0 且 UDS 扩展会话\n仅放行 0x27 请求" as S1
+state "S2 CHALLENGE\nHSM 下发 Challenge\n5 秒内应答 · 限次" as S2
+state "S3 WINDOW_OPEN\nXcp_Control ENABLE\n仅 CAL PAG 白名单区 · PGM STIM 永久屏蔽\n120 秒滑动看门狗" as S3 #5a3b12
+state "S4 LOCKOUT\n连续 3 次 CMAC 失败\n退避 10 秒起指数增长" as S4 #5a1f2a
+
+[*] --> S0 : 上电复位
+S0 -down-> S1 : 车速=0 且 UDS 10 03
+S1 -down-> S2 : UDS 27 11 请求种子
+S2 -down-> S3 : UDS 27 12 + HSM CMAC 校验通过
+S2 -right-> S4 : CMAC 失败 3 次
+S4 -up-> S0 : 退避结束
+S1 -up-> S0 : 车速大于 3 km/h 或 会话超时
+S2 -up-> S0 : 5 秒计时超时
+S3 -up-> S0 : 车辆起步 · ECU 复位\n窗口超时 · DISCONNECT\n诊断会话退出
+
+legend bottom
+|= 关断动作 |= 内容 |
+| 1 | Xcp_Control DISABLE，DAQ 全部停止并 FREE |
+| 2 | 强制切回 Page 0，丢弃 RAM 工作页 |
+| 3 | 发送 EV_SESSION_TERMINATED 尽力通知上位机 |
+| 4 | 写入 DEM 事件与安全日志计数 |
+endlegend
+@enduml

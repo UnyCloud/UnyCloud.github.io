@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3.6 享元模式 FLYWEIGHT · C 与 C++ 双实现</title>
+<meta name="description" content="享元：一千棵树共享两份树型描述，每棵树只多存坐标。">
+<meta name="theme-color" content="#08090c">
+<link rel="stylesheet" href="../assets/pd.css">
+<script src="../assets/dp-demo.js"></script>
+</head>
+<body>
+<div class="bg" aria-hidden="true"></div>
+
+<header class="topbar">
+  <div class="topbar-in">
+    <label for="navChk" class="nav-toggle">☰ 目录</label>
+    <a class="brand" href="../index.html"><i></i>设计模式<small>C / C++ 双实现</small></a>
+    <span class="tb-sp"></span>
+    <a class="tb" href="../p1/c01.html">导读</a>
+    <a class="tb" href="../../../index.html">知识库</a>
+    <a class="tb" href="../index.html">目录</a>
+  </div>
+</header>
+
+<input type="checkbox" id="navChk" class="nav-chk" hidden>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+
+<div class="shell">
+  <aside id="sidebar">
+    <div class="vol-h" id="sideHead">设计模式全书 · 25 章<label for="navChk" class="nav-x" aria-label="收起目录">✕</label></div>
+    <ol id="sideList"></ol>
+    <div class="vol-nav" id="volNav"></div>
+  </aside>
+
+  <div class="wrap">
+  <div class="ch-meta"><span class="lv">篇三 · 结构型</span><span class="sep">/</span>第 6 章<span class="sep">/</span>约 30 分钟</div>
+  <h1>享元模式<span class="en">FLYWEIGHT</span></h1>
+  <p class="lede">一片森林要画一千棵树。每棵树如果都存名字、叶色、纹理，内存很快见底。但这些字段大多数树是一样的。享元把<b>可共享的内部状态抽出来共用，只把坐标这类外部状态留在每棵树上</b>。</p>
+  <div class="chips"><span class="chip ok">内部状态共享</span><span class="chip">外部状态随行</span><span class="chip">C 用静态表 · C++ 用工厂缓存</span></div>
+
+  <section class="sec" id="s1">
+    <h2><span class="n">01</span>问题：坏代码长什么样</h2>
+    
+    
+      <div class="prose">
+        <p>坏写法是每棵树复制一份描述：</p>
+        <pre><code>typedef struct { char name[16]; int color; int x, y; } tree_t;
+/* 1000 棵树 → 1000 份 name 和 color */</code></pre>
+        <p>名字和颜色只有两种，却存了一千遍；真正每棵不同的是坐标。</p>
+        <p>享元把 <code>tree_type_t</code> 抽出来，按名字查表共享；<code>tree_t</code> 只留一个类型指针和 x/y。一千棵树 → 两份描述 + 一千组坐标。</p>
+      </div>
+  </section>
+
+  <section class="sec" id="s2">
+    <h2><span class="n">02</span>结构：共享内部状态，外部状态随行</h2>
+    <p class="subh">左边是森林，中间是共享类型表，右边是每棵树的外部状态。</p>
+    
+  
+    <div class="fig">
+      <div class="fig-h"><b>共享不变的部分，随行变化的部分</b><span>structure</span></div>
+      <div class="diagram">
+<svg viewBox="0 0 880 360" role="img" aria-label="共享不变的部分，随行变化的部分">
+  <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5876a4"/></marker></defs>
+  <g class="node" data-role="forest" data-note="森林只负责摆位置，不复制树型。"><rect x="24" y="140" width="150" height="76" rx="10"/><text class="nm" x="38" y="164">Forest</text><text class="ty" x="38" y="183">调用方</text><text class="mt" x="38" y="201">plant(x, y, type)</text></g>
+  <g class="node" data-role="pool" data-note="同一名字只创建一次，之后都返回同一份。"><rect x="250" y="140" width="190" height="84" rx="10"/><text class="nm" x="264" y="164">TypePool</text><text class="ty" x="264" y="183">享元工厂</text><text class="mt" x="264" y="201">get_type(name)</text></g>
+  <g class="node" data-role="type" data-note="可共享：名字、叶色、纹理。"><rect x="520" y="56" width="190" height="74" rx="10"/><text class="nm" x="534" y="80">TreeType</text><text class="ty" x="534" y="99">内部状态</text><text class="mt" x="534" y="117">name + color</text></g>
+  <g class="node" data-role="inst" data-note="不可共享：每棵树自己的坐标。"><rect x="520" y="212" width="190" height="74" rx="10"/><text class="nm" x="534" y="236">Tree</text><text class="ty" x="534" y="255">外部状态</text><text class="mt" x="534" y="273">type* + x/y</text></g>
+  <line x1="174" y1="178" x2="250" y2="178" stroke="#5876a4" stroke-width="1.4" marker-end="url(#ar)"/>
+  <text x="212.0" y="170.0" fill="#8fa3c4" font-size="10.5" text-anchor="middle">要类型</text>
+  <line x1="440" y1="160" x2="520" y2="100" stroke="#5876a4" stroke-width="1.4" marker-end="url(#ar)"/>
+  <text x="480.0" y="122.0" fill="#8fa3c4" font-size="10.5" text-anchor="middle">查/建</text>
+  <line x1="440" y1="200" x2="520" y2="242" stroke="#5876a4" stroke-width="1.4" marker-end="url(#ar)"/>
+  <text x="480.0" y="213.0" fill="#8fa3c4" font-size="10.5" text-anchor="middle">组合</text>
+</svg>
+      </div>
+      <div class="rolebar"><span class="rb-h">职责</span><span class="rb-t">享元省的是“重复的相同数据”，不是“对象本身”。</span></div>
+    </div>
+    <div class="fig puml-fig"><div class="fig-h"><b>标准 UML 类图</b><span>GoF 角色命名 · plantuml.com 渲染</span></div><div class="puml-shot"><img src="../assets/puml/cls-3-6.svg" alt="享元模式 的标准 UML 类图" decoding="async"></div></div><details class="puml-box"><summary>PlantUML 源码 · cls-3-6.puml</summary><pre><code>@startuml
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+interface Flyweight {
+  +operation(extrinsicState)
+}
+class ConcreteFlyweight {
+  -intrinsicState
+  +operation(extrinsicState)
+}
+class UnsharedFlyweight {
+  -allState
+  +operation(extrinsicState)
+}
+class FlyweightFactory {
+  -pool : map
+  +getFlyweight(key) : Flyweight
+}
+class Client
+Flyweight &lt;|.. ConcreteFlyweight
+Flyweight &lt;|.. UnsharedFlyweight
+FlyweightFactory o--&gt; Flyweight : 共享池
+Client ..&gt; FlyweightFactory
+note right of ConcreteFlyweight : 内部状态共享，\n外部状态随调用传入
+@enduml</code></pre></details>
+  </section>
+
+  <section class="sec" id="s3">
+    <h2><span class="n">03</span>两份实现：C 与 C++</h2>
+    
+    <p class='subh'>C 版类型池是静态数组，按名字线性查；C++ 版用 <code>map</code> 缓存 <code>shared_ptr</code>。</p>
+      <div class="codecard">
+        <div class="ch"><span class="lang">C</span><span class="fn">flyweight.c</span><button class="copy">复制</button></div>
+        <pre><code>/* 享元 · 森林共享树型
+ * gcc -std=c11 -Wall -Wextra flyweight.c -o flyweight
+ */
+#include &lt;stdio.h&gt;
+#include &lt;string.h&gt;
+
+typedef struct {
+    char name[16];
+    int  leaf_color;
+} tree_type_t;
+
+typedef struct {
+    const tree_type_t *type;   /* 共享内部状态 */
+    int x, y;                  /* 外部状态 */
+} tree_t;
+
+static tree_type_t TYPES[2] = {
+    { "橡树", 0x2E7D32 },
+    { "松树", 0x1B5E20 },
+};
+
+static const tree_type_t *get_type(const char *name)
+{
+    for (unsigned i = 0; i &lt; 2; i++)
+        if (strcmp(TYPES[i].name, name) == 0) return &amp;TYPES[i];
+    return NULL;
+}
+
+int main(void)
+{
+    tree_t forest[1000];
+    int n = 0;
+    for (int i = 0; i &lt; 1000; i++) {
+        forest[n].type = get_type(i % 2 ? "松树" : "橡树");
+        forest[n].x = i * 3;
+        forest[n].y = i * 5;
+        n++;
+    }
+
+    printf("1000 棵树，共享 %d 份树型描述\n", 2);
+    printf("%s x=%d y=%d color=0x%06X\n",
+           forest[0].type-&gt;name, forest[0].x, forest[0].y, forest[0].type-&gt;leaf_color);
+    printf("%s x=%d y=%d color=0x%06X\n",
+           forest[999].type-&gt;name, forest[999].x, forest[999].y, forest[999].type-&gt;leaf_color);
+    printf("每棵树只多存 2 个坐标，不复制颜色和名字\n");
+    return 0;
+}</code></pre>
+      </div>
+    <div class="run">
+      <div class="ch"><b>RUN</b><span>./flyweight.exe</span></div>
+      <pre>1000 棵树，共享 2 份树型描述
+橡树 x=0 y=0 color=0x2E7D32
+松树 x=2997 y=4995 color=0x1B5E20
+每棵树只多存 2 个坐标，不复制颜色和名字</pre>
+    </div>
+      <div class="codecard">
+        <div class="ch"><span class="lang">C++</span><span class="fn">flyweight.cpp</span><button class="copy">复制</button></div>
+        <pre><code>// 享元 · 森林共享树型
+// g++ -std=c++17 -Wall -Wextra flyweight.cpp -o flyweight_cpp
+#include &lt;cstdio&gt;
+#include &lt;memory&gt;
+#include &lt;string&gt;
+#include &lt;unordered_map&gt;
+#include &lt;vector&gt;
+
+struct TreeType {
+    std::string name;
+    int leafColor;
+};
+
+class TreeFactory {
+public:
+    const TreeType&amp; get(const std::string&amp; name, int color) {
+        auto it = pool_.find(name);
+        if (it == pool_.end())
+            it = pool_.emplace(name, TreeType{name, color}).first;
+        return it-&gt;second;
+    }
+private:
+    std::unordered_map&lt;std::string, TreeType&gt; pool_;
+};
+
+struct Tree {
+    const TreeType* type;
+    int x, y;
+};
+
+int main()
+{
+    TreeFactory factory;
+    std::vector&lt;Tree&gt; forest;
+    forest.reserve(1000);
+    for (int i = 0; i &lt; 1000; i++) {
+        const auto&amp; type = i % 2 ? factory.get("松树", 0x1B5E20)
+                                 : factory.get("橡树", 0x2E7D32);
+        forest.push_back(Tree{&amp;type, i * 3, i * 5});
+    }
+
+    std::printf("1000 棵树，共享 2 份树型描述\n");
+    std::printf("%s x=%d y=%d color=0x%06X\n",
+                forest[0].type-&gt;name.c_str(), forest[0].x, forest[0].y, forest[0].type-&gt;leafColor);
+    std::printf("%s x=%d y=%d color=0x%06X\n",
+                forest[999].type-&gt;name.c_str(), forest[999].x, forest[999].y, forest[999].type-&gt;leafColor);
+    std::puts("每棵树只多存 2 个坐标，不复制颜色和名字");
+    return 0;
+}</code></pre>
+      </div>
+    <div class="run">
+      <div class="ch"><b>RUN</b><span>./flyweight_cpp.exe</span></div>
+      <pre>1000 棵树，共享 2 份树型描述
+橡树 x=0 y=0 color=0x2E7D32
+松树 x=2997 y=4995 color=0x1B5E20
+每棵树只多存 2 个坐标，不复制颜色和名字</pre>
+    </div>
+    <div class="srcbar">
+      <div class="srcbar-h"><b>本章源码与编译</b><span>gcc -std=c11 -Wall -Wextra flyweight.c -o flyweight · g++ -std=c++17 -Wall -Wextra flyweight.cpp -o flyweight_cpp</span></div>
+      <div class="srcbar-links">
+        <a class="src-dl" href="../src/flyweight.c" download>⬇ flyweight.c</a>
+        <a class="src-dl" href="../src/flyweight.cpp" download>⬇ flyweight.cpp</a>
+        <a class="src-dl" href="../src/Makefile" download>⬇ Makefile</a>
+      </div>
+      <p class="srcbar-tip">全站 24 组源码：<code>make -C src</code> 一键编译到 <code>src/bin/</code>，<code>make -C src run</code> 编译并逐个运行，<code>make -C src clean</code> 清理。</p>
+    </div>
+  </section>
+
+  <section class="sec" id="s4">
+    <h2><span class="n">04</span>运行与演示</h2>
+    
+    
+<div class="demo" id="demo">
+  <div class="demo-h"><b>一千棵树，只有两份树型</b><span>橡树和松树各共享一份描述变量。</span></div>
+  <div class="stage">
+    <div class="dflow" id="dflow"></div>
+    <div class="dbar" id="dbar">未开始</div>
+    <div class="dctl">
+      <button class="btn" id="dPrev">复位</button>
+      <button class="btn" id="dNext">单步</button>
+      <button class="btn" id="dPlay">自动</button>
+      <button class="btn" id="dReset">清日志</button>
+    </div>
+    <div class="dnote" id="dnote">点上面的方框，看它在这次流程里负责什么。</div>
+    <div class="log" id="dlog"></div>
+  </div>
+</div>
+<script>dpDemo({nodes:[{id:'f',label:'森林',sub:'1000 棵',note:''}, {id:'p',label:'类型池',sub:'2 份',note:''}, {id:'t1',label:'橡树',sub:'color',note:''}, {id:'t2',label:'松树',sub:'color',note:''}],steps:[{hi:['f', 'p'],t:'森林要种 1000 棵树'}, {hi:['p', 't1'],t:'第一棵橡树：创建橡树类型，存入池'}, {hi:['p', 't1'],t:'后续橡树：直接复用同一份类型'}, {hi:['p', 't2'],t:'松树同理，只创建一份'}, {hi:['f'],t:'结果：1000 棵树，共享 2 份描述，每棵只多存 x/y'}]});</script>
+
+  </section>
+
+  <section class="sec" id="s5">
+    <h2><span class="n">05</span>C 与 C++ 对照</h2>
+    
+    
+    <div class="tbl">
+      <table>
+        <thead><tr><th>角色</th><th>C 版</th><th>C++ 版</th><th>差别意味着什么</th></tr></thead>
+        <tbody><tr><td>共享池</td><td>静态数组 + 线性查名</td><td><code>map&lt;string, shared_ptr&gt;</code></td><td>C 版简单，C++ 版查找更快</td></tr><tr><td>内部状态</td><td><code>tree_type_t</code> 值</td><td><code>TreeType</code> 共享对象</td><td>必须不可变</td></tr><tr><td>外部状态</td><td>每棵树的 x/y</td><td>每棵树的 x/y</td><td>随实例走，不进池</td></tr><tr><td>省了多少</td><td>1000 份描述 → 2 份</td><td>同左</td><td>省的是重复数据，不是全部内存</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="sec" id="s6">
+    <h2><span class="n">06</span>代价与坑</h2>
+    
+    <div class="prose"><p class="subh">参考教程：<a href="https://refactoringguru.cn/design-patterns/flyweight" target="_blank" rel="noopener">refactoringguru.cn</a></p><ul><li><b>共享对象被修改</b>内部状态一旦可变，所有树一起变；共享对象必须只读。</li><li><b>池无上限</b>按用户输入无限建类型会泄漏；类型集合应是有限、可枚举的。</li><li><b>把外部状态也塞进共享对象</b>坐标、时间戳这类每实例不同的字段不能进池。</li></ul></div>
+  </section>
+
+  <section class="sec" id="s7">
+    <h2><span class="n">07</span>生产实例与 PlantUML</h2>
+    
+    
+    <p class="subh">生产实例：千万商品的类目 / 品牌 / 税率共享</p>
+    <div class="prose">
+      <p>商品库有上千万 SKU，但类目只有几千个，每个类目带名称、税率、展示模板。如果每个 SKU 都复制一份类目描述，内存和 GC 都受不了。享元把类目做成共享对象，SKU 只留类目 ID、价格、库存这些<b>外部状态</b>。</p>
+<ul><li><b>不可变</b>：类目对象发布后只读，税率调整走新版本。</li>
+<li><b>预热</b>：启动时加载热点类目，避免首屏抖动。</li>
+<li><b>失效</b>：类目下架只从池里摘引用，不修改共享对象。</li></ul>
+      <h3 class="mini-h">生产约束</h3>
+      <ul class="cons"><li>共享对象必须不可变；任何 set 方法都应去掉</li><li>池要有上限和淘汰，不能随用户输入无限增长</li><li>外部状态（价格、库存）绝不能进共享对象</li></ul>
+    </div>
+    <div class="fig puml-fig">
+      <div class="fig-h"><b>PlantUML · class</b><span>plantuml.com 渲染</span></div>
+      <div class="puml-shot"><img src="../assets/puml/dp-3-6.svg" alt="生产实例：千万商品的类目 / 品牌 / 税率共享 的 PlantUML 图" decoding="async"></div>
+    </div>
+    <details class="puml-box"><summary>PlantUML 源码 · dp-3-6.puml</summary><pre><code>@startuml
+class CategoryFlyweight {
+  +categoryId
+  +name
+  +taxRate
+  +templateId
+}
+class CategoryFactory {
+  -cache: Map&lt;Long, CategoryFlyweight&gt;
+  +get(categoryId): CategoryFlyweight
+}
+class Sku {
+  +skuId
+  +categoryId
+  +price
+  +stock
+}
+CategoryFactory --&gt; CategoryFlyweight : caches
+Sku --&gt; CategoryFlyweight : shares
+note right of CategoryFlyweight: 只读；税率变更生成新版本
+note bottom of Sku: 每 SKU 只多存 ID/价格/库存
+@enduml</code></pre></details>
+    
+    <div class="refs"><h3 class="mini-h">真实出处 · 点开看真代码与原文档</h3><ul class="refs-list"><li><a class="rf-n" href="https://www.boost.org/doc/libs/1_85_0/libs/flyweight/doc/tutorial/basics.html" target="_blank" rel="noopener">Boost.Flyweight 教程 · Basics</a><span class="rf-w">boost.org · Boost.Flyweight Documentation</span><span class="rf-t">MMO 里几十万 user_entry 的 first_name/last_name 重复度极高，换成 flyweight&lt;std::string&gt; 后重复值共享同一份表示，flyweight 本身只有一个指针大小。</span></li><li><a class="rf-n" href="https://www.cs.unc.edu/~stotts/GOF/hires/pat4f.htm" target="_blank" rel="noopener">GoF 原书 Flyweight · Known Uses</a><span class="rf-w">UNC 课程镜像 · Design Patterns › Flyweight</span><span class="rf-t">原书给出实测数据：InterViews 的 Doc 文档编辑器里 18 万个字符只分配了 480 个字符对象；ET++ 把 Layout 对象做成享元（并指出它本质上是“用享元实现的策略”）。</span></li></ul></div>
+
+  </section>
+  <div class="ch-nav" id="chNav"></div>
+  </div>
+</div>
+
+<script src="../assets/pd.js"></script>
+<script src="../assets/dp-data.js"></script>
+<script src="../assets/dp-nav.js"></script>
+<script>dpNav('p3');</script>
+</body>
+</html>

@@ -1,0 +1,451 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="标准内存段标记怎样与编译器、链接脚本、启动代码和物理地址连接？"><title>a08 内存分段与 MemMap | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="deep.css"><script src="a08.js" defer></script><link rel="stylesheet" href="../shared/v3-stage.css"><script src="../shared/v3-stage.js" defer></script><script src="wave3c-v3.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script>  <script src="../shared/v4-wave-labs.js" defer></script>
+</head>
+<body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录"><header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ AUTOSAR 专题</a><a class="home" href="../index.html">⌂ 全书总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell"><aside id="sidebar" aria-label="AUTOSAR 与芯片专题"><div class="vol-h">AUTOSAR 与芯片 · 16 章</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li><li><a href="a00.html"><span class="no">a00</span><span>AUTOSAR 是什么</span></a></li><li><a href="a01.html"><span class="no">a01</span><span>配置与初始化</span></a></li><li><a href="a02.html"><span class="no">a02</span><span>时钟与引脚</span></a></li><li><a href="a03.html"><span class="no">a03</span><span>CAN 通信栈</span></a></li><li><a href="a04.html"><span class="no">a04</span><span>定时、PWM 和模拟输入</span></a></li><li><a href="a05.html"><span class="no">a05</span><span>非易失存储与看门狗</span></a></li><li><a href="a06.html"><span class="no">a06</span><span>诊断与通信</span></a></li><li><a href="a07.html"><span class="no">a07</span><span>密码与 HSM</span></a></li><li><a href="a08.html" class="active" aria-current="page"><span class="no">a08</span><span>内存分段与 MemMap</span></a></li><li><a href="a09.html"><span class="no">a09</span><span>OS、中断与临界区</span></a></li><li><a href="a10.html"><span class="no">a10</span><span>SPI、串行外设与片选</span></a></li><li><a href="a11.html"><span class="no">a11</span><span>CAN 网络状态与收发器</span></a></li><li><a href="a12.html"><span class="no">a12</span><span>LIN 和其他通信</span></a></li><li><a href="a13.html"><span class="no">a13</span><span>诊断、错误与运行监测</span></a></li><li><a href="a14.html"><span class="no">a14</span><span>电源模式、唤醒和看门狗</span></a></li><li><a href="a15.html"><span class="no">a15</span><span>硬件相关扩展与测试</span></a></li></ol><div class="vol-nav"><a href="../index.html">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">AUTOSAR 与芯片 · a08</div>
+<h1>内存分段与 MemMap：从一个宏到一块 SRAM</h1>
+<p class="lede">MemMap 不分配内存，它只给代码和数据贴上“我属于哪一类段”的标签。标签经过编译器变成输入段，经过链接脚本变成地址，再经过启动代码决定上电时是复制、清零还是不管。这条链上每一环都可能出错，而且错误往往不报警。本章按 R22-11 SWS Memory Mapping 逐条讲清标签的语法和规则，再把它接到 CYT2BL 的地址图、SRAM ECC 和复位保持规则上。</p>
+<div class="notice"><strong>证据范围：</strong>关键字语法、段类型、初始化策略、头文件要求和 ECUC 容器取自 AUTOSAR CP R22-11 SWS Memory Mapping（文档 ID 128，108 页），页码逐处标出；SRAM 的地址、ECC 和复位保持规则取自 Datasheet 002-28876 Rev.*J（D1）图 2 与 Architecture TRM 002-19314 Rev.*J（D3）§10、§19。课堂板 HB-1 的内存布局是本章独立构造的<span class="ev hyp">假想示例</span>，不对应任何真实工程的链接脚本。编译器指令一律用伪写法，具体语法以所用工具链手册为准。</div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#v3-a08-microscope">🔬 00 V3 显微镜：MemMap.h → #pragma → .ld → CYT2BL 硅片地址映射剧场</a></li>
+<li><a href="#problem">一个“跨复位保留”的计数器</a></li>
+<li><a href="#concept">一句话概念与规范入口</a></li>
+<li><a href="#chain">五环责任链</a></li>
+<li><a href="#keyword">关键字语法与段类型</a></li>
+<li><a href="#policy">初始化策略、ECC 与复位保持</a></li>
+<li><a href="#usage">模块怎样使用：五步包裹</a></li>
+<li><a href="#header">映射头文件的规则</a></li>
+<li><a href="#config">MemMap 的配置模型</a></li>
+<li><a href="#chip">CYT2BL 地址图上的硬约束</a></li>
+<li><a href="#hb1">课堂板 HB-1：一份独立构造的布局</a></li>
+<li><a href="#vendor">标准与供应商、工具链的边界</a></li>
+<li><a href="#lab">动手：关键字生成与保持判定</a></li>
+<li><a href="#debug">排障：症状、证据、下一步</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#sources">来源与边界</a></li>
+</ol></nav>
+
+
+
+  <section id="v4-lab-a08-memmap" class="v4-wave-lab lab" aria-label="a08 · MemMap → C → .ld → 物理内存四联映射审计台"></section>
+<h2 id="v3-a08-microscope">零、内存分段显微镜：MemMap 贴标签、漏 STOP_SEC 灾难与 .map 取证剧场</h2>
+<div class="v3-hero-badges">
+  <span class="v3-pill">🔬 MemMap→编译器→.ld→硅片显微镜</span>
+  <span class="v3-pill">⚡ 4 套三方对齐/漏STOP_SEC/拼错段名/冷启ECC剧本</span>
+  <span class="v3-pill">📐 UML 图解（可放大）</span>
+  <span class="v3-pill warn">🛡 MemMap 与链接逐行审计器</span>
+</div>
+<div class="v3-analogy-grid">
+  <div class="v3-card"><strong>1. MemMap = 跨编译器翻译官</strong><span>源码只贴逻辑标签（START_SEC_VAR_NO_INIT_32），MemMap 翻译成 GCC/GHS/IAR 的段指令，换编译器 0 改动！</span></div>
+  <div class="v3-card"><strong>2. START 与 STOP 严禁落单</strong><span>漏写一条 STOP_SEC 会把后面整页文件的变量/函数全吸进错误段，甚至把变量装进只读 Flash 当场炸机！</span></div>
+  <div class="v3-card"><strong>3. .map 文件才是唯一真相</strong><span>段名拼错一个字母会被链接器悄悄塞进默认 .bss，不看 .map 文件永远别自信宣称“它已经放对位置了”！</span></div>
+  <div class="v3-card"><strong>4. NO_INIT 段冷启必刷 ECC</strong><span>CYT2BL 冷上电 SRAM 内容与 ECC 全随机！冷启必须 64 位对齐清刷 ECC，仅热复位才保留 NO_INIT！</span></div>
+</div>
+
+<div id="a08-memmap-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ① · 源码 START_SEC → MemMap.h → 链接脚本 .ld → CYT2BL SRAM/Flash 显微镜</h3>
+    <span class="ev ds">AUTOSAR R22-11 MemMap SWS · CYT2BL ECC &amp; MPU</span>
+  </div>
+  <div class="v3-controls">
+    <label for="a08-sc" style="color:#9cb8d4;font-size:.88rem">段映射剧本：</label>
+    <select id="a08-sc">
+      <option value="ok">✅ 正常闭环：START/STOP 闭合 → .ld 32B 对齐装入 Retention SRAM0 → .map 核验地址命中</option>
+      <option value="miss_stop">💥 惨案 1：漏写 STOP_SEC → 后面整个文件的变量全泄漏进错误段，写变量触发 BusFault！</option>
+      <option value="typo_sec">💥 惨案 2：段名拼错 1 个字母 → 未命中 .ld 规则悄悄掉进默认 .bss，热复位数据全被清零！</option>
+      <option value="no_ecc_noinit">💥 惨案 3：NO_INIT 段冷上电未按 64 位初始化 ECC → 软件首读魔法数直接触发 BusFault！</option>
+    </select>
+    <button type="button" id="a08-auto" class="v3-btn primary">▶ 自动慢放段映射</button>
+    <button type="button" id="a08-next" class="v3-btn">下一拍 →</button>
+    <button type="button" id="a08-reset" class="v3-btn">重置</button>
+  </div>
+  <div class="v3-svg-stage" aria-label="🔬 实验 ① · 源码 START_SEC → MemMap.h → 链接脚本 .ld → CYT2BL SRAM/Flash 显微镜">
+    <svg viewBox="0 -8 680 180" width="680" height="180" role="img" aria-label="🔬 实验 ① · 源码 START_SEC → MemMap.h → 链接脚本 .ld → CYT2BL SRAM/Flash 显微镜">
+      <defs><marker id="a08m-cy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#3DDBD9"/></marker></defs>
+      <path id="w-a8-1" d="M 186 86 L 246 86" fill="none" stroke="#60A5FA" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a08m-cy)"/>
+      <path id="w-a8-2" d="M 436 86 L 494 86" fill="none" stroke="#3DDBD9" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a08m-cy)"/>
+      <path id="w-a8-3" d="M 580 130 L 580 154 L 340 154 L 340 130" fill="none" stroke="#34D399" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a08m-cy)"/>
+      <g id="b-a8-mm"><rect x="14" y="36" width="172" height="94" rx="10" fill="#13253A" stroke="#60A5FA" stroke-width="1.6"/><text x="100" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#93C5FD">源码 + MemMap.h</text><text x="100" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">START_SEC / STOP_SEC</text><text x="100" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">自动 #undef + #error</text></g>
+      <g id="b-a8-ld"><rect x="248" y="36" width="188" height="94" rx="10" fill="#102C32" stroke="#3DDBD9" stroke-width="1.6"/><text x="342" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#3DDBD9">链接脚本 (.ld)</text><text x="342" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">通配段名 + MPU 32B对齐</text><text x="342" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">分配 LMA / VMA</text></g>
+      <g id="b-a8-chip"><rect x="496" y="36" width="170" height="94" rx="10" fill="#132F26" stroke="#34D399" stroke-width="1.6"/><text x="581" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#6EE7B7">CYT2BL + .map</text><text x="581" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">Flash / Retention SRAM</text><text x="581" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">冷启 64位刷 ECC!</text></g>
+      <g id="a08-orb" class="v3-orb" style="opacity:0">
+        <rect x="-56" y="-13" width="112" height="26" rx="13" fill="#156B70" stroke="#8FE3C5" stroke-width="2"/>
+        <text id="a08-orb-txt" x="0" y="4" text-anchor="middle" font-size="10.5" font-weight="700" font-family="Consolas,monospace" fill="#FFFFFF">待命</text>
+      </g>
+    </svg>
+    <small id="a08-svg-cap" class="v3-svg-caption">待命</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="a08-m-macro"><small>MemMap 宏</small><strong>—</strong></div>
+    <div class="v3-metric" id="a08-m-sec"><small>目标段属性</small><strong>—</strong></div>
+    <div class="v3-metric" id="a08-m-ld"><small>链接 / 对齐</small><strong>—</strong></div>
+    <div class="v3-metric" id="a08-m-chip"><small>硅片 / .map</small><strong>—</strong></div>
+  </div>
+  <div id="a08-verdict" class="v3-verdict"></div>
+</div>
+
+<div id="a08-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🛡 实验 ② · MemMap 成对闭合、#error 防呆与 MPU 对齐逐行审计器</h3>
+    <div style="display:flex;gap:.4rem;flex-wrap:wrap">
+      <button type="button" class="v3-btn primary" data-audit-mode="good">✅ 合规标杆配置</button>
+      <button type="button" class="v3-btn danger" data-audit-mode="bad">💥 高危排雷反例</button>
+    </div>
+  </div>
+  <div class="v3-audit-grid">
+    <div class="v3-audit-list" data-audit-list></div>
+    <div class="v3-verdict" data-audit-detail>点击左侧任一行配置/代码，查看逐行工程裁决。</div>
+  </div>
+</div>
+
+<div class="v3-diagram-grid">
+  <figure class="v3-diagram-card">
+    <img src="diagrams/v3-a08-memmap.svg" alt="AUTOSAR MemMap.h → 编译器 → 链接脚本 → CYT2BL .map 三方契约图" loading="lazy">
+    <figcaption>
+      <span><strong>高清 PlantUML 图解：</strong>AUTOSAR MemMap.h → 编译器 → 链接脚本 → CYT2BL .map 三方契约图</span>
+      <span class="v3-diagram-actions">
+        <button type="button" class="v3-btn primary" data-v3-zoom-src="diagrams/v3-a08-memmap.svg" data-v3-zoom-title="AUTOSAR MemMap.h → 编译器 → 链接脚本 → CYT2BL .map 三方契约图">🔍 180% 放大查看</button>
+        <a class="v3-btn" href="diagrams/v3-a08-memmap.puml" download style="text-decoration:none">⬇ .puml 源码</a>
+      </span>
+    </figcaption>
+  </figure>
+</div>
+
+
+<h2 id="problem">一、本篇解决什么问题：一个“跨复位保留”的计数器</h2>
+<p>课堂板 HB-1 的诊断需求里有一条：记录“连续异常复位次数”，复位后读出来决定是否进入降级模式。<span class="ev hyp">假想示例</span> 开发者的做法很常见：在 SRAM 里开一个不被启动代码清零的段，把计数器和一个校验字放进去，复位后先校验再加一。</p>
+<p>测试结果却很混乱：</p>
+<ul>
+<li>软件主动复位（经 <code>Mcu_PerformReset</code>）之后，计数器正确地加了一。</li>
+<li>SBC 的看门狗把 MCU 复位之后，计数器变成了一个随机值，校验失败，被当成“首次上电”清零。</li>
+<li>冷上电后的第一次读取，偶尔直接进入故障处理，故障结构里记着一个 SRAM 不可纠正 ECC 错误。</li>
+<li>把计数器挪到 SRAM 的最后几 KB 以后，软件复位后也偶尔读到乱码。</li>
+</ul>
+<p>四种现象分别对应链上的不同环节。第一条说明段和链接都对；第二条是硬件规则：HB-1 的 SBC 通过 XRES 复位 MCU，而 XRES 是高压类复位，D3 表 19-1（第 254 页）明确写着这类复位后 SRAM <strong>不保持</strong>。第三条是 ECC：上电后 SRAM 的数据和校验码都是随机的，直接读一个从未写过的字就会报错（D3 §10.3，第 160 页）。第四条是一个容易漏看的脚注：SRAM 的最后 6 KB 在启动时被原厂固件使用，跨复位保持没有保证（D3 第 255 页）。</p>
+<p>这四条没有一条写在 AUTOSAR 规范里，但 SWS Memory Mapping 的初始化策略一节（第 27–28 页）专门提醒了 ECC 存储器的问题。本章的任务就是把“标签怎么写”和“芯片怎么保”接在一起。</p>
+
+<h2 id="concept">二、一句话概念与规范入口</h2>
+<p><strong>一句话：</strong>MemMap 是一组按约定命名的宏和一组“映射头文件”，模块在定义代码、常量、变量之前和之后各写一次宏、包含一次头文件，头文件把宏翻译成当前编译器的段切换指令。SWS 第 7.1 节（第 24 页）把边界说得很清楚：映射文件负责把编译器和链接器相关的关键字引入源码，<strong>把段分配到具体地址范围不是它的职责</strong>，通常由链接控制文件完成。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">资料</th><th scope="col">本章用到的部分</th><th scope="col">PDF 页</th></tr></thead><tbody>
+<tr><td>AUTOSAR_SWS_MemoryMapping（R22-11）</td><td>§7.1 总则；§7.2.1 模块侧要求（对齐、初始化策略、段类型表 7.3–7.15）；§7.2.2 头文件要求；§7.3 示例；§10 配置</td><td>24–45、47–49、63–74</td></tr>
+<tr><td>AUTOSAR_SWS_OS（R22-11）</td><td><code>OsMemoryMappingCodeLocationRef</code>：ISR 代码位置引用一个 SwAddrMethod；内存保护的段划分</td><td>64–66、240</td></tr>
+<tr><td>AUTOSAR_SWS_MCUDriver</td><td><code>Mcu_InitRamSection</code> 与 RAM 区段参数</td><td>26、50–52</td></tr>
+<tr><td>D1 图 2</td><td>CYT2BL 地址图；SRAM 前 2 KB 保留；SRAM0 首个 32 KB 块的供电要求</td><td>21</td></tr>
+<tr><td>D3 §10、§19</td><td>SRAM 部分写与写缓冲、ECC、保持；表 19-1 各复位原因对 SRAM 保持的影响；最后 6 KB</td><td>159–162、254–255</td></tr>
+</tbody></table></div>
+<p>先修：<a href="../chip/c03.html">c03 地址图与存储</a>（尤其是 <a href="../chip/c03.html#hb1">HB-1 存储一节</a>）、<a href="../minimum/s03.html">s03 内存映射与 MemMap</a>。本章不重复 s03 的 map 文件阅读方法，侧重标准条款与芯片规则的对接。</p>
+
+<h2 id="chain">三、五环责任链</h2>
+<figure class="diagram inline-svg" role="img" aria-label="MemMap 责任链：源码宏、映射头文件、编译器输入段、链接脚本输出段与区域、启动代码与硬件保持">
+<svg viewBox="0 0 760 300" xmlns="http://www.w3.org/2000/svg" width="100%">
+<rect width="760" height="300" fill="#0d1726"/>
+<g font-size="12">
+<rect x="14" y="40" width="136" height="120" rx="8" fill="#12243a" stroke="#8fe3c5"/><text x="82" y="62" fill="#8fe3c5" font-size="13" text-anchor="middle">① 模块源码</text>
+<text x="24" y="86" fill="#e6f0fa">#define XX_START_SEC_</text><text x="24" y="102" fill="#e6f0fa">  VAR_CLEARED_32</text><text x="24" y="118" fill="#e6f0fa">#include "XX_MemMap.h"</text><text x="24" y="134" fill="#e6f0fa">uint32 v;  … STOP …</text><text x="24" y="152" fill="#9fb6cc" font-size="11">SWS_MemMap_00003</text>
+<rect x="164" y="40" width="136" height="120" rx="8" fill="#12243a" stroke="#f2c18b"/><text x="232" y="62" fill="#f2c18b" font-size="13" text-anchor="middle">② 映射头文件</text>
+<text x="174" y="86" fill="#e6f0fa">识别宏 → 发出</text><text x="174" y="102" fill="#e6f0fa">段切换指令</text><text x="174" y="118" fill="#e6f0fa">#undef 宏</text><text x="174" y="134" fill="#e6f0fa">非法顺序 → #error</text><text x="174" y="152" fill="#9fb6cc" font-size="11">00005/00007/00011</text>
+<rect x="314" y="40" width="136" height="120" rx="8" fill="#12243a" stroke="#b9c8ff"/><text x="382" y="62" fill="#b9c8ff" font-size="13" text-anchor="middle">③ 编译器</text>
+<text x="324" y="86" fill="#e6f0fa">对象放进命名的</text><text x="324" y="102" fill="#e6f0fa">输入段</text><text x="324" y="118" fill="#e6f0fa">（语法依工具链）</text><text x="324" y="152" fill="#9fb6cc" font-size="11">规范外</text>
+<rect x="464" y="40" width="136" height="120" rx="8" fill="#12243a" stroke="#b9c8ff"/><text x="532" y="62" fill="#b9c8ff" font-size="13" text-anchor="middle">④ 链接脚本</text>
+<text x="474" y="86" fill="#e6f0fa">输入段 → 输出段</text><text x="474" y="102" fill="#e6f0fa">→ MEMORY 区域</text><text x="474" y="118" fill="#e6f0fa">运行 / 装载地址</text><text x="474" y="134" fill="#e6f0fa">复制 / 清零表</text><text x="474" y="152" fill="#9fb6cc" font-size="11">规范外（§7.1）</text>
+<rect x="614" y="40" width="132" height="120" rx="8" fill="#12243a" stroke="#ff9f9f"/><text x="680" y="62" fill="#ff9f9f" font-size="13" text-anchor="middle">⑤ 启动 + 硬件</text>
+<text x="624" y="86" fill="#e6f0fa">复制 .data</text><text x="624" y="102" fill="#e6f0fa">清零 .bss</text><text x="624" y="118" fill="#e6f0fa">ECC 初始化</text><text x="624" y="134" fill="#e6f0fa">复位后是否保持</text><text x="624" y="152" fill="#9fb6cc" font-size="11">D3 §10、§19</text>
+<line x1="150" y1="100" x2="164" y2="100" stroke="#cfe3f5"/><line x1="300" y1="100" x2="314" y2="100" stroke="#cfe3f5"/><line x1="450" y1="100" x2="464" y2="100" stroke="#cfe3f5"/><line x1="600" y1="100" x2="614" y2="100" stroke="#cfe3f5"/>
+<text x="14" y="200" fill="#cfe3f5" font-size="13">配置侧：MemMapAllocation 把 SwAddrMethod / MemorySection 映射到 MemMapAddressingModeSet，生成②</text>
+<text x="14" y="222" fill="#cfe3f5" font-size="13">集成侧：链接脚本与启动代码必须认识②产生的段名，否则对象落入默认段或链接报错</text>
+<text x="14" y="252" fill="#9fb6cc" font-size="12">AUTOSAR 只规定①②的接口和②的生成规则；③④⑤由工具链、集成者和芯片决定。</text>
+<text x="14" y="274" fill="#9fb6cc" font-size="12">本章第一节的四个现象分别断在：⑤ 硬件保持（XRES）、⑤ ECC、⑤ 原厂固件区域，① ~ ④ 均正常。</text>
+</g></svg>
+<figcaption>图 1：MemMap 的五环责任链（简化图）。依据 SWS Memory Mapping §7.1–7.2（第 24–44 页）、D3 §10、§19。</figcaption>
+</figure>
+<p>这张图的要点是：AUTOSAR 标准化的只有前两环的“接口”，即宏的命名规则、使用方式、头文件的行为。第三到第五环完全在规范之外。所以“MemMap 配置正确”只能证明标签贴对了，不能证明对象最终落在了期望的地址，更不能证明它在某种复位后还保持原值。验收时五环都要有证据。</p>
+
+<h2 id="keyword">四、关键字语法与段类型</h2>
+<p>SWS_MemMap_00022（第 29 页）规定关键字模板为 <code>&lt;PREFIX&gt;_START_SEC_&lt;NAME&gt;</code> 和 <code>&lt;PREFIX&gt;_STOP_SEC_&lt;NAME&gt;</code>。前缀对 BSW 模块是大写的模块实现前缀（如 <code>CAN</code>、<code>NVM</code>），对软件组件是组件类型名。头文件名是 <code>{Mip}_MemMap.h</code> 或 <code>{componentTypeName}_MemMap.h</code>（SWS_MemMap_00002，第 24 页）。<code>&lt;NAME&gt;</code> 部分的推荐写法由段类型决定，例如变量段：</p>
+<div class="calc">{PREFIX}_START_SEC_VAR_{INIT_POLICY}[_{refinement}][_{safety}][_{coreScope}]_{ALIGNMENT}
+例：NVM_START_SEC_VAR_CLEARED_32          （NvM 模块，启动清零，32 位对齐的变量）
+例：XX_START_SEC_VAR_INIT_ASIL_B_LOCAL_16 （带初值，ASIL B，核本地，16 位对齐）</div>
+<p>各部分的取值（第 26–30 页）：</p>
+<ul>
+<li><strong>{ALIGNMENT}</strong>：<code>BOOLEAN</code>、<code>8</code>、<code>16</code>、<code>32</code>、<code>64</code>、<code>PTR</code>、<code>UNSPECIFIED</code>。它表示对象的“典型对齐”，目的是让同尺寸的变量放在一起，减少对齐空洞；结构体可以选比成员更大的对齐。</li>
+<li><strong>{INIT_POLICY}</strong>：<code>CLEARED</code>、<code>INIT</code>、<code>POWER_ON_CLEARED</code>；<code>NO_INIT</code> 和 <code>POWER_ON_INIT</code> 仍被支持但已<strong>废弃</strong>，将在后续版本移除（第 27 页）。</li>
+<li><strong>{safety}</strong>：<code>QM</code>、<code>ASIL_A</code> 到 <code>ASIL_D</code>，省略即 QM（SWS_MemMap_00037）。表示该段允许的最高安全等级，项目里可以向下合并。</li>
+<li><strong>{coreScope}</strong>：<code>GLOBAL</code> 或 <code>LOCAL</code>，省略即 GLOBAL，LOCAL 必须写出（SWS_MemMap_00039）。对 VAR、VAR_FAST、VAR_SLOW、INTERNAL_VAR 四类，只有初始化策略为 CLEARED 或 INIT 时才允许带 coreScope（第 30 页）。</li>
+<li><strong>{refinement}</strong>：供应商自由选择的细化标签（SWS_MemMap_00042），用来细分分配或初始化行为。</li>
+</ul>
+<p>段类型的推荐关键字（表 7.3–7.15，第 32–38 页）：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">段类型</th><th scope="col">关键字主体</th><th scope="col">用途</th><th scope="col">放到 CYT2BL 上通常去哪</th></tr></thead><tbody>
+<tr><td>VAR</td><td><code>VAR_{INIT_POLICY}…_{ALIGNMENT}</code></td><td>全局或静态变量</td><td>SRAM</td></tr>
+<tr><td>VAR_FAST</td><td><code>VAR_FAST_…</code></td><td>访问频繁或执行时间敏感的变量</td><td>SRAM（本芯片没有紧耦合 RAM，“快”只能靠总线与缓存策略）</td></tr>
+<tr><td>VAR_SLOW</td><td><code>VAR_SLOW_…</code></td><td>很少访问的变量</td><td>SRAM1 中可在 DeepSleep 关电的部分</td></tr>
+<tr><td>INTERNAL_VAR</td><td><code>INTERNAL_VAR_…</code></td><td>标定工具可访问的变量</td><td>SRAM</td></tr>
+<tr><td>VAR_SAVED_ZONE</td><td><code>VAR_SAVED_ZONE_{refinement}…</code></td><td>保存到非易失存储的变量的 RAM 缓冲，初始化策略须为 POWER-ON-CLEARED</td><td>需要跨复位保持的 SRAM 区（受第五节约束）</td></tr>
+<tr><td>CONST_SAVED_RECOVERY_ZONE</td><td><code>CONST_SAVED_RECOVERY_ZONE_{refinement}…</code></td><td>上述变量的 ROM 恢复缓冲</td><td>Code Flash</td></tr>
+<tr><td>CONST</td><td><code>CONST[_{refinement}]…_{ALIGNMENT}</code></td><td>全局或静态常量</td><td>Code Flash</td></tr>
+<tr><td>CALIB</td><td><code>CALIB…</code></td><td>标定常量</td><td>Code Flash（或标定期间映射到 RAM，依方案）</td></tr>
+<tr><td>CONFIG_DATA</td><td><code>CONFIG_DATA_{PREBUILD|POSTBUILD}…</code></td><td>模块配置数据</td><td>Code Flash；后构建数据可单独成区便于替换</td></tr>
+<tr><td>CODE</td><td><code>CODE[_{refinement}]…</code></td><td>代码；refinement 可写典型周期，如 <code>10MS</code></td><td>Code Flash</td></tr>
+<tr><td>CALLOUT_CODE</td><td><code>CALLOUT_CODE…</code></td><td>BSW 模块的 callout</td><td>Code Flash</td></tr>
+<tr><td>CODE_FAST / CODE_SLOW</td><td><code>CODE_FAST…</code> / <code>CODE_SLOW…</code></td><td>频繁或很少执行的代码</td><td>Code Flash；“快”代码可考虑复制到 SRAM 执行（需评估）</td></tr>
+</tbody></table></div>
+<p>SWS_MemMap_00038（第 25 页）说这是“推荐”粒度，模块可以偏离，也可以增加模块专有的段，只要它们可配置。所以读一个供应商模块的映射头文件时，看到规范表格里没有的段名并不奇怪；关键是集成者的链接脚本要认识它。</p>
+
+<h2 id="policy">五、初始化策略、ECC 与复位保持</h2>
+<h3>5.1 规范的三种策略</h3>
+<p>SWS 表 7.1（第 28 页）总结了三种初始化策略的行为：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">策略</th><th scope="col">允许的对象</th><th scope="col">何时初始化</th><th scope="col">行为</th><th scope="col">链接 / 启动侧通常怎么实现</th></tr></thead><tbody>
+<tr><td><code>CLEARED</code></td><td>未显式初始化的变量（BSS）</td><td>任何复位</td><td>按 C 标准清零或置空指针</td><td>放进清零表覆盖的输出段</td></tr>
+<tr><td><code>INIT</code></td><td>带初值的变量（DATA），也可混放未显式初始化的变量</td><td>任何复位</td><td>按初值初始化；未写初值的清零</td><td>运行地址在 SRAM、装载地址在 Flash，放进复制表；部分编译器无法把 DATA 和 BSS 合在一个段</td></tr>
+<tr><td><code>POWER_ON_CLEARED</code></td><td>未显式初始化的变量</td><td>仅冷上电或欠压复位</td><td>只在冷上电 / 欠压复位时清零，普通热复位（软件、看门狗、外部复位）不覆盖</td><td>放进一个单独的输出段，启动代码按复位原因决定是否清零</td></tr>
+</tbody></table></div>
+<p>规范在第 27 页还补了一句：即使变量以后会被初始化函数赋值，也应该用 INIT 或 CLEARED；POWER_ON_CLEARED 只给“需要跨复位保持”的变量用。紧接着的 Note 1 和 Note 2 正是本章第一节问题的伏笔：带 ECC 的存储器在电压低于阈值时校验码失效（通常发生在冷上电），硬件必须重新初始化这片存储，所以 POWER_ON_CLEARED 的符号<strong>不能</strong>放在这种区域；带 LBIST/MBIST 的芯片在自检时也会改写一部分存储，这部分同样不能用于 POWER_ON_CLEARED。</p>
+<h3>5.2 CYT2BL 的规则：哪种复位之后 SRAM 还在</h3>
+<p>“热复位不覆盖”是软件层面的承诺，它成立的前提是硬件在这次复位中保持了 SRAM 内容。D3 表 19-1（第 254 页）给出了每种复位原因对 SRAM 保持的影响：</p>
+<figure class="diagram inline-svg" role="img" aria-label="CYT2BL 各复位原因下 SRAM 是否保持的矩阵">
+<svg viewBox="0 0 760 330" xmlns="http://www.w3.org/2000/svg" width="100%">
+<rect width="760" height="330" fill="#0d1726"/>
+<g font-size="12">
+<text x="20" y="26" fill="#cfe3f5" font-size="14">复位原因 → SRAM 是否保持（D3 表 19-1，第 254 页）</text>
+<text x="20" y="54" fill="#ff9f9f" font-size="13">高压类（HV）：一律不保持</text>
+<g fill="#2a1820" stroke="#ff9f9f">
+<rect x="20" y="64" width="100" height="30" rx="5"/><rect x="128" y="64" width="100" height="30" rx="5"/><rect x="236" y="64" width="100" height="30" rx="5"/><rect x="344" y="64" width="100" height="30" rx="5"/><rect x="452" y="64" width="100" height="30" rx="5"/><rect x="560" y="64" width="100" height="30" rx="5"/><rect x="20" y="100" width="100" height="30" rx="5"/></g>
+<g fill="#ffd6d6" text-anchor="middle"><text x="70" y="84">POR</text><text x="178" y="84">XRES_L</text><text x="286" y="84">BOD</text><text x="394" y="84">OVD</text><text x="502" y="84">OCD</text><text x="610" y="84">Hibernate 唤醒</text><text x="70" y="120">基本 WDT</text></g>
+<text x="20" y="160" fill="#8fe3c5" font-size="13">低压类（LV）：保持，前提是 RAM “有序关闭”（写缓冲已排空）</text>
+<g fill="#132a24" stroke="#8fe3c5">
+<rect x="20" y="170" width="100" height="30" rx="5"/><rect x="128" y="170" width="150" height="30" rx="5"/><rect x="286" y="170" width="130" height="30" rx="5"/><rect x="424" y="170" width="100" height="30" rx="5"/><rect x="532" y="170" width="150" height="30" rx="5"/></g>
+<g fill="#d6fff0" text-anchor="middle"><text x="70" y="190">MCWDT</text><text x="203" y="190">AIRCR.SYSRESETREQ</text><text x="351" y="190">CDBGRSTREQ（调试）</text><text x="474" y="190">FAULT</text><text x="607" y="190">CSV_HF（非 HF0）</text></g>
+<text x="20" y="230" fill="#f2c18b" font-size="13">低压类但不保持</text>
+<rect x="20" y="240" width="100" height="30" rx="5" fill="#2a2416" stroke="#f2c18b"/><text x="70" y="260" fill="#ffe9cc" text-anchor="middle">CSV_REF</text>
+<text x="140" y="260" fill="#9fb6cc">另：CSV_HF 若来自 CLK_HF0 则不保持（表注 k）</text>
+<text x="20" y="300" fill="#cfe3f5">HB-1：SBC 看门狗 → XRES → 不保持；MCU 内部基本 WDT → 不保持；MCWDT / 软件复位 → 保持</text>
+<text x="20" y="320" fill="#9fb6cc">无论哪种复位：SRAM 最后 6 KB 可能被原厂启动固件改写（D3 第 255 页）；Hibernate 中 SRAM 不保持</text>
+</g></svg>
+<figcaption>图 2：复位原因与 SRAM 保持（简化图）。依据 D3 表 19-1 及表注 i、k（第 254 页）、第 255 页注释、§10.4（第 162 页）；HB-1 一行为<span class="ev board">假想板卡</span>推论。</figcaption>
+</figure>
+<p>把它和规范的 POWER_ON_CLEARED 语义对照，就能得出 CYT2BL 上的实用结论：</p>
+<ol>
+<li><strong>“热复位”不等于“保持”。</strong>规范说 POWER_ON_CLEARED 在“普通热复位（软件、看门狗、外部复位）”后不被覆盖，但在 CYT2BL 上，外部复位（XRES）和基本 WDT 复位属于高压类，SRAM 本身就不保持。启动代码即使不清它，读到的也是不可信的内容。真正能保持的只有 MCWDT、软件复位、调试复位、FAULT 复位和部分 CSV 复位。</li>
+<li><strong>“有序关闭”指写缓冲排空。</strong>D3 §10.4（第 162 页）解释：有序关闭就是把 SRAM 写缓冲清空（<code>CPUSS_RAMx_STATUS.WB_EMPTY=1</code>）。§10.2 又说只有<em>部分写</em>（8 位或 16 位写）才进写缓冲。所以要跨复位保持的变量应当用 32 位写更新，或者在触发软件复位前确认写缓冲已空，否则最后一次字节写可能丢失。</li>
+<li><strong>冷上电后必须先写后读。</strong>上电时 SRAM 内容和 ECC 都是随机的（D3 §10.3）。POWER_ON_CLEARED 段在冷上电时由启动代码用 32 位写清零，这一步既是语义要求，也是 ECC 要求；如果启动代码只在“判断为冷上电”时清零，而判断依据本身读错了（例如读了这个段里的标志），就会先读未初始化的字，触发 ECC 故障。判断冷上电应该用 <code>RES_CAUSE</code> 这类不依赖 SRAM 的硬件证据。</li>
+<li><strong>避开最后 6 KB。</strong>对 512 KB SRAM，最后 6 KB 是 0x0807_E800–0x0807_FFFF（按 D1 图 2 的 SRAM 末地址 0x0807_FFFF 推算）。这里可以放普通变量，但不能放需要跨复位保持的数据。</li>
+</ol>
+<p>结论：在 CYT2BL 上用 POWER_ON_CLEARED 段，应该同时满足“段落在保持区域”“只依赖低压类复位”“32 位写”“用硬件复位原因判断冷上电”“带版本和校验”五个条件。HB-1 的“连续异常复位计数”主要想覆盖的恰好是 SBC 看门狗复位，而这类复位 SRAM 不保持，所以这个需求不能靠 RAM 段实现，只能写入非易失存储，或者由 SBC 自己的计数寄存器提供（见 <a href="a05.html">a05</a>、<a href="a14.html">a14</a>）。</p>
+
+<h2 id="usage">六、模块怎样使用：五步包裹</h2>
+<p>SWS_MemMap_00003（第 39 页）规定每个 BSW 模块和软件组件都按五步包裹代码、变量和常量的声明与定义：</p>
+<div class="calc">#define XX_START_SEC_VAR_CLEARED_32     /* 1. 定义开始符号            */
+#include "XX_MemMap.h"                  /* 2. 包含映射头文件          */
+static uint32 XX_State;                 /* 3. 属于该段的对象          */
+static uint32 XX_ErrorCount;
+#define XX_STOP_SEC_VAR_CLEARED_32      /* 4. 定义结束符号            */
+#include "XX_MemMap.h"                  /* 5. 再次包含映射头文件      */</div>
+<p>围绕这五步，规范还有几条约束：</p>
+<ul>
+<li>步骤 1 到 5 之间不能插入其他预处理代码（第 39 页注释），否则头文件看到的宏组合会出错。</li>
+<li>映射头文件不能在函数体内包含（SWS_MemMap_00023，第 40 页）。理由是有的编译器不支持函数体内的 <code>#pragma</code>；如果要把函数内的静态变量放进特定段，只能把它移到文件作用域。</li>
+<li>每个 C 对象都必须能被分配到某个类型的段（SWS_MemMap_00018），模块实现<strong>不能依赖对象被默认放进某个段</strong>（第 39 页的应用提示），因为默认段的属性依赖平台和工具。</li>
+<li>一律内联的代码不需要包裹；用 <code>LOCAL_INLINE</code> 宏写的代码需要包裹，若 <code>LOCAL_INLINE</code> 展开为 <code>inline</code>，相应关键字不应切换段（第 39 页）。</li>
+<li>包含映射头文件本身违反 MISRA 的某条规则，规范把它列为“无副作用的已批准例外”（第 39 页）。</li>
+</ul>
+<p>一个常见的写法错误是变量和常量混在同一对宏之间：SWS_MemMap_00016（第 42 页）要求一次段选择只影响代码、变量、常量三类对象中的一类。把 <code>const</code> 对象写在 VAR 段的宏之间，有的工具链会把它放进 RAM 段并占用初值复制空间，有的会放进常量段；行为不可移植。</p>
+
+<h2 id="header">七、映射头文件的规则</h2>
+<p>映射头文件通常由 MemMap 配置生成，也可以由集成者手写。无论哪种，规范对它的行为要求（§7.2.2，第 41–44 页）都一样：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">要求</th><th scope="col">内容</th><th scope="col">为什么</th></tr></thead><tbody>
+<tr><td>SWS_MemMap_00005</td><td>检查开始关键字是否已定义，据此选择段；之后声明的对象进入该段</td><td>这是整个机制的核心</td></tr>
+<tr><td>00026 / 00027</td><td>BSW 头文件要支持其 BswImplementation 定义的所有段；SWC 头文件同理</td><td>少一个段，模块里那段宏就会落空</td></tr>
+<tr><td>00015 / 00016</td><td>开始宏定义后包含头文件即激活段；一次选择只影响一类对象</td><td>代码段设置不能影响常量段</td></tr>
+<tr><td>00007</td><td>用预处理检查关键字合法且顺序正确：不能连续两个 START，不能有无 START 的 STOP</td><td>示例 7.6 用 <code>MEMMAP_ERROR</code> 宏实现：先定义它，任何分支匹配成功就 <code>#undef</code>，最后若仍定义则 <code>#error</code></td></tr>
+<tr><td>00011</td><td>处理完后 <code>#undef</code> 模块的开始 / 结束关键字</td><td>否则下一次包含会重复匹配</td></tr>
+<tr><td>00013</td><td>用 if-else 结构减少编译开销</td><td>一个大项目里映射头文件会被包含成千上万次</td></tr>
+<tr><td>00010 / 00036</td><td>编译器不需要特殊指令时关键字可以无效果；编译器不支持某种必需功能时关键字应报错</td><td>“静默忽略”只在确实无需处理时允许</td></tr>
+</tbody></table></div>
+<p>一个映射头文件片段的结构大致如下（编译器指令用伪写法表示，真实语法以所用工具链为准）：</p>
+<div class="calc">#define MEMMAP_ERROR
+#if defined XX_START_SEC_VAR_CLEARED_32
+  #undef XX_START_SEC_VAR_CLEARED_32
+  #undef MEMMAP_ERROR
+  /* 编译器指令：之后的未初始化数据进入输入段 ".bss.xx_cleared_32" */
+#elif defined XX_STOP_SEC_VAR_CLEARED_32
+  #undef XX_STOP_SEC_VAR_CLEARED_32
+  #undef MEMMAP_ERROR
+  /* 编译器指令：恢复默认段 */
+#elif …
+#endif
+#ifdef MEMMAP_ERROR
+  #error "XX_MemMap.h: wrong section keyword"
+#endif</div>
+<p>注意两点。第一，这个片段只产生了一个<strong>输入段名</strong>，它最终去哪里由链接脚本决定。如果链接脚本里没有匹配 <code>.bss.xx_cleared_32</code> 的规则，大多数链接器会按默认规则把它放到某处（甚至放进带初值的段），而不会报错。第二，SWS 示例 7.4 把模块段先映射成“项目段”（如 <code>START_SECTION_DATA_INIT_16</code>），再由项目段发出指令。这种两级结构正是生成器的常见做法：模块成百上千个段，最后只映射到几十个项目段，链接脚本只需认识项目段。</p>
+
+<h2 id="config">八、MemMap 的配置模型</h2>
+<p>MemMap 模块的配置（§10.2，第 63–74 页）回答一个问题：<em>哪一类段用哪一组编译器指令</em>。它有三块：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">容器</th><th scope="col">关键参数</th><th scope="col">作用</th></tr></thead><tbody>
+<tr><td><code>MemMapAddressingModeSet</code></td><td><code>MemMapSupportedSectionType</code>、<code>MemMapSupportedSectionInitializationPolicy</code>、<code>MemMapSupportedAddressingMethodOption</code>、<code>MemMapSupportedMemoryAllocationKeywordPolicy</code></td><td>一组“寻址方式”，声明它适用于哪些段类型、初始化策略和选项</td></tr>
+<tr><td>└ <code>MemMapAddressingMode</code></td><td><code>MemMapAddressingModeStart</code>、<code>MemMapAddressingModeStop</code>、<code>MemMapAlignmentSelector</code></td><td>开始和结束一个段时插入的编译器指令文本；按对齐选择不同的指令</td></tr>
+<tr><td><code>MemMapAllocation</code> / <code>MemMapGenericMapping</code></td><td><code>MemMapSwAddressMethodRef</code>、<code>MemMapAddressingModeSetRef</code>、<code>MemMapMappingSelectorRef</code></td><td>按 SwAddrMethod 批量映射：所有引用某个 SwAddrMethod 的段都用某组寻址方式</td></tr>
+<tr><td><code>MemMapAllocation</code> / <code>MemMapSectionSpecificMapping</code></td><td><code>MemMapMemorySectionRef</code>、<code>MemMapAddressingModeSetRef</code></td><td>针对某个具体段的单独映射，用于例外情况</td></tr>
+<tr><td><code>MemMapMappingSelector</code></td><td><code>MemMapPrefixSelector</code></td><td>可复用的筛选条件，例如只对某些模块前缀生效</td></tr>
+</tbody></table></div>
+<p>串起这三块的是 <strong>SwAddrMethod</strong>。它在模块描述（BSWMD 或 SWC 描述）里定义，带有 <code>sectionType</code>（code、var、const 等）、<code>sectionInitializationPolicy</code>、<code>memoryAllocationKeywordPolicy</code>（<code>addrMethodShortName</code> 或 <code>addrMethodShortNameAndAlignment</code>）和若干 option。每个模块的 MemorySection 引用一个 SwAddrMethod。规范示例 7.3.1（第 45–48 页）演示了这条路径：SwAddrMethod “CODE” 经 GenericMapping 指向寻址方式集合 “CODE_INTERNAL”，后者的 Start/Stop 文本就是写进 <code>MySwc_MemMap.h</code> 的 <code>#pragma</code>。</p>
+<p>这个模型对集成的启示是：<strong>大多数段应当靠 GenericMapping 按 SwAddrMethod 批量处理，SectionSpecificMapping 只留给少数例外</strong>。真实项目里，一份 MemMap 配置常有几十条通用映射和个位数的专用映射；如果专用映射越来越多，往往说明模块描述里的 SwAddrMethod 选得不对，或者链接脚本缺了一类通用输出段。SWS 第 40 页关于 callout 的应用提示也是这个意思：同类 callout 应引用同一个 SwAddrMethod（<code>/AUTOSAR_MemMap/SwAddrMethods/CALLOUT_CODE</code>），先统一处理，再单独处理特殊情况。</p>
+<p>其他模块也会引用 SwAddrMethod。OS 的 <code>OsIsr</code> 容器有一个可选的 <code>OsMemoryMappingCodeLocationRef</code>（ECUC_Os_00402，SWS OS 第 240 页），用来说明 ISR 代码放在哪类段，例如把一个频繁触发的中断处理函数指向“快代码”。OS 的内存保护（SC3/SC4）则以段为单位划分可信与非可信应用的数据（SWS OS §7.7.1，第 64–66 页），这要求每个 OS-Application 的私有数据有自己的段，见 <a href="a09.html">a09</a>。</p>
+
+<h2 id="chip">九、CYT2BL 地址图上的硬约束</h2>
+<p>MemMap 和链接脚本的所有设计，最后都要服从芯片的地址图。下表汇总 CYT2BL（64-LQFP 与其他封装相同）上影响段布局的硬约束，数据来自 D1 图 2（第 21 页）、表 6–11（第 22 页）和 D3。<span class="ev ds">原厂手册</span></p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">区域</th><th scope="col">地址</th><th scope="col">约束</th><th scope="col">对段布局的影响</th></tr></thead><tbody>
+<tr><td>SRAM0</td><td>0x0800_0000–0x0803_FFFF（256 KB）</td><td>前 2 KB 保留，不可用（D1 图 2 注 13）；首个 32 KB 块必须在 Active 到 DeepSleep 各模式下保持供电或保持（同注）；DeepSleep 下按 32 KB 粒度选择保持（D3 §1.2.1.4）</td><td>用户区从 0x0800_0800 开始；DeepSleep 时必须保持的数据按 32 KB 块归集</td></tr>
+<tr><td>SRAM1</td><td>0x0804_0000–0x0807_FFFF（256 KB）</td><td>DeepSleep 下整体保持或整体不保持</td><td>适合放大缓冲；若睡眠时关掉 SRAM1，醒来后其中内容全部失效</td></tr>
+<tr><td>SRAM 最后 6 KB</td><td>0x0807_E800–0x0807_FFFF（按 512 KB 推算）</td><td>原厂启动固件可能改写，跨复位不保证保持（D3 第 255 页）</td><td>可放普通变量或栈，不放保持数据</td></tr>
+<tr><td>全部 SRAM</td><td>—</td><td>SECDED ECC 覆盖数据与地址；上电内容未定义，须先 32 位写；部分写经写缓冲（D3 §10.2–10.3）</td><td>启动代码用 32 位写清零；保持数据用 32 位写更新</td></tr>
+<tr><td>Code Flash</td><td>0x1000_0000 起，单 bank 4160 KB</td><td>32 KB 大扇区与 8 KB 小扇区；CM0+ 镜像位于开头（<a href="../chip/c04.html">c04</a>）</td><td>CM0+ 与 CM4 镜像分区；常量与代码按扇区边界规划，便于分区更新</td></tr>
+<tr><td>Work Flash</td><td>0x1400_0000 起，128 KB</td><td>2 KB 大扇区与 128 B 小扇区；擦除态读取可能触发 ECC（<a href="../chip/c03.html#banks">c03</a>）</td><td>由 Fls/Fee 管理，不直接作为链接区域放普通常量（<a href="a05.html">a05</a>）</td></tr>
+<tr><td>MPU / SMPU 区域</td><td>—</td><td>区域大小为 2 的幂且按大小对齐；CM4 MPU 8 个区域（<a href="../chip/c17.html#units">c17</a>）</td><td>要保护的段须按 2 的幂对齐和补齐；3 KB 数据往往要占 4 KB</td></tr>
+</tbody></table></div>
+<p>表中最后一行和 MemMap 关系最密切。OS 在 SC3/SC4 下用 MPU 隔离非可信应用的数据，而 MPU 区域只能按 2 的幂对齐。若一个应用的私有数据段被链接器紧挨着别的段放置，就无法用一个区域精确覆盖它。所以支持内存保护的项目通常为每个应用的数据定义独立的 SwAddrMethod 和输出段，并在链接脚本里给这些输出段加对齐和补齐。这是“MemMap 选段”“链接脚本对齐”“OS 配置区域”三方必须一致的典型场景。</p>
+
+<h2 id="hb1">十、课堂板 HB-1：一份独立构造的布局</h2>
+<p>下面是一份为教学独立构造的 HB-1 内存布局。<span class="ev hyp">假想示例</span>它只包含一个应用镜像，没有引导程序、安全固件分区或更新分区；真实系统通常复杂得多，但核对方法相同。</p>
+<div class="calc">/* 假想示例：仅用于练习，不对应任何工程 */
+MEMORY
+{
+  CM0_FLASH  : ORIGIN = 0x10000000, LENGTH = 0x00010000   /* 64 KB  CM0+ 启动与服务镜像       */
+  CM4_FLASH  : ORIGIN = 0x10010000, LENGTH = 0x00100000   /* 1 MB   CM4 应用：代码、常量、配置 */
+  CM0_RAM    : ORIGIN = 0x08000800, LENGTH = 0x00007700   /* 29.75 KB 首个 32 KB 块内，避开前 2 KB */
+  KEEP_RAM   : ORIGIN = 0x08007F00, LENGTH = 0x00000100   /* 256 B  跨低压类复位保持的记录；首个 32 KB 块始终保持 */
+  SHARED_RAM : ORIGIN = 0x08008000, LENGTH = 0x00001000   /* 4 KB   核间共享缓冲                  */
+  CM4_RAM    : ORIGIN = 0x08009000, LENGTH = 0x00037000   /* 220 KB SRAM0 其余部分               */
+  CM4_BULK   : ORIGIN = 0x08040000, LENGTH = 0x0003E800   /* SRAM1 大缓冲，止于 0x0807E7FF       */
+  /* 0x0807E800–0x0807FFFF（6 KB）留空：原厂启动固件可能改写 */
+}</div>
+<p>再给每一类段指定去向：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">MemMap 段（模块侧）</th><th scope="col">输入段（假想名）</th><th scope="col">输出区域</th><th scope="col">启动处理</th></tr></thead><tbody>
+<tr><td><code>*_START_SEC_CODE</code>、<code>CALLOUT_CODE</code></td><td><code>.text.*</code></td><td>CM4_FLASH</td><td>无</td></tr>
+<tr><td><code>*_START_SEC_CONST_*</code>、<code>CONFIG_DATA_PREBUILD_*</code></td><td><code>.rodata.*</code></td><td>CM4_FLASH</td><td>无</td></tr>
+<tr><td><code>*_START_SEC_CONFIG_DATA_POSTBUILD_*</code></td><td><code>.rodata.pb</code></td><td>CM4_FLASH 中按 32 KB 扇区对齐的独立段</td><td>无；便于单独替换</td></tr>
+<tr><td><code>*_START_SEC_VAR_INIT_*</code></td><td><code>.data.*</code></td><td>运行于 CM4_RAM，装载于 CM4_FLASH</td><td>复制</td></tr>
+<tr><td><code>*_START_SEC_VAR_CLEARED_*</code></td><td><code>.bss.*</code></td><td>CM4_RAM</td><td>32 位清零</td></tr>
+<tr><td><code>*_START_SEC_VAR_SLOW_CLEARED_*</code></td><td><code>.bss.slow</code></td><td>CM4_BULK</td><td>32 位清零；DeepSleep 若关 SRAM1，唤醒后需重新初始化</td></tr>
+<tr><td><code>*_START_SEC_VAR_POWER_ON_CLEARED_32</code></td><td><code>.keep</code></td><td>KEEP_RAM</td><td>仅当 RES_CAUSE 显示高压类复位时 32 位清零</td></tr>
+<tr><td>共享缓冲（供应商或项目自定义段）</td><td><code>.shared</code></td><td>SHARED_RAM</td><td>只由一个核初始化（<a href="../chip/c02.html#shared">c02</a>）</td></tr>
+</tbody></table></div>
+<p>跟踪一个对象走完五环：假设某模块定义 <code>static uint32 XX_ErrorCount;</code> 包在 <code>XX_START_SEC_VAR_CLEARED_32</code> 里。</p>
+<ol>
+<li><strong>源码</strong>：五步包裹齐全，宏之间没有其他预处理代码。</li>
+<li><strong>头文件</strong>：<code>XX_MemMap.h</code> 匹配到该宏，发出“进入 <code>.bss.xx</code>”的指令，并 <code>#undef</code> 宏。</li>
+<li><strong>编译</strong>：目标文件里出现输入段 <code>.bss.xx</code>，符号 <code>XX_ErrorCount</code> 大小 4 字节、对齐 4。</li>
+<li><strong>链接</strong>：链接脚本的 <code>.bss</code> 输出段用 <code>*(.bss.*)</code> 收集它，放进 CM4_RAM；map 文件显示地址在 0x0800_9000–0x0803_FFFF 之间。</li>
+<li><strong>启动</strong>：CM4 的启动代码按清零表把 <code>.bss</code> 整段用 32 位写清零。若这一步只按字节清零，在功能上同样“清零”了，但每次字节写都先读一次未初始化的字，可能触发 ECC 故障。</li>
+</ol>
+<p>第四环有一个陷阱：如果某条更宽泛的匹配规则（例如 <code>*(.bss*)</code>）写在 <code>.keep</code> 的专用规则<em>之前</em>，很多链接器会先用宽泛规则吃掉 <code>.keep</code> 输入段，结果保持记录被放进普通 <code>.bss</code> 并在每次复位时清零。编译和链接都不报错，只能在 map 文件里发现（<a href="../chip/c03.html#memmap">c03</a> 也提到这个坑）。</p>
+
+<h3>10.1 两个核、一片 SRAM：coreScope 在 CYT2BL 上的含义</h3>
+<p>关键字里的 <code>LOCAL</code> / <code>GLOBAL</code> 来自多核 ECU 的需求：有的芯片每个核有自己的本地 RAM，访问本核 RAM 比访问别的核更快。CYT2BL 的情况不同：CM0+ 和 CM4 共用同一片 SRAM0 / SRAM1，经同一套总线访问，D1 没有列出任何核私有的紧耦合 RAM。因此在这颗芯片上：</p>
+<ul>
+<li><strong>LOCAL 不代表物理上更快</strong>，只是一个“每核一份”的逻辑承诺。若某个模块同时在两个核上运行（例如一个两核共用的库），<code>LOCAL</code> 段需要链接两次，分别落在 CM0_RAM 和 CM4_RAM，这通常意味着两个核各有一个独立的镜像和链接脚本。</li>
+<li><strong>GLOBAL 段放在哪里由集成者决定</strong>。规范第 30 页的应用提示说，把 GLOBAL 段映射到某个核专用的区域是集成决策，可用来优化“主要由某个核访问”的数据。在 CYT2BL 上这样做的意义主要是归属和保护，而不是速度。</li>
+<li><strong>共享数据必须有唯一的初始化者</strong>。两个核的启动代码如果都把共享区算进自己的清零表，后启动的核会擦掉先启动的核写入的内容（<a href="../chip/c02.html#shared">c02</a>、<a href="../chip/c04.html#handoff">c04</a>）。HB-1 布局把 SHARED_RAM 单独成区，只让 CM0+ 初始化，CM4 只在握手完成后读写。</li>
+<li><strong>缓存一致性</strong>：CYT2BL 的缓存只用于取指（<a href="../chip/c02.html#ipc">c02</a>），共享数据不会被数据缓存“藏起来”。但编译器仍可能把共享变量留在寄存器里，标志变量要声明为 <code>volatile</code>，并在发布数据和置标志之间加内存屏障。</li>
+</ul>
+<h3>10.2 纸面算例：启动清零要花多久</h3>
+<div class="calc">假想示例：CM4 的 .bss 共 180 KB，用 32 位写清零  <span class="ev hyp">假想示例</span>
+写次数 = 180 × 1024 ÷ 4 = 46 080 次
+情形 A：在 Mcu_InitClock 之前清零，CPU 时钟仍为 IMO 8 MHz，假设每次写平均 2 个周期
+        → 46 080 × 2 ÷ 8 MHz ≈ 11.5 ms
+情形 B：PLL 切换之后清零，CPU 时钟 120 MHz，同样 2 个周期/次
+        → 46 080 × 2 ÷ 120 MHz ≈ 0.77 ms
+另加 .data 复制（假设 8 KB，读 + 写，每字约 4 个周期）：
+        情形 A ≈ 2048 × 4 ÷ 8 MHz ≈ 1.0 ms；情形 B ≈ 0.07 ms</div>
+<p>每次写的周期数取决于总线、等待周期和代码写法，这里的 2 周期只是为了说明量级。<span class="ev todo">待核实</span>（以实测为准）结论是：C 运行环境初始化通常发生在时钟切换之前，大 RAM 的清零可能占去启动时间的一大块。它影响三件事：上电到 CAN 第一帧的时间是否满足网络管理要求；启动期间看门狗是否会超时（基本 WDT 复位后默认启用，<a href="../chip/c15.html">c15</a>）；SBC 的看门狗是否需要在清零完成前就被喂一次。缓解办法包括：只清零真正需要清零的段，把大缓冲改为 POWER_ON_CLEARED 之外的“使用前由模块自己初始化”的段，或者把一部分清零推迟到时钟切换之后。这些都会改变 MemMap 的段划分，所以启动时间预算应当在规划段的时候一起做。</p>
+<h3>10.3 纸面算例：保护区域的对齐代价</h3>
+<div class="calc">假想示例：SC3 系统中两个非可信 OS 应用的私有数据分别为 3.2 KB 和 9 KB  <span class="ev hyp">假想示例</span>
+MPU 区域须为 2 的幂且按大小对齐：
+  应用 1：3.2 KB → 区域 4 KB，起点 4 KB 对齐，浪费 0.8 KB
+  应用 2：9 KB  → 区域 16 KB，起点 16 KB 对齐，浪费 7 KB
+若改用 Cortex-M4 MPU 的 8 个子区域禁用：16 KB 区域分 8 个 2 KB 子区域，禁用 3 个 → 有效 10 KB，浪费 1 KB
+另需：两个应用各自的栈区域；共享只读区域；外设访问区域 —— 8 个 MPU 区域很快用完</div>
+<p>子区域禁用是 Armv7-M MPU 的特性；OS 实现是否利用它、每个应用占用几个区域，由 OS 供应商决定 <span class="ev todo">待核实</span>。这个算例说明，在支持内存保护的系统里，MemMap 的段划分、链接脚本的对齐和 OS 的 MPU 规划是同一个设计问题，不能分开做。</p>
+
+<h2 id="vendor">十一、标准与供应商、工具链的边界</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">话题</th><th scope="col">标准规定</th><th scope="col">依赖供应商 / 工具链 / 集成者</th></tr></thead><tbody>
+<tr><td>关键字命名</td><td>模板、各部分取值、推荐的段类型</td><td>模块实际使用哪些段（可增加模块专有段）；refinement 的取值</td></tr>
+<tr><td>头文件行为</td><td>选择、撤销定义、顺序检查、if-else 结构</td><td>编译器指令的语法；是否两级映射到项目段</td></tr>
+<tr><td>配置模型</td><td>寻址方式集合、通用映射、专用映射、筛选器</td><td>生成器是否提供额外的校验开关、空头文件生成等选项</td></tr>
+<tr><td>地址分配</td><td>明确不在范围内（§7.1）</td><td>链接脚本：输出段、区域、对齐、复制与清零表</td></tr>
+<tr><td>初始化</td><td>三种策略的语义</td><td>启动代码如何实现，尤其是 POWER_ON_CLEARED 的“冷上电”判断</td></tr>
+<tr><td>硬件保持</td><td>只给出 ECC 与自检的提醒</td><td>芯片规则：CYT2BL 的复位类别、写缓冲、最后 6 KB</td></tr>
+</tbody></table></div>
+<p>迁移工具链时最容易出问题的是第二行和第四行：模块代码与 MemMap 配置不变，但新编译器的段名规则、新链接器的匹配优先级都不同。迁移验收应以“每个保持段、共享段、受保护段在新 map 里的地址与属性”为准，而不是以“能编译通过”为准。</p>
+<h3>11.1 评审清单：拿到一份生成的 MemMap 与链接脚本时问的十个问题</h3>
+<ol>
+<li>每个模块的映射头文件是否覆盖了它在模块描述里声明的全部段（SWS_MemMap_00026）？少一个，模块编译就会走到 <code>#error</code> 或落入默认段。</li>
+<li>头文件是否带顺序检查（00007）和撤销定义（00011）？手写的头文件最容易漏掉这两条。</li>
+<li>链接脚本里，每一个项目段都有匹配规则吗？有没有“兜底”规则会把未知段悄悄收进去？</li>
+<li>专用规则是否写在通用规则之前？保持段、共享段、受保护段是否都有专用规则？</li>
+<li>带初值的段是否都在复制表里，清零的段是否都在清零表里，两张表有没有重叠？</li>
+<li>POWER_ON_CLEARED 段由谁、依据什么判断是否清零？依据是否来自 <code>RES_CAUSE</code> 而不是 SRAM 本身？</li>
+<li>保持段是否在首个 32 KB 块或确定保持的区域内，并避开 SRAM 最后 6 KB？</li>
+<li>启动代码的清零是否用 32 位写？保持数据的更新是否用 32 位写？</li>
+<li>需要 MPU 保护的段是否按 2 的幂对齐和补齐，与 OS 的区域配置一致？</li>
+<li>两个核的链接脚本是否互不重叠，共享区是否只在一侧被初始化？</li>
+</ol>
+<p>这十个问题都可以只靠生成物和 map 文件回答，不需要上板。答不上来的问题，就是验收记录里必须补的证据。</p>
+
+
+<h2 id="lab">十二、动手：关键字生成与保持判定</h2>
+<div class="lab" id="mm-lab">
+<h3>12.1 关键字生成器</h3>
+<p>按 SWS 第 7.2.1 节的模板拼出开始 / 结束关键字，并检查各部分是否适用于所选段类型。<span class="ev hyp">假想示例</span>的去向按第十节的 HB-1 布局给出。</p>
+<div class="lab-row"><label>前缀 <input id="mk-prefix" type="text" value="XX" size="6"></label>
+<label>段类型 <select id="mk-type"><option>VAR</option><option>VAR_FAST</option><option>VAR_SLOW</option><option>INTERNAL_VAR</option><option>VAR_SAVED_ZONE</option><option>CONST_SAVED_RECOVERY_ZONE</option><option>CONST</option><option>CALIB</option><option>CONFIG_DATA</option><option>CODE</option><option>CALLOUT_CODE</option><option>CODE_FAST</option><option>CODE_SLOW</option></select></label>
+<label>配置类别 <select id="mk-cfg"><option>PREBUILD</option><option>POSTBUILD</option></select></label></div>
+<div class="lab-row"><label>初始化策略 <select id="mk-pol"><option>—</option><option selected>CLEARED</option><option>INIT</option><option>POWER_ON_CLEARED</option><option>NO_INIT</option><option>POWER_ON_INIT</option></select></label>
+<label>refinement <input id="mk-ref" type="text" value="" size="10"></label>
+<label>safety <select id="mk-saf"><option>—</option><option>QM</option><option>ASIL_A</option><option>ASIL_B</option><option>ASIL_C</option><option>ASIL_D</option></select></label>
+<label>coreScope <select id="mk-core"><option>—</option><option>GLOBAL</option><option>LOCAL</option></select></label>
+<label>对齐 <select id="mk-align"><option>—</option><option>BOOLEAN</option><option>8</option><option>16</option><option selected>32</option><option>64</option><option>PTR</option><option>UNSPECIFIED</option></select></label>
+<button type="button" id="mk-run">生成并检查</button></div>
+<output id="mk-out" class="lab-out" aria-live="polite">选择各部分后点击“生成并检查”。建议试：CODE 配 CLEARED；VAR 配 POWER_ON_CLEARED 再加 LOCAL；VAR_SAVED_ZONE 不填 refinement。</output>
+<h3>12.2 SRAM 保持判定</h3>
+<div class="lab-row"><label>复位原因 <select id="rt-reset"><option value="POR">POR</option><option value="XRES" selected>XRES（SBC 拉复位）</option><option value="BOD">BOD</option><option value="WDT">基本 WDT</option><option value="HIB">Hibernate 唤醒</option><option value="MCWDT">MCWDT</option><option value="SOFT">软件复位</option><option value="DBG">调试复位</option><option value="FAULT">FAULT</option><option value="CSVHF0">CSV（CLK_HF0）</option><option value="CSVHF">CSV（其他 HF）</option><option value="CSVREF">CSV（参考钟）</option></select></label>
+<label>所在区域 <select id="rt-region"><option value="blk0">SRAM0 首个 32 KB 块</option><option value="sram0">SRAM0 其余部分</option><option value="sram1">SRAM1</option><option value="last6k">SRAM 最后 6 KB</option></select></label>
+<label>最后一次写宽度 <select id="rt-width"><option value="32">32 位</option><option value="8">8 / 16 位</option></select></label>
+<label>复位前确认写缓冲排空 <select id="rt-wb"><option value="0">否</option><option value="1">是</option></select></label>
+<button type="button" id="rt-run">判定</button></div>
+<output id="rt-out" class="lab-out" aria-live="polite">选择条件后点击“判定”。</output>
+<noscript><p>脚本已关闭。纸面版本：VAR 段关键字形如 <code>XX_START_SEC_VAR_CLEARED_32</code>；CODE 段不带初始化策略和对齐；VAR 类只有 CLEARED/INIT 时可带 coreScope；VAR_SAVED_ZONE 必须带 refinement。SRAM 保持：高压类复位（POR、XRES、BOD、OVD、OCD、Hibernate 唤醒、基本 WDT）一律不保持；低压类（MCWDT、软件复位、调试复位、FAULT、非 HF0 的 CSV_HF）在写缓冲排空时保持；CSV_REF 与 CSV_HF0 不保持；最后 6 KB 不保证保持。</p></noscript>
+</div>
+
+<h2 id="debug">十三、排障：症状、证据、下一步</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">症状</th><th scope="col">先看的证据</th><th scope="col">下一步</th></tr></thead><tbody>
+<tr><td>编译报 <code>#error … wrong pragma</code> 或类似</td><td>出错位置前后的 START/STOP 是否成对；中间是否插了其他 <code>#include</code> 或条件编译</td><td>按 SWS_MemMap_00003 恢复五步结构；检查映射头文件是否包含该段（00026）</td></tr>
+<tr><td>某变量在 map 里出现在意料之外的段</td><td>目标文件中它的输入段名；链接脚本里匹配规则的先后顺序</td><td>把专用规则放在通用规则之前；确认头文件确实发出了切换指令</td></tr>
+<tr><td>常量占了 RAM，启动复制变长</td><td>常量是否写在 VAR 段的宏之间</td><td>按 00016 分开代码、变量、常量的包裹</td></tr>
+<tr><td>软件复位后保持数据正确，SBC 复位后错误</td><td>RES_CAUSE 是否为 RESET_XRES</td><td>高压类复位后 SRAM 不保持（D3 表 19-1）；需求改用非易失存储或 SBC 计数</td></tr>
+<tr><td>冷上电后第一次读保持段即报 ECC 故障</td><td>故障结构记录的地址；启动代码判断“冷上电”的依据</td><td>改用 RES_CAUSE 判断；冷上电时先 32 位写清零再读</td></tr>
+<tr><td>软件复位后保持数据偶尔丢最后一次修改</td><td>该数据是否用字节或半字写更新；复位前是否检查写缓冲</td><td>改为 32 位写，或复位前确认 <code>CPUSS_RAMx_STATUS.WB_EMPTY</code></td></tr>
+<tr><td>保持数据放在 SRAM 末尾后偶发乱码</td><td>地址是否落在 0x0807_E800 以上</td><td>移出最后 6 KB（D3 第 255 页）</td></tr>
+<tr><td>DeepSleep 唤醒后某缓冲内容丢失</td><td>该缓冲在 SRAM0 的哪个 32 KB 块或在 SRAM1；睡眠前的保持设置</td><td>按 32 KB 粒度重新归集需要保持的数据</td></tr>
+<tr><td>非可信 OS 应用访问自己的数据也触发内存保护</td><td>该应用数据段的起始地址与大小是否满足 MPU 的 2 的幂对齐</td><td>在链接脚本给该输出段加对齐与补齐；与 OS 区域配置核对（<a href="a09.html">a09</a>）</td></tr>
+<tr><td>换编译器后一切能编译，但运行异常</td><td>新旧 map 中保持段、共享段、受保护段的地址与属性</td><td>逐段比较；检查新工具链的段名规则和链接器匹配优先级</td></tr>
+</tbody></table></div>
+
+<h2 id="quiz">十四、自测</h2>
+<div class="quiz">
+<details><summary>1. MemMap 配置正确，能否说明变量一定在预期地址？</summary><p>不能。SWS §7.1（第 24 页）写明把段分配到地址范围不在 MemMap 的范围内。还要看编译器产生的输入段名、链接脚本的匹配规则与区域，以及启动代码的复制和清零。</p></details>
+<details><summary>2. <code>XX_START_SEC_CODE_LOCAL</code> 与 <code>XX_START_SEC_VAR_POWER_ON_CLEARED_LOCAL_32</code> 哪个不合规？</summary><p>后者。对 VAR 类段，只有初始化策略为 CLEARED 或 INIT 时才允许带 coreScope（第 30 页）；CODE 段允许带 coreScope。</p></details>
+<details><summary>3. 为什么在 HB-1 上不能用 POWER_ON_CLEARED 段统计 SBC 看门狗复位次数？</summary><p>SBC 通过 XRES 复位 MCU，XRES 属于高压类复位，D3 表 19-1 规定这类复位后 SRAM 不保持。启动代码不清零也没用，读到的是不可信内容。</p></details>
+<details><summary>4. 规范为什么提醒 POWER_ON_CLEARED 不能放在带 ECC 的易失存储中？在 CYT2BL 上怎么理解？</summary><p>ECC 存储在电压跌落后校验码失效，硬件或软件必须重新初始化。CYT2BL 的 SRAM 有 SECDED ECC，上电内容未定义，必须先 32 位写；所以保持段只能依赖低压类复位，冷上电时一定要先写后读，并且判断冷上电不能依赖读这个段本身。</p></details>
+<details><summary>5. 用字节写更新保持数据有什么风险？</summary><p>CYT2BL 的部分写经过 SRAM 写缓冲（D3 §10.2）。低压类复位保持 SRAM 的前提是“有序关闭”，即写缓冲已排空（§10.4）。复位前未排空，最后的字节写可能丢失。用 32 位写可避开写缓冲。</p></details>
+<details><summary>6. MemMapGenericMapping 和 MemMapSectionSpecificMapping 应该怎么分工？</summary><p>通用映射按 SwAddrMethod 批量处理同类段，是主体；专用映射只处理少数例外。专用映射越来越多时，通常说明模块描述里的 SwAddrMethod 选择或链接脚本的输出段设计需要调整。</p></details>
+<details><summary>7. 能否用 Mcu_InitRamSection 代替启动代码清零整片 SRAM？</summary><p>不合适。SWS_Mcu_00136 规定它只能在 Mcu_Init 之后调用，而 C 运行环境的复制和清零、栈的使用都发生得更早；CYT2BL 的 SRAM 在上电后必须先用 32 位写初始化才能安全读写。它更适合在运行中重置某个特定区段，并且 McuRamSectionWriteSize 应取 4 的倍数。</p></details>
+<details><summary>8. 链接器没有报错，能否说明所有 MemMap 段都被正确放置？</summary><p>不能。多数链接器对没有专用规则的输入段会按通用规则或默认规则放置而不报错，宽泛规则写在前面时还会“吃掉”专用段。只有逐段核对 map 文件里的地址和属性才算证据。</p></details>
+</div>
+
+<h2 id="sources">十五、来源与边界</h2>
+<p class="source">AUTOSAR CP R22-11：<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_MemoryMapping.pdf">SWS Memory Mapping</a>（§7.1 第 24 页；SWS_MemMap_00038 与对齐第 25–26 页；初始化策略与表 7.1 第 27–28 页；00022/00037/00039/00042 第 29–30 页；表 7.3–7.15 第 32–38 页；00003 第 39 页；00018/00023 与示例 7.2/7.3 第 40 页；00005/00026 第 41 页；00015/00016 与示例 7.4 第 42 页；00007 第 43 页；00011/00013 第 44 页；§7.3.1 第 45–48 页；§10 第 63–74 页）；<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_OS.pdf">SWS OS</a>（§7.7.1 第 64–66 页；OsMemoryMappingCodeLocationRef 第 240 页）；<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_MCUDriver.pdf">SWS MCU Driver</a>（第 26、50–52 页）。</p>
+<p class="source">Infineon：Datasheet 002-28876 Rev.*J 图 2 与注 13（第 21 页）、表 6–11（第 22 页）；Architecture TRM 002-19314 Rev.*J §1.2.1.4、§10.2–10.4（第 159–162 页）、表 19-1 与第 255 页注释。芯片侧更多细节见 <a href="../chip/c03.html">c03</a>、<a href="../chip/c15.html#rescause">c15</a>、<a href="../chip/c17.html">c17</a>；map 文件阅读见 <a href="../minimum/s03.html">s03</a>，镜像与存储见 <a href="../practice/p03.html">p03</a>。</p>
+<p class="source">假想与待核实：HB-1 的内存布局、段名和映射表均为独立构造的假想示例；编译器指令为伪写法。根据 Infineon TRAVEO™ T2G 官方勘误 <strong>Errata [138] &amp; [229]</strong>：ROM Boot 会无条件清零 SRAM 末尾 2 KB、引导固件会覆写末尾 6 KB 中的前 4 KB，且系统调用缓冲落到 SRAM 末尾边界会导致 Flash 写失败——因此<strong>链接脚本须整体避开 SRAM 末尾 6 KB</strong><span class="ev ds">原厂勘误</span>。“快代码复制到 SRAM 执行”的收益需按实际总线与缓存评估。实际工程以所用工具链手册、MemMap 生成器说明和最终 map 文件为准。</p>
+
+<div class="pager"><a href="a07.html">← 密码与 HSM</a><a class="nx" href="a09.html">OS、中断与临界区 →</a></div></main></div></body></html>

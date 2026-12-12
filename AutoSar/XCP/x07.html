@@ -1,0 +1,1150 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta name="robots" content="noindex, nofollow">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>x07 · ECU 刷写 PGM 与内存布局 | XCP 从零到大神</title>
+  <link rel="stylesheet" href="assets/xcp.css">
+  <script src="assets/xcp-stage.js"></script>
+  <script src="assets/xcp-labs.js"></script>
+  <script src="assets/xcp-nav.js" defer></script>
+</head>
+<body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+  <div class="brand"><span class="dot"></span>XCP 从零到大神</div>
+  <div class="spacer"></div>
+  <button type="button" class="top-btn" data-open-search>🔍 搜索 (/)</button>
+  <label for="navChk" class="nav-btn">☰ 目录</label>
+  <a class="top-btn" href="index.html">⌂ 总目录</a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+  <aside id="sidebar" aria-label="XCP 教程目录">
+    <div class="vol-h">XCP 从零到大神 · 15 章</div>
+    <ol>
+      <li><a href="index.html"><span class="no">目录</span><span>全书总目录与学习路线</span></a></li>
+      <li><a href="x00.html"><span class="no">x00</span><span>XCP 是什么：3 分钟直觉入门</span></a></li>
+      <li><a href="x01.html"><span class="no">x01</span><span>汽车标定与测量全景</span></a></li>
+      <li><a href="x02.html"><span class="no">x02</span><span>XCP 协议基石与报文帧解剖</span></a></li>
+      <li><a href="x03.html"><span class="no">x03</span><span>主从握手、连接与保护解锁</span></a></li>
+      <li><a href="x04.html"><span class="no">x04</span><span>在线测量：Polling vs DAQ vs STIM</span></a></li>
+      <li><a href="x05.html"><span class="no">x05</span><span>在线标定与页切换 CAL / PAG</span></a></li>
+      <li><a href="x06.html"><span class="no">x06</span><span>硬件 Overlay 原理与实战</span></a></li>
+      <li><a href="x07.html" class="active" aria-current="page"><span class="no">x07</span><span>ECU 刷写 PGM 与内存布局</span></a></li>
+      <li><a href="x08.html"><span class="no">x08</span><span>A2L 描述文件深度解析</span></a></li>
+      <li><a href="x09.html"><span class="no">x09</span><span>传输层详解：CAN/CAN-FD 与以太网</span></a></li>
+      <li><a href="x10.html"><span class="no">x10</span><span>AUTOSAR BSW 中的 XCP 栈</span></a></li>
+      <li><a href="x11.html"><span class="no">x11</span><span>上位机实战：CANape 与自建客户端</span></a></li>
+      <li><a href="x12.html"><span class="no">x12</span><span>高频踩坑、故障诊断与量产边界</span></a></li>
+      <li><a href="x13.html"><span class="no">x13</span><span>参考资料与官网索引</span></a></li>
+      <li><a href="x14.html"><span class="no">x14</span><span>XCP 命令大字典（全 62 条）</span></a></li>
+    </ol>
+  </aside>
+  <main class="doc">
+    <div class="doc-kicker">x07 · 闪存编程（PGM）</div>
+    <h1>ECU 刷写 <em>PGM</em> 与内存布局</h1>
+    <div class="doc-meta">
+      <span class="meta-pill">先修：x03, x05</span>
+      <span class="meta-pill">依据：ASAM MCD-1 XCP §7.5.5 [R1]</span>
+      <span class="meta-pill">含 2 个交互实验 + 3 张 PlantUML 图 + 3 组字节级 Trace</span>
+    </div>
+    <p class="lede">
+      在研发台架上，把标定好的数据永久写进 PFlash、或者顺手更新一版控制算法镜像，除了走传统的 UDS (ISO 14229) Bootloader，也可以直接用 XCP 的 <strong>PGM（Programming）</strong> 功能组——用同一根线、同一个上位机完成“测、调、烧”闭环。本章以虚构工程 <strong>VZC-1</strong>（CAN 请求 ID <code>0x7A0</code>、响应 ID <code>0x7A1</code>，64 KB 标定区起始于 <code>0x80080000</code>）为样板，把 11 条 PGM 命令、扇区擦写约束、页缓存拼装、<code>n=0</code> 尾页刷盘、校验与复位逐条讲透，并给出耗时手算、字节级 Trace、Slave 端 C 骨架、Master 端脚本和 12 条以上的故障排障矩阵。
+    </p>
+
+    <div class="callout ref">
+      <div class="callout-title">本章学习目标</div>
+      <div>
+        ① 能背出 11 条 PGM 命令的 PID 与参数布局；② 能读懂 <code>GET_PGM_PROCESSOR_INFO</code> 与 <code>GET_SECTOR_INFO</code> 的位域并据此规划擦写顺序；③ 能手算 CAN 8B 与 CAN-FD 64B 下的总刷写耗时；④ 能解释 <code>n=0</code> 为何不可省略；⑤ 能在 Slave 端用 C 实现带保活的 PGM 状态机；⑥ 能在“XCP PGM / UDS 0x34-0x37”之间做出有安全依据的选型。
+      </div>
+    </div>
+
+    <h2 id="cmd-map">命令全景：11 条 PGM 命令按 PID 从 0xD2 递减到 0xC8</h2>
+    <p>PGM 组共 11 条命令，PID 从 <code>0xD2</code> 连续递减到 <code>0xC8</code>，其中只有 <code>PROGRAM_START</code>、<code>PROGRAM_CLEAR</code>、<code>PROGRAM</code>、<code>PROGRAM_RESET</code> 四条是强制实现（mandatory），其余为可选（optional）。完整字段定义见 <a href="x14.html#grp-PGM">x14 命令大字典 · PGM 组</a>。</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>PID</th><th>命令</th><th>支持</th><th>一句话职责</th><th>典型响应</th></tr></thead>
+        <tbody>
+          <tr><td><code>0xD2</code></td><td><a href="x14.html#cmd-PROGRAM_START">PROGRAM_START</a></td><td>强制</td><td>宣告进入编程会话，返回 PGM 专用通信参数</td><td><code>FF 00 mode CTO BS ST Q</code></td></tr>
+          <tr><td><code>0xD1</code></td><td><a href="x14.html#cmd-PROGRAM_CLEAR">PROGRAM_CLEAR</a></td><td>强制</td><td>擦除 MTA 起始的区间（绝对）或功能区（功能模式）</td><td><code>FF</code>，期间可发 <code>FD 05</code></td></tr>
+          <tr><td><code>0xD0</code></td><td><a href="x14.html#cmd-PROGRAM">PROGRAM</a></td><td>强制</td><td>写入数据块首包；<code>n=0</code> 表示段结束并刷出尾页</td><td><code>FF</code></td></tr>
+          <tr><td><code>0xCF</code></td><td><a href="x14.html#cmd-PROGRAM_RESET">PROGRAM_RESET</a></td><td>强制</td><td>结束编程会话并触发复位</td><td><code>FF</code>（可无）</td></tr>
+          <tr><td><code>0xCE</code></td><td><a href="x14.html#cmd-GET_PGM_PROCESSOR_INFO">GET_PGM_PROCESSOR_INFO</a></td><td>可选</td><td>查询 PGM 全局属性与扇区总数</td><td><code>FF props max_sector</code></td></tr>
+          <tr><td><code>0xCD</code></td><td><a href="x14.html#cmd-GET_SECTOR_INFO">GET_SECTOR_INFO</a></td><td>可选</td><td>按 mode 0/1/2 查询扇区地址、长度、序号、名称</td><td><code>FF clr prg method info32</code></td></tr>
+          <tr><td><code>0xCC</code></td><td><a href="x14.html#cmd-PROGRAM_PREPARE">PROGRAM_PREPARE</a></td><td>可选</td><td>声明将向 RAM 下载 Flash 驱动，给出代码长度</td><td><code>FF</code></td></tr>
+          <tr><td><code>0xCB</code></td><td><a href="x14.html#cmd-PROGRAM_FORMAT">PROGRAM_FORMAT</a></td><td>可选</td><td>声明压缩/加密/顺序/寻址方式</td><td><code>FF</code></td></tr>
+          <tr><td><code>0xCA</code></td><td><a href="x14.html#cmd-PROGRAM_NEXT">PROGRAM_NEXT</a></td><td>可选</td><td>Block Mode 后续包，带“剩余元素数”防丢包</td><td>仅末包回 <code>FF</code></td></tr>
+          <tr><td><code>0xC9</code></td><td><a href="x14.html#cmd-PROGRAM_MAX">PROGRAM_MAX</a></td><td>可选</td><td>满帧固定长度写入（省一个长度字节）</td><td><code>FF</code></td></tr>
+          <tr><td><code>0xC8</code></td><td><a href="x14.html#cmd-PROGRAM_VERIFY">PROGRAM_VERIFY</a></td><td>可选</td><td>内部校验例程或下发 CRC 校验值比对</td><td><code>FF</code> 或 <code>FE 32</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="xcp-vs-uds">XCP PGM vs UDS Bootloader：工程上怎么选？</h2>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>维度</th><th>XCP PGM（0xD2..0xC8）</th><th>UDS Bootloader（0x34/0x36/0x37）</th></tr></thead>
+        <tbody>
+          <tr><td><strong>核心定位</strong></td><td>研发/台架快速刷写标定区或整包，无缝衔接 CANape</td><td>量产售后/产线标准化刷写（安全签名、FOTA 主路径）</td></tr>
+          <tr><td><strong>典型限制</strong></td><td>依赖 ECU 先进入 Boot/RAM Flash Driver；<code>t4/t5</code> 擦写耗时较长时需从站靠 <code>ERR_CMD_BUSY (0x10)</code> 或 <code>EV_CMD_PENDING (0xFD 0x05)</code> 异步续命</td><td>需切诊断会话 <code>0x10 02</code>、停控车通信、独立于 A2L</td></tr>
+          <tr><td><strong>量产配置常见做法</strong></td><td>像 VZC-1 这类量产域控制器通常<strong>关闭 PGM</strong>（资源位 bit4 = 0），只用 CAL/PAG + DAQ，整包刷写统一走 UDS</td><td>全车厂产线 &amp; OTA 统一规范</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 id="uds-deep">深度对比：一次完整刷写，两套协议各走了哪些步骤</h3>
+    <p>只比较“定位”太浅，真正的差异藏在流程细节里。下表把同一次“擦除→写入→校验→复位”在两种协议里的对应关系逐项展开：</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>阶段</th><th>XCP PGM</th><th>UDS（ISO 14229 / 15765）</th><th>差异点评</th></tr></thead>
+        <tbody>
+          <tr><td>会话建立</td><td><code>CONNECT</code> + <a href="x14.html#cmd-GET_SEED">GET_SEED</a>/<a href="x14.html#cmd-UNLOCK">UNLOCK</a> 解锁资源 <code>0x10</code></td><td><code>10 02</code> 编程会话 + <code>27 01/02</code> 安全访问</td><td>XCP 按“资源位”粒度保护；UDS 按“安全等级”粒度保护</td></tr>
+          <tr><td>通信参数</td><td><a href="x14.html#cmd-PROGRAM_START">PROGRAM_START</a> 返回 <code>MAX_CTO_PGM / MAX_BS_PGM / MIN_ST_PGM</code></td><td><code>0x34</code> 响应给出 <code>maxNumberOfBlockLength</code></td><td>XCP 额外有块内最小间隔 <code>MIN_ST</code>，UDS 靠 <code>0x36</code> 逐块应答流控</td></tr>
+          <tr><td>擦除</td><td><a href="x14.html#cmd-PROGRAM_CLEAR">PROGRAM_CLEAR</a>（地址区间或功能位图）</td><td><code>31 01 FF 00</code> EraseMemory 例程（OEM 自定义）</td><td>XCP 擦除有标准语义；UDS 擦除例程 ID 与参数完全是 OEM 私有约定</td></tr>
+          <tr><td>数据传输</td><td><a href="x14.html#cmd-PROGRAM">PROGRAM</a> + <a href="x14.html#cmd-PROGRAM_NEXT">PROGRAM_NEXT</a> 块模式；<code>n=0</code> 收尾</td><td><code>34</code> RequestDownload → 多次 <code>36</code> TransferData（带 blockSequenceCounter）→ <code>37</code> TransferExit</td><td>UDS 以 <code>37</code> 显式结束传输；XCP 以 <code>PROGRAM n=0</code> 结束段</td></tr>
+          <tr><td>完整性</td><td><a href="x14.html#cmd-PROGRAM_VERIFY">PROGRAM_VERIFY</a>（4 字节校验值或内部例程）</td><td><code>31 01 02 02</code> CheckMemory / 依赖性检查 + 签名验签</td><td>XCP 仅 32 位校验值，无标准签名容器</td></tr>
+          <tr><td>复位</td><td><a href="x14.html#cmd-PROGRAM_RESET">PROGRAM_RESET</a></td><td><code>11 01</code> ECUReset</td><td>两者都允许“来不及回应就复位”</td></tr>
+          <tr><td>工具链</td><td>与 A2L、DAQ、CAL 同一连接，CANape 一键</td><td>需要独立刷写工具、ODX/PDX 或 OEM 刷写脚本</td><td>XCP 对研发友好，UDS 对流程管控友好</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 id="select-boundary">选型与安全边界</h3>
+    <ul>
+      <li><strong>研发台架（推荐 XCP PGM）</strong>：每天十几次迭代，目标是秒级把标定镜像或小段算法烧入。Seed&amp;Key 解锁 + CANape 直烧足够，且标定区（如 VZC-1 的 64 KB <code>0x80080000</code>）可以只擦写该区，不动应用代码。</li>
+      <li><strong>产线（必须 UDS）</strong>：需要工位级追溯（刷写日志、版本号、软件/硬件兼容性矩阵），需要 <code>31 01 FF 01</code> 依赖性检查，需要节拍可控与统一的工装。XCP PGM 缺乏这些通用机制。</li>
+      <li><strong>OTA / 售后（必须 UDS + 签名）</strong>：固件必须带非对称签名并由 HSM 验签，且必须有防回滚计数器与 A/B 回退；XCP <code>PROGRAM_VERIFY</code> 的 32 位值只能证明“传输没出错”，不能证明“来源可信”。</li>
+      <li><strong>安全边界</strong>：量产版本应当 <code>XcpSupportForPgm = FALSE</code>（资源位 bit4=0），并在 Boot 中同样关闭 XCP PGM 入口。研发版本的 PGM 解锁算法也应与量产不同，避免“研发 Key 泄漏即可刷量产车”。</li>
+    </ul>
+
+    <h2 id="pgm-flow">PGM 严格状态机：7 步不允许跳步</h2>
+    <figure class="puml-fig">
+      <div class="fig-head">
+        <span>图 7-1 · XCP PGM Flash 编程完整流程与状态机</span>
+        <span>diagrams/07_pgm_flash_flow.svg</span>
+      </div>
+      <div class="fig-scroll">
+        <img src="diagrams/07_pgm_flash_flow.svg" alt="XCP PGM 刷写流程图">
+      </div>
+      <figcaption>若未解锁 PGM 资源就发 PROGRAM_START，必收 ERR_ACCESS_LOCKED (0x25)；若跳过 CLEAR 直接 PROGRAM，必收 ERR_SEQUENCE (0x29)。</figcaption>
+    </figure>
+
+    <ol>
+      <li><a href="x14.html#cmd-GET_PGM_PROCESSOR_INFO"><code>GET_PGM_PROCESSOR_INFO (0xCE)</code></a> + <a href="x14.html#cmd-GET_SECTOR_INFO"><code>GET_SECTOR_INFO (0xCD)</code></a>：先问清有几个 Flash 扇区、每块扇区起始地址与擦除大小（例如 PFlash 扇区按 16 KB 对齐）。</li>
+      <li><a href="x14.html#cmd-PROGRAM_PREPARE"><code>PROGRAM_PREPARE (0xCC)</code></a>（可选）：把加密/压缩的 Flash Driver 下载到 RAM（注意：Flash 擦写时 CPU 不能从同一块正在擦除的 Bank 取指令执行，代码必须搬到 RAM/PSPR 跑）。</li>
+      <li><a href="x14.html#cmd-PROGRAM_START"><code>PROGRAM_START (0xD2)</code></a>：正式进入编程态——此时从站往往停止普通 DAQ、关闭看门狗或切到 Boot 态，并反馈编程专用 <code>MAX_CTO_PGM</code> 与 <code>MAX_BS_PGM</code>。</li>
+      <li><a href="x14.html#cmd-SET_MTA"><code>SET_MTA (0xF6)</code></a> + <a href="x14.html#cmd-PROGRAM_CLEAR"><code>PROGRAM_CLEAR (0xD1)</code></a>：按扇区边界擦除目标 PFlash 区间（11 条 PGM 命令按 PID 从 <code>0xD2</code> 连续递减到 <code>0xC8</code>，详见 <a href="x14.html#grp-PGM">x14 命令大字典</a>）。</li>
+      <li><a href="x14.html#cmd-PROGRAM"><code>PROGRAM (0xD0)</code></a> + <a href="x14.html#cmd-PROGRAM_NEXT"><code>PROGRAM_NEXT (0xCA)</code></a>：按 Block Mode 写入新固件，注意末尾<strong>必须补齐 Flash 最小编程页（如 8B/32B ECC 对齐）</strong>，并以 <code>PROGRAM (n=0)</code> 收尾。</li>
+      <li><a href="x14.html#cmd-PROGRAM_VERIFY"><code>PROGRAM_VERIFY (0xC8)</code></a>：按 CRC16/CRC32 校验写入后的数据是否完全一致。</li>
+      <li><a href="x14.html#cmd-PROGRAM_RESET"><code>PROGRAM_RESET (0xCF)</code></a>：退出编程态并触发软复位，新程序启动（注意从站可能先复位来不及回 <code>0xFF</code>，上位机需主动重连）。</li>
+    </ol>
+
+    <figure class="puml-fig">
+      <div class="fig-head">
+        <span>图 7-2 · PGM 状态机与扇区 ClearSeq / ProgSeq 擦写约束</span>
+        <span>diagrams/x07_pgm_state_and_sectors.svg</span>
+      </div>
+      <div class="fig-scroll">
+        <img src="diagrams/x07_pgm_state_and_sectors.svg" alt="PGM 状态机与扇区擦写约束">
+      </div>
+      <figcaption>从 LOCKED 到 REBOOT 的主链是线性的；唯一的“回头路”是 VERIFY_FAIL → ERASED，意味着校验失败后必须整段重擦重刷，不允许直接复位运行。右侧规划表给出 VZC-1 的扇区示例（扇区号、起始地址、长度、ClearSeq、ProgSeq）。</figcaption>
+    </figure>
+
+    <h2 id="cmd-deep">十一条命令逐条精讲（字节级）</h2>
+
+    <h3 id="d-info">1. GET_PGM_PROCESSOR_INFO (0xCE)：PGM_PROPERTIES 逐位解读</h3>
+    <p>请求仅 1 字节 <code>CE</code>。响应共 3 字节：<code>FF</code> + <code>PGM_PROPERTIES</code> + <code>MAX_SECTOR</code>。<code>PGM_PROPERTIES</code> 的每一位决定了后续流程是否必须发 <a href="x14.html#cmd-PROGRAM_FORMAT"><code>PROGRAM_FORMAT</code></a>、是否允许乱序擦写等，是整个刷写脚本的“分支开关”。</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>位</th><th>名称</th><th>含义（1 的情况）</th><th>对主站的影响</th></tr></thead>
+        <tbody>
+          <tr><td>bit0</td><td><code>PGM_ACCESS_TYPE: ABSOLUTE_ACCESS_MODE</code></td><td>支持按物理地址 + 长度的绝对模式</td><td>可用 <code>SET_MTA</code> + <code>PROGRAM_CLEAR(mode=0)</code></td></tr>
+          <tr><td>bit1</td><td><code>FUNCTIONAL_ACCESS_MODE</code></td><td>支持按“功能块序号”访问，MTA 作块序列计数器</td><td>可用 <code>PROGRAM_CLEAR(mode=1)</code> 按位图擦标定/代码区</td></tr>
+          <tr><td>bit3:2</td><td><code>COMPRESSION_SUPPORTED / REQUIRED</code></td><td>支持 / 强制要求压缩</td><td>REQUIRED 时必须先 <code>PROGRAM_FORMAT</code> 指定压缩算法，否则 <code>PROGRAM</code> 返回 <code>ERR_SEQUENCE</code></td></tr>
+          <tr><td>bit5:4</td><td><code>ENCRYPTION_SUPPORTED / REQUIRED</code></td><td>支持 / 强制要求加密</td><td>同上，需 <code>PROGRAM_FORMAT</code> 声明加密方法（如 0x81 厂商自定义）</td></tr>
+          <tr><td>bit7:6</td><td><code>NON_SEQ_PGM_SUPPORTED / REQUIRED</code></td><td>支持 / 强制非顺序编程</td><td>表示可以不按地址递增编程；与 ProgSeq、<code>NON_SEQ_ERASE</code> 能力一并在 <code>PROGRAM_FORMAT</code> 的 Programming Method 中体现</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p><strong>关于 NON_SEQ_ERASE 与 FIXED_KEY：</strong>在 V1.3 之后的实现与 A2L <code>PGM</code> 节描述中，常以 <code>NON_SEQ_ERASE</code>（允许不按 ClearSeq 升序擦除）、<code>NON_SEQ_PGM</code>（允许不按 ProgSeq 升序编程）、<code>FIXED_KEY</code>（Seed&amp;Key 使用固定密钥，仅限研发）三个属性来描述从站在“顺序宽容度”和“解锁强度”上的能力。本书 <code>xcp_commands.yaml</code> 的位图按“SUP/REQ 成对”表达，工程上<strong>以 A2L <code>IF_DATA XCP</code> 的 <code>PGM</code> 块与实测响应为准</strong>：</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>属性</th><th>设为 1 时的工程含义</th><th>典型取值与场景</th></tr></thead>
+        <tbody>
+          <tr><td><code>ABSOLUTE</code></td><td>以物理地址刷写</td><td>几乎所有 MCU 实现都置 1</td></tr>
+          <tr><td><code>FUNCTIONAL</code></td><td>以功能块（标定/代码/NVRAM）刷写</td><td>适用于不愿暴露物理扇区布局的厂商 Boot</td></tr>
+          <tr><td><code>COMPRESSION</code></td><td>可发压缩流，从站 RAM 解压</td><td>总线带宽紧张时降低传输量，但 RAM 开销大</td></tr>
+          <tr><td><code>ENCRYPTION</code></td><td>数据流加密，需解密器</td><td>防止台架抓包得到明文镜像</td></tr>
+          <tr><td><code>NON_SEQ_ERASE</code></td><td>擦除不强制 ClearSeq 升序</td><td>置 0 时必须严格按序；置 1 可按需擦写局部扇区</td></tr>
+          <tr><td><code>NON_SEQ_PGM</code></td><td>编程不强制 ProgSeq/地址升序</td><td>置 0 时地址必须单调递增；置 1 才允许先写高地址再写低地址</td></tr>
+          <tr><td><code>FIXED_KEY</code></td><td>解锁密钥固定</td><td>仅研发；量产绝不允许</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>VZC-1 在 Boot 阶段的典型响应是 <code>FF 01 04</code>：仅绝对模式、无压缩加密、4 个可刷扇区。</p>
+
+    <h3 id="d-sector">2. GET_SECTOR_INFO (0xCD)：ClearSeq / ProgSeq / Sector Addr / Len / Method / Name</h3>
+    <p>请求 3 字节：<code>CD mode sector_no</code>。<code>mode</code> 的三种取值决定了返回的是什么：</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>mode</th><th>返回</th><th>响应布局</th><th>VZC-1 示例（Sec0 = 标定区）</th></tr></thead>
+        <tbody>
+          <tr><td><code>0</code></td><td>扇区起始地址</td><td><code>FF ClearSeq ProgSeq Method Addr32(LE)</code></td><td><code>FF 00 01 00 00 00 08 80</code>（地址 <code>0x80080000</code>）</td></tr>
+          <tr><td><code>1</code></td><td>扇区长度（字节）</td><td><code>FF ClearSeq ProgSeq Method Len32(LE)</code></td><td><code>FF 00 01 00 00 00 01 00</code>（长度 64 KB = <code>0x00010000</code>）</td></tr>
+          <tr><td><code>2</code></td><td>扇区名称长度，并把 MTA 指向名称串</td><td><code>FF NameLen</code>，随后用 <a href="x14.html#cmd-UPLOAD">UPLOAD</a> 取名称</td><td><code>FF 04</code> → <code>UPLOAD 04</code> → <code>FF 43 41 4C 30</code>（“CAL0”）</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <ul>
+      <li><strong>ClearSeq</strong>（擦除序号）：规定多扇区联合擦除时的先后顺序，从小到大依次擦，不得倒序。典型原因：某扇区存放“有效标志位”，必须最后擦，否则中途掉电会让 Boot 误判应用有效。</li>
+      <li><strong>ProgSeq</strong>（编程序号）：规定多扇区联合编程的先后顺序。与 ClearSeq 可以不同——VZC-1 例中 Sec1（应用）ProgSeq=0 先写，Sec0（标定）ProgSeq=1 后写。</li>
+      <li><strong>PgmMethod</strong>（编程方法）：<code>0</code> 表示顺序编程，<code>0x80..0xFF</code> 厂商自定义。</li>
+      <li><strong>SECTOR_NUMBER</strong>：范围 <code>[0 .. MAX_SECTOR-1]</code>；越界回 <code>ERR_OUT_OF_RANGE (0x22)</code>。</li>
+    </ul>
+    <p>主站应当对 <code>0..MAX_SECTOR-1</code> 每个扇区各发 mode 0 与 mode 1 共两次请求，建立“扇区表”，再依据表计算擦写序列，避免对未对齐区间发擦除。</p>
+
+    <h3 id="d-start">3. PROGRAM_START (0xD2)：MAX_CTO_PGM / MAX_BS_PGM / MIN_ST_PGM</h3>
+    <p>请求仅 <code>D2</code>。响应 7 字节：</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>字节</th><th>字段</th><th>说明</th><th>VZC-1 示例</th></tr></thead>
+        <tbody>
+          <tr><td>0</td><td>PID</td><td>正响应 <code>0xFF</code></td><td><code>FF</code></td></tr>
+          <tr><td>1</td><td>Reserved</td><td>0x00</td><td><code>00</code></td></tr>
+          <tr><td>2</td><td><code>COMM_MODE_PGM</code></td><td>bit0 MASTER_BLOCK_MODE，bit1 INTERLEAVED，bit6 SLAVE_BLOCK_MODE</td><td><code>01</code>（主站块模式）</td></tr>
+          <tr><td>3</td><td><code>MAX_CTO_PGM</code></td><td>编程期间一条命令的最大字节数，可大于普通 <code>MAX_CTO</code></td><td><code>08</code>（CAN）/<code>40</code>（CAN-FD）</td></tr>
+          <tr><td>4</td><td><code>MAX_BS_PGM</code></td><td>块模式下连续命令包的最大个数（一块最多几帧）</td><td><code>10</code>（16 帧）</td></tr>
+          <tr><td>5</td><td><code>MIN_ST_PGM</code></td><td>块内相邻命令包的最小间隔，单位 100 µs</td><td><code>02</code>（0.2 ms）</td></tr>
+          <tr><td>6</td><td><code>QUEUE_SIZE_PGM</code></td><td>Interleaved 模式下可缓存的未应答命令数</td><td><code>00</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>从站收到 <code>PROGRAM_START</code> 之后应当：①停掉所有 DAQ/STIM（若有 DAQ 正在运行，可回 <code>ERR_DAQ_ACTIVE (0x11)</code> 要求先停）；②关闭或接管看门狗；③挂起所有可能访问 Flash 的后台任务（NVM 写、诊断读）；④在非安全车辆状态（行驶中）直接回 <code>ERR_GENERIC (0x31)</code> 拒绝。此后所有非 PGM 类命令几乎都返回 <code>ERR_PGM_ACTIVE (0x12)</code>，只有 <a href="x14.html#cmd-SET_MTA">SET_MTA</a>、<a href="x14.html#cmd-UPLOAD">UPLOAD</a>、<a href="x14.html#cmd-BUILD_CHECKSUM">BUILD_CHECKSUM</a> 等少数命令被放行。</p>
+
+    <h3 id="d-prepare">4. PROGRAM_PREPARE (0xCC)：RAM 注入 Flash Driver 防砖原理</h3>
+    <p>车规 MCU 的 PFlash 擦写必须遵守“Read-While-Write 限制”：正在擦除/编程的 Bank 上，CPU 取指和数据读都会被总线锁死。因此擦写算法要么固化在不可擦的 Boot ROM 中，要么运行时下载到 RAM。出于安全考虑，高安全 ECU 往往<strong>不在出厂固件里固化擦写函数</strong>——否则攻击者即使不掌握 Key，只要能“跳到”这个函数就能擦除整颗芯片。因此采取“按需注入”方案：</p>
+    <ol>
+      <li><a href="x14.html#cmd-SET_MTA">SET_MTA</a> 指向 RAM 驱动存放区（VZC-1 虚构为 <code>RAM_DRV</code>）；</li>
+      <li><a href="x14.html#cmd-PROGRAM_PREPARE">PROGRAM_PREPARE</a> 通知驱动长度 <code>Codesize</code>（字节 2..3，小端），从站此时校验长度不超 RAM 区、并打开该区的可执行权限；</li>
+      <li>多次 <a href="x14.html#cmd-DOWNLOAD">DOWNLOAD</a> 写入驱动镜像；</li>
+      <li>再次 <code>SET_MTA</code> 指向驱动入口（规范要求）；</li>
+      <li><code>PROGRAM_START</code>：从站校验驱动（长度、签名/哈希），把控制流切换到 RAM 驱动。</li>
+    </ol>
+    <p><strong>防砖价值：</strong>(a) 擦写代码不常驻，攻击面小；(b) 驱动可随 Flash 控制器版本更换而更新，Bootloader 本体永远不用动，而 Bootloader 一旦写坏才是真正的“变砖”；(c) 驱动在 RAM，掉电即消失，不存在“驱动本身被擦除”的悖论；(d) 驱动运行前经过完整性校验，防止被注入恶意驱动。</p>
+
+    <h3 id="d-clear">5. PROGRAM_CLEAR (0xD1)：擦除耗时 t4 与 EV_CMD_PENDING 保活</h3>
+    <p>请求 8 字节：<code>D1 mode 00 00 range32</code>。<code>mode=0</code> 绝对模式：从当前 MTA 起擦除 <code>range</code> 字节（必须覆盖整个物理扇区边界）；<code>mode=1</code> 功能模式：<code>range</code> 为位图（bit0 标定区、bit1 代码区、bit2 NVRAM、bit8..31 用户自定义）。</p>
+    <p>擦除是整个流程最慢的环节：典型 64 KB 扇区 100~400 ms，256 KB 扇区可达 1~2 s，大扇区多扇区连续擦除可累积到数十秒。XCP 对此有两层机制：</p>
+    <ul>
+      <li><strong>超时参数</strong>：A2L 与 CANape 配置中的 <code>t4</code> 针对 <code>PROGRAM_CLEAR</code>（擦除超时）、<code>t5</code> 针对 <code>PROGRAM</code>/<code>PROGRAM_RESET</code>（编程超时）。主站对这两类命令要使用“长超时”，不能套用普通 <code>t1</code>（如 1 s）。</li>
+      <li><strong>保活事件</strong>：Slave 在擦除期间每 50~200 ms 主动发送 <code>FD 05</code>（EV 包，<code>EV_CMD_PENDING</code>），告知主站“我还在处理，请重置超时计时器”。主站收到后重新计时，直到收到最终 <code>FF</code> 或 <code>FE</code>。也可以在从站不支持异步事件时回 <code>ERR_CMD_BUSY (0x10)</code> 让主站等 <code>t7</code> 后重试。</li>
+    </ul>
+    <p>擦除期间看门狗必须有人喂：要么看门狗在 <code>PROGRAM_START</code> 时被放宽/暂停，要么在擦除“让步点”（见第 10 节 C 骨架）里喂。</p>
+
+    <h3 id="d-format">6. PROGRAM_FORMAT (0xCB)</h3>
+    <p>请求 5 字节：<code>CB comp enc seq access</code>。comp=<code>00</code> 无压缩；enc=<code>00</code> 无加密；seq=<code>00</code> 顺序编程；access=<code>00</code> 绝对、<code>01</code> 功能。<code>0x80..0xFF</code> 为厂商自定义算法号。每次 <code>SET_MTA</code> 切换段都会打断当前格式上下文，需要重发。若 <code>PGM_PROPERTIES</code> 指示加密/压缩为 REQUIRED 而主站忘发，<code>PROGRAM</code> 会回 <code>ERR_SEQUENCE (0x29)</code>。</p>
+
+    <h3 id="d-program">7. PROGRAM (0xD0) / PROGRAM_NEXT (0xCA) / PROGRAM_MAX (0xC9)</h3>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>命令</th><th>布局（AG=1）</th><th>CAN 8B 单帧数据量</th><th>CAN-FD 64B 单帧数据量</th><th>应答规则</th></tr></thead>
+        <tbody>
+          <tr><td><a href="x14.html#cmd-PROGRAM">PROGRAM</a></td><td><code>D0 n data[n]</code></td><td>6 B</td><td>62 B</td><td>非块模式每帧回 <code>FF</code>；块模式仅最后一包回</td></tr>
+          <tr><td><a href="x14.html#cmd-PROGRAM_NEXT">PROGRAM_NEXT</a></td><td><code>CA remain data[]</code></td><td>6 B</td><td>62 B</td><td>剩余元素数不符立即回 <code>FE 29 &lt;期望剩余数&gt;</code></td></tr>
+          <tr><td><a href="x14.html#cmd-PROGRAM_MAX">PROGRAM_MAX</a></td><td><code>C9 data[MAX_CTO-1]</code></td><td>7 B</td><td>63 B</td><td>每帧回 <code>FF</code>，不可与 PROGRAM/NEXT 块混用</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p><strong>块模式细节：</strong>想写 <code>n</code> 个元素而一帧装不下时，第一帧用 <code>PROGRAM</code>（<code>n</code> 为总元素数），后续用 <code>PROGRAM_NEXT</code>（<code>remain</code> 为“含本帧在内还剩多少元素”）。以 <code>n=24</code>、每帧 6 B 为例：<code>D0 18</code>（总 24）→ <code>CA 12</code>（剩 18）→ <code>CA 0C</code>（剩 12）→ <code>CA 06</code>（剩 6）。Slave 仅在最后一帧处理完后回 <code>FF</code>；中途发现序号不符则立刻回 <code>FE 29</code> 并附带它期望的剩余数，主站据此从正确位置重发这一块。<code>MAX_BS_PGM</code> 限制一块最多多少个命令包，<code>MIN_ST_PGM</code> 限制包间最小间隔（单位 100 µs，给 Flash 页编程留出时间）。</p>
+
+    <h3 id="d-n0">8. PROGRAM(n=0)：强制刷出尾部不满一页的缓存</h3>
+    <p>Flash 只能整页（或整 ECC 编程粒度）编程，而 XCP 数据帧大小（6 B/62 B）与 Flash 页（如 256 B）通常不整除。因此 Slave 内部维护一块“页缓存”：数据到来先拼进缓存，凑满一页才触发硬件编程。当最后一段数据不足一页时，缓存里残留的字节<strong>不会自动落盘</strong>。<code>PROGRAM</code> 的 <code>n=0</code>（帧为 <code>D0 00</code>）就是规范定义的“本段结束”信号：Slave 收到后把缓存里剩余字节以 <code>0xFF</code> 补满一页，执行最后一次页编程，再回 <code>FF</code>。</p>
+    <ul>
+      <li><strong>忘发 n=0</strong>：尾部几十字节只存在 RAM 里，Flash 对应区域仍是 <code>0xFF</code>；后续 <code>PROGRAM_VERIFY</code> 必然失败，更隐蔽的是若跳过校验直接复位，固件会在最后一个函数处崩溃。</li>
+      <li><strong>每段一次</strong>：切换 <code>SET_MTA</code> 到下一个不连续段之前，必须先对当前段发一次 <code>n=0</code>，否则两段的尾部会被拼进同一个页缓存里写到错误地址。</li>
+      <li><strong>补 0xFF 的原因</strong>：0xFF 是擦除态，把它“编程”进去等于不改变位值，不会把残余区域写成 0；且后续还可对同一页的剩余部分追加编程（取决于 ECC 粒度，见第 12 节）。</li>
+    </ul>
+
+    <h3 id="d-verify">9. PROGRAM_VERIFY (0xC8)：内部校验 vs 上位机下发 CRC32</h3>
+    <p>请求 8 字节：<code>C8 mode type16 value32</code>。</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>Mode</th><th>谁算校验值</th><th>Type 字段</th><th>Value 字段</th><th>适用场景</th></tr></thead>
+        <tbody>
+          <tr><td><code>0x00</code></td><td>从站内部例程（如对 Flash 全量再算一遍，或校验镜像头里携带的 CRC/签名）</td><td><code>0x0001</code> 标定区，<code>0x0002</code> 代码区，<code>0x0004</code> 全 Flash，<code>0x0100..0xFF00</code> 用户自定义</td><td>填 0</td><td>镜像自带校验（如头部含 CRC 或签名），从站自己判定</td></tr>
+          <tr><td><code>0x01</code></td><td>上位机算好并下发</td><td>同上</td><td>32 位校验码（小端），如 CRC32</td><td>研发台架：主站用本地镜像算 CRC，对比从站回读结果</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>成功回 <code>FF</code>；校验失败回 <code>FE 32</code>（<code>ERR_VERIFY</code>）。<strong>错误码核实</strong>：本书 <code>xcp_commands.yaml</code> 错误码表中 <code>ERR_VERIFY = 0x32</code>（严重度 S3），而 <code>0x33</code> 是 <code>ERR_RESOURCE_TEMPORARY_NOT_ACCESSIBLE</code>，二者不可混淆；本章所有 Trace 一律使用 <code>0x32</code>。S3 级错误意味着“半残固件”，主站必须重擦重刷，不得复位运行。</p>
+
+    <h3 id="d-reset">10. PROGRAM_RESET (0xCF)</h3>
+    <p>请求仅 <code>CF</code>。Slave 可回 <code>FF</code> 再复位，也可立即复位而不回帧；主站无论是否收到响应，均视为已进入 DISCONNECTED，等待 300~500 ms（取决于新程序的启动时间与 Boot 跳转延迟）后重新发 <code>CONNECT</code>。注意：如果新固件带有应用有效标志，复位后应进入新应用；否则会停留在 Boot，主站依然能重连并重新刷写。</p>
+
+    <h3 id="d-errors">PGM 相关错误码速查（核对自 xcp_commands.yaml）</h3>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>错误码</th><th>名称</th><th>严重度</th><th>PGM 场景典型触发</th></tr></thead>
+        <tbody>
+          <tr><td><code>0x10</code></td><td>ERR_CMD_BUSY</td><td>S2</td><td>擦除/编程尚未完成，从站暂时无法接收新命令；等 <code>t7</code> 重试</td></tr>
+          <tr><td><code>0x11</code></td><td>ERR_DAQ_ACTIVE</td><td>S2</td><td><code>PROGRAM_START</code> 时 DAQ 仍在运行</td></tr>
+          <tr><td><code>0x12</code></td><td>ERR_PGM_ACTIVE</td><td>S2</td><td>已进入编程态后又发 DAQ/CAL 等非 PGM 命令</td></tr>
+          <tr><td><code>0x22</code></td><td>ERR_OUT_OF_RANGE</td><td>S2</td><td>擦除范围越扇区边界、扇区号越界、写入越界</td></tr>
+          <tr><td><code>0x23</code></td><td>ERR_WRITE_PROTECTED</td><td>S2</td><td>目标区被写保护（如 Boot 区）</td></tr>
+          <tr><td><code>0x25</code></td><td>ERR_ACCESS_LOCKED</td><td>S2</td><td>PGM 资源未解锁就发 <code>PROGRAM_START</code></td></tr>
+          <tr><td><code>0x27</code></td><td>ERR_MODE_NOT_VALID</td><td>S2</td><td><code>PROGRAM_FORMAT</code> 参数组合非法</td></tr>
+          <tr><td><code>0x29</code></td><td>ERR_SEQUENCE</td><td>S2</td><td>跳步：未 START/未 CLEAR 就 PROGRAM；Block 序号错乱</td></tr>
+          <tr><td><code>0x31</code></td><td>ERR_GENERIC</td><td>S2</td><td>非安全车辆状态拒绝刷写；Flash 驱动内部故障</td></tr>
+          <tr><td><code>0x32</code></td><td>ERR_VERIFY</td><td>S3</td><td><code>PROGRAM_VERIFY</code> 校验失败</td></tr>
+          <tr><td><code>0x33</code></td><td>ERR_RESOURCE_TEMPORARY_NOT_ACCESSIBLE</td><td>S2</td><td>资源暂不可用（≠ 校验失败）</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="mem-layout">典型 ECU 标定与刷写内存分区图</h2>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>内存段（以 VZC-1 虚构工程为例）</th><th>逻辑角色</th><th>关键属性</th></tr></thead>
+        <tbody>
+          <tr><td><strong>Bootloader Sector</strong></td><td>上电首跳 + UDS/XCP 刷写引擎</td><td>写保护锁死，仅工厂特权可动</td></tr>
+          <tr><td><strong>Application Code (.text)</strong></td><td>控制算法与 AUTOSAR BSW 代码</td><td>只读可执行，不参与 Overlay</td></tr>
+          <tr><td><strong>Calibration Flash (<code>CAL_ROM_START</code>)</strong></td><td>标定常量参考页（Page 0）</td><td>按 32B/64KB 自然对齐，供 Overlay 映射</td></tr>
+          <tr><td><strong>Overlay RAM (<code>CAL_RAM_START</code>)</strong></td><td>标定工作页（Page 1，如 EMEM/LMU）</td><td>上电需先初始化 ECC 并从 Flash Copy</td></tr>
+          <tr><td><strong>RAM Flash Driver Scratchpad</strong></td><td>擦写 PFlash 期间驻留的驱动代码</td><td>防 Read-While-Write 冲突</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>VZC-1 的 PGM 扇区规划（<code>GET_SECTOR_INFO</code> 返回的虚构示例）见图 7-2：Sec0 为 64 KB 标定区 <code>0x80080000</code>（ClearSeq=0, ProgSeq=1），Sec1/Sec2 为 256 KB 应用区（ClearSeq 1/2）。<strong>先擦标定、后写标定</strong>是为了让“标定区有效标志位”总是最后被写——应用先到位，标定后到位，掉电时 Boot 看到标定无效就停在 Boot，不会拿一份旧应用配新标定运行。</p>
+
+    <h2 id="calc">纸面手算：耗时估算与页对齐</h2>
+
+    <h3 id="calc1">手算 ①：64 KB / 256 KB 区域在 CAN 8B vs CAN-FD 64B 下的总耗时</h3>
+    <p><strong>模型参数（虚构但自洽，便于笔算）：</strong></p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>参数</th><th>CAN 8B</th><th>CAN-FD 64B</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr><td>单帧数据量 <code>D</code></td><td>6 B</td><td>62 B</td><td><code>MAX_CTO_PGM</code>−2（PID + n/remain 各占 1 B，AG=1）</td></tr>
+          <tr><td>单帧占线时间 <code>Tf</code></td><td>0.25 ms</td><td>0.35 ms</td><td>500 kbit/s 经典 CAN（含位填充）；FD 为 500 k 仲裁 + 2 M 数据</td></tr>
+          <tr><td>块大小 <code>BS</code></td><td>16 帧 = 96 B</td><td>16 帧 = 992 B</td><td><code>MAX_BS_PGM = 16</code></td></tr>
+          <tr><td>块应答开销 <code>Ta</code></td><td>0.75 ms</td><td>0.85 ms</td><td>最后一包 <code>FF</code> 传输 + 主站调度</td></tr>
+          <tr><td>擦除 <code>Te</code></td><td>64 KB: 300 ms；256 KB: 1200 ms</td><td>同左</td><td>由 Flash 器件决定，与总线无关</td></tr>
+          <tr><td>页编程 <code>Tp</code></td><td>0.8 ms / 256 B 页</td><td>同左</td><td>64 KB = 256 页 → 205 ms；256 KB = 1024 页 → 819 ms</td></tr>
+          <tr><td>校验 <code>Tv</code></td><td>64 KB: 5 ms；256 KB: 20 ms</td><td>同左</td><td>Slave 内部回读 + 硬件 CRC</td></tr>
+        </tbody>
+      </table>
+    </div>
+<pre>总耗时 = Te + ceil(L / D) * Tf + ceil(L / (D*BS)) * Ta + (L / 256) * Tp + Tv
+
+[64 KB, CAN 8B]     L = 65536
+  帧数   = ceil(65536 / 6)  = 10923  -> 10923 * 0.25 ms = 2731 ms
+  块数   = ceil(65536 / 96) = 约 0.68 千块 -> 乘 0.75 ms = 512 ms
+  擦除 300 + 编程 205 + 校验 5
+  合计   = 300 + 2731 + 512 + 205 + 5 = 3753 ms  ≈ 3.75 s
+
+[64 KB, CAN-FD 64B] L = 65536
+  帧数   = ceil(65536 / 62) =  1058  ->  1058 * 0.35 ms =  370 ms
+  块数   = ceil(65536 / 992)=    67  ->    67 * 0.85 ms =   57 ms
+  合计   = 300 + 370 + 57 + 205 + 5 = 937 ms   ≈ 0.94 s
+
+[256 KB, CAN 8B]    L = 262144
+  帧数   = 43691 -> 10923 ms ; 块数 = 2731 -> 2048 ms
+  合计   = 1200 + 10923 + 2048 + 819 + 20 = 15010 ms ≈ 15.0 s
+
+[256 KB, CAN-FD 64B] L = 262144
+  帧数   = 4228  ->  1480 ms ; 块数 = 265  ->  225 ms
+  合计   = 1200 + 1480 + 225 + 819 + 20 = 3744 ms ≈ 3.74 s</pre>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>区域</th><th>CAN 8B 总耗时</th><th>CAN-FD 64B 总耗时</th><th>加速比</th><th>瓶颈</th></tr></thead>
+        <tbody>
+          <tr><td>64 KB 标定区</td><td>3.75 s</td><td>0.94 s</td><td>≈4.0×</td><td>CAN：传输占 86%；FD：擦除占 32%、编程占 22%</td></tr>
+          <tr><td>256 KB 程序区</td><td>15.0 s</td><td>3.74 s</td><td>≈4.0×</td><td>FD 下擦除 1.2 s 与页编程 0.82 s 已占 54%，继续提速只能靠并行擦写</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p><strong>结论：</strong>CAN-FD 把“传输”这项压了约 7 倍（2731→370 ms），但擦除和页编程是 Flash 物理特性，总线再快也省不下。工程优化顺序：先换 FD/Ethernet → 再让“页编程”与“下一块接收”流水并行（双页缓存）→ 最后才考虑增量刷写（只擦写变化扇区）。</p>
+
+    <h3 id="calc2">手算 ②：256 B 页对齐与尾部 padding</h3>
+    <p>设 Flash 编程页 <code>P = 256 B</code>，ECC 编程粒度 <code>G = 16 B</code>（页内至少按 16 B 整块编程），待刷镜像长度 <code>L = 65000 B</code>，段起始地址 <code>0x80080000</code>。</p>
+<pre>页数            = ceil(L / P)   = ceil(65000 / 256) = 254   (253.9 向上取整)
+实际占用        = 254 * 256     = 65024 B
+尾页有效字节    = 65000 - 253*256 = 65000 - 64768 = 232 B
+尾页 padding    = 256 - 232      = 24 B  (填 0xFF)
+padding 是否满足 ECC 粒度 G=16:  232 = 14.5 * 16 -> 不整除
+  -> 尾页有效 232 B 需向上补到 16 的倍数 = 240 B (多 8 B)
+  -> 再补页到 256 B (再多 16 B) -> 总 padding = 8 + 16 = 24 B (Slave 一次性补)
+
+CAN 8B 每帧 6 B:
+  帧数 = ceil(65000 / 6) = 10834   最后一帧只有 65000 - 10833*6 = 2 B
+  页边界 256 不是 6 的倍数: 256 / 6 = 42.67 -> 第 43 帧跨页(含 252..257 字节)
+  -> Slave 必须有页缓存，不能“来一帧写一帧”
+
+起始地址非对齐的错误示范:
+  起始 0x80080010 (偏移 16 B) -> 第一页只能写 240 B，余下 16 B 必须与前一页拼接
+  -> 规范/实现常见做法: 段首必须页对齐，否则回 ERR_OUT_OF_RANGE (0x22)</pre>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>镜像长度 L</th><th>页数 ceil(L/256)</th><th>占用字节</th><th>尾页有效</th><th>padding</th><th>是否必须发 n=0</th></tr></thead>
+        <tbody>
+          <tr><td>65536（整 64 KB）</td><td>256</td><td>65536</td><td>256</td><td>0</td><td>可省，仍建议发</td></tr>
+          <tr><td>65000</td><td>254</td><td>65024</td><td>232</td><td>24</td><td><strong>必须</strong></td></tr>
+          <tr><td>40001</td><td>157</td><td>40192</td><td>65</td><td>191</td><td><strong>必须</strong></td></tr>
+          <tr><td>256</td><td>1</td><td>256</td><td>256</td><td>0</td><td>可省</td></tr>
+          <tr><td>1</td><td>1</td><td>256</td><td>1</td><td>255</td><td><strong>必须</strong></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p><strong>CRC 覆盖范围陷阱：</strong>若主站对 65000 B 原始镜像计算 CRC32，而 Slave 回读的是 65024 B（含 0xFF padding），二者必然不等。约定要么“双方都含 padding”（主站先补 0xFF 到页边界再算 CRC），要么“<code>PROGRAM_VERIFY</code> 只按有效长度”。本章 Trace 使用前一种。</p>
+
+    <h2 id="block-fig">块模式、尾页刷盘与校验的完整时序</h2>
+    <figure class="puml-fig">
+      <div class="fig-head">
+        <span>图 7-3 · PROGRAM_CLEAR → PROGRAM / PROGRAM_NEXT → PROGRAM(n=0) → PROGRAM_VERIFY</span>
+        <span>diagrams/x07_pgm_block_verify_seq.svg</span>
+      </div>
+      <div class="fig-scroll">
+        <img src="diagrams/x07_pgm_block_verify_seq.svg" alt="PGM 块传输与校验时序">
+      </div>
+      <figcaption>块内 PROGRAM_NEXT 不回包，只有最后一包回 FF；页缓存满 256 B 触发整页编程；n=0 把尾部残留补 0xFF 凑满页后落盘；PROGRAM_VERIFY 通过才允许 PROGRAM_RESET，ERR_VERIFY (0x32) 则必须重擦重刷。</figcaption>
+    </figure>
+
+    <h2 id="traces">字节级 Trace（CAN，请求 <code>0x7A0</code> / 响应 <code>0x7A1</code>）</h2>
+    <p>以下 Trace 均为经典 CAN、8 字节帧、小端字节序；数据与 CRC 为示意值，不对应真实镜像。<code>M→S</code> 是主站到从站（ID <code>0x7A0</code>），<code>S→M</code> 是从站到主站（ID <code>0x7A1</code>）。</p>
+
+    <h3 id="trace1">Trace 1：完整“擦除 → 写入 → 校验 → 复位”会话（标定区 64 KB，<code>0x80080000</code>）</h3>
+<pre>#   Dir  ID     Data (hex)                  说明
+01  M→S  7A0    FF 00                       CONNECT mode=0
+02  S→M  7A1    FF 11 00 08 08 00 01 01     RES: 资源=CAL|PGM(0x11) MAX_CTO=8 MAX_DTO=8
+03  M→S  7A0    F8 00 10                    GET_SEED mode=0 资源=PGM(0x10)
+04  S→M  7A1    FF 04 11 22 33 44           RES: 长度4 Seed=11 22 33 44（示意）
+05  M→S  7A0    F7 04 AA BB CC DD           UNLOCK len=4 Key（示意）
+06  S→M  7A1    FF 00                       RES: 保护位全清 → PGM 已解锁
+07  M→S  7A0    CE                          GET_PGM_PROCESSOR_INFO
+08  S→M  7A1    FF 01 04                    PGM_PROPERTIES=0x01(ABS) MAX_SECTOR=4
+09  M→S  7A0    CD 00 00                    GET_SECTOR_INFO mode=0 Sec0
+10  S→M  7A1    FF 00 01 00 00 00 08 80     ClearSeq=0 ProgSeq=1 Method=0 Addr=0x80080000
+11  M→S  7A0    CD 01 00                    GET_SECTOR_INFO mode=1 Sec0
+12  S→M  7A1    FF 00 01 00 00 00 01 00     Len=0x00010000 (64 KB)
+13  M→S  7A0    D2                          PROGRAM_START
+14  S→M  7A1    FF 00 01 08 10 02 00        COMM_MODE_PGM=块模式 CTO=8 BS=16 ST=0.2ms Q=0
+15  M→S  7A0    F6 00 00 00 00 00 08 80     SET_MTA addr=0x80080000
+16  S→M  7A1    FF
+17  M→S  7A0    D1 00 00 00 00 00 01 00     PROGRAM_CLEAR 绝对模式 Range=0x00010000
+18  S→M  7A1    FD 05                       EV_CMD_PENDING（擦除中，约 100 ms 一次）
+19  S→M  7A1    FD 05                       EV_CMD_PENDING
+20  S→M  7A1    FF                          擦除完成
+21  M→S  7A0    F6 00 00 00 00 00 08 80     SET_MTA（擦除不改变 MTA，但保险起见重设）
+22  S→M  7A1    FF
+23  M→S  7A0    D0 18 10 11 12 13 14 15     PROGRAM n=24 + 6B（块首包）
+24  M→S  7A0    CA 12 16 17 18 19 1A 1B     PROGRAM_NEXT 剩余=18
+25  M→S  7A0    CA 0C 1C 1D 1E 1F 20 21     PROGRAM_NEXT 剩余=12
+26  M→S  7A0    CA 06 22 23 24 25 26 27     PROGRAM_NEXT 剩余=6
+27  S→M  7A1    FF                          块内仅末包应答
+    ...  （重复 10 万字节级循环：每块最多 16 帧 = 96 B）
+8x  M→S  7A0    D0 02 EE FF                 最后一帧：剩余 2 B
+8x  S→M  7A1    FF
+8y  M→S  7A0    D0 00                       PROGRAM n=0 → 尾页(232B + 24B 0xFF) 刷盘
+8y  S→M  7A1    FF
+9a  M→S  7A0    C8 01 01 00 A1 B2 C3 D4     PROGRAM_VERIFY mode=1 type=标定区 CRC32=0xD4C3B2A1
+9b  S→M  7A1    FF                          校验通过
+9c  M→S  7A0    CF                          PROGRAM_RESET
+9d  S→M  7A1    FF                          （可选）随后复位；主站等 500 ms 重新 CONNECT</pre>
+    <p><strong>解读要点：</strong>第 06 行 <code>FF 00</code> 说明 PGM 位（0x10）已被清除；第 14 行 <code>01 08 10 02</code> 依次是主站块模式、MAX_CTO_PGM=8、MAX_BS_PGM=16、MIN_ST_PGM=2（0.2 ms）；第 18~19 行 <code>FD 05</code> 是 EV 包（不是 ERR 包），主站收到后重置 <code>t4</code> 计时器；第 23~27 行是 24 B 块的 4 帧；<code>8y</code> 的 <code>D0 00</code> 就是 n=0 尾页刷盘。</p>
+
+    <h3 id="trace2">Trace 2：动态注入 RAM Flash Driver 的会话（256 KB 应用扇区）</h3>
+<pre>#   Dir  ID     Data (hex)                  说明
+01  M→S  7A0    F6 00 00 00 00 10 00 70     SET_MTA → RAM_DRV(0x70001000 虚构)
+02  S→M  7A1    FF
+03  M→S  7A0    CC 00 00 08                 PROGRAM_PREPARE Codesize=0x0800 (2048 B)
+04  S→M  7A1    FF                          长度合规，RAM 区开放写入
+05  M→S  7A0    F0 06 B0 B1 B2 B3 B4 B5     DOWNLOAD n=6（驱动首 6 字节）
+06  S→M  7A1    FF
+    ...  （共 342 帧 DOWNLOAD，每帧 6 B；末帧 n=2）
+3x  M→S  7A0    F6 00 00 00 00 10 00 70     SET_MTA → 驱动入口（规范要求再次指向入口）
+3y  S→M  7A1    FF
+3z  M→S  7A0    D2                          PROGRAM_START（从站校验驱动哈希并切换）
+40  S→M  7A1    FF 00 01 08 10 02 00
+41  M→S  7A0    F6 00 00 00 00 00 09 80     SET_MTA → 0x80090000（Sec1, 256 KB，F6 00 00 ext 后 4 字节小端地址）
+42  S→M  7A1    FF
+43  M→S  7A0    D1 00 00 00 00 00 04 00     PROGRAM_CLEAR Range=0x00040000 (256 KB)
+44  S→M  7A1    FD 05                       EV_CMD_PENDING ×N（总擦除约 1.2 s）
+45  S→M  7A1    FD 05
+46  S→M  7A1    FD 05
+47  S→M  7A1    FF
+48  M→S  7A0    CB 00 00 00 00              PROGRAM_FORMAT 无压缩/无加密/顺序/绝对
+49  S→M  7A1    FF
+50  M→S  7A0    C9 01 02 03 04 05 06 07     PROGRAM_MAX 7 B 固定长度，MTA 自动后移
+51  S→M  7A1    FF
+52  M→S  7A0    D0 00                       PROGRAM n=0 收尾
+53  S→M  7A1    FF
+54  M→S  7A0    C8 00 04 00 00 00 00 00     PROGRAM_VERIFY mode=0 内部校验 type=全 Flash
+55  S→M  7A1    FF
+56  M→S  7A0    CF                          PROGRAM_RESET
+57  S→M  7A1    FF</pre>
+    <p><strong>注意</strong>：第 41 行 SET_MTA 帧布局为 <code>F6 | 00 00 | ext(00) | addr32(LE: 00 00 09 80)</code>，共 8 字节，对应 <code>0x80090000</code>；字段细节见 <a href="x14.html#cmd-SET_MTA">SET_MTA 字典</a>。本 Trace 重点在“PREPARE → DOWNLOAD → 再次 SET_MTA → START”这一序列。</p>
+
+    <h3 id="trace3">Trace 3：异常——校验失败 ERR_VERIFY (0x32) 与掉电恢复</h3>
+<pre>#   Dir  ID     Data (hex)                  说明
+=== 场景 A：忘发 PROGRAM n=0，尾页 24 B 留在 RAM，校验失败 ===
+01  M→S  7A0    D0 02 EE FF                 最后一帧 2 B（Slave 仍缓存在页缓冲中）
+02  S→M  7A1    FF
+03  M→S  7A0    C8 01 01 00 A1 B2 C3 D4     PROGRAM_VERIFY（漏掉了 D0 00）
+04  S→M  7A1    FE 32                       ERR_VERIFY (0x32, S3)
+05  M→S  7A0    F6 00 00 00 00 00 08 80     主站：不复位，重新擦写
+06  M→S  7A0    D1 00 00 00 00 00 01 00     PROGRAM_CLEAR 重擦
+07  S→M  7A1    FD 05 ... FF                重新走完整写入流程（补发 D0 00）
+
+=== 场景 B：未擦直接写 ===
+11  M→S  7A0    D0 06 10 11 12 13 14 15     PROGRAM（跳过 PROGRAM_CLEAR）
+12  S→M  7A1    FE 29                       ERR_SEQUENCE
+
+=== 场景 C：未解锁就 START ===
+21  M→S  7A0    D2
+22  S→M  7A1    FE 25                       ERR_ACCESS_LOCKED
+
+=== 场景 D：Block 序号错乱 ===
+31  M→S  7A0    D0 18 10 11 12 13 14 15
+32  M→S  7A0    CA 12 16 17 18 19 1A 1B
+33  M→S  7A0    CA 06 22 23 24 25 26 27     (丢了 CA 0C 帧，直接跳到 06)
+34  S→M  7A1    FE 29 0C                    ERR_SEQUENCE + 期望剩余数 0x0C → 主站从此处重发
+
+=== 场景 E：掉电中断 ===
+41  M→S  7A0    D1 00 00 00 00 00 01 00     PROGRAM_CLEAR
+42  S→M  7A1    FD 05
+    ***  ECU 掉电 ***
+43  (ECU 重新上电) Boot 读取标定区“有效标志”=无效 → 留在 Boot，等待 CONNECT
+44  M→S  7A0    FF 00                       CONNECT
+45  S→M  7A1    FF 11 00 08 08 00 01 01     仍在线
+46  M→S  7A0    ... 重新 GET_SEED/UNLOCK/PROGRAM_START/CLEAR/PROGRAM/VERIFY ...</pre>
+    <p><strong>错误码核对：</strong>场景 A 的校验失败返回 <code>FE 32</code> 与本书 <code>xcp_commands.yaml</code> 的 <code>ERR_VERIFY=0x32</code> 一致；<code>0x33</code> 是 <code>ERR_RESOURCE_TEMPORARY_NOT_ACCESSIBLE</code>，如果你的从站对校验失败回 <code>0x33</code>，请联系 Boot 开发修正，否则 CANape 日志与故障分类会失真。</p>
+
+    <h2 id="slave-c">Slave 侧 C 实现骨架</h2>
+    <p>下面是一份可编译思路的骨架（省略了 CAN 收发与 Flash 驱动细节），包含：PGM 状态机、扇区边界/对齐检查、页缓存拼装与 <code>n=0</code> 刷盘、看门狗喂狗与 <code>EV_CMD_PENDING</code> 心跳。</p>
+<pre>#include &lt;stdint.h&gt;
+#include &lt;string.h&gt;
+
+#define PGM_PAGE_SIZE   256u
+#define PGM_MAX_CTO     8u
+#define ERR_CMD_BUSY    0x10u
+#define ERR_PGM_ACTIVE  0x12u
+#define ERR_OUT_OF_RANGE 0x22u
+#define ERR_WRITE_PROTECTED 0x23u
+#define ERR_ACCESS_LOCKED 0x25u
+#define ERR_SEQUENCE    0x29u
+#define ERR_GENERIC     0x31u
+#define ERR_VERIFY      0x32u   /* 与 xcp_commands.yaml 一致，不是 0x33 */
+
+typedef enum {
+    PGM_LOCKED, PGM_UNLOCKED, PGM_DRV_READY, PGM_ACTIVE,
+    PGM_ERASED, PGM_PROGRAMMING, PGM_FLUSHED, PGM_VERIFIED, PGM_VERIFY_FAIL
+} PgmState_t;
+
+typedef struct { uint32_t addr; uint32_t len; uint8_t clrSeq; uint8_t prgSeq; } Sector_t;
+
+static const Sector_t kSectors[] = {
+    { 0x80080000u, 0x00010000u, 0u, 1u },   /* Sec0 CAL 64KB  */
+    { 0x80090000u, 0x00040000u, 1u, 0u },   /* Sec1 APP 256KB */
+    { 0x800D0000u, 0x00040000u, 2u, 2u },   /* Sec2 APP 256KB */
+};
+#define SEC_CNT (sizeof(kSectors)/sizeof(kSectors[0]))
+
+static struct {
+    PgmState_t st;
+    uint32_t   mta;                    /* 当前内存传输地址 */
+    uint8_t    pageBuf[PGM_PAGE_SIZE]; /* 页缓存 */
+    uint32_t   pageBase;               /* 页缓存对应的 Flash 页起始地址 */
+    uint16_t   pageFill;               /* 页缓存已填字节数 */
+    uint8_t    lastClrSeq;             /* 已擦除的最大 ClearSeq */
+    uint8_t    blkRemain;              /* Block 剩余元素数 */
+    uint32_t   crc;                    /* 在线累计 CRC32（编程时同步算） */
+} g;
+
+extern void CAN_Send(uint8_t *d, uint8_t len);
+extern void WDG_Feed(void);
+extern int  Flash_ErasePoll(uint32_t addr, uint32_t len);   /* 非阻塞：返回 0=忙 1=完成 -1=失败 */
+extern int  Flash_ProgPage(uint32_t addr, const uint8_t *p);/* 驱动在 RAM 中运行 */
+extern uint32_t Crc32_Update(uint32_t crc, const uint8_t *p, uint32_t n);
+extern uint32_t Flash_ReadCrc32(uint32_t addr, uint32_t len);
+extern uint32_t Sys_Tick100ms(void);
+
+static void SendErr(uint8_t c, uint8_t extra, uint8_t useExtra) {
+    uint8_t f[3] = { 0xFEu, c, extra };
+    CAN_Send(f, useExtra ? 3u : 2u);
+}
+static void SendOk(void) { uint8_t f = 0xFFu; CAN_Send(&amp;f, 1u); }
+
+/* ---- 扇区边界/对齐检查 ---- */
+static const Sector_t *FindSector(uint32_t a) {
+    for (uint32_t i = 0; i &lt; SEC_CNT; i++)
+        if (a &gt;= kSectors[i].addr &amp;&amp; a &lt; kSectors[i].addr + kSectors[i].len) return &amp;kSectors[i];
+    return 0;
+}
+static int CheckEraseRange(uint32_t a, uint32_t len) {
+    const Sector_t *s = FindSector(a);
+    if (!s || a != s-&gt;addr)             return ERR_OUT_OF_RANGE; /* 必须从扇区首地址开始 */
+    if (len != s-&gt;len)                  return ERR_OUT_OF_RANGE; /* 必须整扇区（本骨架） */
+    if (s-&gt;clrSeq &lt; g.lastClrSeq)       return ERR_SEQUENCE;     /* 擦除序号倒退 */
+    return 0;
+}
+static int CheckProgAddr(uint32_t a) {
+    if (!FindSector(a))                  return ERR_OUT_OF_RANGE;
+    if (g.st == PGM_ACTIVE)              return ERR_SEQUENCE;     /* 尚未 CLEAR */
+    return 0;
+}
+
+/* ---- 页缓存：拼装 + 满页落盘 ---- */
+static int FlushPage(void) {
+    if (g.pageFill == 0u) return 0;
+    memset(&amp;g.pageBuf[g.pageFill], 0xFF, PGM_PAGE_SIZE - g.pageFill); /* 尾部补 0xFF */
+    WDG_Feed();
+    int r = Flash_ProgPage(g.pageBase, g.pageBuf);
+    g.crc = Crc32_Update(g.crc, g.pageBuf, PGM_PAGE_SIZE);
+    g.pageBase += PGM_PAGE_SIZE; g.pageFill = 0u;
+    return r;
+}
+static int PgmWrite(const uint8_t *d, uint8_t n) {
+    while (n) {
+        uint16_t room = (uint16_t)(PGM_PAGE_SIZE - g.pageFill);
+        uint8_t  c = (n &lt; room) ? n : (uint8_t)room;
+        memcpy(&amp;g.pageBuf[g.pageFill], d, c);
+        g.pageFill += c; d += c; n -= c; g.mta += c;
+        if (g.pageFill == PGM_PAGE_SIZE &amp;&amp; FlushPage() &lt; 0) return -1;
+    }
+    return 0;
+}
+
+/* ---- PROGRAM_CLEAR + EV_CMD_PENDING 心跳 ---- */
+static void Pgm_Clear(uint32_t len) {
+    int e = CheckEraseRange(g.mta, len);
+    if (e) { SendErr((uint8_t)e, 0, 0); return; }
+    uint32_t t0 = Sys_Tick100ms(), tLast = t0;
+    int r;
+    while ((r = Flash_ErasePoll(g.mta, len)) == 0) {
+        WDG_Feed();                                   /* 擦除期间持续喂狗 */
+        if (Sys_Tick100ms() - tLast &gt;= 1u) {          /* 每 100 ms 保活一次 */
+            uint8_t ev[2] = { 0xFDu, 0x05u };         /* EV_CMD_PENDING */
+            CAN_Send(ev, 2u);
+            tLast = Sys_Tick100ms();
+        }
+    }
+    if (r &lt; 0) { SendErr(ERR_GENERIC, 0, 0); return; }
+    g.lastClrSeq = FindSector(g.mta)-&gt;clrSeq;
+    g.pageBase = g.mta; g.pageFill = 0u; g.crc = 0xFFFFFFFFu;
+    g.st = PGM_ERASED;
+    SendOk();
+}
+
+/* ---- PROGRAM / PROGRAM_NEXT / n=0 ---- */
+static void Pgm_Program(const uint8_t *f, uint8_t dlc) {
+    uint8_t n = f[1];
+    if (g.st != PGM_ERASED &amp;&amp; g.st != PGM_PROGRAMMING) { SendErr(ERR_SEQUENCE, 0, 0); return; }
+    if (n == 0u) {                                /* 段结束：刷出尾页 */
+        if (FlushPage() &lt; 0) { SendErr(ERR_GENERIC, 0, 0); return; }
+        g.st = PGM_FLUSHED; SendOk(); return;
+    }
+    if (CheckProgAddr(g.mta)) { SendErr(ERR_OUT_OF_RANGE, 0, 0); return; }
+    g.blkRemain = (uint8_t)(n - (dlc - 2u));      /* 本帧已承载 dlc-2 个元素 */
+    if (PgmWrite(&amp;f[2], (uint8_t)(dlc - 2u)) &lt; 0) { SendErr(ERR_GENERIC, 0, 0); return; }
+    g.st = PGM_PROGRAMMING;
+    if (g.blkRemain == 0u) SendOk();              /* 单帧块：立即应答 */
+}
+static void Pgm_Next(const uint8_t *f, uint8_t dlc) {
+    uint8_t exp = (uint8_t)(g.blkRemain);
+    if (f[1] != exp) { SendErr(ERR_SEQUENCE, exp, 1); return; }  /* 回送期望剩余数 */
+    if (PgmWrite(&amp;f[2], (uint8_t)(dlc - 2u)) &lt; 0) { SendErr(ERR_GENERIC, 0, 0); return; }
+    g.blkRemain = (uint8_t)(exp - (dlc - 2u));
+    if (g.blkRemain == 0u) SendOk();
+}
+
+/* ---- PROGRAM_VERIFY ---- */
+static void Pgm_Verify(const uint8_t *f) {
+    if (g.st != PGM_FLUSHED) { SendErr(ERR_SEQUENCE, 0, 0); return; }
+    uint32_t want = (uint32_t)f[4] | ((uint32_t)f[5]&lt;&lt;8) | ((uint32_t)f[6]&lt;&lt;16) | ((uint32_t)f[7]&lt;&lt;24);
+    uint32_t got  = (f[1] == 1u) ? (g.crc ^ 0xFFFFFFFFu) : Flash_ReadCrc32(g.pageBase, 0);
+    if (f[1] == 1u &amp;&amp; got != want) { g.st = PGM_VERIFY_FAIL; SendErr(ERR_VERIFY, 0, 0); return; }
+    g.st = PGM_VERIFIED; SendOk();
+}</pre>
+    <p><strong>设计说明：</strong>(1) <code>Pgm_Clear</code> 用非阻塞轮询加心跳，既喂狗又让 <code>t4</code> 不过期；(2) <code>FlushPage</code> 同时被“满页”与“n=0”调用，保证尾页逻辑与整页逻辑完全同一条路径；(3) <code>Pgm_Next</code> 回送期望剩余数，是丢帧重传的关键；(4) 校验失败后状态为 <code>PGM_VERIFY_FAIL</code>，<code>PROGRAM_RESET</code> 处理函数应据此拒绝正常复位或强制保持 Boot；(5) 真实工程里 <code>Flash_ProgPage</code> 必须放在 RAM 段（<code>.ramfunc</code>），且编程期间屏蔽可能触发 Flash 取指的中断。</p>
+
+    <h2 id="master-py">Master 侧 Python（pyXCP 风格）刷写脚本</h2>
+    <p>下面是一份按 pyXCP 风格书写的脚本骨架（接口名以你所用版本为准，部分方法名为示意），实现“连接 → 解锁 → 读扇区表 → 擦除（等待 EV）→ 块模式写入 → n=0 → CRC 校验 → 复位 → 重连”。</p>
+<pre>import binascii, struct, time
+from pyxcp.cmdline import ArgumentParser     # 具体导入以所用 pyXCP 版本为准
+
+PAGE   = 256
+CAL_ADDR = 0x80080000      # VZC-1 虚构：64 KB 标定区
+CAL_LEN  = 0x00010000
+
+def pad_to_page(img: bytes, page=PAGE) -&gt; bytes:
+    tail = (-len(img)) % page
+    return img + b"\xFF" * tail             # 与 Slave 的补 0xFF 规则对齐
+
+def crc32_le(img: bytes) -&gt; int:
+    return binascii.crc32(img) &amp; 0xFFFFFFFF
+
+def flash_image(x, img: bytes):
+    # 1. 解锁 PGM 资源（Seed&amp;Key 由用户提供的回调完成）
+    x.unlock(resources=0x10)
+
+    # 2. 读 PGM 处理器信息与扇区表
+    info = x.getPgmProcessorInfo()
+    props, max_sec = info.pgmProperties, info.maxSector
+    assert props &amp; 0x01, "从站不支持绝对模式"
+    sectors = []
+    for i in range(max_sec):
+        a = x.getSectorInfo(0, i)            # mode 0: addr
+        l = x.getSectorInfo(1, i)            # mode 1: len
+        sectors.append((i, a.sectorInfo, l.sectorInfo, a.clearSeq, a.progSeq))
+    sectors.sort(key=lambda s: s[3])         # 按 ClearSeq 升序
+
+    # 3. 进入编程态，取得 PGM 通信参数
+    st = x.programStart()
+    cto, bs, min_st = st.maxCtoPgm, st.maxBsPgm, st.minStPgm
+    per_frame = cto - 2                      # AG=1：每帧有效数据
+
+    # 4. 擦除：长超时（t4），收到 FD 05 事件需续期
+    x.setMta(CAL_ADDR)
+    x.programClear(mode=0, clearRange=CAL_LEN, timeout=5.0)
+
+    # 5. 块模式写入
+    img = pad_to_page(img)
+    x.setMta(CAL_ADDR)
+    block = per_frame * bs
+    for off in range(0, len(img), block):
+        chunk = img[off:off + block]
+        x.programBlock(chunk, per_frame=per_frame, min_st_100us=min_st)
+    x.program(b"")                           # n=0：强制刷出尾页（不可省！）
+
+    # 6. 校验：主站算 CRC32，下发给从站比对
+    crc = crc32_le(img)
+    try:
+        x.programVerify(mode=1, vtype=0x0001, value=crc)
+    except Exception as e:
+        raise RuntimeError("PROGRAM_VERIFY 失败(ERR_VERIFY 0x32)，禁止复位运行，重新擦写") from e
+
+    # 7. 复位并重连
+    try:
+        x.programReset()                     # 可能没有响应
+    except TimeoutError:
+        pass
+    time.sleep(0.5)
+    x.connect()
+
+if __name__ == "__main__":
+    ap = ArgumentParser(description="VZC-1 PGM flash demo")
+    with ap.run() as x:
+        x.connect()
+        flash_image(x, open("cal_page.bin", "rb").read())</pre>
+    <p><strong>主站的四条纪律：</strong>① 擦除必须用长超时并识别 <code>FD 05</code> 续期；② 块长度由 <code>MAX_BS_PGM × (MAX_CTO_PGM−2)</code> 计算，不要硬编码；③ 写完必发 <code>n=0</code>；④ 校验失败绝不复位，重擦重刷并告警。</p>
+
+    <h2 id="lab-pgm">交互实验室：PGM 刷写步进状态机与误操作拦截</h2>
+    <section class="v3-stage" aria-label="PGM 刷写步进状态机">
+      <div class="v3-stage-head">
+        <h3 class="v3-stage-title">实战演练：按正确顺序走完 6 步刷写，或故意跳步观察 ECU 拒绝原因</h3>
+        <span class="v3-stage-badge">状态机演示</span>
+      </div>
+      <div class="v3-controls">
+        <button type="button" class="v3-btn" data-pgm="unlock">1. 解锁 PGM (Seed&amp;Key)</button>
+        <button type="button" class="v3-btn" data-pgm="start">2. PROGRAM_START (0xD2)</button>
+        <button type="button" class="v3-btn" data-pgm="clear">3. PROGRAM_CLEAR (0xD1)</button>
+        <button type="button" class="v3-btn" data-pgm="prog">4. PROGRAM (0xD0) 写页</button>
+        <button type="button" class="v3-btn" data-pgm="verify">5. PROGRAM_VERIFY (0xC8)</button>
+        <button type="button" class="v3-btn primary" data-pgm="reset">6. PROGRAM_RESET (0xCF)</button>
+        <button type="button" class="v3-btn danger" data-pgm="restart">重置实验</button>
+      </div>
+      <div class="v3-metrics">
+        <div class="v3-metric"><small>当前状态</small><strong id="pgmState">IDLE (LOCKED)</strong></div>
+        <div class="v3-metric"><small>Flash 扇区状态</small><strong id="pgmFlash">旧固件 v1.0</strong></div>
+        <div class="v3-metric"><small>CRC32 校验</small><strong id="pgmCrc">未验证</strong></div>
+      </div>
+      <div id="pgmVerdict" class="v3-verdict">提示：试着跳过第 1 步直接点 PROGRAM_START，或跳过 CLEAR 直接 PROGRAM。</div>
+    </section>
+
+    <h2 id="lab-l07b">实验 L07B：Flash 刷写扇区规划与耗时/校验模拟器</h2>
+    <section class="v3-stage" aria-label="Flash 刷写耗时与校验模拟器">
+      <div class="v3-stage-head">
+        <h3 class="v3-stage-title">选区域、总线、镜像长度与故障注入，查看总耗时、页数、padding 与校验结果</h3>
+        <span class="v3-stage-badge">L07B 模拟器</span>
+      </div>
+      <div class="v3-controls">
+        <label>区域
+          <select id="l07bArea">
+            <option value="64">64 KB 标定区 (0x80080000)</option>
+            <option value="256">256 KB 程序区</option>
+          </select>
+        </label>
+        <label>总线
+          <select id="l07bBus">
+            <option value="can8">CAN 8B（6 B/帧）</option>
+            <option value="fd64">CAN-FD 64B（62 B/帧）</option>
+          </select>
+        </label>
+        <label>镜像长度(B)
+          <input id="l07bLen" type="number" min="1" value="65000" style="width:110px">
+        </label>
+        <label>页大小(B)
+          <select id="l07bPage">
+            <option value="256" selected>256</option>
+            <option value="128">128</option>
+            <option value="512">512</option>
+          </select>
+        </label>
+        <label>64KB 擦除(ms)
+          <input id="l07bErase" type="number" min="1" value="300" style="width:80px">
+        </label>
+        <label>页编程(ms)
+          <input id="l07bPgm" type="number" step="0.1" min="0.1" value="0.8" style="width:70px">
+        </label>
+      </div>
+      <div class="v3-controls">
+        <label><input id="l07bSkipN0" type="checkbox"> 故意漏发 PROGRAM n=0</label>
+        <label><input id="l07bSkipClr" type="checkbox"> 故意跳过 PROGRAM_CLEAR</label>
+        <label><input id="l07bFlip" type="checkbox"> 注入 1 bit 翻转</label>
+        <button type="button" class="v3-btn primary" id="l07bRun">计算并模拟</button>
+      </div>
+      <div class="v3-metrics">
+        <div class="v3-metric"><small>总耗时</small><strong id="l07bTotal">—</strong></div>
+        <div class="v3-metric"><small>页数 / padding</small><strong id="l07bPages">—</strong></div>
+        <div class="v3-metric"><small>PROGRAM_VERIFY</small><strong id="l07bVerify">—</strong></div>
+      </div>
+      <div id="l07bDetail" class="v3-verdict">点击“计算并模拟”。默认参数应得到：64 KB / CAN 8B / 65000 B → 约 3.75 s，254 页，padding 24 B，校验通过。</div>
+    </section>
+
+    <h2 id="pgm-fsm">PGM 防“变砖”四重安全门与 <code>EV_CMD_PENDING</code> 续命机制</h2>
+    <p>很多新手以为“能连上 XCP 就能刷写 Flash”——错！为了防止误操作把正在运行的控制器刷成砖头，ASAM MCD-1 XCP 为 PGM 组设计了四重安全保护：</p>
+    <ul>
+      <li><strong>第 1 重 · 资源独立上锁</strong>：PGM 拥有专属资源位 <code>0x10</code>，必须通过独立的 <a href="x14.html#cmd-GET_SEED"><code>GET_SEED</code></a> / <a href="x14.html#cmd-UNLOCK"><code>UNLOCK</code></a> 握手才能敲开刷写门；</li>
+      <li><strong>第 2 重 · 强制排他模式</strong>：执行 <a href="x14.html#cmd-PROGRAM_START"><code>PROGRAM_START (0xD2)</code></a> 后从站进入 <code>PGM_ACTIVE</code>，立刻强制暂停所有 DAQ/STIM、关闭非必要外设，防止刷写过程中产生总线中断跑飞；</li>
+      <li><strong>第 3 重 · 必须先擦后写</strong>：跳步直接发 <a href="x14.html#cmd-PROGRAM"><code>PROGRAM (0xD0)</code></a> 而未先 <a href="x14.html#cmd-PROGRAM_CLEAR"><code>PROGRAM_CLEAR (0xD1)</code></a>，从站会直接回 <code>ERR_SEQUENCE (0x29)</code> 或硬件触发 ECC 异常；</li>
+      <li><strong>第 4 重 · 长擦除 <code>EV_CMD_PENDING</code> 保活</strong>：擦除 256 KB ~ 1 MB PFlash 扇区可能需要数秒，超过常规 <code>t4</code> 时从站可主动回传异步事件 <code>0xFD 0x05 (EV_CMD_PENDING)</code> 通知上位机“我还在认真擦，请重置超时定时器继续等”，彻底避免误判掉线而强行重发导致芯片锁死！</li>
+    </ul>
+
+    <h2 id="expert">专家专题</h2>
+
+    <h3 id="ab-swap">专题 1：A/B Swap 双区防砖</h3>
+    <p>单区刷写的根本风险是：擦除之后、写完之前的任何一次掉电，都会让应用处于“半残”状态。A/B Swap 的思想是把应用区分成两份相同大小的 Bank（A 当前运行，B 为升级目标），刷写只在“非运行” Bank 中进行，运行 Bank 不受影响；刷写完整并校验通过后，才原子地切换“有效 Bank”标志。</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>方案</th><th>刷写期间可否运行</th><th>掉电恢复</th><th>代价</th><th>与 XCP PGM 配合</th></tr></thead>
+        <tbody>
+          <tr><td>单区 + 擦写</td><td>否（必须停机）</td><td>留在 Boot 等待重刷</td><td>无冗余</td><td>最适合研发台架</td></tr>
+          <tr><td>A/B Swap（对称）</td><td>是（旧区仍在跑）</td><td>切换前掉电 = 无影响；切换后验证失败 = 回切</td><td>Flash 容量 ×2</td><td>PGM 把“B 区地址”作为 MTA，<code>PROGRAM_VERIFY</code> 通过后写切换标志</td></tr>
+          <tr><td>A/B + 地址重映射（硬件 Swap）</td><td>是</td><td>由 MCU 硬件寄存器保证原子切换</td><td>需 MCU 支持</td><td>PGM 擦写 B 区，复位后硬件把 B 映射到 A 的执行地址</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <ul>
+      <li><strong>原子性</strong>：“有效 Bank”标志本身必须一次写入完成且带 CRC/双份冗余；掉电不能出现“半个标志”。</li>
+      <li><strong>试运行（Trial）</strong>：切换后首次启动设置“待确认”计数，若应用未在规定时间内确认健康（比如 100 次 Key-On 或 5 秒内上报 OK），Boot 自动回切旧 Bank。</li>
+      <li><strong>标定区单独 A/B</strong>：VZC-1 的 64 KB 标定区较小，可以使用“双份 + 序列号 + CRC”的方式，每次刷写写到较旧那份，序列号大的有效，成本极低。</li>
+      <li><strong>PGM 与 UDS 分工</strong>：台架用 PGM 刷 B 区便于测试；量产 OTA 仍需 UDS + 签名，因为 A/B 解决的是“可恢复”，不解决“可信”。</li>
+    </ul>
+
+    <h3 id="ecc-trap">专题 2：ECC 擦除态与未编程区读取 Trap</h3>
+    <p>很多车规 MCU 的 PFlash 带 ECC（如每 64 位数据附带 8 位校验）。擦除后每一位都是 1，即数据全 <code>0xFF</code>，但 <strong>ECC 位也全 1 并不等于“数据 0xFF 对应的合法 ECC 码”</strong>。于是：</p>
+    <ul>
+      <li><strong>擦除态读取 Trap</strong>：对“已擦除但未编程”的区域做读取（包括 CPU 预取、CRC 校验回读、调试器读内存），ECC 解码器会判定“多位错误”，触发总线错误异常（DED Trap）。这就是很多人刷写 CRC 校验时偶发“莫名进 Trap”的根因。</li>
+      <li><strong>规避办法</strong>：(a) 校验范围严格限定为“已编程范围（含 padding）”；(b) padding 必须真正编程成 0xFF（让 ECC 位同时被写成正确值）而不是“留着不动”；(c) 擦除后的“盲检（Blank Check）”使用 Flash 控制器提供的专用检查接口，不要用 CPU 读；(d) 校验前对读 Trap 做保护（临时关闭 ECC 异常或使用不触发 Trap 的读取窗口）。</li>
+      <li><strong>最小编程粒度</strong>：ECC 粒度（如 8 B 或 16 B）内只能一次性编程，同一粒度内二次追加编程会破坏 ECC。因此 <code>n=0</code> 补 0xFF 的行为不是“省事”，而是满足“粒度一次写完”的约束。</li>
+      <li><strong>边界</strong>：段首 MTA 与长度都应按 ECC 粒度对齐；规范的“AG”（地址粒度）在 A2L 中声明，主站应据此补零或补 0xFF。</li>
+    </ul>
+
+    <h3 id="sig">专题 3：安全签名验证（超越 32 位校验）</h3>
+    <p><code>PROGRAM_VERIFY</code> 的 <code>Verification Value</code> 只有 32 位，它的作用是“发现传输/存储错误”，而非“证明来源可信”。要在 XCP PGM 链路上叠加签名验证，工程上常见两种做法：</p>
+    <ol>
+      <li><strong>镜像内嵌签名 + Mode 0 触发</strong>：镜像头部包含签名（如 ECDSA-P256 的 64 字节 r‖s）和公钥标识，<code>PROGRAM_VERIFY</code> 选 Mode 0 并使用用户自定义 Type（如 <code>0x0100</code>），从站调用 HSM 验签；失败回 <code>ERR_VERIFY (0x32)</code>。</li>
+      <li><strong>独立签名通道</strong>：用 <code>SET_MTA</code> 指向 RAM 签名缓冲，<a href="x14.html#cmd-DOWNLOAD">DOWNLOAD</a> 签名，再 <code>PROGRAM_VERIFY</code> 用 Mode 0 触发验签。</li>
+    </ol>
+    <p>必须同时具备的安全属性：(a) 公钥写在只读区或 HSM 内，不可被刷写；(b) 防回滚计数器（单调计数，写入 OTP/安全存储）；(c) 验签通过后才写“有效”标志；(d) 研发/量产使用不同的密钥与不同的 <code>FIXED_KEY</code> 策略。这些能力在 UDS 生态里已经形成产业规范，因此量产与 OTA 统一选择 UDS + 验签，XCP PGM 只作为研发工具。</p>
+
+    <h2 id="troubleshoot">PGM 故障排障全矩阵（≥12 条）</h2>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>#</th><th>现象</th><th>典型原因</th><th>定位方法</th><th>修复</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td><code>PROGRAM_START</code> 回 <code>FE 25</code></td><td>PGM 资源 0x10 未解锁</td><td>看 <a href="x14.html#cmd-GET_STATUS">GET_STATUS</a> 保护位</td><td>先 <a href="x14.html#cmd-GET_SEED">GET_SEED</a>/<a href="x14.html#cmd-UNLOCK">UNLOCK</a></td></tr>
+          <tr><td>2</td><td><code>PROGRAM_START</code> 回 <code>FE 11</code></td><td>DAQ 仍在运行</td><td>抓 <code>GET_DAQ_LIST_MODE</code></td><td>先发 <a href="x14.html#cmd-START_STOP_DAQ_LIST">START_STOP_DAQ_LIST</a> 或 <a href="x14.html#cmd-START_STOP_SYNCH">START_STOP_SYNCH</a> 全停</td></tr>
+          <tr><td>3</td><td><code>PROGRAM_START</code> 回 <code>FE 31</code></td><td>车辆状态不安全（行驶/高压上电）</td><td>查 Boot 的前置条件</td><td>满足刷写条件后重试</td></tr>
+          <tr><td>4</td><td><code>PROGRAM_CLEAR</code> 回 <code>FE 22</code></td><td>擦除范围越界或非扇区首地址</td><td>对照 <code>GET_SECTOR_INFO</code> 表</td><td>MTA 对齐到扇区首、长度取整扇区</td></tr>
+          <tr><td>5</td><td>擦除中途主站报 timeout</td><td>主站 <code>t4</code> 过短，或从站未发 <code>FD 05</code></td><td>抓包看 <code>FD 05</code> 间隔</td><td>主站 <code>t4≥扇区最大擦除时间×1.5</code>；从站加心跳</td></tr>
+          <tr><td>6</td><td>擦除中 ECU 复位</td><td>看门狗未喂</td><td>查复位原因寄存器</td><td>擦除轮询里喂狗或 <code>PROGRAM_START</code> 暂停 WDG</td></tr>
+          <tr><td>7</td><td><code>PROGRAM</code> 回 <code>FE 29</code></td><td>未 CLEAR；未发 <code>PROGRAM_FORMAT</code>（REQUIRED）</td><td>查 <code>PGM_PROPERTIES</code></td><td>补发 CLEAR / FORMAT</td></tr>
+          <tr><td>8</td><td><code>PROGRAM_NEXT</code> 回 <code>FE 29 xx</code></td><td>块内丢帧或重复帧</td><td><code>xx</code> 即期望剩余数</td><td>从期望位置重发；降低 <code>MAX_BS</code>、提高 <code>MIN_ST</code></td></tr>
+          <tr><td>9</td><td><code>PROGRAM</code> 回 <code>FE 23</code></td><td>目标落在写保护区（Boot 区）</td><td>对比扇区表与 PFLASH 保护寄存器</td><td>避免写 Boot；或解除保护（仅研发）</td></tr>
+          <tr><td>10</td><td>校验 <code>FE 32</code></td><td>① 漏发 n=0；② 位翻转；③ CRC 覆盖范围不一致</td><td>回读尾页对比；打印 CRC 起止</td><td>补 n=0；统一 padding 规则；重刷</td></tr>
+          <tr><td>11</td><td>读取擦除区触发 Trap</td><td>ECC 对擦除态判多位错</td><td>Trap 地址落在刚擦未写区</td><td>校验范围限定已编程区；用 Blank Check 接口</td></tr>
+          <tr><td>12</td><td>刷写成功但复位后进不了新应用</td><td>有效标志未写/顺序错（标定先于应用）</td><td>查 Boot 有效标志位</td><td>按 ProgSeq 顺序：先应用后标定后标志</td></tr>
+          <tr><td>13</td><td>非 PGM 命令回 <code>FE 12</code></td><td>处于 PGM_ACTIVE</td><td>状态机视角</td><td>先 <code>PROGRAM_RESET</code> 退出再 CONNECT</td></tr>
+          <tr><td>14</td><td><code>PROGRAM_RESET</code> 无响应，主站判失败</td><td>从站直接复位</td><td>时序：<code>CF</code> 后无 <code>FF</code></td><td>主站视作成功，等 500 ms 重连</td></tr>
+          <tr><td>15</td><td>CAN-FD 下刷写比 CAN 还慢</td><td>Flash 页编程成瓶颈或 <code>MIN_ST</code> 太大</td><td>统计 <code>Ta</code> 与 <code>Tp</code></td><td>双页缓存流水；下调 <code>MIN_ST</code></td></tr>
+          <tr><td>16</td><td>RAM 驱动注入后 <code>PROGRAM_START</code> 失败</td><td>未重设 MTA 到入口；驱动哈希不符</td><td>对照 <code>PROGRAM_PREPARE</code> 流程</td><td>下载后重发 <a href="x14.html#cmd-SET_MTA">SET_MTA</a>；检查驱动版本</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="pgm-vs-uds">架构选型：量产项目为什么普遍用 UDS Bootloader 刷写，而不是 XCP PGM？</h2>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>对比维度</th><th>XCP PGM（0xC8..0xD2）</th><th>UDS Bootloader（ISO 14229 0x34/0x36/0x37）</th></tr></thead>
+        <tbody>
+          <tr><td><strong>行业生态</strong></td><td>偏台架研发与标定工具（CANape / INCA）</td><td>全球整车厂产线、4S 店售后、OTA 云端统一强制标准</td></tr>
+          <tr><td><strong>安全与验签</strong></td><td>仅依赖 Seed&amp;Key（无标准证书链/非对称验签格式）</td><td>原生配合 HSM 硬件安全模块、RSA/ECC 固件签名校验、防回滚版本控制</td></tr>
+          <tr><td><strong>断电恢复与多区 A/B 切换</strong></td><td>需厂商自定义 <code>PROGRAM_VERIFY</code> 私有扩展</td><td>成熟的 Primary Bootloader + A/B Swap 双分区无感回滚</td></tr>
+          <tr><td><strong>VZC-1 工程决策</strong></td><td><code>XcpSupportForPgm = FALSE</code>（节省 Flash 且收口安全攻击面）</td><td>统一通过 UDS + DoIP / CAN-FD 刷写整包固件，XCP 仅负责在线标定与测量</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout ref" style="margin-top:18px;">
+      <div class="callout-title">关联命令字典与权威参考</div>
+      <div>
+        • 字典直达：<a href="x14.html#cmd-PROGRAM_START">PROGRAM_START (0xD2)</a> · <a href="x14.html#cmd-PROGRAM_CLEAR">PROGRAM_CLEAR (0xD1)</a> · <a href="x14.html#cmd-PROGRAM">PROGRAM (0xD0)</a> · <a href="x14.html#cmd-PROGRAM_RESET">PROGRAM_RESET (0xCF)</a> · <a href="x14.html#cmd-GET_PGM_PROCESSOR_INFO">GET_PGM_PROCESSOR_INFO (0xCE)</a> · <a href="x14.html#cmd-GET_SECTOR_INFO">GET_SECTOR_INFO (0xCD)</a> · <a href="x14.html#cmd-PROGRAM_PREPARE">PROGRAM_PREPARE (0xCC)</a> · <a href="x14.html#cmd-PROGRAM_FORMAT">PROGRAM_FORMAT (0xCB)</a> · <a href="x14.html#cmd-PROGRAM_NEXT">PROGRAM_NEXT (0xCA)</a> · <a href="x14.html#cmd-PROGRAM_MAX">PROGRAM_MAX (0xC9)</a> · <a href="x14.html#cmd-PROGRAM_VERIFY">PROGRAM_VERIFY (0xC8)</a><br>
+        • 参考来源：<strong>[R1]</strong> <a href="https://www.asam.net/standards/detail/mcd-1-xcp/" target="_blank" rel="noopener">ASAM MCD-1 XCP V1.5.0 §7.5.5</a>
+      </div>
+    </div>
+
+    <section class="quiz-box" aria-label="第 7 章自测">
+      <h3>第 7 章自测（点击提交批改）</h3>
+
+      <div class="quiz-q" data-answer="C">
+        <p><strong>1.</strong> 刷写主程序 Flash（PFlash）时，为什么常常要把 Flash 擦写函数搬到 RAM 里执行？</p>
+        <label class="quiz-opt"><input type="radio" name="q7_1" value="A"> A. RAM 电压更高</label>
+        <label class="quiz-opt"><input type="radio" name="q7_1" value="B"> B. 协议强制要求代码必须在 RAM</label>
+        <label class="quiz-opt"><input type="radio" name="q7_1" value="C"> C. 防止 Read-While-Write 硬件冲突（不能一边擦除某块 PFlash，CPU 一边从同一块 PFlash 取指令）</label>
+        <label class="quiz-opt"><input type="radio" name="q7_1" value="D"> D. RAM 里的代码执行速度恒为 Flash 的 10 倍</label>
+        <div class="quiz-exp">绝大多数车规 MCU 的单 Bank PFlash 在擦除/编程期间总线锁死，正在从中取指会导致 Bus Trap。</div>
+      </div>
+
+      <div class="quiz-q" data-answer="A">
+        <p><strong>2.</strong> 当擦除一个大容量 Flash 扇区耗时 800ms 超过上位机默认命令超时 <code>t4</code> 时，以下哪种策略符合规范？</p>
+        <label class="quiz-opt"><input type="radio" name="q7_2" value="A"> A. 从站发送 <code>EV_CMD_PENDING (0xFD 0x05)</code> 或上位机依据 <code>t4/t5</code> 规范对 PGM 擦写使用长超时并等待完成</label>
+        <label class="quiz-opt"><input type="radio" name="q7_2" value="B"> B. 上位机立刻发 <code>DISCONNECT</code> 再继续发下一帧 <code>PROGRAM</code></label>
+        <label class="quiz-opt"><input type="radio" name="q7_2" value="C"> C. 从站直接静默忽略</label>
+        <label class="quiz-opt"><input type="radio" name="q7_2" value="D"> D. 上位机每 10 ms 重发一次 <code>PROGRAM_CLEAR</code> 直到回复</label>
+        <div class="quiz-exp">ASAM MCD-1 XCP 专门定义了较长的 t4（CLEAR 超时）与 t5（PROGRAM 超时），并且从站可用 0xFD 0x05 EV_CMD_PENDING 异步续命。</div>
+      </div>
+
+      <div class="quiz-q" data-answer="B">
+        <p><strong>3.</strong> <code>PROGRAM_VERIFY</code> 校验失败时，本书 <code>xcp_commands.yaml</code> 中定义的错误码是？</p>
+        <label class="quiz-opt"><input type="radio" name="q7_3" value="A"> A. <code>0x29 ERR_SEQUENCE</code></label>
+        <label class="quiz-opt"><input type="radio" name="q7_3" value="B"> B. <code>0x32 ERR_VERIFY</code>（严重度 S3）</label>
+        <label class="quiz-opt"><input type="radio" name="q7_3" value="C"> C. <code>0x33 ERR_VERIFY</code></label>
+        <label class="quiz-opt"><input type="radio" name="q7_3" value="D"> D. <code>0x25 ERR_ACCESS_LOCKED</code></label>
+        <div class="quiz-exp">0x32=ERR_VERIFY；0x33 是 ERR_RESOURCE_TEMPORARY_NOT_ACCESSIBLE，不可混淆。</div>
+      </div>
+
+      <div class="quiz-q" data-answer="D">
+        <p><strong>4.</strong> <code>PROGRAM</code> 命令中 <code>n=0</code>（<code>D0 00</code>）的作用是？</p>
+        <label class="quiz-opt"><input type="radio" name="q7_4" value="A"> A. 清空整个 Flash</label>
+        <label class="quiz-opt"><input type="radio" name="q7_4" value="B"> B. 使 MTA 回到 0</label>
+        <label class="quiz-opt"><input type="radio" name="q7_4" value="C"> C. 请求从站复位</label>
+        <label class="quiz-opt"><input type="radio" name="q7_4" value="D"> D. 宣告本段数据结束，要求从站把页缓存中不足一页的尾部数据补齐后写入 Flash</label>
+        <div class="quiz-exp">忘发 n=0 会让尾部数据留在 RAM，导致 Flash 缺字节并使校验失败。</div>
+      </div>
+
+      <div class="quiz-q" data-answer="A">
+        <p><strong>5.</strong> <code>GET_SECTOR_INFO</code> 返回的 <code>ClearSeq</code> 对主站的约束是？</p>
+        <label class="quiz-opt"><input type="radio" name="q7_5" value="A"> A. 多扇区擦除必须按 ClearSeq 从小到大依次进行，不得倒序</label>
+        <label class="quiz-opt"><input type="radio" name="q7_5" value="B"> B. 仅用于显示，主站可任意顺序擦除</label>
+        <label class="quiz-opt"><input type="radio" name="q7_5" value="C"> C. 表示扇区所在 Bank 号</label>
+        <label class="quiz-opt"><input type="radio" name="q7_5" value="D"> D. 表示擦除重试次数</label>
+        <div class="quiz-exp">ClearSeq/ProgSeq 描述联合刷写时的先后依赖，典型原因是“有效标志扇区必须最后擦、最后写”。</div>
+      </div>
+
+      <div class="quiz-q" data-answer="C">
+        <p><strong>6.</strong> 经典 CAN、<code>MAX_CTO_PGM = 8</code>、<code>AG = 1</code> 时，一帧 <code>PROGRAM</code>/<code>PROGRAM_NEXT</code> 能携带多少字节有效数据？</p>
+        <label class="quiz-opt"><input type="radio" name="q7_6" value="A"> A. 8 字节</label>
+        <label class="quiz-opt"><input type="radio" name="q7_6" value="B"> B. 7 字节</label>
+        <label class="quiz-opt"><input type="radio" name="q7_6" value="C"> C. 6 字节</label>
+        <label class="quiz-opt"><input type="radio" name="q7_6" value="D"> D. 5 字节</label>
+        <div class="quiz-exp">PID 与 n/remain 各占 1 字节，剩 6 字节；PROGRAM_MAX 省去长度字节可到 7 字节。</div>
+      </div>
+
+      <div class="quiz-q" data-answer="B">
+        <p><strong>7.</strong> <code>PROGRAM_PREPARE (0xCC)</code> 的核心用途是？</p>
+        <label class="quiz-opt"><input type="radio" name="q7_7" value="A"> A. 擦除 Flash 之前先备份标定区</label>
+        <label class="quiz-opt"><input type="radio" name="q7_7" value="B"> B. 通知从站即将向 RAM 下载 Flash 驱动，并给出代码长度，下载后再将 MTA 指回入口并 PROGRAM_START</label>
+        <label class="quiz-opt"><input type="radio" name="q7_7" value="C"> C. 切换标定页</label>
+        <label class="quiz-opt"><input type="radio" name="q7_7" value="D"> D. 开启 Block Mode</label>
+        <div class="quiz-exp">擦写驱动按需注入，减小攻击面并避免 Bootloader 常驻擦写函数。</div>
+      </div>
+
+      <div class="quiz-q" data-answer="D">
+        <p><strong>8.</strong> 镜像长度 65000 B、Flash 页 256 B，尾页 padding 是多少字节？</p>
+        <label class="quiz-opt"><input type="radio" name="q7_8" value="A"> A. 0</label>
+        <label class="quiz-opt"><input type="radio" name="q7_8" value="B"> B. 12</label>
+        <label class="quiz-opt"><input type="radio" name="q7_8" value="C"> C. 16</label>
+        <label class="quiz-opt"><input type="radio" name="q7_8" value="D"> D. 24</label>
+        <div class="quiz-exp">ceil(65000/256)=254 页，占用 65024 B，差 24 B。</div>
+      </div>
+
+      <div class="quiz-q" data-answer="C">
+        <p><strong>9.</strong> 擦除期间从站保活帧的字节是？</p>
+        <label class="quiz-opt"><input type="radio" name="q7_9" value="A"> A. <code>FE 05</code></label>
+        <label class="quiz-opt"><input type="radio" name="q7_9" value="B"> B. <code>FF 05</code></label>
+        <label class="quiz-opt"><input type="radio" name="q7_9" value="C"> C. <code>FD 05</code>（EV_CMD_PENDING）</label>
+        <label class="quiz-opt"><input type="radio" name="q7_9" value="D"> D. <code>FC 05</code></label>
+        <div class="quiz-exp">0xFD 是 EV 包 PID，事件码 0x05 为 EV_CMD_PENDING。</div>
+      </div>
+
+      <div class="quiz-q" data-answer="B">
+        <p><strong>10.</strong> 对量产 OTA 刷写，为什么选择 UDS 0x34/0x36/0x37 + 签名而不是 XCP PGM？</p>
+        <label class="quiz-opt"><input type="radio" name="q7_10" value="A"> A. XCP 无法写 Flash</label>
+        <label class="quiz-opt"><input type="radio" name="q7_10" value="B"> B. UDS 生态原生支持 HSM 验签、防回滚、A/B 回退与流程追溯，XCP 仅有 Seed&amp;Key 与 32 位校验</label>
+        <label class="quiz-opt"><input type="radio" name="q7_10" value="C"> C. XCP 速度比 UDS 慢 100 倍</label>
+        <label class="quiz-opt"><input type="radio" name="q7_10" value="D"> D. UDS 不需要擦除 Flash</label>
+        <div class="quiz-exp">32 位校验只能发现传输错误，无法证明固件来源可信。</div>
+      </div>
+
+      <div class="quiz-q" data-answer="D">
+        <p><strong>11.</strong> 校验时读取“已擦除但未编程”区域偶发进入 Trap，最可能原因是？</p>
+        <label class="quiz-opt"><input type="radio" name="q7_11" value="A"> A. CAN 总线干扰</label>
+        <label class="quiz-opt"><input type="radio" name="q7_11" value="B"> B. 看门狗超时</label>
+        <label class="quiz-opt"><input type="radio" name="q7_11" value="C"> C. 栈溢出</label>
+        <label class="quiz-opt"><input type="radio" name="q7_11" value="D"> D. 擦除态的 ECC 位并非合法码字，读取被判为多位错误触发 Trap</label>
+        <div class="quiz-exp">padding 必须真正编程成 0xFF，校验范围限定在已编程区。</div>
+      </div>
+
+      <div class="quiz-q" data-answer="A">
+        <p><strong>12.</strong> <code>PROGRAM_VERIFY</code> 的 Mode 0 与 Mode 1 的区别是？</p>
+        <label class="quiz-opt"><input type="radio" name="q7_12" value="A"> A. Mode 0 由从站启动内部校验例程；Mode 1 由主站下发校验值供从站比对</label>
+        <label class="quiz-opt"><input type="radio" name="q7_12" value="B"> B. Mode 0 为 CRC16，Mode 1 为 CRC32</label>
+        <label class="quiz-opt"><input type="radio" name="q7_12" value="C"> C. Mode 0 校验 RAM，Mode 1 校验 Flash</label>
+        <label class="quiz-opt"><input type="radio" name="q7_12" value="D"> D. 两者完全等价</label>
+        <div class="quiz-exp">Mode 1 的 Verification Value（32 位）携带主站算好的校验码；Mode 0 填 0。</div>
+      </div>
+
+      <button type="button" class="v3-btn primary" data-quiz-submit>提交批改</button>
+      <div class="v3-verdict" data-quiz-result style="margin-top:10px;">选好答案后点击提交批改。</div>
+    </section>
+
+    <div class="pager">
+      <a href="x06.html"><small>← 上一章</small><strong>x06 · 硬件 Overlay 原理与实战</strong></a>
+      <a href="x08.html"><small>下一章 →</small><strong>x08 · A2L 描述文件深度解析</strong></a>
+    </div>
+  </main>
+</div>
+<script>
+(function () {
+  var st = { unlocked: false, started: false, cleared: false, programmed: false, verified: false };
+  var sEl = document.getElementById('pgmState');
+  var fEl = document.getElementById('pgmFlash');
+  var cEl = document.getElementById('pgmCrc');
+  var vEl = document.getElementById('pgmVerdict');
+
+  function updateUI(stateText, flashText, crcText, cls, msg) {
+    if (stateText) sEl.textContent = stateText;
+    if (flashText) fEl.textContent = flashText;
+    if (crcText) cEl.textContent = crcText;
+    vEl.className = 'v3-verdict' + (cls ? ' ' + cls : '');
+    vEl.textContent = msg;
+  }
+
+  document.querySelectorAll('[data-pgm]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var op = btn.getAttribute('data-pgm');
+      if (op === 'restart') {
+        st = { unlocked: false, started: false, cleared: false, programmed: false, verified: false };
+        updateUI('IDLE (LOCKED)', '旧固件 v1.0', '未验证', '', '已重置状态，请按顺序演练 PGM 流程。');
+        return;
+      }
+      if (op === 'unlock') {
+        st.unlocked = true;
+        updateUI('IDLE (PGM UNLOCKED)', null, null, '', 'RX: FF · PGM 资源 (0x10) 已通过 Seed&Key 解锁！');
+      } else if (op === 'start') {
+        if (!st.unlocked) { updateUI(null, null, null, 'danger', 'RX: FE 25 (ERR_ACCESS_LOCKED)！PGM 资源未解锁，不能进入编程态！'); return; }
+        st.started = true;
+        updateUI('PGM ACTIVE', null, null, '', 'RX: FF [01 00 40 20 ...] · 已进入编程态（DAQ 已暂停，Flash Driver 就绪）。');
+      } else if (op === 'clear') {
+        if (!st.started) { updateUI(null, null, null, 'danger', 'RX: FE 29 (ERR_SEQUENCE)！必须先发 PROGRAM_START (0xD2)！'); return; }
+        st.cleared = true;
+        updateUI('PGM ERASED', '全 0xFF (已擦除)', '待写入', '', 'RX: FF · 目标扇区已擦除完毕（耗时可能较长，请保持 t4 足够大）。');
+      } else if (op === 'prog') {
+        if (!st.cleared) { updateUI(null, null, null, 'danger', 'RX: FE 29 (ERR_SEQUENCE)！Flash 写入只能把 1 改成 0，未经 PROGRAM_CLEAR 擦除直接写入必然失败！'); return; }
+        st.programmed = true;
+        updateUI('PGM WRITTEN', '新固件 v2.0 (待校验)', '未校验', '', 'RX: FF · 所有镜像块已按页对齐写入 PFlash。');
+      } else if (op === 'verify') {
+        if (!st.programmed) { updateUI(null, null, null, 'warn', '尚未写入数据，无可校验内容。'); return; }
+        st.verified = true;
+        updateUI('PGM VERIFIED', '新固件 v2.0', 'CRC32 PASS', '', 'RX: FF · 从站重算目标区间 CRC32 与上位机一致，刷写完整性通过！');
+      } else if (op === 'reset') {
+        if (!st.started) { updateUI(null, null, null, 'warn', '未处于编程态。'); return; }
+        var ok = st.verified;
+        st = { unlocked: false, started: false, cleared: false, programmed: false, verified: false };
+        updateUI('RESET → REBOOTED', ok ? '新固件 v2.0 运行中!' : '回滚/旧态', ok ? 'PASS' : '跳过校验风险', ok ? '' : 'warn',
+          ok ? '已发送 PROGRAM_RESET (0xCF)：ECU 复位重启并运行新固件 v2.0！' : '已复位，但未做 PROGRAM_VERIFY 存在损坏风险！');
+      }
+    });
+  });
+})();
+
+/* L07B：Flash 刷写扇区规划与耗时/校验模拟器 */
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var run = $('l07bRun');
+  if (!run) return;
+  run.addEventListener('click', function () {
+    var area = parseInt($('l07bArea').value, 10);          /* KB */
+    var bus = $('l07bBus').value;
+    var len = Math.max(1, parseInt($('l07bLen').value, 10) || 1);
+    var page = parseInt($('l07bPage').value, 10);
+    var eraseBase = parseFloat($('l07bErase').value) || 300; /* 每 64KB */
+    var pgm = parseFloat($('l07bPgm').value) || 0.8;
+    var skipN0 = $('l07bSkipN0').checked;
+    var skipClr = $('l07bSkipClr').checked;
+    var flip = $('l07bFlip').checked;
+    var areaBytes = area * 1024;
+    var tot = $('l07bTotal'), pg = $('l07bPages'), vf = $('l07bVerify'), dt = $('l07bDetail');
+
+    if (len > areaBytes) {
+      tot.textContent = '—'; pg.textContent = '—'; vf.textContent = 'ERR_OUT_OF_RANGE (0x22)';
+      dt.className = 'v3-verdict danger';
+      dt.textContent = '镜像长度 ' + len + ' B 超过区域容量 ' + areaBytes + ' B：PROGRAM 越界，从站回 FE 22。';
+      return;
+    }
+    var D = bus === 'can8' ? 6 : 62;
+    var Tf = bus === 'can8' ? 0.25 : 0.35;
+    var Ta = bus === 'can8' ? 0.75 : 0.85;
+    var BS = 16;
+    var frames = Math.ceil(len / D);
+    var blocks = Math.ceil(len / (D * BS));
+    var pages = Math.ceil(len / page);
+    var padding = pages * page - len;
+    var tErase = eraseBase * (area / 64);
+    var tXfer = frames * Tf;
+    var tAck = blocks * Ta;
+    var tPgm = pages * pgm;
+    var tVerify = 5 * (area / 64);
+    var total = tErase + tXfer + tAck + tPgm + tVerify;
+
+    tot.textContent = (total / 1000).toFixed(2) + ' s';
+    pg.textContent = pages + ' 页 / ' + padding + ' B';
+
+    var cls = '', verdict = 'PASS (FF)', msg = '';
+    if (skipClr) {
+      verdict = 'ERR_SEQUENCE (0x29)'; cls = 'danger';
+      msg = '跳过 PROGRAM_CLEAR 直接 PROGRAM：从站回 FE 29，不会进入后续流程。';
+    } else if (flip) {
+      verdict = 'ERR_VERIFY (0x32)'; cls = 'danger';
+      msg = '注入 1 bit 翻转：Slave 回读 CRC32 与主站下发值不一致，回 FE 32（S3），禁止复位运行，必须重擦重刷。';
+    } else if (skipN0 && (len % page) !== 0) {
+      verdict = 'ERR_VERIFY (0x32)'; cls = 'danger';
+      msg = '漏发 PROGRAM n=0：尾部 ' + (len % page) + ' B 仍滞留在页缓存，Flash 对应区域为 0xFF，校验必败。';
+    } else if (skipN0) {
+      verdict = 'PASS (FF)'; cls = 'warn';
+      msg = '镜像恰好整页对齐，漏发 n=0 暂时不影响结果，但这是侥幸——换一个长度就会失败，务必始终发送。';
+    } else {
+      msg = '明细：擦除 ' + tErase.toFixed(0) + ' ms + 传输 ' + tXfer.toFixed(0) + ' ms (' + frames + ' 帧) + 块应答 ' +
+            tAck.toFixed(0) + ' ms (' + blocks + ' 块) + 页编程 ' + tPgm.toFixed(0) + ' ms + 校验 ' + tVerify.toFixed(0) + ' ms。';
+    }
+    vf.textContent = verdict;
+    dt.className = 'v3-verdict' + (cls ? ' ' + cls : '');
+    dt.textContent = msg;
+  });
+})();
+</script>
+</body>
+</html>

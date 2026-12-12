@@ -1,0 +1,457 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="定时、捕获、计数、PWM 与触发链"><title>c11 TCPWM | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="deep.css"><link rel="stylesheet" href="../shared/v3-stage.css"><script src="../shared/v3-stage.js" defer></script><script src="wave2-v3.js" defer></script><script src="c11.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script>  <script src="../shared/v4-wave-labs.js" defer></script>
+</head>
+<body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录"><header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ 芯片专题</a><a class="home" href="../index.html">⌂ 总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell"><aside id="sidebar" aria-label="芯片与模块原理"><div class="vol-h">芯片与模块原理 · 18 章</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li>
+<li><a href="c01.html"><span class="no">c01</span><span>芯片总览与框图</span></a></li>
+<li><a href="c02.html"><span class="no">c02</span><span>双核与核间通信</span></a></li>
+<li><a href="c03.html"><span class="no">c03</span><span>内存和地址空间</span></a></li>
+<li><a href="c04.html"><span class="no">c04</span><span>复位与启动</span></a></li>
+<li><a href="c05.html"><span class="no">c05</span><span>时钟树</span></a></li>
+<li><a href="c06.html"><span class="no">c06</span><span>GPIO 和 HSIOM</span></a></li>
+<li><a href="c07.html"><span class="no">c07</span><span>中断与异常</span></a></li>
+<li><a href="c08.html"><span class="no">c08</span><span>CAN FD</span></a></li>
+<li><a href="c09.html"><span class="no">c09</span><span>SCB：UART / SPI / I²C</span></a></li>
+<li><a href="c10.html"><span class="no">c10</span><span>LIN 与 CXPI</span></a></li>
+<li><a href="c11.html" class="active" aria-current="page"><span class="no">c11</span><span>TCPWM</span></a></li>
+<li><a href="c12.html"><span class="no">c12</span><span>SAR ADC</span></a></li>
+<li><a href="c13.html"><span class="no">c13</span><span>DMA 与触发</span></a></li>
+<li><a href="c14.html"><span class="no">c14</span><span>电源和低功耗</span></a></li>
+<li><a href="c15.html"><span class="no">c15</span><span>看门狗与故障</span></a></li>
+<li><a href="c16.html"><span class="no">c16</span><span>Flash 编程和 OTA 基础</span></a></li>
+<li><a href="c17.html"><span class="no">c17</span><span>安全与保护</span></a></li>
+<li><a href="c18.html"><span class="no">c18</span><span>RTC、Smart I/O、eFuse、其他资源</span></a></li>
+</ol><div class="vol-nav"><a href="../index.html">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">芯片与模块原理 · c11</div><h1>c11 · TCPWM：83 个计数器怎样分组、计时、捕获、出 PWM 和互相触发</h1><p class="lede">先把一个计数器拆成“时钟、计数、比较/捕获、事件、输出”五个部件，再看七种工作模式怎样复用这些部件；最后用课堂板上的一根心跳线，完整推一遍“引脚 → 触发 → 捕获 → 中断 → 数值”的测量链路。</p>
+<div class="notice"><strong>证据范围：</strong>芯片事实来自 Infineon 公开的 CYT2BL Datasheet、Body Entry 架构 TRM 和 TVII-B-E-4M 寄存器 TRM，均注明章节和 PDF 页码。课堂板 HB-1 是据一份真实原理图改写的<span class="ev board">假想板卡</span>。心跳信号的周期、脉宽、时钟频率和所有寄存器取值都是<span class="ev hyp">假想示例</span>，没有在实板上测量。</div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#v3-c11-microscope">🔬 00 V3 显微镜：TCPWM 硬件捕获心跳与防炸管死区 PWM 剧场</a></li>
+<li><a href="#q">本篇解决什么问题</a></li>
+<li><a href="#concept">一句话概念与资料</a></li>
+<li><a href="#hw">一个计数器的五个部件</a></li>
+<li><a href="#trig">触发输入：从引脚到计数器</a></li>
+<li><a href="#modes">七种工作模式</a></li>
+<li><a href="#params">关键参数与封装限制</a></li>
+<li><a href="#regs">寄存器入口</a></li>
+<li><a href="#board">课堂板 HB-1：测量协处理器心跳</a></li>
+<li><a href="#lab">纸面算例与交互计算</a></li>
+<li><a href="#autosar">AUTOSAR 关联</a></li>
+<li><a href="#debug">排障：症状、证据、下一步</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#src">来源与边界</a></li>
+</ol></nav>
+
+
+  <section id="v4-lab-c11-pwm" class="v4-wave-lab lab" aria-label="c11 · TCPWM 互补死区与桥臂直通示波器"></section>
+<h2 id="v3-c11-microscope">零、定时显微镜：TCPWM 0% CPU 硬件捕获与防炸管死区互补 PWM 剧场</h2>
+<div class="v3-hero-badges">
+  <span class="v3-pill">🔬 时钟 → 计数器 → CC0_BUFF → 捕获/死区 PWM 显微镜</span>
+  <span class="v3-pill">⚡ 4 套心跳捕获 / 死区保护 / 桥臂直通 / 16位溢出剧本</span>
+  <span class="v3-pill">📐 深色 PlantUML 五部件图 (180%放大)</span>
+  <span class="v3-pill warn">🛡 TCPWM 影子缓冲与死区审计器</span>
+</div>
+
+<div id="c11-tcpwm-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ① · TCPWM 83 计数器（硬件捕获心跳 &amp; 死区互补 PWM）显微镜</h3>
+    <span class="ev ds">Datasheet Table 23 · TRM §25</span>
+  </div>
+  <div class="v3-controls">
+    <label for="c11-sc" style="color:#9cb8d4;font-size:.88rem">定时/PWM 剧本：</label>
+    <select id="c11-sc">
+      <option value="capture">✅ 场景 1：HB-1 P14.2 协处理器心跳硬件捕获（Grp2 32位 · 0% CPU 轮询）</option>
+      <option value="deadtime_ok">✅ 场景 2：电机/半桥带死区互补 PWM（CC0_BUFF 无毛刺 + Dead-Time 防直通）</option>
+      <option value="shoot_through">💥 惨案 3：互补 PWM 设 Dead-Time=0 → 上下功率 MOS 同时导通直通炸管！</option>
+      <option value="ovf16">💥 惨案 4：用 16 位 Grp0 + 10 MHz 测 20 ms 心跳 → 6.55 ms 卷绕测出假周期！</option>
+    </select>
+    <button type="button" id="c11-auto" class="v3-btn primary">▶ 自动慢放 TCPWM</button>
+    <button type="button" id="c11-next" class="v3-btn">下一拍 →</button>
+    <button type="button" id="c11-reset" class="v3-btn">重置</button>
+  </div>
+  <div class="v3-svg-stage" aria-label="TCPWM 时钟、计数器、CC0 缓冲与输出显微镜动画">
+    <svg viewBox="0 -6 680 178" width="680" height="178" role="img" aria-label="CYT2BL TCPWM 五部件硬件捕获与互补死区 PWM 显微镜">
+      <defs><marker id="c11m-cy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#3DDBD9"/></marker></defs>
+      <path id="w-c11-1" d="M 156 84 L 190 84" fill="none" stroke="#60A5FA" stroke-width="3" class="v3-wire idle" marker-end="url(#c11m-cy)"/>
+      <path id="w-c11-2" d="M 330 84 L 364 84" fill="none" stroke="#3DDBD9" stroke-width="3" class="v3-wire idle" marker-end="url(#c11m-cy)"/>
+      <path id="w-c11-3" d="M 502 84 L 536 84" fill="none" stroke="#34D399" stroke-width="3" class="v3-wire idle" marker-end="url(#c11m-cy)"/>
+
+      <rect x="14"  y="38" width="142" height="90" rx="9" fill="#13253A" stroke="#60A5FA" stroke-width="1.6"/>
+      <text x="85"  y="66" text-anchor="middle" font-size="12.5" font-weight="700" fill="#93C5FD">时钟 + 触发</text>
+      <text x="85"  y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">CLK_PERI / P14.2</text>
+      <text x="85"  y="108" text-anchor="middle" font-size="10" fill="#8FE3C5">经 TR_MUX 联动</text>
+
+      <rect x="192" y="38" width="138" height="90" rx="9" fill="#102C32" stroke="#3DDBD9" stroke-width="1.6"/>
+      <text x="261" y="66" text-anchor="middle" font-size="12.5" font-weight="700" fill="#3DDBD9">计数器组</text>
+      <text x="261" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">16位 / Grp2 32位</text>
+      <text x="261" y="108" text-anchor="middle" font-size="10" fill="#F2C18B">防 65535 卷绕!</text>
+
+      <rect x="366" y="38" width="136" height="90" rx="9" fill="#251E15" stroke="#F2C18B" stroke-width="1.6"/>
+      <text x="434" y="66" text-anchor="middle" font-size="12.5" font-weight="700" fill="#F2C18B">CC0 / 影子缓冲</text>
+      <text x="434" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">捕获拍表 / CC0_BUFF</text>
+      <text x="434" y="108" text-anchor="middle" font-size="10" fill="#E3D0B8">TC 末无毛刺交换</text>
+
+      <g id="b-c11-out"><rect x="538" y="38" width="128" height="90" rx="9" fill="#132F26" stroke="#34D399" stroke-width="1.6"/>
+        <text x="602" y="66" text-anchor="middle" font-size="12.5" font-weight="700" fill="#6EE7B7">输出 / 死区级</text>
+        <text x="602" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">LINE + COMPL</text>
+        <text x="602" y="108" text-anchor="middle" font-size="10" fill="#FF9F9F">Dead-Time + Kill</text></g>
+
+      <g id="c11-orb" class="v3-orb" style="opacity:0">
+        <rect x="-50" y="-13" width="100" height="26" rx="13" fill="#156B70" stroke="#8FE3C5" stroke-width="2"/>
+        <text id="c11-orb-txt" x="0" y="4" text-anchor="middle" font-size="10.5" font-weight="700" font-family="Consolas,monospace" fill="#FFFFFF">待命</text>
+      </g>
+    </svg>
+    <small id="c11-svg-cap" class="v3-svg-caption">待命</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="c11-m-mode"><small>工作模式</small><strong>—</strong></div>
+    <div class="v3-metric" id="c11-m-cnt"><small>计数器位宽</small><strong>—</strong></div>
+    <div class="v3-metric" id="c11-m-cc"><small>比较/捕获/死区</small><strong>—</strong></div>
+    <div class="v3-metric" id="c11-m-out"><small>结果判定</small><strong>—</strong></div>
+  </div>
+  <div id="c11-verdict" class="v3-verdict"></div>
+</div>
+
+<div id="c11-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ② · TCPWM 占空比更新、32位防溢出与死区逐行审计器</h3>
+    <div class="v3-chip-row" style="margin:0">
+      <button type="button" class="v3-chip danger active" data-audit-mode="broken">❌ 问题代码原稿（3 大毛刺/炸管坑）</button>
+      <button type="button" class="v3-chip" data-audit-mode="fixed">✅ 安全修复版</button>
+    </div>
+  </div>
+  <div data-audit-list class="v3-audit-list"></div>
+  <div data-audit-detail class="v3-verdict"></div>
+</div>
+
+<div class="v3-diagram-grid">
+  <article class="v3-diagram-card">
+    <header><strong>PlantUML 架构图 · TCPWM 五部件与死区防炸管</strong><small>点击 180% 高清放大</small></header>
+    <button type="button" class="v3-diagram-preview" data-v3-zoom-src="diagrams/c11-tcpwm-capture-arch.svg" data-v3-zoom-title="CYT2BL TCPWM 五部件与硬件捕获/互补死区 PWM 架构图">
+      <img src="diagrams/c11-tcpwm-capture-arch.svg" width="940" height="310" alt="CYT2BL TCPWM 五部件架构图">
+      <span class="v3-zoom-hint">🔍 点击 180% 放大预览</span>
+    </button>
+    <div class="v3-diagram-foot">覆盖 Grp0/1/2 差异、影子缓冲无毛刺切换与 Dead-Time。<a href="diagrams/c11-tcpwm-capture-arch.puml">下载 .puml 源码</a></div>
+  </article>
+</div>
+
+<h2 id="q">本篇解决什么问题</h2>
+<p>课堂板 HB-1 上，射频协处理器 A 通过一根“心跳线”COPA_ALIVE 接到 MCU 的 P14.2（第 40 脚）。协处理器正常运行时会在这根线上周期性地输出脉冲；它死机或复位时，脉冲会停止或变形。MCU 需要回答三个问题：</p>
+<ol>
+<li>心跳还在不在？多久没来算“丢失”？</li>
+<li>心跳的周期和高电平宽度是多少，有没有偏离约定值（协处理器可能用不同的脉宽表达不同的状态）？</li>
+<li>测量占用多少 CPU？能不能做到“只有出事才中断”？</li>
+</ol>
+<p>最省事的写法是把 P14.2 配成 GPIO 输入，在周期任务里轮询电平，或者开 GPIO 边沿中断再用软件读时间戳。这两种做法都能用，但精度受任务周期或中断延迟影响，而且每个边沿都要 CPU 参与。TCPWM 提供了一条更硬件化的路线：<strong>让计数器在引脚边沿到来的那一刻自动“拍下”计数值</strong>，软件事后读出来相减即可。</p>
+<p>要走通这条路线，需要弄清几件事：P14.2 能连到哪个计数器？用哪种模式？计数时钟取多快才不会溢出？同一根线能不能同时喂给两个计数器？本章就围绕这些问题，把 TCPWM 讲透。</p>
+
+<h2 id="concept">一句话概念与资料</h2>
+<p><strong>TCPWM（Timer, Counter, and PWM）</strong>是一组通用计数器，每个计数器都可以独立工作在定时、捕获、正交解码、PWM、带死区 PWM、伪随机 PWM 和移位寄存器七种模式之一。计数器之间、计数器与其他外设之间通过触发信号连接，可以不经 CPU 自动协作。<span class="ev ds">原厂手册</span></p>
+<p>CYT2BL 的 TCPWM0 有三个计数器组：组 0 有 63 个 16 位计数器，组 1 有 12 个带电机控制增强功能的 16 位计数器，组 2 有 8 个 32 位计数器，合计 83 个（Datasheet §3.3.4 与 Table 1，第 8、16 页；Table 23，第 98–100 页）。TCPWM 只在 Active 和 Sleep 模式下工作（TRM §25，第 457 页）。<span class="ev ds">原厂手册</span></p>
+<h3>先修知识</h3>
+<ul>
+<li><a href="c05.html">c05 时钟树</a>：外设时钟分频器怎样分配给计数器。</li>
+<li><a href="c06.html">c06 GPIO 和 HSIOM</a>：一个引脚只能选一列功能。</li>
+<li><a href="c07.html">c07 中断与异常</a>：计数器中断怎样到达 CPU。</li>
+<li><a href="c13.html">c13 DMA 与触发</a>：触发复用器的概念。</li>
+</ul>
+<h3>本章用到的资料</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">资料</th><th scope="col">章节 / 表</th><th scope="col">PDF 页</th><th scope="col">用来查什么</th></tr></thead><tbody>
+<tr><td>CYT2BL Datasheet 002-28876 Rev. *J</td><td>Table 1；§3.3.4</td><td>8；16–17</td><td>计数器数量、位宽、模式</td></tr>
+<tr><td>同上</td><td>Figure 13 64-LQFP 引脚复用；引脚功能说明表</td><td>36；68</td><td>PWM0_x、TC0_x_TRz 等信号的含义和位置</td></tr>
+<tr><td>同上</td><td>中断表</td><td>79–81</td><td>tcpwm_0_interrupts_n 的中断号</td></tr>
+<tr><td>同上</td><td>Table 23 Peripheral clock assignments；Table 4</td><td>98–100；15</td><td>每个计数器的时钟输出、分频器数量</td></tr>
+<tr><td>同上</td><td>触发复用表</td><td>约 84–96</td><td>TRIG_IN 引脚到 TCPWM 通用触发的路径</td></tr>
+<tr><td>Body Entry Architecture TRM 002-19314 Rev. *J</td><td>§25 Timer, counter, and PWM</td><td>457–531</td><td>结构、时钟、触发、事件、各模式细节</td></tr>
+<tr><td>TVII-B-E-4M Registers TRM 002-29852 Rev. *E</td><td>内存映射；§28 TCPWM</td><td>7；1766 起</td><td>基地址、组与计数器步长、位域</td></tr>
+</tbody></table></div>
+
+<h2 id="hw">一个计数器的五个部件</h2>
+<figure class="diagram inline-svg" role="img" aria-label="TCPWM 单个计数器结构简化图：外设时钟经预分频得到计数时钟，受计数事件门控；计数器与周期寄存器、比较捕获寄存器比较产生溢出、下溢、终点计数和匹配事件；事件驱动中断、两个输出触发和 PWM 输出线；六种输入事件由触发选择和边沿检测产生">
+<svg viewBox="0 0 900 380" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="a11" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#70d5d0"/></marker></defs>
+<g font-size="12" fill="#e2eaf2">
+<rect x="10" y="30" width="140" height="56" rx="8" fill="#13253a" stroke="#70d5d0"/><text x="80" y="54" text-anchor="middle">PCLK_TCPWM0</text><text x="80" y="72" text-anchor="middle" fill="#aabbd0" font-size="11">_CLOCKSy（分频器）</text>
+<rect x="180" y="30" width="130" height="56" rx="8" fill="#13253a" stroke="#70d5d0"/><text x="245" y="54" text-anchor="middle">预分频</text><text x="245" y="72" text-anchor="middle" fill="#aabbd0" font-size="11">÷1, 2, 4 … 128</text>
+<rect x="340" y="30" width="130" height="56" rx="8" fill="#13253a" stroke="#70d5d0"/><text x="405" y="54" text-anchor="middle">计数事件门控</text><text x="405" y="72" text-anchor="middle" fill="#aabbd0" font-size="11">count 事件</text>
+<line x1="150" y1="58" x2="178" y2="58" stroke="#70d5d0" marker-end="url(#a11)"/><line x1="310" y1="58" x2="338" y2="58" stroke="#70d5d0" marker-end="url(#a11)"/>
+<rect x="500" y="20" width="200" height="160" rx="8" fill="#13253a" stroke="#b5c5ea"/><text x="600" y="44" text-anchor="middle" font-size="13">COUNTER</text>
+<text x="515" y="72" fill="#aabbd0">PERIOD / PERIOD_BUFF</text><text x="515" y="96" fill="#aabbd0">CC0 / CC0_BUFF</text><text x="515" y="120" fill="#aabbd0">CC1 / CC1_BUFF</text><text x="515" y="150" fill="#aabbd0" font-size="11">比较 / 捕获 / 缓冲交换</text>
+<line x1="470" y1="58" x2="498" y2="58" stroke="#70d5d0" marker-end="url(#a11)"/>
+<rect x="730" y="20" width="160" height="160" rx="8" fill="#13253a" stroke="#f2c18b"/><text x="810" y="44" text-anchor="middle" font-size="13">内部事件</text>
+<text x="745" y="72" fill="#f2c18b">溢出 OV</text><text x="745" y="94" fill="#f2c18b">下溢 UN</text><text x="745" y="116" fill="#f2c18b">终点计数 TC</text><text x="745" y="138" fill="#f2c18b">CC0 / CC1 匹配</text>
+<line x1="700" y1="100" x2="728" y2="100" stroke="#f2c18b" marker-end="url(#a11)"/>
+<rect x="560" y="230" width="100" height="44" rx="6" fill="#13253a" stroke="#ff9f9f"/><text x="610" y="257" text-anchor="middle">中断</text>
+<rect x="670" y="230" width="110" height="44" rx="6" fill="#13253a" stroke="#ff9f9f"/><text x="725" y="250" text-anchor="middle">TR_OUT0/1</text><text x="725" y="266" text-anchor="middle" font-size="10" fill="#aabbd0">→ 触发复用器</text>
+<rect x="790" y="230" width="100" height="44" rx="6" fill="#13253a" stroke="#ff9f9f"/><text x="840" y="250" text-anchor="middle">LINE_OUT</text><text x="840" y="266" text-anchor="middle" font-size="10" fill="#aabbd0">PWM 引脚</text>
+<line x1="810" y1="180" x2="610" y2="228" stroke="#ff9f9f" marker-end="url(#a11)"/><line x1="810" y1="180" x2="725" y2="228" stroke="#ff9f9f" marker-end="url(#a11)"/><line x1="810" y1="180" x2="840" y2="228" stroke="#ff9f9f" marker-end="url(#a11)"/>
+<rect x="10" y="150" width="440" height="200" rx="8" fill="#0f1d2f" stroke="#8fe3c5"/><text x="230" y="174" text-anchor="middle" font-size="13">输入事件（每个计数器各自选择）</text>
+<text x="25" y="200" fill="#aabbd0">触发源 0–255：0 = 常量 0，1 = 常量 1，</text>
+<text x="25" y="220" fill="#aabbd0">2–4 = 一对一触发（TR0 / TR1 引脚、PASS），</text>
+<text x="25" y="240" fill="#aabbd0">5–31 = 通用触发 tr_all_cnt_in[0–26]</text>
+<text x="25" y="268">TR_IN_SEL0/1 选源 → TR_IN_EDGE_SEL 选沿 → 事件</text>
+<text x="25" y="294" fill="#8fe3c5">reload · start · stop/kill · count · capture0 · capture1</text>
+<text x="25" y="320" fill="#aabbd0" font-size="11">软件也可用 TR_CMD 直接产生 reload/start/stop/capture</text>
+<line x1="450" y1="250" x2="498" y2="150" stroke="#8fe3c5" marker-end="url(#a11)"/>
+<text x="10" y="372" fill="#aabbd0" font-size="11">简化图，依据 Architecture TRM 图 25-1、25-2、25-3（第 458–461 页）重画</text>
+</g></svg>
+<figcaption>图 1：TCPWM 单个计数器。来源 002-19314 Rev. *J §25.2。</figcaption></figure>
+<h3>部件一：时钟</h3>
+<p>TCPWM 只接收 CLK_PERI，每个计数器的时钟 PCLK_TCPWM0_CLOCKSy 由外设时钟分频器提供，用 PERI_CLOCK_CTL 为每个计数器单独选择分频器（TRM §25.2.2，第 459 页）。每个计数器内部还能再做一次 1、2、4 … 128 倍的预分频，设置在 DT 寄存器 DT_LINE_OUT_L 字段的低 3 位；但正交解码和带死区 PWM 模式不支持预分频。<span class="ev ds">原厂手册</span></p>
+<p>CYT2BL 只有 32 个 8 位、16 个 16 位整数分频器和 8 个 24.5 位小数分频器（Datasheet Table 4，第 15 页），远少于 83 个计数器，所以<strong>多个计数器共享同一个分频器</strong>是常态。改一个分频器，会同时改变所有用它的计数器的时基——这是“改了一个定时器，另一个也变了”的典型原因。</p>
+<h3>部件二：计数事件</h3>
+<p>计数器并不是每个时钟都加一，而是在“计数事件”有效的时钟上才加一或减一。计数事件选常量 1，就是普通定时器；选某个外部触发，就变成“对事件计数”（TRM §25.2.2.2）。计数事件无效时，计数器、状态、中断和输出都不变；唯一例外是 PWM 的立即关断（kill）。<span class="ev ds">原厂手册</span></p>
+<h3>部件三：计数器、周期和比较/捕获寄存器</h3>
+<p>计数方向由 CTRL.UP_DOWN_MODE 决定（TRM Table 25-13，第 474 页）：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">UP_DOWN_MODE</th><th scope="col">计数方式</th><th scope="col">TC 何时产生</th><th scope="col">一个周期多少拍</th></tr></thead><tbody>
+<tr><td>0 向上</td><td>0 → PERIOD，然后回 0</td><td>从 PERIOD 变走时（溢出）</td><td>PERIOD + 1</td></tr>
+<tr><td>1 向下</td><td>PERIOD → 0，然后回 PERIOD</td><td>从 0 变走时（下溢）</td><td>PERIOD + 1</td></tr>
+<tr><td>2 上下模式 1</td><td>1 → PERIOD → 0</td><td>只在下溢时</td><td>2 × PERIOD</td></tr>
+<tr><td>3 上下模式 2</td><td>同上</td><td>溢出和下溢都产生</td><td>2 × PERIOD</td></tr>
+</tbody></table></div>
+<p>“PERIOD + 1 拍”是第二处常见的“差一”错误：要得到 1000 拍的周期，PERIOD 写 999。上下计数模式的周期是 2 × PERIOD，这是中心对齐 PWM 的基础。<span class="ev ds">原厂手册</span></p>
+<p>CC0、CC1 在比较类模式下是比较值，在捕获类模式下是捕获结果；它们各有一个缓冲寄存器（CC0_BUFF、CC1_BUFF），PERIOD 也有 PERIOD_BUFF。缓冲的意义是“在安全的时刻交换”：PWM 模式下新的占空比写进缓冲，到 TC 时才生效，避免在一个周期中间改值造成毛刺；捕获模式下每次捕获时旧值自动移进缓冲，软件一次就能读到“这次和上次”。是否每个计数器都有第二套比较/捕获（CC1）取决于计数器组，需对照器件资料。<span class="ev todo">待核实</span></p>
+<h3>部件四：内部事件</h3>
+<p>计数器产生五种内部事件（TRM §25.2.5–25.2.6，第 466–468 页）：溢出 OV（向上计数时从 PERIOD 变走）、下溢 UN（向下计数时从 0 变走）、终点计数 TC（OV 和 UN 的或，具体依模式）、CC0_MATCH 和 CC1_MATCH（比较相等，或者发生了一次捕获）。注意 reload 事件也会产生 OV 或 UN，但<strong>不产生 TC</strong>。<span class="ev ds">原厂手册</span></p>
+<h3>部件五：输出</h3>
+<ul>
+<li><strong>中断</strong>：每个计数器一根中断线，原因有 TC、CC0_MATCH、CC1_MATCH 三个，写 1 清除。</li>
+<li><strong>输出触发</strong>：TR_OUT0、TR_OUT1，各自用 TR_OUT_SEL 从 OV、UN、TC、CC0/1_MATCH、LINE_OUT 中选一个，送到触发复用器，可以启动 DMA、触发 ADC 或别的计数器。输出触发脉冲只保持两个 CLK_SYS 周期，产生它的事件频率不应超过 CLK_SYS 的四分之一（第 466 页注释）。</li>
+<li><strong>PWM 线</strong>：LINE_OUT 和互补的 LINE_COMPL_OUT，经 HSIOM 到引脚。</li>
+</ul>
+
+<h3>同步启动多个计数器</h3>
+<p>每个计数器的 TR_CMD 只能给自己产生软件事件。要让多个计数器在同一拍启动（例如多相 PWM），做法是让这些计数器的 start 或 reload 都选同一个触发源，再通过 PERI 模块里的触发命令寄存器产生这个触发（TRM §25.2.4，第 464–465 页）。这样启动时刻由硬件对齐，不受软件逐个写寄存器的时间差影响。<span class="ev ds">原厂手册</span></p>
+<h3>调试暂停：DBG_FREEZE_EN</h3>
+<p>CPU 停在断点上时，计数器默认继续计数。对捕获测量来说，这意味着断点前后的两次捕获之间夹着一段“看不见”的时间；对作为 OS 节拍的计数器来说，恢复运行后会一下子补上一大段时间。把 CTRL.DBG_FREEZE_EN 置 1，并配合调试暂停触发，可以让这个计数器在调试状态下停止计数；多核系统中“调试状态”指至少一个 CPU 处于调试态，可以按哪个 CPU 使用这个计数器来决定是否冻结（TRM §25.2.8，第 465 页）。调试状态下触发输入无效。<span class="ev ds">原厂手册</span> 用调试器单步验证心跳测量时，要先想清楚这个计数器该不该冻结。</p>
+<h2 id="trig">触发输入：从引脚到计数器</h2>
+<p>每个计数器有六种输入事件：reload、start、stop/kill、count、capture0、capture1。每种事件都可以从同一组 256 个触发源中选一个（TR_IN_SEL0、TR_IN_SEL1），再用 TR_IN_EDGE_SEL 选择上升沿、下降沿、双沿或不做边沿检测（TRM §25.2.3，第 459–463 页）。<span class="ev ds">原厂手册</span></p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">TR_IN_SEL 取值</th><th scope="col">触发源</th><th scope="col">说明</th></tr></thead><tbody>
+<tr><td>0</td><td>常量 0</td><td>相当于“永不触发”</td></tr>
+<tr><td>1</td><td>常量 1</td><td>常用作 count 事件，表示每个时钟都计数</td></tr>
+<tr><td>2</td><td>一对一触发：引脚 TCx_y_TR0 / TCx_M_y_TR0 / TCx_H_y_TR0</td><td>只连到计数器 y，引脚位置见 Datasheet 引脚复用表</td></tr>
+<tr><td>3</td><td>一对一触发：引脚 TCx_y_TR1 等</td><td>同上</td></tr>
+<tr><td>4</td><td>一对一触发：PASS（模拟子系统）经 1:1 触发复用器</td><td>例如 ADC 通道越限</td></tr>
+<tr><td>5–31</td><td>通用触发 tr_all_cnt_in[0–26]</td><td>来自触发复用器，所有计数器都能选</td></tr>
+</tbody></table></div>
+<p class="source">来源：TRM Table 25-2（第 463 页）。该器件每个计数器有 3 个一对一触发输入和 27 个通用触发输入。</p>
+<p>边沿检测有两个细节（第 461 页）：上升沿或下降沿模式下，同一个计数时钟内的多个边沿只算一次；双沿模式下，偶数个边沿相互抵消、奇数个边沿算一次——这样设计是为了在测量脉宽时保持“上升、下降”交替。同一时刻多个事件冲突时，优先级是 stop &gt; reload &gt; start。<span class="ev ds">原厂手册</span></p>
+<p>直通（不做边沿检测）方式要慎用：直通事件不会被“记住”，脉宽小于一个计数时钟就可能丢失；脉宽很长时又会在多个计数时钟里持续有效。TRM 建议直通方式一般只用于 stop 和 count 事件；正交模式的 A/B 相和 PWM 的“常量切换”是例外（第 464 页）。<span class="ev ds">原厂手册</span> 捕获和 reload 应当使用上升沿、下降沿或双沿。</p>
+<h3>引脚信号命名</h3>
+<p>Datasheet 第 68 页给出了 TCPWM 引脚信号的命名规则：</p>
+<ul>
+<li><strong>PWMx_y / PWMx_y_N</strong>：组 0（16 位）计数器 y 的 PWM 输出和互补输出。</li>
+<li><strong>PWMx_M_y / PWMx_M_y_N</strong>：组 1（16 位电机控制）计数器 y 的输出。</li>
+<li><strong>PWMx_H_y / PWMx_H_y_N</strong>：组 2（32 位）计数器 y 的输出。</li>
+<li><strong>TCx_y_TRz、TCx_M_y_TRz、TCx_H_y_TRz</strong>：对应组的计数器 y 的一对一触发输入 z（z = 0 或 1）。</li>
+</ul>
+<p>于是，P14.2 的复用表“PWM0_50 / PWM0_49_N / TC0_50_TR0 / TC0_49_TR1 / PWM0_H_7 / …”就可以读成：这个引脚可以输出组 0 计数器 50 的 PWM、计数器 49 的互补 PWM、组 2 计数器 7 的 PWM，也可以作为组 0 计数器 50 的一对一触发 0、计数器 49 的一对一触发 1。<span class="ev ds">原厂手册</span>（Datasheet Figure 13，第 36 页）</p>
+<h3>一个引脚只能选一列</h3>
+<p>引脚复用表里，TCx_y_TR0 位于 ACT#2 列，TCx_y_TR1 位于 ACT#3 列，PWM 输出位于 ACT#0、ACT#1 列，外部触发输入 TRIG_IN[n] 位于 ACT#14 列（Table 16 表头，第 54 页起）。<strong>HSIOM 每个引脚只能选一列</strong>，所以 P14.2 要么作为计数器 50 的 TR0，要么作为计数器 49 的 TR1，不能同时喂给两个计数器。如果一根信号需要同时驱动多个计数器（例如一个测脉宽、一个做超时监视），应当选带 TRIG_IN[n] 的引脚：TRIG_IN 经 HSIOM_IO_INPUT 进入触发复用器，再分发到 TCPWM 的通用触发 tr_all_cnt_in，所有计数器都能选它。<span class="ev ds">原厂手册</span>（Datasheet 触发复用表，第 84–96 页附近；具体复用路径需逐项核实<span class="ev todo">待核实</span>）</p>
+
+<h2 id="modes">七种工作模式</h2>
+<p>CTRL.MODE[26:24] 选择模式（TRM Table 25-12，第 474 页）：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">MODE</th><th scope="col">模式</th><th scope="col">一句话</th><th scope="col">典型用途</th></tr></thead><tbody>
+<tr><td>000</td><td>Timer 定时</td><td>计数并与 CC0/CC1 比较</td><td>周期中断、延时、事件计数、超时监视</td></tr>
+<tr><td>010</td><td>Capture 捕获</td><td>捕获事件把 COUNTER 拍进 CC0/CC1</td><td>测周期、测脉宽、时间戳</td></tr>
+<tr><td>011</td><td>Quadrature 正交解码</td><td>按 A/B 相增减计数，index 复位</td><td>编码器位置和速度</td></tr>
+<tr><td>100</td><td>PWM</td><td>按 PERIOD 和 CC 产生波形</td><td>调光、电机、蜂鸣器</td></tr>
+<tr><td>101</td><td>PWM_DT</td><td>带死区插入的互补 PWM</td><td>半桥、全桥驱动</td></tr>
+<tr><td>110</td><td>PWM_PR</td><td>伪随机 PWM（LFSR）</td><td>降低 EMI 的频谱扩展</td></tr>
+<tr><td>111</td><td>SR 移位寄存器</td><td>按时钟移位输出</td><td>简单串行码型</td></tr>
+</tbody></table></div>
+<h3>定时模式</h3>
+<p>reload 事件把计数器初始化并启动（向上计数从 0 开始，向下计数从 PERIOD 开始），start 事件从当前值继续，stop 事件停止，count 事件推动计数，capture 在此模式不用。COUNTER 等于 CC0 时产生 CC0_MATCH；CTRL.AUTO_RELOAD_CC0 = 1 时，每次匹配会交换 CC0 和 CC0_BUFF，可以做出“交替两个比较点”的效果。ONE_SHOT = 1 时，计数器在 TC 后由硬件停止（TRM §25.3.1，第 475–481 页）。<span class="ev ds">原厂手册</span></p>
+<p>TRM 给出的配置顺序（第 481 页）是：先关计数器 → 选模式 → 写 PERIOD → 写 CC0/CC0_BUFF → 设自动交换 → 设预分频 → 设计数方向 → 设单次 / 连续 → 选触发源 → 选触发沿 → 开中断 → 最后置 ENABLED。<strong>如果没有配置硬件 start 或 reload 触发，使能后计数器不会自己跑</strong>，还要写 TR_CMD 的 START（或 RELOAD）位。“使能了却不计数”多半就是漏了这一步。</p>
+<h3>捕获模式</h3>
+<p>捕获事件发生时，COUNTER 被复制到 CC0（或 CC1），原来的 CC0 被复制到 CC0_BUFF，同时产生 CC0_MATCH 事件（TRM §25.3.2，第 481–484 页）。所以中断里读到的 CC0 是“这次”，CC0_BUFF 是“上次”，两者相减就是两次事件的间隔。捕获事件使用上升沿检测并被“记住”到下一个有效的计数时钟，因此捕获精度是一个计数时钟周期。<span class="ev ds">原厂手册</span></p>
+<p>计数器在捕获模式下仍然在 0 和 PERIOD 之间循环。只要两次事件之间的间隔小于一个完整周期（PERIOD + 1 拍），用无符号减法再对周期取模就能得到正确的间隔，不需要处理回绕；间隔超过一个周期就会出现歧义，这决定了计数时钟不能太快。</p>
+<h3>正交解码</h3>
+<p>count 事件作 A 相、start 事件作 B 相，都应使用“不做边沿检测”的直通方式；reload 作为 index 信号，把计数器设到中点（16 位为 0x8000）或 0，具体取决于 QUAD_RANGE 设置（TRM §25.3.3，第 485 页起）。支持 X1、X2、X4 解码。正交模式下不支持预分频，计数时钟必须足够快，能分辨 A、B 相的最短间隔。</p>
+<h3>PWM 及其变体</h3>
+<p>PWM 模式下，计数器在 0 和 PERIOD 之间计数，与 CC0（CC1）比较；比较匹配、溢出、下溢共同决定输出线的翻转。向上计数得到边沿对齐 PWM，上下计数得到中心对齐 PWM，上下模式 2 可以做非对称 PWM。新的占空比写入 CC0_BUFF，在 TC 时生效（需要 AUTO_RELOAD_CC0）。capture0 在 PWM 模式下作为“切换事件”，capture1 作为第二个 kill 输入；kill 可以把输出强制到预定电平，用于过流保护等无需软件介入的场合（TRM §25.3.4，第 496–518 页）。<span class="ev ds">原厂手册</span></p>
+<h3>死区、伪随机和移位寄存器</h3>
+<p><strong>PWM_DT</strong> 在 LINE_OUT 和 LINE_COMPL_OUT 之间插入死区：一路关断后，另一路要等若干个计数时钟才打开，防止半桥上下管同时导通。组 0 的死区为 8 位，组 1（电机控制组）支持 16 位死区，并且可以为两路输出设置不同的死区（Datasheet §3.3.4，第 16 页）。死区模式下不支持预分频，因为 DT 寄存器的低位被用来存放死区长度。<span class="ev ds">原厂手册</span></p>
+<p><strong>PWM_PR</strong> 用 16 位或 32 位线性反馈移位寄存器产生伪随机序列，与比较值比较得到输出。平均占空比仍由比较值决定，但能量被摊到很宽的频带上，常用于降低电磁干扰。<strong>SR</strong> 模式把计数器当作移位寄存器，按时钟依次移出位流。这两种模式下输出线不受 TR_PWM_CTRL 控制。</p>
+<p>HB-1 上没有功率驱动和需要 PWM 的负载，这几种模式在本板上都用不到；但在评估“同一颗芯片能否用于带电机或灯光驱动的派生产品”时，组 1 的电机控制计数器和 kill 输入就是关键资源，应在引脚规划时提前保留它们的输出脚。</p>
+<h3>波形由 TR_PWM_CTRL 决定</h3>
+<p>PWM 和 PWM_DT 模式下，输出线在每个内部事件上做什么，由 TR_PWM_CTRL 的四个 2 位字段决定：CC0_MATCH_MODE[1:0]、OVERFLOW_MODE[3:2]、UNDERFLOW_MODE[5:4]、CC1_MATCH_MODE[7:6]；每个字段取 0 置 1、取 1 清 0、取 2 翻转、取 3 不变（复位值都是 3）（TRM Table 25-9，第 465 页）。<span class="ev ds">原厂手册</span></p>
+<p>以向上计数的边沿对齐 PWM 为例：OVERFLOW_MODE = 0（计数器回到 0 时置 1），CC0_MATCH_MODE = 1（计数到 CC0 时清 0），其余为 3。于是一个周期内输出为高的拍数约等于 CC0，占空比约为 CC0 ÷ (PERIOD + 1)。把这两个字段对调，就得到极性相反的波形。中心对齐时用上下计数，在 CC0 匹配时翻转（取 2），向上和向下两次匹配之间就是有效电平。比较匹配在“计数器正要等于 CC0”还是“正要离开 CC0”时生效，决定了边界拍是否计入，精确到拍的时序要对照 TRM 的波形图核实。<span class="ev todo">待核实</span></p>
+<h3>正交解码的一个算例 <span class="ev hyp">假想示例</span></h3>
+<p>假设一个旋钮编码器每转 24 个周期，A、B 相正交输出，按 X4 解码，每转得到 96 个计数。手转速度最快约 5 转/秒，即每秒 480 个计数、最短计数间隔约 2.08 ms。正交模式不支持预分频，计数器时钟只要比边沿频率高得多即可（例如 1 MHz）；但 A/B 相的机械抖动可能产生几十微秒的毛刺，要在引脚或软件里滤除。index 可以接一个“零位”开关，每次经过零位时把计数器设回中点或 0。HB-1 没有编码器，这个算例只用来说明正交模式怎样选时钟和处理抖动。</p>
+<figure class="manual-figure"><div class="figure-scroll" tabindex="0" role="region" aria-label="一个计数时基并行生成比较、捕获和内部触发证据"><img class="flow-diagram" src="diagrams/tcpwm-events.svg" alt="一个计数时基并行生成比较、捕获和内部触发证据"></div><figcaption>图 2：同一个计数时基怎样同时产生比较、捕获和触发事件。<a href="diagrams/tcpwm-events.puml">下载 PlantUML 源图</a>。</figcaption></figure>
+
+<h2 id="params">关键参数与封装限制</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">项目</th><th scope="col">数值</th><th scope="col">出处</th></tr></thead><tbody>
+<tr><td>组 0：16 位计数器</td><td>63 个（计数器 0–62）</td><td>Datasheet Table 1，第 8 页；Table 23，第 98–100 页</td></tr>
+<tr><td>组 1：16 位电机控制计数器</td><td>12 个（计数器 0–11）</td><td>同上</td></tr>
+<tr><td>组 2：32 位计数器</td><td>8 个（计数器 0–7）</td><td>同上</td></tr>
+<tr><td>预分频</td><td>1、2、4、8、16、32、64、128</td><td>TRM §25.2.2.1，第 459 页</td></tr>
+<tr><td>每个计数器的触发源</td><td>256 个选择位置：2 个常量、3 个一对一、27 个通用</td><td>TRM 第 458、463 页</td></tr>
+<tr><td>工作电源模式</td><td>Active、Sleep</td><td>TRM 第 457 页</td></tr>
+<tr><td>中断号</td><td>组 0 计数器 n：300 + n；组 1 计数器 0：363 起；组 2 计数器 0：375 起</td><td>Datasheet 中断表，第 79–81 页</td></tr>
+</tbody></table></div>
+<p>计数器数量是芯片内部的资源，<strong>和封装无关</strong>；但每个计数器的 PWM 输出和一对一触发输入能否引到引脚，取决于封装。64-LQFP 上，组 2 的 32 位计数器只有部分 PWM0_H_x 输出引出（例如 P14.0–P14.2、P18.x），没有一个 TC0_H_y_TRz 一对一触发输入引出到 HB-1 用到的引脚上——这意味着在 HB-1 上，如果想用 32 位计数器测外部信号，只能走通用触发路径。<span class="ev ds">原厂手册</span>（Datasheet Figure 13，第 36 页；64 脚封装中 P2.0/P2.1 带有 TC0_H_4_TR0、TC0_H_5_TR0，但这两个脚在 HB-1 上已被占用。）</p>
+<p class="source">中断表在 PDF 文本中有错行（同一行的编号、名称与描述可能不对应），编号以“tcpwm_0_interrupts_n_IRQn”的名称为准。<span class="ev todo">待核实</span></p>
+
+<h2 id="regs">寄存器入口</h2>
+<p>TCPWM0 基地址 0x4038_0000。组 0 从 0x4038_0000 开始，组 1 从 0x4038_8000 开始，组 2 从 0x4039_0000 开始；每个计数器占 0x80 字节，所以组 0 计数器 n 的基址是 0x4038_0000 + n × 0x80（Registers TRM §28，第 1766 页起）。例：组 0 计数器 50 的基址是 0x4038_1900。<span class="ev ds">原厂手册</span></p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">寄存器</th><th scope="col">偏移</th><th scope="col">关键字段</th><th scope="col">注意</th></tr></thead><tbody>
+<tr><td>CTRL</td><td>0x00</td><td>AUTO_RELOAD_CC0[0]、AUTO_RELOAD_CC1[1]、AUTO_RELOAD_PERIOD[2]、CC0/CC1_MATCH_UP/DOWN_EN[7:4]、PWM_IMM_KILL[8]、PWM_STOP_ON_KILL[9]、PWM_SYNC_KILL[10]、PWM_DISABLE_MODE[13:12]、UP_DOWN_MODE[17:16]、ONE_SHOT[18]、QUAD_ENCODING[21:20]、MODE[26:24]、DBG_FREEZE_EN[30]、ENABLED[31]</td><td>复位值 0x0000_00F0；先配置后使能</td></tr>
+<tr><td>STATUS</td><td>0x04</td><td>DOWN[0]、TR_CAPTURE0[4]、TR_COUNT[5]、TR_RELOAD[6]、TR_STOP[7]、TR_START[8]、TR_CAPTURE1[9]、LINE_OUT、RUNNING[15]</td><td>TR_* 反映所选触发的当前电平，调试时非常有用</td></tr>
+<tr><td>COUNTER</td><td>0x08</td><td>当前计数值</td><td></td></tr>
+<tr><td>CC0 / CC0_BUFF</td><td>0x10 / 0x14</td><td>比较值或捕获值 / 缓冲</td><td></td></tr>
+<tr><td>CC1 / CC1_BUFF</td><td>0x18 / 0x1C</td><td>第二组</td><td>可用性依计数器组</td></tr>
+<tr><td>PERIOD / PERIOD_BUFF</td><td>0x20 / 0x24</td><td>周期</td><td>周期为 PERIOD + 1 拍（向上计数）</td></tr>
+<tr><td>DT</td><td>0x30</td><td>DT_LINE_OUT_L[7:0]（低 3 位为预分频）、DT_LINE_OUT_H、DT_LINE_COMPL_OUT</td><td>非死区模式下只用低 3 位做预分频</td></tr>
+<tr><td>TR_CMD</td><td>0x40</td><td>CAPTURE0[0]、RELOAD[2]、STOP[3]、START[4]、CAPTURE1[5]</td><td>软件写 1 产生事件，硬件处理后清零（RW1S）</td></tr>
+<tr><td>TR_IN_SEL0</td><td>0x44</td><td>CAPTURE0_SEL[7:0]、COUNT_SEL[15:8]、RELOAD_SEL[23:16]、STOP_SEL[31:24]</td><td>取值见触发源表</td></tr>
+<tr><td>TR_IN_SEL1</td><td>0x48</td><td>START_SEL[7:0]、CAPTURE1_SEL[15:8]</td><td></td></tr>
+<tr><td>TR_IN_EDGE_SEL</td><td>0x4C</td><td>CAPTURE0_EDGE[1:0]、COUNT_EDGE[3:2]、RELOAD_EDGE[5:4]、STOP_EDGE[7:6]、START_EDGE[9:8]、CAPTURE1_EDGE[11:10]</td><td>0 上升、1 下降、2 双沿、3 直通；复位值 0xFFF 即全部直通</td></tr>
+<tr><td>TR_PWM_CTRL / TR_OUT_SEL</td><td>0x50 / 0x54</td><td>PWM 输出在各事件时的动作；TR_OUT0/1 的事件选择</td><td></td></tr>
+<tr><td>INTR / _SET / _MASK / _MASKED</td><td>0x70 / 0x74 / 0x78 / 0x7C</td><td>TC[0]、CC0_MATCH[1]、CC1_MATCH[2]</td><td>写 1 清除（RW1C）</td></tr>
+</tbody></table></div>
+<p class="source">来源：Registers TRM §28.1（第 1766 页）与 §28.4 寄存器详情（TCPWM_GRP_CNT_CTRL 至 TR_IN_EDGE_SEL、INTR）。</p>
+<div class="warnbox"><strong>只读讲解。</strong>TR_IN_EDGE_SEL 的复位值是“全部直通”。如果直接把捕获源指向一个引脚而忘了改边沿检测，捕获事件会在电平有效期间反复判定，行为和预期完全不同。INTR 是 RW1C，清中断时只写要清的那一位。</div>
+
+<h2 id="board">课堂板 HB-1：测量协处理器心跳</h2>
+<div class="board-card">
+<h3>心跳线连到了哪里 <span class="ev board">假想板卡</span></h3>
+<p>原理图上，射频协处理器 A 的心跳输出经一段走线直接接到 MCU 的 P14.2（第 40 脚），网络名在本教程里叫 COPA_ALIVE。Datasheet 64-LQFP 复用表中 P14.2 的功能是：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">HSIOM 列</th><th scope="col">信号</th><th scope="col">对测心跳有没有用</th></tr></thead><tbody>
+<tr><td>ACT#0</td><td>PWM0_50</td><td>输出，不能用（会和协处理器对驱）</td></tr>
+<tr><td>ACT#1</td><td>PWM0_49_N</td><td>输出，不能用</td></tr>
+<tr><td>ACT#2</td><td>TC0_50_TR0</td><td>可用：组 0 计数器 50 的触发源 2</td></tr>
+<tr><td>ACT#3</td><td>TC0_49_TR1</td><td>可用：组 0 计数器 49 的触发源 3</td></tr>
+<tr><td>ACT#4</td><td>PWM0_H_7</td><td>输出，不能用</td></tr>
+<tr><td>ACT#5–7</td><td>SCB2_RTS / SCL / CLK</td><td>无关</td></tr>
+<tr><td>ACT#8</td><td>LIN6_RX</td><td>无关</td></tr>
+<tr><td>GPIO / 模拟</td><td>普通输入；ADC[1]_22</td><td>可以轮询或用 GPIO 中断</td></tr>
+</tbody></table></div>
+<p>P14.2 没有 TRIG_IN 功能，所以不能经触发复用器分发给多个计数器；能用的只有两条一对一路径，二选一。</p>
+</div>
+<p>这里有一个容易被忽略的风险：<strong>如果 HSIOM 误选了 ACT#0、ACT#1 或 ACT#4，P14.2 会变成 PWM 输出，和协处理器的输出对驱</strong>。在只读评审时，应把“这个引脚绝不能选的列”也写进设计说明。</p>
+<h3>方案一：计数器 50 捕获双沿 <span class="ev hyp">假想示例</span></h3>
+<p>假设协处理器约定：心跳周期 100 ms（允许 ±10%），高电平 5 ms 表示“正常”，20 ms 表示“降级运行”；MCU 的 CLK_PERI 为 80 MHz。</p>
+<ol>
+<li><strong>选计数时钟。</strong>组 0 是 16 位计数器，最多 65 536 拍。最长要测 110 ms，所以每拍至少 110 ms ÷ 65 536 ≈ 1.68 µs。取 2 µs（500 kHz）：可以用一个 8 位整数分频器 ÷ 160（8 位分频器的范围是 ÷1 到 ÷256，整数字段写 159）；如果想和别的计数器共享一个 1 MHz 的分频器（80 MHz ÷ 80），也可以在计数器内部再预分频 ÷ 2。110 ms 对应 55 000 拍，小于 65 536，不会歧义；分辨率 2 µs。</li>
+<li><strong>选模式和周期。</strong>MODE = 010（捕获），UP_DOWN_MODE = 0（向上），PERIOD = 0xFFFF（每 65 536 拍回绕一次，即 131.072 ms）。</li>
+<li><strong>选触发。</strong>HSIOM 把 P14.2 设为 ACT#2；CAPTURE0_SEL = 2（TC0_50_TR0）；CAPTURE0_EDGE = 2（双沿）；COUNT_SEL = 1（常量 1）；RELOAD_SEL = 0、START_SEL = 0（用软件 TR_CMD.START 启动）。</li>
+<li><strong>开中断。</strong>INTR_MASK 打开 CC0_MATCH（每次捕获）和 TC（每 131 ms 回绕一次）。</li>
+<li><strong>中断里怎么算。</strong>读 CC0 和 CC0_BUFF，间隔 = (CC0 − CC0_BUFF) mod 65 536；再读 STATUS.TR_CAPTURE0 判断当前电平：若为高，说明刚过去的是上升沿，间隔是低电平宽度；若为低，间隔是高电平宽度。高 + 低 = 周期。</li>
+<li><strong>心跳丢失怎么发现。</strong>在 TC 中断里给一个软件计数加一，在 CC0_MATCH 中断里清零。连续两次 TC 都没有捕获，就说明至少 131 ms 没有任何边沿，判定丢失。</li>
+</ol>
+<p>按这个设计，正常情况下每 100 ms 有两次捕获中断、约 0.76 次回绕中断，CPU 负担很小，精度 2 µs，远好于 10 ms 轮询。</p>
+<h3>方案二：计数器 49 做“硬件看门狗” <span class="ev hyp">假想示例</span></h3>
+<p>如果只关心“心跳在不在”，不关心脉宽，可以把 P14.2 设为 ACT#3，用计数器 49 的定时模式：RELOAD_SEL = 3（TC0_49_TR1）、RELOAD_EDGE = 0（上升沿），每来一个心跳上升沿就把计数器清零重新计数；CC0 设成 120 ms 对应的拍数，打开 CC0_MATCH 中断。只要心跳按时到来，计数器永远到不了 CC0；一旦心跳停止超过 120 ms，就产生一次中断。正常运行时完全没有中断。</p>
+<p>两个方案只能二选一，因为 P14.2 只能选一列。若两个功能都想要，可以用方案一的捕获数据在软件里做超时判断（如上文第 6 步），或者在下一版硬件里把心跳线改到一个带 TRIG_IN 的引脚，通过触发复用器同时送给两个计数器。</p>
+<h3>先做一张计数器占用表 <span class="ev hyp">假想示例</span></h3>
+<p>在给心跳测量分配计数器之前，先把整板对 TCPWM 的需求列出来，避免和已有功能冲突。下表是一种可能的规划，只用于说明方法：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">用途</th><th scope="col">模块</th><th scope="col">计数器</th><th scope="col">时钟来源</th><th scope="col">引脚</th><th scope="col">约束</th></tr></thead><tbody>
+<tr><td>OS 系统节拍（如果不用内核 SysTick）</td><td>OS / Gpt</td><td>组 2 中任一个 32 位计数器</td><td>独占一个分频器</td><td>无</td><td>调试时是否冻结要统一约定</td></tr>
+<tr><td>通用超时、软件定时</td><td>Gpt</td><td>组 0 中无引脚冲突的计数器</td><td>与其他 Gpt 共用 1 MHz 分频器</td><td>无</td><td>共用分频器意味着不能单独改频率</td></tr>
+<tr><td>协处理器 A 心跳测量</td><td>Icu</td><td>组 0 计数器 50</td><td>共用 1 MHz 分频器 + 计数器内预分频 ÷ 2</td><td>P14.2，ACT#2</td><td>计数器 50 不能再分配给其他功能</td></tr>
+<tr><td>ADC 周期触发（见 c12）</td><td>Adc / 供应商扩展</td><td>组 0 中另一个计数器</td><td>按采样率选择</td><td>无</td><td>TR_OUT 经触发复用器到 ADC</td></tr>
+</tbody></table></div>
+<p>这张表的价值在于暴露隐含的耦合：共用分频器的计数器会一起变；某个计数器被 Icu 占用后，就不能在 Gpt 配置里再出现；依赖一对一触发的功能，计数器编号由引脚决定，没有选择余地，应当最先分配。</p>
+<h3>心跳“变形”怎样判断 <span class="ev hyp">假想示例</span></h3>
+<p>测到数值之后，还要定义判据，否则“测得准”没有意义。按上文的约定，可以把每个周期的测量结果分成四类：周期在 90–110 ms 且高电平在 4–6 ms 之间，判为“正常”；周期正常而高电平在 18–22 ms 之间，判为“降级运行”；周期正常但高电平落在其他区间，判为“格式异常”；连续两次回绕都没有捕获，判为“丢失”。判据里的容差要同时考虑协处理器时钟的精度、MCU 计数时钟的精度和 2 µs 的量化误差。为了避免一次干扰就触发故障处理，通常要求连续若干个周期都异常才上报，这个“去抖”次数应和系统的故障响应时间要求一起确定。</p>
+<h3>和 GPIO 中断方案比较</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">方案</th><th scope="col">精度</th><th scope="col">中断次数（每 100 ms）</th><th scope="col">额外要求</th></tr></thead><tbody>
+<tr><td>周期任务轮询电平</td><td>任务周期（如 10 ms）</td><td>0，但任务每 10 ms 都要跑</td><td>无</td></tr>
+<tr><td>GPIO 双沿中断 + 软件时间戳</td><td>中断延迟（微秒级，有抖动）</td><td>2</td><td>需要一个自由运行的时基</td></tr>
+<tr><td>TCPWM 捕获（方案一）</td><td>一个计数时钟（2 µs）</td><td>约 2.8</td><td>占一个计数器和一个分频器</td></tr>
+<tr><td>TCPWM 超时（方案二）</td><td>只判断有无</td><td>0（正常时）</td><td>占一个计数器</td></tr>
+</tbody></table></div>
+
+<h3>用调试器只读核对配置</h3>
+<p>配置写完后，不改任何寄存器，只用调试器的内存窗口按下面的顺序读，就能确认测量链路是否接通。每一步都对应前文的一个部件，任何一步不符合预期，就不必往下查。<span class="ev hyp">假想示例</span></p>
+<ol>
+<li><strong>时钟</strong>：读计数器 50 对应的 PERI_CLOCK_CTL，确认 TYPE_SEL 和 DIV_SEL 指向预期的分频器；再读该分频器的控制寄存器，确认 EN = 1、整数字段正确。</li>
+<li><strong>引脚</strong>：读 P14.2 所在端口的 HSIOM_PRT14_PORT_SEL0，确认第 2 脚的 5 位字段等于 ACT_2 对应的编码（Datasheet Table 13 中 ACT_2 为 10）。</li>
+<li><strong>模式</strong>：读 CTRL，确认 MODE = 2（捕获）、UP_DOWN_MODE = 0、ENABLED = 1；读 PERIOD 确认为 0xFFFF；读 DT 低 3 位确认预分频。</li>
+<li><strong>触发</strong>：读 TR_IN_SEL0，CAPTURE0_SEL 应为 2、COUNT_SEL 应为 1；读 TR_IN_EDGE_SEL，CAPTURE0_EDGE 应为 2。</li>
+<li><strong>运行</strong>：读 STATUS，RUNNING 应为 1；连续读几次 COUNTER，应当在变化。</li>
+<li><strong>信号</strong>：在心跳高、低电平期间分别读 STATUS.TR_CAPTURE0，它应当跟随引脚电平变化——这一步证明信号确实进了计数器。</li>
+<li><strong>结果</strong>：读 CC0、CC0_BUFF 和 INTR，确认有捕获、CC0_MATCH 被置位过。</li>
+</ol>
+<p>注意第 6、7 步读的是“状态”和“结果”，不会改变计数器；但如果用调试器暂停了 CPU 而计数器没有冻结，读到的间隔会包含暂停时间，这正是 DBG_FREEZE_EN 要解决的问题。</p>
+<h3>中断处理里的两个细节</h3>
+<p>第一，清除时机。INTR 是写 1 清除，应当在读完 CC0 和 CC0_BUFF 之后再清 CC0_MATCH：如果先清再读，而两次捕获恰好挨得很近，就可能读到下一次捕获已经覆盖的值，却以为是这一次的。第二，回绕与捕获同时发生。TC 和 CC0_MATCH 可能在同一个中断里同时置位，此时“回绕计数”应该在捕获之前还是之后加一，取决于捕获值是靠近 0 还是靠近 0xFFFF；简单的判断方法是：捕获值小于周期的一半，说明捕获发生在回绕之后。这些细节在 AUTOSAR Icu 驱动内部通常已经处理好，但自己写测量代码时必须考虑。<span class="ev hyp">假想示例</span></p>
+<h2 id="lab">纸面算例与交互计算</h2>
+<div class="worked-example">
+<h3>算例：20 kHz、占空比 25% 的边沿对齐 PWM <span class="ev hyp">假想示例</span></h3>
+<ol>
+<li>计数时钟取 80 MHz（分频 ÷ 1，不预分频），一个周期需要 80 000 000 ÷ 20 000 = 4000 拍。</li>
+<li>向上计数，一个周期 PERIOD + 1 拍，所以 PERIOD = 3999。</li>
+<li>占空比 25%，CC0 = 1000（输出在 0–999 为有效电平，具体极性由 TR_PWM_CTRL 决定）。</li>
+<li>分辨率：一拍 12.5 ns，占空比步进 1/4000 = 0.025%。</li>
+<li>改成中心对齐：上下模式下周期 = 2 × PERIOD 拍，PERIOD = 2000，同样得到 20 kHz。</li>
+<li>新占空比写进 CC0_BUFF，并打开 AUTO_RELOAD_CC0，在下一个 TC 时生效，避免半个周期的毛刺。</li>
+</ol>
+</div>
+<div class="lab" id="tcpwm-lab">
+<h3>交互计算：捕获量程与 PWM 参数</h3>
+<p>输入假想条件，检查 16 位或 32 位计数器在某个计数时钟下会不会溢出，以及 PWM 的 PERIOD 和 CC0 应该是多少。只做纸面推导。</p>
+<div class="lab-row"><label for="t-peri">CLK_PERI（MHz）</label><input id="t-peri" type="number" value="80" min="1" max="100" step="any"><label for="t-div">分频比</label><input id="t-div" type="number" value="80" min="1" step="1"><label for="t-pre">预分频</label><select id="t-pre"><option>1</option><option selected>2</option><option>4</option><option>8</option><option>16</option><option>32</option><option>64</option><option>128</option></select><label for="t-bits">位宽</label><select id="t-bits"><option value="16">16 位</option><option value="32">32 位</option></select></div>
+<div class="lab-row"><label for="t-max">最长待测间隔（ms）</label><input id="t-max" type="number" value="110" min="0" step="any"><label for="t-min">最短待测脉宽（µs）</label><input id="t-min" type="number" value="5000" min="0" step="any"><button type="button" id="t-cap">检查捕获</button></div>
+<output id="t-cap-out" aria-live="polite">等待计算。</output>
+<div class="lab-row"><label for="t-pclk">PWM 计数时钟（MHz）</label><input id="t-pclk" type="number" value="80" min="0.001" max="100" step="any"><label for="t-f">PWM 频率（Hz）</label><input id="t-f" type="number" value="20000" min="1" step="any"><label for="t-duty">占空比（%）</label><input id="t-duty" type="number" value="25" min="0" max="100" step="any"><label for="t-align">对齐</label><select id="t-align"><option value="edge">边沿对齐（向上）</option><option value="center">中心对齐（上下）</option></select><button type="button" id="t-pwm">计算 PWM</button></div>
+<output id="t-pwm-out" aria-live="polite">等待计算。</output>
+<noscript><p>脚本已关闭。纸面方法：计数时钟 = CLK_PERI ÷ 分频比 ÷ 预分频；最大无歧义间隔 = 2^位宽 ÷ 计数时钟；分辨率 = 1 ÷ 计数时钟。PWM 使用单独输入的计数时钟：向上计数 PERIOD = 计数时钟 ÷ 频率 − 1，上下计数 PERIOD = 计数时钟 ÷ (2 × 频率)。</p></noscript>
+</div>
+
+<h2 id="autosar">AUTOSAR 关联</h2>
+<p>TCPWM 的一个计数器，在 AUTOSAR 里可能被以下几个标准 MCAL 模块之一使用，<strong>同一个计数器同一时间只能归一个模块</strong>：<span class="ev ds">已对照 R22-11 Gpt、Icu、Pwm、Ocu SWS 原文</span>：下表服务名均能在规范中找到（Ocu 的阈值服务按规范为 Ocu_SetAbsoluteThreshold 与 Ocu_SetRelativeThreshold）；逐条签名与可选项见 <a href="../autosar/a04.html">a04</a>。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">模块</th><th scope="col">对应的 TCPWM 模式</th><th scope="col">典型服务</th><th scope="col">本章场景</th></tr></thead><tbody>
+<tr><td>Gpt（通用定时器）</td><td>定时</td><td>Gpt_StartTimer、Gpt_StopTimer、Gpt_GetTimeElapsed、Gpt_GetTimeRemaining、Gpt_EnableNotification</td><td>方案二的超时监视；周期回调</td></tr>
+<tr><td>Icu（输入捕获）</td><td>捕获、定时（边沿计数）</td><td>Icu_StartSignalMeasurement、Icu_GetTimeElapsed、Icu_GetDutyCycleValues、Icu_EnableEdgeDetection、Icu_EnableEdgeCount、Icu_StartTimestamp、Icu_EnableWakeup</td><td>方案一的周期和脉宽测量</td></tr>
+<tr><td>Pwm</td><td>PWM、PWM_DT</td><td>Pwm_SetDutyCycle、Pwm_SetPeriodAndDuty、Pwm_SetOutputToIdle、Pwm_GetOutputState</td><td>算例中的 20 kHz PWM</td></tr>
+<tr><td>Ocu（输出比较）</td><td>定时 + 比较输出</td><td>Ocu_StartChannel、Ocu_SetAbsoluteThreshold、Ocu_SetRelativeThreshold</td><td>按时刻翻转引脚</td></tr>
+</tbody></table></div>
+<p>Icu 的“信号测量”模式通常就对应方案一：配置“测周期”“测高电平时间”或“测占空比”，驱动在内部用捕获寄存器完成计算，应用通过 Icu_GetTimeElapsed 或 Icu_GetDutyCycleValues 取结果。Icu 的单位是“计数时钟的拍数”，换算成时间要知道计数时钟频率，这正是本章算例的内容。哪个 Icu 通道绑定哪个计数器、触发源怎么选、边沿怎么设，是供应商的配置参数。</p>
+<p>此外要注意几类“看不见的占用”：OS 的系统计数器可能由某个 TCPWM 计数器提供；Gpt 可能被时间同步、看门狗管理或诊断定时使用；某些供应商的 ADC 或 LIN、CXPI 驱动也可能占用计数器作为触发源。规划计数器时，先列出所有模块的占用，再分配给新功能。更多内容见 <a href="../autosar/a04.html">a04 定时、PWM 和模拟输入</a>。</p>
+
+<h2 id="debug">排障：症状、证据、下一步</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">现象</th><th scope="col">先看的证据</th><th scope="col">下一步</th></tr></thead><tbody>
+<tr><td>使能后 COUNTER 一直不变</td><td>STATUS.RUNNING；START/RELOAD 触发配置；COUNT_SEL</td><td>没有硬件启动触发时写 TR_CMD.START；COUNT_SEL 要选常量 1</td></tr>
+<tr><td>计数速度是预期的整数倍</td><td>分频器 INT 字段；DT 中的预分频；是否和别的计数器共用分频器</td><td>按“CLK_PERI ÷ 分频 ÷ 预分频”逐级核对</td></tr>
+<tr><td>周期比预期多一拍</td><td>PERIOD 是否写成了拍数而不是拍数 − 1</td><td>向上计数周期为 PERIOD + 1</td></tr>
+<tr><td>捕获值乱跳</td><td>TR_IN_EDGE_SEL 是否仍为复位值“直通”；输入是否有毛刺</td><td>改成需要的边沿；必要时在引脚加滤波</td></tr>
+<tr><td>一直没有捕获中断</td><td>HSIOM 列；STATUS.TR_CAPTURE0 是否随输入变化</td><td>TR_CAPTURE0 不变说明信号没进计数器，查 HSIOM 和触发源编号</td></tr>
+<tr><td>间隔偶尔算错很多</td><td>间隔是否超过一个计数周期（回绕歧义）</td><td>降低计数时钟或改用 32 位计数器</td></tr>
+<tr><td>PWM 改占空比时出现毛刺</td><td>是否直接写 CC0 而不是 CC0_BUFF；AUTO_RELOAD_CC0</td><td>写缓冲寄存器，在 TC 时交换</td></tr>
+<tr><td>心跳引脚电平被拉偏</td><td>HSIOM 是否误选了 PWM 输出列</td><td>立即改回输入列，检查两端是否损坏</td></tr>
+<tr><td>改了一个定时器，另一个也变了</td><td>PERI_CLOCK_CTL 是否指向同一个分频器</td><td>列出分频器共享关系</td></tr>
+</tbody></table></div>
+
+<h2 id="quiz">自测</h2>
+<div class="quiz">
+<details><summary>1. 组 0 计数器 50 的寄存器基址是多少？CTRL 和 CC0 呢？</summary><p>0x4038_0000 + 50 × 0x80 = 0x4038_1900。CTRL 在 0x4038_1900，CC0 在 0x4038_1910。</p></details>
+<details><summary>2. 向上计数、计数时钟 1 MHz，想要 1 ms 的周期，PERIOD 写多少？</summary><p>1 ms 是 1000 拍，向上计数一个周期 PERIOD + 1 拍，所以 PERIOD = 999。</p></details>
+<details><summary>3. P14.2 能不能同时作为计数器 50 的 TR0 和计数器 49 的 TR1？</summary><p>不能。TC0_50_TR0 在 ACT#2 列，TC0_49_TR1 在 ACT#3 列，HSIOM 每个引脚只能选一列。要把一根信号送给多个计数器，需要用带 TRIG_IN 的引脚经触发复用器分发。</p></details>
+<details><summary>4. 捕获模式下，中断里读到的 CC0 和 CC0_BUFF 分别是什么？</summary><p>CC0 是这一次捕获的计数值，CC0_BUFF 是上一次的。两者相减（按计数周期取模）就是两次事件的间隔。</p></details>
+<details><summary>5. 16 位计数器、计数时钟 500 kHz，最长能无歧义地测多长的间隔？</summary><p>65 536 ÷ 500 000 = 131.072 ms，分辨率 2 µs。</p></details>
+<details><summary>6. 为什么 TR_IN_EDGE_SEL 的复位值会让捕获“乱跳”？</summary><p>复位值 0xFFF 表示所有事件都是“直通”，不做边沿检测。捕获源指向一个引脚时，电平有效的每个计数时钟都可能被当作事件，而不是只在边沿发生一次。</p></details>
+</div>
+
+<h2 id="src">来源与边界</h2>
+<p class="source"><strong>原厂资料：</strong>Infineon CYT2BL Datasheet 002-28876 Rev. *J：Table 1（第 8 页）、Table 4（第 15 页）、§3.3.4（第 16–17 页）、Figure 13（第 36 页）、Table 16（第 54 页起）、引脚功能说明（第 68 页）、中断表（第 79–81 页）、触发复用表（第 84–96 页附近）、Table 23（第 98–100 页）。Body Entry Architecture TRM 002-19314 Rev. *J：§25（第 457–531 页），其中 Table 25-2（第 463 页）、Table 25-12/13（第 474 页）、§25.3.1–25.3.4（第 475–518 页）。TVII-B-E-4M Registers TRM 002-29852 Rev. *E：内存映射（第 7 页）、§28 TCPWM（第 1766 页起）。</p>
+<p class="source"><strong>假想内容：</strong>课堂板 HB-1 的心跳线连接据一份真实原理图改写；心跳周期、脉宽、状态约定、时钟频率和所有寄存器取值都是为教学构造的。<strong>待核实：</strong>各计数器组是否都具备 CC1、TRIG_IN 到 TCPWM 通用触发的具体复用路径、中断表编号（AUTOSAR Gpt/Icu/Pwm/Ocu 接口已对照 R22-11 SWS，见 a04）。本章没有在实板上测量任何信号。</p>
+<p>相关阅读：<a href="c06.html">c06 GPIO 和 HSIOM</a> · <a href="c10.html">c10 LIN 与 CXPI</a> · <a href="c12.html">c12 SAR ADC</a> · <a href="c13.html">c13 DMA 与触发</a> · <a href="../autosar/a04.html">a04 定时、PWM 和模拟输入</a></p>
+<div class="pager"><a href="c10.html">← LIN 与 CXPI</a><a class="nx" href="c12.html">SAR ADC →</a></div>
+<section class="v4-reg-card" id="v4-reg-c11">
+  <h3><span class="v4-badge">工位速查卡</span> TCPWM（PWM / ICU / GPT）高频寄存器 <span class="ev ds">原厂手册</span></h3>
+  <p class="v4-lead">上板排障时无需临时翻千页 Registers TRM：先按这张速查卡核对 4 个核心寄存器与第一取证动作。</p>
+  <div class="table-wrap"><table class="regtbl">
+    <thead><tr><th>寄存器</th><th>基址 / 偏移</th><th>关键位域</th><th>正常预期与含义</th><th>异常排障第一动作</th></tr></thead>
+    <tbody>
+<tr><td><code>TCPWMx_GRPy_CNTz_CTRL</code></td><td><code>TCPWM 计数器+0x00</code></td><td>MODE[26:24] / QUAD_ENCODING / ENABLED[31]</td><td>MODE=0 Timer / 4 PWM / 5 PWM_DT（带死区）</td><td>改模式前必须先清 ENABLED=0 再重新使能</td></tr>
+<tr><td><code>TCPWMx_GRPy_CNTz_PERIOD / CC0</code></td><td><code>TCPWM 计数器+0x20/+0x10</code></td><td>PERIOD[15:0] / CC0[15:0]</td><td>周期值与比较值（决定占空比 = CC0/(PERIOD+1)）</td><td>改占空比写 CC0_BUFF 再发 SWITCH 防毛刺</td></tr>
+<tr><td><code>TCPWMx_GRPy_CNTz_DT</code></td><td><code>TCPWM 计数器+0x30</code></td><td>DT_LINE_OUT_L[7:0] / DT_LINE_OUT_H[15:8] / DT_LINE_COMPL_OUT[31:16]</td><td>上下桥臂硬件互补死区时钟拍数</td><td>测不到互补波形检查 LINE_OUT 与 COMPL_OUT 复用</td></tr>
+<tr><td><code>TCPWMx_GRPy_CNTz_STATUS</code></td><td><code>TCPWM 计数器+0x04</code></td><td>DOWN[0] / RUNNING[31]</td><td>RUNNING=1 代表计数器已真正收到 START 触发运行</td><td>计数器不走先查 CMD.START 与外设时钟分频</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+</main></div></body></html>

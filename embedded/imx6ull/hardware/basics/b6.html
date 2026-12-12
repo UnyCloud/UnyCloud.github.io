@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>第 06 章 · 总线到底是什么 | i.MX6ULL 学习手册</title>
+<link rel="stylesheet" href="../../assets/style.css">
+<link rel="stylesheet" href="../../assets/doc-compat.css">
+<link rel="stylesheet" href="../../assets/mobile.css">
+<link rel="stylesheet" href="../../assets/asm.css">
+</head><body style="--acc:#ffb545">
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+    <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+    <div class="spacer"></div>
+    <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home hide-sm" href="index.html">☰ 硬件基础目录</a>
+  <a class="home" href="../../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+  <aside id="sidebar">
+    <div class="vol-h">硬件是怎么工作的 · 9 篇</div>
+    <ol>
+      <li><a href="index.html"><span class="no">⌂</span><span>路口目录<span class="sub">篇目总览与读法</span></span></a></li>
+      <li><a href="b0.html"><span class="no">00</span><span>先修：怎么学才算学会<span class="sub">三条判断标准，和一条错的路径</span></span></a></li>
+      <li><a href="b1.html"><span class="no">01</span><span>电的四个字：电压、电流、电阻、功率<span class="sub">欧姆定律、串并联、LED 限流实算</span></span></a></li>
+      <li><a href="b2.html"><span class="no">02</span><span>无源五件套：电阻、电容、电感、二极管、晶振<span class="sub">每个元件都在解决一个具体问题</span></span></a></li>
+      <li><a href="b3.html"><span class="no">03</span><span>有源器件：三极管与 MOS 管<span class="sub">为什么一个「开关」需要三个脚</span></span></a></li>
+      <li><a href="b4.html"><span class="no">04</span><span>数字电路的骨架：电平、门、组合、时序<span class="sub">五种门、真值表、加法器、触发器</span></span></a></li>
+      <li><a href="b5.html"><span class="no">05</span><span>时间：时钟、建立保持、抖动、消抖<span class="sub">为什么电路需要「等一会儿」</span></span></a></li>
+      <li><a href="b6.html" class="active"><span class="no">06</span><span>总线到底是什么<span class="sub">地址、数据、控制，与片选、时序</span></span></a></li>
+      <li><a href="b7.html"><span class="no">07</span><span>回到这块板子：元件对号入座<span class="sub">电源树、晶振、DDR、eMMC、按键、LED</span></span></a></li>
+      <li><a href="b8.html"><span class="no">08</span><span>工具与六个实验<span class="sub">万用表、示波器、逻辑分析仪怎么用</span></span></a></li>
+    </ol>
+    <div class="vol-nav"><a href="../index.html">硬件入口</a><a href="../../juan/index.html">十四卷总览</a></div>
+  </aside>
+  <main class="doc">
+    <div class="doc-kicker">硬件基础课 · 从一颗电阻开始 <span>·</span> 第 06 章</div>
+    <div class="ch-head">
+      <h1>总线到底是什么</h1>
+      <div class="ch-meta"><span class="hot">第 06 章</span><span>约 26 分钟</span><span>★★ 核心</span></div>
+    </div>
+<h2 id="s1">「总线」这个词有三种意思</h2>
+<p>先分清，否则永远看不懂文档：</p>
+<table class="regtbl"><thead><tr><th>语境</th><th>指什么</th><th>例子</th></tr></thead><tbody><tr><td class="nm">板级物理总线</td><td>一组走线 + 协议 + 时序</td><td>I2C、SPI、UART、SDIO</td></tr><tr><td class="nm">芯片内部总线</td><td>片上互联的协议标准</td><td>AXI、AHB、APB（ARM 的 AMBA 家族）</td></tr><tr><td class="nm">软件概念</td><td>内核里的一类设备模型</td><td>platform bus、I2C bus、USB bus</td></tr></tbody></table>
+<p>你在手册里读到的「总线」，多半是前两种；你在内核代码里看到的 <code>xxx_bus</code>，是第三种（它是一种「设备-驱动匹配机制」，不是物理连线）。</p>
+<h2 id="s2">板级总线：三组线 + 一个片选</h2>
+<p>任何并行总线都可以拆成三组：</p>
+<table class="regtbl"><thead><tr><th>组</th><th>传什么</th><th>例子</th></tr></thead><tbody><tr><td class="nm">地址线</td><td>「要访问哪个位置」</td><td>A0–A15</td></tr><tr><td class="nm">数据线</td><td>「内容是啥」</td><td>D0–D7</td></tr><tr><td class="nm">控制线</td><td>「读还是写、什么时候有效」</td><td>RD#、WR#、CS#</td></tr></tbody></table>
+<p><b>片选（CS#）是灵魂</b>：同一条数据总线上挂多个器件，靠片选决定「这一次谁在听」。没有片选，所有器件会同时驱动数据线，直接短路。</p>
+<p>串行总线同理，只是把「并行」换成「按位传」：</p>
+<table class="regtbl"><thead><tr><th>总线</th><th>线数</th><th>靠什么选设备</th><th>典型速度</th></tr></thead><tbody><tr><td class="nm">UART</td><td>2（TX/RX）</td><td>点对点，无寻址</td><td>几十 k–几 M</td></tr><tr><td class="nm">I2C</td><td>2（SCL/SDA）</td><td>地址字节</td><td>100k–1M+</td></tr><tr><td class="nm">SPI</td><td>4（SCLK/MOSI/MISO/CS）</td><td>每个从机一根 CS</td><td>几 M–几十 M</td></tr><tr><td class="nm">SDIO</td><td>6+</td><td>命令 + 地址</td><td>几十 M</td></tr></tbody></table>
+<p><b>选设备的三种方式</b>，各有代价：</p>
+<ul>
+<li><b>点对点</b>（UART）：最简单，但一个口只能连一个设备。</li>
+<li><b>地址寻址</b>（I2C）：省线，但速度慢、且地址冲突是常见问题（两个器件都是 0x50）。</li>
+<li><b>独立片选</b>（SPI）：快，但设备多了引脚不够，还要注意「同一时刻只能选中一个」。</li>
+</ul>
+<h2 id="s3">时序：总线的真正难点</h2>
+<p>总线之所以复杂，是因为它不只传「数据」，还传「什么时候数据有效」。</p>
+<p>以 SPI 为例，四种模式由两个参数决定：</p>
+<ul>
+<li><b>CPOL</b>：时钟空闲时是高还是低。</li>
+<li><b>CPHA</b>：数据在第一个沿还是第二个沿采样。</li>
+</ul>
+<p>四种组合（模式 0–3）<b>必须和从机一致</b>，否则采到的是移位过程中的中间值——现象是「读出来的数总是错一位」或「全 0/全 F」。</p>
+<p>I2C 也有时序要求：起始条件（SCL 高时 SDA 下降）、停止条件、每个字节后的应答位。时序全在 Datasheet 的 AC 表里，不在「功能描述」里。</p>
+<p><b>判断一个总线能不能跑快，只有一个依据：两边 Datasheet 的时序表取交集。</b> 主控能跑 100MHz 没有意义，如果从机的最大 SCLK 只有 20MHz。</p>
+<h2 id="s4">芯片内部总线：AXI / AHB / APB</h2>
+<p>ARM 的 AMBA 家族有三层，速度递减、简单递增：</p>
+<table class="regtbl"><thead><tr><th>总线</th><th>特点</th><th>挂什么</th></tr></thead><tbody><tr><td class="nm">AXI</td><td>高性能、多通道、乱序</td><td>DDR 控制器、GPU、高带宽外设</td></tr><tr><td class="nm">AHB</td><td>中等、单通道</td><td>高带宽但没那么夸张的模块</td></tr><tr><td class="nm">APB</td><td>低速、简单、省电</td><td>UART、I2C、GPIO、定时器这类寄存器访问</td></tr></tbody></table>
+<p>这解释了一个现象：<b>访问 UART 寄存器比访问内存慢</b>。因为它挂在 APB 上，要经过 AXI→AHB→APB 的桥。写驱动里那种「读一次寄存器几十周期」的直觉，来源就在这里。</p>
+<p>也解释了 <code>devm_ioremap</code> 为什么要求「寄存器区不连续」——每个模块的寄存器块是独立的 APB 从设备，中间隔着空洞。</p>
+<h2 id="s5">三个实用结论</h2>
+<ol>
+<li><b>选设备方式决定拓扑</b>：点对点 / 地址 / 片选，各有代价，别把 I2C 当 SPI 用。</li>
+<li><b>总线能否跑快只看时序表取交集</b>，不看任一方标称上限。</li>
+<li><b>寄存器访问慢是结构性的</b>（APB 桥），不是代码写得不好。</li>
+</ol>
+<h2 id="s6">回到你的板子</h2>
+<p>i.MX6ULL 上能看到的几类：</p>
+<ul>
+<li><b>I2C</b>：EEPROM、PMIC、传感器。注意上拉与地址。</li>
+<li><b>SPI</b>：SPI Flash、显示屏、传感器。注意 CS 数量与模式。</li>
+<li><b>SDIO/SDHC</b>：eMMC、TF 卡。注意 4 线/8 线模式与时钟。</li>
+<li><b>ENET</b>：以太网 MAC，走 RMII/MII，不是「通用总线」。</li>
+<li><b>并行 LCD 接口</b>：本质也是一组地址/数据/控制线 + 时钟。</li>
+</ul>
+<p><b>每一种都在手册里有一章，且都遵循「概述 → 框图 → 信号 → 功能 → 寄存器 → 初始化」的骨架。</b></p>
+<h2 id="s7">本篇验收</h2>
+<ul>
+<li>能说出「总线」的三种语境，并区分物理总线与内核总线模型。</li>
+<li>能画出「地址 / 数据 / 控制」三组线，并解释片选为什么必需。</li>
+<li>能说出 SPI 四种模式的判定参数，以及配错的典型现象。</li>
+<li>能解释「为什么访问 UART 寄存器比访问内存慢」。</li>
+<li>能说出判断总线速率的唯一依据（时序表取交集）。</li>
+</ul>
+<h2 id="s8">下一篇</h2>
+<p>理论到这里够了。07 篇回到这块具体的板子：电源树怎么分、晶振在哪、DDR 与 eMMC 怎么连、按键与 LED 在哪个脚——把前面六章全部对号入座。</p>
+<div class="pager">
+      <a href="b5.html"><span>上一篇</span><b>← 05 时间：时钟、建立保持、抖动、消抖</b></a>
+      <a href="index.html"><span>目录</span><b>篇目总览</b></a>
+      <a class="nx" href="b7.html"><span>下一篇</span><b>07 回到这块板子：元件对号入座 →</b></a>
+    </div>
+  </main>
+</div>
+<script src="../../assets/hw-tools.js"></script>
+</body>
+</html>

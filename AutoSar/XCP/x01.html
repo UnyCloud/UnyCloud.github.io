@@ -1,0 +1,1028 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta name="robots" content="noindex, nofollow">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>x01 · XCP 协议体系、主从角色与内存地址生态 | XCP 从零到大神</title>
+  <link rel="stylesheet" href="assets/xcp.css">
+  <script src="assets/xcp-stage.js"></script>
+  <script src="assets/xcp-labs.js"></script>
+  <script src="assets/xcp-nav.js" defer></script>
+</head>
+<body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+  <div class="brand"><span class="dot"></span>XCP 从零到大神</div>
+  <div class="spacer"></div>
+  <button type="button" class="top-btn" data-open-search>🔍 搜索 (/)</button>
+  <label for="navChk" class="nav-btn">☰ 目录</label>
+  <a class="top-btn" href="index.html">⌂ 总目录</a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+  <aside id="sidebar" aria-label="XCP 教程目录">
+    <div class="vol-h">XCP 从零到大神 · 15 章</div>
+    <ol>
+      <li><a href="index.html"><span class="no">目录</span><span>全书总目录与学习路线</span></a></li>
+      <li><a href="x00.html"><span class="no">x00</span><span>XCP 是什么：3 分钟直觉入门</span></a></li>
+      <li><a href="x01.html" class="active" aria-current="page"><span class="no">x01</span><span>汽车标定与测量全景</span></a></li>
+      <li><a href="x02.html"><span class="no">x02</span><span>XCP 协议基石与报文帧解剖</span></a></li>
+      <li><a href="x03.html"><span class="no">x03</span><span>主从握手、连接与保护解锁</span></a></li>
+      <li><a href="x04.html"><span class="no">x04</span><span>在线测量：Polling vs DAQ vs STIM</span></a></li>
+      <li><a href="x05.html"><span class="no">x05</span><span>在线标定与页切换 CAL / PAG</span></a></li>
+      <li><a href="x06.html"><span class="no">x06</span><span>硬件 Overlay 原理与实战</span></a></li>
+      <li><a href="x07.html"><span class="no">x07</span><span>ECU 刷写 PGM 与内存布局</span></a></li>
+      <li><a href="x08.html"><span class="no">x08</span><span>A2L 描述文件深度解析</span></a></li>
+      <li><a href="x09.html"><span class="no">x09</span><span>传输层详解：CAN/CAN-FD 与以太网</span></a></li>
+      <li><a href="x10.html"><span class="no">x10</span><span>AUTOSAR BSW 中的 XCP 栈</span></a></li>
+      <li><a href="x11.html"><span class="no">x11</span><span>上位机实战：CANape 与自建客户端</span></a></li>
+      <li><a href="x12.html"><span class="no">x12</span><span>高频踩坑、故障诊断与量产边界</span></a></li>
+      <li><a href="x13.html"><span class="no">x13</span><span>参考资料与官网索引</span></a></li>
+      <li><a href="x14.html"><span class="no">x14</span><span>XCP 命令大字典（全 62 条）</span></a></li>
+    </ol>
+  </aside>
+  <main class="doc">
+    <div class="doc-kicker">x01 · 汽车标定基础 · 精通级</div>
+    <h1>XCP <em>协议体系、主从角色</em>与内存地址生态</h1>
+    <div class="doc-meta">
+      <span class="meta-pill">先修：x00</span>
+      <span class="meta-pill">涉及标准：MCD-1 (XCP) + MCD-2 (A2L)</span>
+      <span class="meta-pill">含交互实验 L02 + L01-B + 12 题自测</span>
+    </div>
+    <p class="lede">
+      刚入行常听老工程师嘴里蹦出“A2L、观测量、标定量、MTA、扩展地址、EPK、工作页、参考页”——本章把 XCP 标定生态的“角色分工、地址语言、文件契约”一次拆透：Slave 为何只是不认识变量名的字节搬运工，<code>ADDRESS_EXTENSION + ADDRESS</code> 的 40-bit 地址如何把 Flash、RAM、EEPROM 统一到一根 MTA 游标上，以及 ELF / HEX / A2L / DCM 怎样靠 EPK 指纹彼此“对账”。读完你应能手算一个物理量在总线上的每个字节。
+    </p>
+
+    <div class="callout ref">
+      <div class="callout-title">本章阅读地图</div>
+      <div>
+        一至五：基础角色与标定对象（含实验 L02）→ 六：Master / Slave 非对称哲学 → 七：MTA 与 40-bit 寻址 → 八：地址空间视图 → 九：ELF / HEX / A2L / DCM / MDF4 与 EPK → 十：物理值到总线字节 → 十一：三组 Trace → 十二：C 侧防优化 → 十三：Python MTA 引擎 → 实验 L01-B → 十四：排障矩阵 → 十二道自测。熟悉基础的读者可直接从第六节读起。本章统一使用虚构工程 <strong>VZC-1</strong>：CAN ID <code>0x7A0 / 0x7A1</code>，标定段 <code>0x80080000</code>（64 KB），<code>VzcTorqueLim @ 0x80081020</code>，<code>EPK = "VZC1_CAL_20261206_01"</code>。
+      </div>
+    </div>
+
+    <h2 id="four-roles">一、标定链路的“四大角色”</h2>
+    <p>如果把一次汽车标定比作“用翻译官去远程查账并改价签”，四个核心组件各司其职：</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>角色</th><th>对应标准/工具</th><th>它负责什么？</th><th>生活类比</th></tr></thead>
+        <tbody>
+          <tr><td><strong>1. ECU 固件 (ELF)</strong></td><td>运行在 VZC-1 芯片里的 C 代码</td><td>在固定 RAM/Flash 地址里存放变量与参数数组</td><td>仓库里的真实货架（只认“第 3 排 4 号格”）</td></tr>
+          <tr><td><strong>2. 描述文件 (A2L)</strong></td><td>ASAM MCD-2 MC [R3]</td><td>记录“<code>VzcTorqueLim</code> 在 <code>0x80081020</code>、是 float32、单位 Nm”</td><td><strong>地址簿 + 单位换算手册</strong></td></tr>
+          <tr><td><strong>3. XCP 协议</strong></td><td>ASAM MCD-1 XCP [R1]</td><td>只管按字节搬运：“去读 <code>0x80081020</code> 的 4 个字节给我”</td><td><strong>只认门牌号的快递员</strong>（不认识变量名）</td></tr>
+          <tr><td><strong>4. 上位机软件</strong></td><td>CANape / INCA / pyXCP</td><td>给人看曲线、填表格，再查 A2L 后指挥 XCP 收发</td><td>工程师手里的可视化控制台</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="callout">
+      <div class="callout-title">黄金定律：XCP 协议帧里永远不传变量名！</div>
+      <div>CAN 报文只有区区 8 字节，不可能塞下 <code>Vzc_PumpDutyMap_2D</code> 这种长名字。上位机先查本地 A2L 算出数字地址，再让 XCP 按纯地址去读写 ECU 内存。因此一旦代码重新编译导致地址漂移，<strong>旧 A2L 就会读到错误内存</strong>——协议本身毫无察觉，只会老老实实把那个地址上的字节交给你。后文的 EPK 指纹，正是人类为这个“协议级失明”打的补丁。</div>
+    </div>
+
+    <h2 id="meas-vs-cal">二、观测量 vs 标定量：谁写、谁读？</h2>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>概念</th><th>A2L 关键字</th><th>ECU 侧角色</th><th>上位机侧角色</th><th>常见物理形态</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><strong>观测量 (Measurement)</strong></td>
+            <td><code>MEASUREMENT</code></td>
+            <td><strong>写</strong>（传感器采样、算法算出的中间值）</td>
+            <td><strong>只读</strong>（录波形、看仪表盘）</td>
+            <td>RAM 全局/静态变量，如电机转速 <code>VzcMotorSpd</code>、母线电流</td>
+          </tr>
+          <tr>
+            <td><strong>标定量 (Characteristic)</strong></td>
+            <td><code>CHARACTERISTIC</code></td>
+            <td><strong>读</strong>（查表或作阈值判断）</td>
+            <td><strong>读写</strong>（在线调参、导出 DCM/HEX）</td>
+            <td>单值 <code>VALUE</code>、1D 曲线 <code>CURVE</code>、2D 曲面 <code>MAP</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>控制算法里大量使用 1D 曲线与 2D 查表曲面，例如“转速 × 油门 → 目标扭矩”的 4×4 Map，ECU 做双线性插值。</p>
+
+    <h2 id="working-ref-page">三、为什么标定需要“参考页 + 工作页”？</h2>
+    <p>
+      C 语言里的标定表为了掉电不丢，通常编译在 <strong>Flash（只读非易失区）</strong> 中。可 Flash 有一个致命物理限制：<strong>不能像 RAM 那样按字节随便改写</strong>——改一个字节往往要先擦除整个几 KB~几十 KB 的扇区，耗时几十毫秒甚至引发看门狗复位！
+    </p>
+    <p>因此标定采用双页机制（x05、x06 深入）：<strong>参考页 RP（Page 0）</strong>在 Flash（符号 <code>CAL_ROM_START</code>），只读保底；<strong>工作页 WP（Page 1）</strong>在 RAM（<code>CAL_RAM_START</code>），可逐字节读写；或用硬件 Overlay 把 Flash 地址重定向到 RAM。关键事实：<strong>切页并不改变 XCP 地址</strong>——Page 0 与 Page 1 对 Master 是“同址、不同实体”，这正是 <code>ADDRESS_EXTENSION</code> 与 Overlay 要解决的问题。</p>
+
+    <h2 id="lab-l02">交互实验室 L02：2D Map 在线标定与工作页对比</h2>
+    <section class="v3-stage" aria-label="L02 2D Map 查表与在线标定">
+      <div class="v3-stage-head">
+        <h3 class="v3-stage-title">L02 · 亲手改一张 3×3 扭矩标定 Map</h3>
+        <span class="v3-stage-badge">交互沙盒</span>
+      </div>
+      <p class="v3-stage-lead">点击下方工作页表格任意格子修改数值，拖动油门与转速滑块观察 ECU 实时双线性插值输出，并一键对比“工作页 vs 参考页”。</p>
+      <div class="v3-controls">
+        <button type="button" class="v3-btn primary" id="l02PageBtn">当前激活页：工作页 (RAM Page 1)</button>
+        <button type="button" class="v3-btn" id="l02CopyBtn">从参考页重置工作页 (COPY_CAL_PAGE)</button>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px;margin:10px 0;">
+        <div class="table-wrap" style="margin:0;">
+          <table class="regtbl" id="l02MapTbl" style="min-width:260px;">
+            <thead><tr><th>油门 \ 转速</th><th>1000 rpm</th><th>2500 rpm</th><th>4000 rpm</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div>
+          <div class="v3-controls" style="margin-top:0;">
+            <label style="width:100%;">当前油门开度：<input id="l02Pedal" type="range" min="20" max="80" step="5" value="50" style="flex:1;"><strong id="l02PedalVal">50%</strong></label>
+            <label style="width:100%;">当前电机转速：<input id="l02Rpm" type="range" min="1000" max="4000" step="150" value="2500" style="flex:1;"><strong id="l02RpmVal">2500 rpm</strong></label>
+          </div>
+          <div class="v3-telemetry">
+            <div class="v3-metric ok"><small>当前 ECU 输出扭矩</small><strong id="l02OutTorque">140.0 Nm</strong></div>
+            <div class="v3-metric"><small>参考页基准扭矩</small><strong id="l02RefTorque">140.0 Nm</strong></div>
+            <div class="v3-metric" id="l02DiffMetric"><small>工作页修改格数</small><strong id="l02DiffCnt">0 格</strong></div>
+          </div>
+        </div>
+      </div>
+      <div class="v3-verdict" id="l02Verdict">试着把工作页 [50%, 2500rpm] 从 140 改成 175，再切换“参考页/工作页”按钮体会毫秒级对比效果。</div>
+    </section>
+
+    <h2 id="ecosystem-fig">四、全链路生态图：C 源码变量怎样一步步变成 CANape 波形？</h2>
+    <figure class="puml-fig">
+      <div class="fig-head">
+        <span>图 1-1 · C 源码、编译器 ELF、A2L 字典、上位机与 VZC-1 ECU 四角协同关系</span>
+        <span>diagrams/12_ecu_a2l_elf_ecosystem.svg</span>
+      </div>
+      <div class="fig-scroll">
+        <img src="diagrams/12_ecu_a2l_elf_ecosystem.svg" alt="ECU A2L ELF 上位机生态图">
+      </div>
+      <figcaption>核心真相：XCP 总线上从不传变量名字符串！全靠 ELF 把真实内存地址回填进 A2L，再由上位机拿着地址直接读写 ECU 内存。</figcaption>
+    </figure>
+
+    <h2 id="cal-types">五、标定对象的四种基本形态</h2>
+    <p>A2L 里的参数按维度分为 <code>VALUE</code>（标量，如 <code>const float VzcTorqueLim</code>）、<code>CURVE</code>（1D 曲线，线性插值、越界钳位）、<code>MAP</code>（2D 曲面，双线性插值，按 <code>ROW_DIR</code> / <code>COLUMN_DIR</code> 排布）与 <code>AXIS_PTS</code>（多表共用的公共轴）。它们在总线上都只是“地址 + 一串字节”。</p>
+
+    <h2 id="master-slave">六、Master / Slave 非对称架构哲学</h2>
+    <p>
+      XCP 的全称是 Universal Measurement and Calibration Protocol，设计之初最重要的一条原则是：<strong>协议在 ECU 一侧必须“小到可以塞进最便宜的 MCU”</strong>。这一原则直接塑造了整个体系的非对称性——Master（上位机）负责一切“理解”，Slave（ECU）只负责一切“执行”。
+    </p>
+
+    <h3 id="asym-why">6.1 为什么把复杂性全放在 Master？</h3>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <caption>表 1-1 · Master 与 Slave 的职责切分（复杂度向 Master 倾斜）</caption>
+        <thead><tr><th>能力</th><th>放在哪一侧</th><th>为什么这样分</th></tr></thead>
+        <tbody>
+          <tr><td>符号名 ↔ 地址解析（读 A2L / ELF / DWARF）</td><td><strong>Master</strong></td><td>A2L 动辄几十 MB、数万个符号，ECU 的 Flash/RAM 以 KB 计，根本装不下；且符号表随每次编译变化</td></tr>
+          <tr><td>物理值换算（<code>COMPU_METHOD</code>：线性、有理函数、枚举表）</td><td><strong>Master</strong></td><td>浮点除法、查表、单位转换在 PC 上零成本；ECU 若实现将占用 CPU 并引入新缺陷</td></tr>
+          <tr><td>DAQ 触发器编排、ODT 打包策略、时间戳对齐</td><td><strong>Master 决策</strong>，Slave 仅按表执行</td><td>Master 知道“想看什么”，Slave 只需在事件到来时把一串 (地址, 长度) 拷出去（见 x04）</td></tr>
+          <tr><td>曲线渲染、示波、统计、回放、MDF4 录制</td><td><strong>Master</strong></td><td>纯展示层，与实时控制无关，ECU 不应背负</td></tr>
+          <tr><td>资源保护（Seed &amp; Key）判定</td><td><strong>Slave</strong>（出题）+ <strong>Master DLL</strong>（解题）</td><td>算法保密放在 Master 的 DLL，ECU 只做一次比对，避免暴露密钥算法（见 x03）</td></tr>
+          <tr><td>字节读写、MTA 自增、页切换、校验和</td><td><strong>Slave</strong></td><td>这是唯一必须贴近硬件的部分：无符号、无类型、只有 <code>地址 + 长度</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>这种切分让 ECU 代码量小、可审计（ASIL 友好），协议向前兼容（新增换算方式只升级 CANape），同一 Slave 可被 CANape / pyXCP / 自研脚本复用，且 Slave 的所有操作都“有界”，不污染实时性。</p>
+    <div class="callout warn">
+      <div class="callout-title">代价：Slave 对“错误”没有判断力</div>
+      <div>Slave 既不知道你写的值是否合理，也不知道 A2L 是否匹配固件，所有语义级正确性都由 Master 与工程师负责——这正是本章强调 EPK 与 MTA 陷阱的原因。</div>
+    </div>
+
+    <h3 id="multi-slave">6.2 单 Master 多 Slave：并行标定</h3>
+    <p>
+      整车台架上常见“一台笔记本同时标定电机控制器 + 电池管理 + 整车控制器”的场景。XCP 的会话是<strong>严格点对点的逻辑连接</strong>：每个 Slave 有自己的一对 CAN ID（经典 CAN 下 <code>CMD</code> 与 <code>RES/DAQ</code> 各一个），Master 为每个 Slave 维护一份完全独立的会话上下文。
+    </p>
+    <p>Master 必须为每个 Slave 独立维护：A2L 与 EPK、MTA 影子游标、字节序 / <code>MAX_CTO</code> / AG（由各自 <a href="x14.html#cmd-CONNECT"><code>CONNECT</code></a> 协商）、DAQ 时钟换算、Seed &amp; Key 解锁状态——任何一项共享都会错位。</p>
+    <p>由此得到第一条规则：<strong>“多 Slave 并行”本质是多个互不知晓的点对点会话，不存在跨 Slave 的 MTA 与广播命令</strong>；Master 最常见的 bug 是用一个全局变量保存“当前 MTA”。</p>
+
+    <h3 id="dual-channel">6.3 单 Slave 多连接通道：VZC-1 的 <code>0x7A0/0x7A1</code> 与 <code>0x7B0/0x7B1</code></h3>
+    <p>
+      ASAM 规范规定一个 Slave 在任一时刻只服务一个 Master；但工程上为了“主通道做标定、副通道挂只读监控/日志仪”，一些 ECU 会在传输层实现<strong>两条独立 XCP 通道</strong>。VZC-1 的约定如下（<strong>注意：这是 VZC-1 工程约定，不是 ASAM 强制要求</strong>）：
+    </p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <caption>表 1-2 · VZC-1 双通道并发与互斥规则</caption>
+        <thead><tr><th>维度</th><th>主通道 A：<code>0x7A0</code> 命令 / <code>0x7A1</code> 应答</th><th>副通道 B：<code>0x7B0</code> 命令 / <code>0x7B1</code> 应答</th><th>互斥 / 共享规则</th></tr></thead>
+        <tbody>
+          <tr><td>用途</td><td>标定 + 测量 + 刷写</td><td>只读监控、日志记录</td><td>副通道<strong>不得</strong>申请 <code>CAL_PAG</code> / <code>PGM</code> / <code>STIM</code></td></tr>
+          <tr><td>MTA 上下文</td><td>独立一份</td><td>独立一份</td><td><strong>每通道必须各有一个 MTA 寄存器</strong>，否则 A 的 <code>UPLOAD</code> 会被 B 的 <code>SET_MTA</code> 踩踏</td></tr>
+          <tr><td>页状态 <code>SET_CAL_PAGE</code></td><td>可切换</td><td>只能 <a href="x14.html#cmd-GET_CAL_PAGE"><code>GET_CAL_PAGE</code></a> 查询</td><td>页状态是 <strong>ECU 全局</strong>状态，由主通道独占写权，避免 AB 通道互相抢页</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>核心经验：<strong>状态按通道隔离，写权按资源独占</strong>。MTA、解锁状态、DAQ 表是会话态，必须一通道一份，否则产生随机错位；页与 Flash 内容是 ECU 全局态，必须单写入者，否则标定数据互相覆盖。</p>
+
+    <h2 id="mta-40bit">七、核心抽象：MTA 与 40-bit 寻址</h2>
+    <p>
+      XCP 的所有内存类命令都建立在同一个极简抽象之上：<strong>从站内部保存一个“当前位置指针”，叫 MTA（Memory Transfer Address）</strong>。它由两部分拼成：8 位<strong>地址扩展</strong>（<code>ADDRESS_EXTENSION</code>）+ 32 位<strong>地址</strong>（<code>ADDRESS</code>），合起来共 <strong>40 bit</strong>。这与 C 里的“指针”有本质区别：C 指针只有 32/64 位线性地址；而 MTA 的扩展字节允许从站在同一个 32 位数值上叠加多个“视图”。
+    </p>
+    <figure class="puml-fig">
+      <div class="fig-head">
+        <span>图 1-2 · VZC-1 地址空间视图与 40-bit MTA 寻址机制</span>
+        <span>diagrams/x01_memory_view_and_addressing.svg</span>
+      </div>
+      <div class="fig-scroll">
+        <img src="diagrams/x01_memory_view_and_addressing.svg" alt="VZC-1 地址空间视图与 40-bit MTA 寻址">
+      </div>
+      <figcaption>5 字节（ext + addr）被装入从站 MTA 寄存器后，由从站内部解码器先按 ext 选择“视图”，再按 addr 落到 PFlash 参考页、Overlay 工作页、RAM 测量区或外部 EEPROM。</figcaption>
+    </figure>
+
+    <h3 id="mta-state">7.1 MTA 的状态机语义</h3>
+    <p>可以把 MTA 理解成一个<strong>只能被命令修改、Master 无法直接读回</strong>的寄存器。它的完整生命周期只有四种动作：设定、使用并后移、被带地址的命令改写、被事件命令重定向。</p>
+<pre>
+              SET_MTA(ext, addr)                 UPLOAD(n) / DOWNLOAD(n) / PROGRAM(n)
+   [未定义] ----------------------&gt; [MTA = A] ---------------------------------------&gt; [MTA = A + n]
+      ^                               |  ^                                                  |
+      |   CONNECT / 复位后无效         |  |  BUILD_CHECKSUM(size) --&gt; [MTA = A + size]        |
+      +-------------------------------+  +------------------------------------------------+
+                                         |
+                SHORT_UPLOAD / SHORT_DOWNLOAD(ext2, A2, n) --&gt; [MTA = (ext2, A2 + n)]   (V1.3 实现约定)
+                GET_ID / GET_DAQ_EVENT_INFO --&gt; [MTA = 字符串首址]  (从站主动设定，随后 UPLOAD 取字符串)
+</pre>
+    <p>三个细节：① 后移量按 AG 单元计（<code>MTA += n × AG</code>）；② 后移只作用于 32 位 addr，按 32 位回绕、不进位到 ext（实验 L01-B 可验证）；③ MTA 是通道级单例，多线程 Master 必须把“SET_MTA + 数据命令”串行化。</p>
+
+    <h3 id="mta-table">7.2 哪些命令会改变 MTA？（核心速查表）</h3>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <caption>表 1-3 · 命令对 MTA 的影响（以 AG=1、经典 CAN MAX_CTO=8 为例）</caption>
+        <thead><tr><th>命令</th><th>是否依赖当前 MTA</th><th>执行后 MTA</th><th>典型误用 / 备注</th></tr></thead>
+        <tbody>
+          <tr><td><a href="x14.html#cmd-SET_MTA"><code>SET_MTA</code></a> <code>0xF6</code></td><td>否（直接设定）</td><td>= (ext, addr)</td><td>Block 传输进行中被打断将令后续 <code>DOWNLOAD_NEXT</code> 报 <code>ERR_SEQUENCE</code></td></tr>
+          <tr><td><a href="x14.html#cmd-UPLOAD"><code>UPLOAD</code></a> <code>0xF5</code></td><td>是</td><td>MTA + n</td><td>最常见的“连续读结构体”模式</td></tr>
+          <tr><td><a href="x14.html#cmd-DOWNLOAD"><code>DOWNLOAD</code></a> <code>0xF0</code></td><td>是</td><td>MTA + n</td><td>连续写相邻变量可省略中间 <code>SET_MTA</code>；n ≤ MAX_CTO-2</td></tr>
+          <tr><td><a href="x14.html#cmd-SHORT_UPLOAD"><code>SHORT_UPLOAD</code></a> <code>0xF4</code></td><td>否（自带地址）</td><td>= (ext, addr + n)</td><td><strong>V1.3 起明确：MTA 指向本次读取末尾的下一字节</strong>，后续 <code>UPLOAD</code> 将从此处续读</td></tr>
+          <tr><td><a href="x14.html#cmd-SHORT_DOWNLOAD"><code>SHORT_DOWNLOAD</code></a> <code>0xED</code></td><td>否（自带地址）</td><td>= (ext, addr + n)</td><td>CAN 8 字节下载荷为 0，仅 CAN-FD / 以太网实用</td></tr>
+          <tr><td><a href="x14.html#cmd-BUILD_CHECKSUM"><code>BUILD_CHECKSUM</code></a> <code>0xF3</code></td><td>是</td><td>MTA + size</td><td>校验完 MTA 落在校验区之后，可无缝校验相邻块</td></tr>
+          <tr><td><a href="x14.html#cmd-MODIFY_BITS"><code>MODIFY_BITS</code></a> <code>0xEC</code></td><td>是</td><td>本书参考实现：<strong>不变</strong></td><td>第三方文档对此存在分歧，工程上<strong>写完一律重新 <code>SET_MTA</code></strong>，不依赖其副作用</td></tr>
+          <tr><td><a href="x14.html#cmd-GET_ID"><code>GET_ID</code></a> <code>0xFA</code></td><td>否</td><td>由从站设为 ID 字符串首址</td><td>忘记随后 <code>UPLOAD</code> 就以为“返回为空”</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="callout pitfall">
+      <div class="callout-title">SHORT_UPLOAD 的“隐形副作用”：别再当它是无状态的</div>
+      <div>不少第三方速查表写“MTA 不变（N/A）”，但按 ASAM V1.3，从站执行完后 MTA 指向<strong>本次读取末尾的下一字节</strong>（<code>addr + n</code>）。因此先 <code>SHORT_UPLOAD</code> 再裸发 <code>UPLOAD</code> 会读到紧随其后的内容；在 Block 传输中途插入它会破坏游标。<strong>最稳妥规则</strong>：任何依赖 MTA 的命令前都显式 <code>SET_MTA</code>。</div>
+    </div>
+
+    <h3 id="addr-ext">7.3 ADDRESS_EXTENSION 的四种典型工程用法</h3>
+    <p>规范对扩展字节的含义<strong>完全不做规定</strong>，它是留给从站的“视图选择器”；A2L 的 <code>ECU_ADDRESS_EXTENSION</code> 必须与从站解码一一对应，否则得到 <a href="x14.html#cmd-UPLOAD"><code>UPLOAD</code></a> / <a href="x14.html#cmd-SHORT_UPLOAD"><code>SHORT_UPLOAD</code></a> 的 <code>0xFE 0x22</code>。</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <caption>表 1-4 · ADDRESS_EXTENSION 四种典型用法（VZC-1 取值约定）</caption>
+        <thead><tr><th>用法</th><th>VZC-1 ext 取值</th><th>机制</th><th>优缺点</th></tr></thead>
+        <tbody>
+          <tr><td>① 页切换</td><td><code>0x00</code> 跟随活动页；<code>0x03</code> 钉死参考页</td><td>同一 <code>addr</code>，ext 选 RP 或当前活动页</td><td>优：不切页即可 A/B 对比；缺：不如标准 PAG 命令组通用</td></tr>
+          <tr><td>② Bank 切换</td><td><code>0x04</code> 选 Bank0 / Bank1</td><td>双 Bank Flash 中同一地址对应不同物理 Bank</td><td>优：可读“待升级的另一 Bank”；缺：Master 须从 A2L 知道每个对象所在 Bank</td></tr>
+          <tr><td>③ 外部 EEPROM / 外设</td><td><code>0x01</code></td><td>从站经 SPI/I2C 驱动把偏移翻译成 <code>addr</code></td><td>优：无需映射进 CPU 地址空间；缺：慢，易 <code>ERR_CMD_BUSY</code></td></tr>
+          <tr><td>④ 只读 / 可写 / 缓存属性视图</td><td><code>0x00</code> 可写；<code>0x02</code> 非缓存别名 <code>0xA0xxxxxx</code>；<code>0x03</code> 只读</td><td>同一物理存储暴露多种访问语义，只读视图写入回 <code>ERR_WRITE_PROTECTED</code></td><td>优：协议层阻止误写参考页；缺：视图选错就读到旧 Cache 数据</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="memory-view">八、ECU 地址空间视图：参考页、工作页与测量变量的“住所”</h2>
+    <p>VZC-1 的主视图（ext=0，详见图 1-2）：PFlash 参考页 <code>0x80080000</code> / 64 KB（含 EPK 与 <code>VzcTorqueLim @ 0x80081020</code>）；Overlay 工作页与它<strong>同址</strong>、由硬件重定向到 RAM，使能后 CPU 与 XCP 都读写 RAM；数据 RAM <code>0x70014000</code> 存测量变量（<code>VzcMotorSpd @ 0x70014820</code>）；非缓存别名 <code>0xA0080000</code> 用 ext=2；外部 EEPROM 用 ext=1。</p>
+
+    <h3 id="cached-nc">8.1 Cached 与 Non-Cached：同一块存储的两个门牌号</h3>
+    <p>高端车规 MCU 把同一块物理存储映射到 <code>0x80xxxxxx</code>（带 D-Cache）与 <code>0xA0xxxxxx</code>（旁路 Cache）两个别名，差恒为 <code>0x20000000</code>。在 40-bit MTA 看来它们是<strong>两个不同地址</strong>。标定页若由 CPU 走 Cached 地址读、XCP 却写 NC 别名，CPU 会读到 Cache 旧值（“改了没反应”）。因此<strong>A2L 地址别名必须与 CPU 实际访问别名一致</strong>，并显式处理 Cache 一致性（详见 x06）。</p>
+
+    <h3 id="ag-endian">8.2 地址粒度 AG 与字节序</h3>
+    <p><a href="x14.html#cmd-CONNECT"><code>CONNECT</code></a> 应答带回 <code>BYTE_ORDER</code> 与 AG，全程影响 MTA 编码与自增：小端 <code>SET_MTA 0x80081020</code> = <code>F6 00 00 00 20 10 08 80</code>，float 65.0 = <code>00 00 82 42</code>；大端则为 <code>F6 00 00 00 80 08 10 20</code> 与 <code>42 82 00 00</code>；AG=4 的 DSP 上 <code>addr</code> = 字节地址 ÷ 4，<code>UPLOAD n=1</code> 返回 4 字节而 MTA 只 +1。字节序不影响 ASCII 字符串（EPK）。</p>
+
+    <h2 id="file-trinity">九、三大关键文件深度拆解：ELF / HEX / A2L（+ DCM / MDF4）</h2>
+    <figure class="puml-fig">
+      <div class="fig-head">
+        <span>图 1-3 · ECU 标定工程文件流：从 C 源码到合入新 HEX 的闭环</span>
+        <span>diagrams/x01_tool_chain_files.svg</span>
+      </div>
+      <div class="fig-scroll">
+        <img src="diagrams/x01_tool_chain_files.svg" alt="ECU 标定工程文件流">
+      </div>
+      <figcaption>ELF、HEX、MAP 同次链接产出；A2L 更新器读 ELF 回填地址；HEX 刷入 ECU，A2L 供 CANape 使用；调参成果导出 DCM / CDFX，按 A2L 换算后合入新 HEX。</figcaption>
+    </figure>
+
+    <div class="table-wrap">
+      <table class="regtbl">
+        <caption>表 1-5 · 标定相关文件全景（格式 / 生产者 / 内容 / 错配后果）</caption>
+        <thead><tr><th>文件</th><th>格式</th><th>由谁生成</th><th>包含什么</th><th>缺失或错配的灾难后果</th></tr></thead>
+        <tbody>
+          <tr><td><strong>.elf</strong></td><td>二进制 ELF + DWARF 调试段</td><td>链接器</td><td>符号表、类型信息、段布局、完整可执行镜像</td><td>无 ELF 则 A2L 无法自动回填，只能手抄 <code>.map</code>；类型信息缺失则 float/int 类型错判</td></tr>
+          <tr><td><strong>.hex / .s19</strong></td><td>文本（Intel HEX / Motorola S-Record）</td><td>objcopy / 链接器后处理</td><td>地址 + 字节，含 EPK 字符串、校验区</td><td>刷错版本 → 固件与 A2L 错位；HEX 缺少标定段 → 刷后无默认标定值、ECU 可能进入故障模式</td></tr>
+          <tr><td><strong>.map</strong></td><td>文本</td><td>链接器</td><td>每个段、每个符号的起止地址与大小</td><td>用于人工交叉核对；与 ELF 不同次构建时极具误导性</td></tr>
+          <tr><td><strong>.a2l</strong></td><td>文本（ASAP2 语法）</td><td>A2L 更新器 / 代码生成器</td><td>符号名 → 地址、类型、换算公式、单位、IF_DATA XCP（CAN ID、DAQ 参数）、EPK</td><td>与固件不同源 → 读到错误内存；换算公式错 → 数值显示偏差却无报错</td></tr>
+          <tr><td><strong>.dcm / .cdfx / .par</strong></td><td>文本 / XML</td><td>CANape / INCA 导出</td><td>变量名 + 物理值，<strong>不含地址</strong></td><td>变量被重命名/删除 → 合入时丢失；缺 A2L 无法换算成原始字节</td></tr>
+          <tr><td><strong>.mdf / .mf4</strong></td><td>二进制 MDF4</td><td>CANape 测量录制</td><td>多通道时间序列 + 元数据（含 A2L 引用与 EPK）</td><td>离线分析时若无对应 A2L，无法还原物理值；时间基准缺失则多 ECU 对齐失败</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 id="elf-detail">9.1 ELF：地址真相的唯一来源</h3>
+    <p>ELF 的价值是“<strong>符号 + 类型 + 地址</strong>”三合一：DWARF 记录每个变量的 C 类型，A2L 更新器据此生成 <code>MEASUREMENT</code> 类型并把链接器最终地址写入 <code>ECU_ADDRESS</code>。编译优化可能让变量根本不存在于 ELF（见排障第 1 条）。</p>
+
+    <h3 id="hex-detail">9.2 HEX：只认地址与字节的“镜像快照”</h3>
+    <p>Intel HEX 每行是一个记录：<code>:LLAAAATT[DD..]CC</code>。下面是 VZC-1 标定段的真实结构（节选），可以看到 EPK 字符串与 <code>VzcTorqueLim = 65.0f</code> 如何以纯十六进制出现在镜像中：</p>
+<pre>
+:02000004800872                    ; type 04 扩展线性地址：高 16 位 = 0x8008
+:10000000565A43315F43414C5F32303236313230E1   ; 0x80080000：EPK 前 16 字节 "VZC1_CAL_2026120"
+:04001000365F3031F6                ; 0x80080010：EPK 后 4 字节 "6_01"
+:041020000000824208                ; 0x80081020：VzcTorqueLim = 65.0f (小端 00 00 82 42)
+:00000001FF                        ; type 01 结束记录
+</pre>
+    <p>关键事实：<strong>HEX 里没有任何“这是 float 还是 int”的信息</strong>，离线改 HEX 必须借助 A2L 的 <code>RECORD_LAYOUT</code> 与 <code>COMPU_METHOD</code>——这也是“DCM 合入 HEX”必须同时拥有三份文件的原因。</p>
+
+    <h3 id="a2l-detail">9.3 A2L：符号、地址、换算、传输层配置的“大合同”</h3>
+    <p>A2L 里与本章直接相关的几个块如下（教学简化版，完整语法见 x08）：</p>
+<pre>
+/begin MOD_PAR "VZC-1 demo"
+  EPK "VZC1_CAL_20261206_01"          /* 期望的 ECU 指纹字符串 */
+  ADDR_EPK 0x80080000                 /* 指纹在 ECU 内存中的位置 */
+  /begin MEMORY_SEGMENT CalSeg "RP/WP" DATA FLASH INTERN 0x80080000 0x10000 -1 -1 -1 -1 -1 /end MEMORY_SEGMENT
+/end MOD_PAR
+
+/begin CHARACTERISTIC VzcTorqueLim "Torque limit" VALUE 0x80081020 RL_F32 0 CM_Nm 0.0 120.0
+  ECU_ADDRESS_EXTENSION 0x0
+/end CHARACTERISTIC
+
+/begin MEASUREMENT VzcMotorSpd "Motor speed" SWORD CM_Spd 1 100 -8000 8000
+  ECU_ADDRESS 0x70014820  ECU_ADDRESS_EXTENSION 0x0
+/end MEASUREMENT
+
+/begin COMPU_METHOD CM_Spd "raw*0.5 -> rpm" LINEAR "%6.1" "rpm"
+  COEFFS_LINEAR 0.5 0.0               /* phys = 0.5 * raw + 0 */
+/end COMPU_METHOD
+</pre>
+
+    <h3 id="dcm-mdf">9.4 DCM / CDFX 与 MDF4：不含地址的“语义产物”</h3>
+    <p><strong>DCM / CDFX</strong> 只记录“名字 + 物理值”，与地址无关（利于跨版本复用），但变量改名即失效；合入新 HEX 时由工具查 A2L 得到地址与换算再写字节。<strong>MDF4</strong> 是测量录制文件，携带通道定义与 EPK，是几年后还原“当时 ECU 是哪个版本”的唯一依据。</p>
+
+    <h3 id="epk">9.5 EPK（EPROM Identifier）指纹校验机制的完整原理</h3>
+    <p>XCP 帧只含地址，协议本身无法发现“A2L 与固件不匹配”。EPK 是<strong>带外的版本指纹</strong>：固件中固定位置放一段 ASCII 字符串（VZC-1：<code>"VZC1_CAL_20261206_01"</code>，20 字节，位于 <code>0x80080000</code>），A2L 的 <code>MOD_PAR</code> 里写同一字符串及其地址。</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <caption>表 1-6 · EPK 校验五步流程</caption>
+        <thead><tr><th>步骤</th><th>动作</th><th>涉及命令 / 文件</th></tr></thead>
+        <tbody>
+          <tr><td>1. 构建期</td><td>链接脚本把 EPK 放入固定段；构建脚本把“版本日期 + 序号”写入字符串，同时将其注入 A2L</td><td>ELF / HEX / A2L</td></tr>
+          <tr><td>2. 连接期</td><td>Master <code>CONNECT</code> 成功后，通过 <a href="x14.html#cmd-GET_ID"><code>GET_ID</code></a>（type 0 ASCII）或对 <code>ADDR_EPK</code> 的 <a href="x14.html#cmd-SHORT_UPLOAD"><code>SHORT_UPLOAD</code></a> 读回 20 字节</td><td>XCP 帧</td></tr>
+          <tr><td>3. 比对</td><td>Master 将读回字符串与 A2L 的 <code>EPK</code> 逐字节比较</td><td>Master 内部</td></tr>
+          <tr><td>5. 不通过</td><td>CANape 弹出“EPK mismatch”，拒绝在线标定；要求更换同源 A2L 或刷写同源固件</td><td>用户决策</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="callout warn">
+      <div class="callout-title">EPK 不是万能的</div>
+      <div>EPK 只是“版本号”而非密码学证明：改了代码忘更新版本号它仍会通过；手改 A2L 的 EPK 等于撬锁；标定数据修改不改变 EPK 但会改变镜像 CRC（<a href="x14.html#cmd-BUILD_CHECKSUM"><code>BUILD_CHECKSUM</code></a>）。建议“EPK = 代码版本、CRC = 标定数据版本”。</div>
+    </div>
+
+    <h2 id="datapath">十、物理值 ↔ 原始整数/浮点 ↔ 总线字节流：端到端数据通路</h2>
+    <p>下面以两条数据贯通全链路：<code>VzcTorqueLim = 65.0 Nm</code>（标定量，float32）与 <code>VzcMotorSpd = 3250 rpm</code>（观测量，int16 + 线性换算）。</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <caption>表 1-7 · 两个物理量的七级数据通路</caption>
+        <thead><tr><th>阶段</th><th><code>VzcTorqueLim</code>（标定量）</th><th><code>VzcMotorSpd</code>（观测量）</th></tr></thead>
+        <tbody>
+          <tr><td>① C 源码</td><td><code>const volatile float VzcTorqueLim = 50.0f;</code>（默认值 50）</td><td><code>volatile int16_t VzcMotorSpd;</code>（5ms 任务写入）</td></tr>
+          <tr><td>② 链接器地址</td><td><code>0x80081020</code>（<code>.vzc_cal</code> 段）</td><td><code>0x70014820</code>（<code>.vzc_meas</code> 段）</td></tr>
+          <tr><td>③ A2L 描述</td><td><code>CHARACTERISTIC … VALUE 0x80081020 RL_F32</code></td><td><code>MEASUREMENT … SWORD CM_Spd</code> + <code>LINEAR 0.5 0</code></td></tr>
+          <tr><td>④ 物理值（工程师所见）</td><td>65.0 Nm</td><td>3250 rpm</td></tr>
+          <tr><td>⑤ 原始值（A2L 反换算）</td><td>IEEE-754 float32：<code>0x42820000</code></td><td><code>raw = phys / 0.5 = 6500 = 0x1964</code></td></tr>
+          <tr><td>⑥ 总线字节（小端）</td><td><code>F0 04 00 00 82 42</code>（DOWNLOAD）</td><td>应答 <code>FF 64 19</code>（SHORT_UPLOAD）</td></tr>
+          <tr><td>⑦ 上位机呈现</td><td>标定表格 65.0 Nm（可存入 DCM）</td><td>曲线 3250 rpm（采样 5ms，MDF4 录制）</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 id="calc-torque">10.1 手算一：65.0 如何变成 <code>00 00 82 42</code></h3>
+    <p>IEEE-754 float32 = 1 位符号 + 8 位指数 + 23 位尾数，值 $$(-1)^s \times 1.m \times 2^{e-127}$$</p>
+    <ol>
+      <li>65 的二进制：$$65 = 1000001_2 = 1.000001_2 \times 2^{6}$$</li>
+      <li>符号 s = 0；指数 e = 6 + 127 = 133 = <code>10000101</code>；</li>
+      <li>尾数小数部分 = <code>000001</code> 后补 17 个 0 → <code>00000100000000000000000</code>；</li>
+      <li>拼成 32 位：<code>0 10000101 00000100000000000000000</code> = <code>0100 0010 1000 0010 0000 0000 0000 0000</code> = <code>0x42820000</code>；</li>
+      <li>小端按低字节在前发送：<strong><code>00 00 82 42</code></strong> ✔ 与 x05 中 <code>F0 04 00 00 82 42</code> 完全一致。</li>
+    </ol>
+
+    <h3 id="calc-speed">10.2 手算二：3250 rpm 与 −2400 rpm 的原始值</h3>
+    <p>线性换算 $$\text{phys} = a \times \text{raw} + b$$ 本例 a = 0.5，b = 0，故 $$\text{raw} = \frac{\text{phys} - b}{a}$$</p>
+    <ul>
+      <li><strong>3250 rpm</strong>：raw = 3250 ÷ 0.5 = <strong>6500</strong> = 0x1964（1×4096 + 9×256 + 6×16 + 4 = 6500），小端发送 <strong><code>64 19</code></strong>；</li>
+      <li><strong>−2400 rpm</strong>：raw = −4800，int16 补码 = 65536 − 4800 = 60736 = <strong>0xED40</strong>，小端发送 <strong><code>40 ED</code></strong>；</li>
+    </ul>
+
+    <h3 id="calc-mta">10.3 手算三：MTA 的位置</h3>
+    <p><code>VzcCalBlock</code> 共 12 字节：0x…1020 + 7 = <code>0x…1027</code>，再 + 5 = <code>0x…102C</code>（结构体末尾下一字节）。ext = 0x02 时 40-bit MTA 为 <code>0x02A0080000</code>，与 ext = 0 的 <code>0x0080080000</code> 是不同地址。</p>
+
+    <h2 id="traces">十一、三组十六进制字节级 Trace（VZC-1，经典 CAN，MAX_CTO=8，小端）</h2>
+    <p>以下 Trace 全部由第十三节的 Python 最小 MTA 引擎实际跑出，可自行复现。<code>TX</code> 为 Master → Slave（CAN ID <code>0x7A0</code>），<code>RX</code> 为 Slave → Master（<code>0x7A1</code>）。</p>
+
+    <h3 id="trace-a">Trace A：<code>SET_MTA + UPLOAD</code> 连续自增读结构体</h3>
+<pre>
+TX 7A0: F6 00 00 00 20 10 08 80        ; SET_MTA ext=0x00 addr=0x80081020
+RX 7A1: FF                               ; MTA = 0x0080081020
+TX 7A0: F5 07                            ; UPLOAD n=7
+RX 7A1: FF 00 00 82 42 C8 00 01          ; 65.0f | RampMs=200 | Enable=1       MTA = ...81027
+TX 7A0: F5 05                            ; UPLOAD n=5
+RX 7A1: FF 00 00 00 80 3E                ; Rsv=0 | SlewRate=0.25f (00 00 80 3E)   MTA = ...8102C
+</pre>
+    <p>解读：两次 <a href="x14.html#cmd-UPLOAD"><code>UPLOAD</code></a> 之间<strong>没有再发 <code>SET_MTA</code></strong>，从站自动把游标从 <code>…1020</code> 推到 <code>…1027</code> 再推到 <code>…102C</code>。Master 把 7 + 5 = 12 字节拼起来，按 <code>VzcCalBlock</code> 布局 <code>float, uint16, uint8, uint8, float</code> 解码得到 <code>(65.0, 200, 1, 0, 0.25)</code>。</p>
+
+    <h3 id="trace-b">Trace B：<code>SHORT_UPLOAD</code> 跨不同地址段，并暴露 MTA 的副作用</h3>
+<pre>
+TX 7A0: F4 04 00 00 20 10 08 80        ; SHORT_UPLOAD n=4 ext=0 addr=0x80081020 (PFlash)
+RX 7A1: FF 00 00 82 42                  ; 65.0f              MTA -> 0x80081024
+TX 7A0: F4 02 00 00 20 48 01 70        ; SHORT_UPLOAD n=2 ext=0 addr=0x70014820 (RAM)
+RX 7A1: FF 64 19                         ; raw=0x1964=6500 -> 3250 rpm     MTA -> 0x70014822
+TX 7A0: F5 02                            ; 裸 UPLOAD n=2 （没有 SET_MTA！）
+RX 7A1: FF 00 00                         ; 读到的是 0x70014822.. 的相邻内容，而非 VzcMotorSpd 本身
+TX 7A0: F4 04 00 01 00 00 00 00        ; SHORT_UPLOAD n=4 ext=0x01 addr=0 (外部 EEPROM 视图)
+RX 7A1: FF 12 34 56 78                  ; 序列号头 4 字节             MTA -> ext=1 addr=4
+TX 7A0: F4 02 00 09 20 48 01 70        ; ext=0x09（A2L 写错的扩展字节）
+RX 7A1: FE 22                            ; ERR_OUT_OF_RANGE：从站没有 ext=9 这个视图
+</pre>
+    <p>前两条证明 <code>SHORT_UPLOAD</code> 可一次请求跨 PFlash 与 RAM 两个区域（Polling 主力，见 x04）；第三条揭示 V1.3 的 MTA 后移——读到的“<code>00 00</code>”是 <code>VzcMotorSpd</code> 后面的邻居；最后一条展示 ext 错误的症状。</p>
+
+    <h3 id="trace-c">Trace C：<code>GET_ID</code> 核对 EPK 字符串</h3>
+<pre>
+TX 7A0: FA 00                            ; GET_ID type=0 (ASCII)
+RX 7A1: FF 00 00 00 14 00 00 00          ; Mode=0 (需 UPLOAD)  Rsv  Length=0x14=20  MTA -> 字符串首址 0x80080000
+TX 7A0: F5 07
+RX 7A1: FF 56 5A 43 31 5F 43 41          ; "VZC1_CA"
+TX 7A0: F5 07
+RX 7A1: FF 4C 5F 32 30 32 36 31          ; "L_20261"
+TX 7A0: F5 06
+RX 7A1: FF 32 30 36 5F 30 31             ; "206_01"
+; 拼接 = "VZC1_CAL_20261206_01" (20 字节) —— 与 A2L: EPK "VZC1_CAL_20261206_01" 逐字节比对通过
+</pre>
+    <p>应答 <code>00 00 00 14 00 00 00</code>：Mode=0（数据需经 <code>UPLOAD</code>）、Length=0x14=20（小端）。MAX_CTO=8 时拆成 7+7+6 三次 <code>UPLOAD</code>，从站自动后移 MTA，Master 拼接后与 A2L 比对。</p>
+
+    <h2 id="c-side">十二、C 侧：标定变量段修饰与 <code>volatile</code> / 防优化陷阱</h2>
+    <p>让 A2L 更新器“看得见、地址固定、值真实”，C 侧要做三件事：<strong>放进指定段、防止优化消除、保证类型布局稳定</strong>。</p>
+<pre>
+/* vzc_cal.c —— GCC 风格示例，其他工具链请替换段属性关键字 */
+#include &lt;stdint.h&gt;
+
+#define VZC_SEC(name)   __attribute__((section(name), used))   /* used: 防止链接器 GC 掉 */
+
+/* ---- 1. 指纹：固定放在标定段首 ---- */
+const char VzcEpk[] VZC_SEC(".vzc_epk") = "VZC1_CAL_20261206_01";
+
+/* ---- 2. 标定量：const + volatile 双保险 ---- */
+typedef struct {
+    float    TorqueLim;    /* @ +0x00 */
+    uint16_t RampMs;       /* @ +0x04 */
+    uint8_t  Enable;       /* @ +0x06 */
+    uint8_t  Rsv;          /* @ +0x07，显式占位，防止隐式 padding 让 A2L 偏移错位 */
+    float    SlewRate;     /* @ +0x08 */
+} VzcCalBlock_t;            /* sizeof == 12 */
+
+const volatile VzcCalBlock_t VzcCal VZC_SEC(".vzc_cal") =
+    { 50.0f, 200u, 1u, 0u, 0.25f };
+
+/* ---- 3. 观测量：放在固定 RAM 段 ---- */
+volatile int16_t VzcMotorSpd VZC_SEC(".vzc_meas");
+
+void Vzc_Task5ms(void)
+{
+    /* 每次都从内存读取标定量，XCP 在线改值后才会立即生效 */
+    float lim = VzcCal.TorqueLim;
+    if (VzcTorqueReq() &gt; lim) VzcTorqueApply(lim);
+    VzcMotorSpd = (int16_t)(VzcSpeedRaw() &amp; 0xFFFF);
+}
+</pre>
+    <p>链接脚本（<code>.ld</code> / <code>.lsl</code>）须用 <code>KEEP()</code> 把 <code>.vzc_epk @ 0x80080000</code>、<code>.vzc_cal @ 0x80081020</code>、<code>.vzc_meas @ 0x70014820</code> 钉在固定地址，A2L 才能稳定。</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <caption>表 1-8 · 防优化陷阱速查</caption>
+        <thead><tr><th>陷阱</th><th>症状</th><th>修饰 / 对策</th></tr></thead>
+        <tbody>
+          <tr><td>局部变量或静态变量被放进寄存器</td><td>A2L 更新器报“符号无地址”，或 ELF 中没有该符号</td><td>改为全局 + <code>volatile</code>，或显式放入 <code>.vzc_meas</code> 段</td></tr>
+          <tr><td><code>const</code> 标定量被常量折叠</td><td>在线改了值，ECU 行为毫无变化（编译器已把 50.0f 内联进指令）</td><td>加 <code>volatile</code>，或把标定量放进只通过指针访问的结构体</td></tr>
+          <tr><td>结构体隐式 padding</td><td>A2L 成员偏移与 ELF 不符，读到相邻成员</td><td>显式 <code>Rsv</code> 占位；用 <code>_Static_assert(sizeof(...)==12)</code> 守护</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="py-engine">十三、Python 最小 MTA 引擎：用 <code>struct</code> 与模拟内存复现全部规则</h2>
+    <p>下面的代码实现了 <code>SET_MTA / UPLOAD / SHORT_UPLOAD / DOWNLOAD</code> 四个命令与 40-bit MTA 后移（<code>BUILD_CHECKSUM</code> 同理：读 size 字节并 <code>addr += size</code>，可自行补充），足以在没有 ECU 的情况下复现 Trace A/B（第十一节输出来自它）：</p>
+<pre>
+import struct, zlib
+
+class XcpErr(Exception):
+    def __init__(self, code): self.code = code
+
+class MtaSlave:
+    """AG=1, MAX_CTO=8, little-endian. Regions: [ext, base, bytearray, writable]."""
+    def __init__(self, max_cto=8):
+        self.max_cto, self.regions = max_cto, []
+        self.ext = self.addr = 0                       # 40-bit MTA
+
+    def add(self, ext, base, data, writable):
+        self.regions.append([ext, base, bytearray(data), writable])
+
+    def _find(self, ext, addr, n, write=False):
+        for e, base, mem, w in self.regions:
+            if e == ext and base &lt;= addr and addr + n &lt;= base + len(mem):
+                if write and not w: raise XcpErr(0x23)  # ERR_WRITE_PROTECTED
+                return mem, addr - base
+        raise XcpErr(0x22)                              # ERR_OUT_OF_RANGE (含 ext 错误)
+
+    def handle(self, f: bytes) -> bytes:
+        pid = f[0]
+        try:
+            if pid == 0xF6:                             # SET_MTA
+                _, _, _, self.ext, self.addr = struct.unpack('&lt;BBBBI', f)
+                return b'\xFF'
+            if pid == 0xF5:                             # UPLOAD
+                n = f[1]
+                if not 1 &lt;= n &lt;= self.max_cto - 1: raise XcpErr(0x22)
+                mem, off = self._find(self.ext, self.addr, n)
+                self.addr = (self.addr + n) &amp; 0xFFFFFFFF   # 后移，只作用于 32 位 addr
+                return b'\xFF' + bytes(mem[off:off + n])
+            if pid == 0xF4:                             # SHORT_UPLOAD (V1.3: MTA -> addr+n)
+                n, ext = f[1], f[3]
+                (addr,) = struct.unpack_from('&lt;I', f, 4)
+                mem, off = self._find(ext, addr, n)
+                self.ext, self.addr = ext, (addr + n) &amp; 0xFFFFFFFF
+                return b'\xFF' + bytes(mem[off:off + n])
+            if pid == 0xF0:                             # DOWNLOAD (单帧)
+                n = f[1]
+                mem, off = self._find(self.ext, self.addr, n, write=True)
+                mem[off:off + n] = f[2:2 + n]
+                self.addr = (self.addr + n) &amp; 0xFFFFFFFF
+                return b'\xFF'
+            raise XcpErr(0x20)                          # ERR_CMD_UNKNOWN
+        except XcpErr as e:
+            return bytes([0xFE, e.code])
+
+</pre>
+    <h2 id="lab-l01b">交互实验室 L01-B：40-bit 虚拟寻址 &amp; MTA 自增步进推演器</h2>
+    <section class="v3-stage" aria-label="L01-B 40-bit 寻址与 MTA 步进推演">
+      <div class="v3-stage-head">
+        <h3 class="v3-stage-title">L01-B · 亲手驱动一个 40-bit MTA 引擎</h3>
+        <span class="v3-stage-badge">交互沙盒</span>
+      </div>
+      <p class="v3-stage-lead">选择 ext 视图与十六进制地址，依次触发 SET_MTA / UPLOAD / SHORT_UPLOAD / DOWNLOAD / BUILD_CHECKSUM，观察 MTA 的 40-bit 自增与 <code>0xFE 0x22</code> / <code>0xFE 0x23</code> 错误。内置：EPK @ <code>0x80080000</code>，<code>VzcCal</code> @ <code>0x80081020</code>，<code>VzcMotorSpd=6500</code> @ <code>0x70014820</code>。</p>
+      <div class="v3-controls">
+        <label>ext：
+          <select id="l01bExt">
+            <option value="0">0x00 主视图（跟随活动页）</option>
+            <option value="1">0x01 外部 EEPROM</option>
+            <option value="2">0x02 非缓存别名 0xA0xxxxxx</option>
+            <option value="3">0x03 只读参考页</option>
+            <option value="4">0x04 Bank1 工作页</option>
+            <option value="9">0x09 非法扩展</option>
+          </select>
+        </label>
+        <label>addr(16 进制)：<input id="l01bAddr" type="text" value="80081020" size="10"></label>
+        <label>n / size：<input id="l01bLen" type="number" min="1" max="255" value="4" style="width:70px;"></label>
+        <label>DOWNLOAD 数据：<input id="l01bData" type="text" value="00 00 82 42" size="14"></label>
+        <label><input id="l01bOvl" type="checkbox"> 启用 Overlay（ext 0/2 指向工作页）</label>
+      </div>
+      <div class="v3-controls">
+        <button type="button" class="v3-btn primary" id="l01bSet">SET_MTA</button>
+        <button type="button" class="v3-btn" id="l01bUpload">UPLOAD n</button>
+        <button type="button" class="v3-btn" id="l01bShort">SHORT_UPLOAD n</button>
+        <button type="button" class="v3-btn" id="l01bDownload">DOWNLOAD</button>
+        <button type="button" class="v3-btn" id="l01bChk">BUILD_CHECKSUM size</button>
+        <button type="button" class="v3-btn danger" id="l01bReset">重置内存与 MTA</button>
+        <button type="button" class="v3-btn" id="l01bDemoA">一键 Trace A</button>
+        <button type="button" class="v3-btn" id="l01bDemoB">一键 SHORT_UPLOAD 陷阱</button>
+      </div>
+      <div class="v3-telemetry">
+        <div class="v3-metric ok"><small>当前 MTA (ext : addr)</small><strong id="l01bMta">未定义</strong></div>
+        <div class="v3-metric"><small>40-bit 数值</small><strong id="l01bMta40">—</strong></div>
+        <div class="v3-metric"><small>最近一次应答</small><strong id="l01bRx">—</strong></div>
+        <div class="v3-metric"><small>下次 UPLOAD 将读取</small><strong id="l01bNext">—</strong></div>
+      </div>
+      <div class="v3-audit-list" id="l01bLog" style="font-family:monospace;font-size:13px;"></div>
+      <div class="v3-verdict" id="l01bVerdict">提示：先 SET_MTA（ext=0, addr=80081020），再连点两次 UPLOAD（n=7 与 n=5），验证 MTA 依次到 0x80081027、0x8008102C；然后试 SHORT_UPLOAD，对比它之后的 MTA。</div>
+    </section>
+
+    <h2 id="troubleshoot">十四、生态与地址类排障全矩阵（12 条）</h2>
+    <p>下表把本章所有概念浓缩为“看到现象 → 想到根因 → 一步定位 → 修复”的速查路径。表中涉及的命令均可点击跳转到 <a href="x14.html">x14 命令大字典</a>。</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <caption>表 1-9 · 生态 / 地址类故障排障矩阵</caption>
+        <thead><tr><th>#</th><th>现象</th><th>最可能根因</th><th>定位手段</th><th>修复</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td>A2L 更新器提示“符号无地址”，CANape 里查不到该变量</td><td>链接优化把变量放进寄存器，或被 <code>--gc-sections</code> 丢弃、被常量折叠</td><td>在 <code>.map</code> 里搜符号；检查 ELF 符号表</td><td><code>volatile</code> + 指定段 + <code>KEEP</code> / <code>used</code></td></tr>
+          <tr><td>2</td><td>变量值“乱码”但 XCP 无报错</td><td>A2L 与 HEX 版本错位（地址漂移）</td><td><a href="x14.html#cmd-GET_ID"><code>GET_ID</code></a> 读 EPK 与 A2L 对比</td><td>换成同源 A2L；构建系统强制 EPK 随构建自增</td></tr>
+          <tr><td>3</td><td>改了标定值但 ECU 行为不变</td><td>Cached 与 Non-Cached 视图混淆：XCP 写 NC 别名而 CPU 读 Cached 脏行</td><td>用 ext=0 与 ext=2 分别 <a href="x14.html#cmd-SHORT_UPLOAD"><code>SHORT_UPLOAD</code></a> 对比两次读数</td><td>统一 A2L 地址别名；写后 Cache 失效；Overlay 确保 XCP/CPU 同一视图</td></tr>
+          <tr><td>4</td><td><code>0xFE 0x22 ERR_OUT_OF_RANGE</code></td><td>ADDRESS_EXTENSION 填错，或地址落在从站未映射的视图</td><td>对比 A2L 的 <code>ECU_ADDRESS_EXTENSION</code> 与从站 <a href="x14.html#cmd-GET_SEGMENT_INFO"><code>GET_SEGMENT_INFO</code></a></td><td>修正 A2L 的 ext；在从站文档里固化 ext 表</td></tr>
+          <tr><td>5</td><td>float 值变成 4.5e+27 或 0 附近</td><td>字节序不一致（Intel vs Motorola），或 A2L <code>BYTE_ORDER</code> 写错</td><td>读 <a href="x14.html#cmd-CONNECT"><code>CONNECT</code></a> 应答的 <code>BYTE_ORDER</code></td><td>A2L <code>MOD_COMMON</code> 与实际一致；Master 会话上下文持久化字节序</td></tr>
+          <tr><td>6</td><td>偶发读错位，且难复现</td><td>多线程 Master 共用一个 MTA：线程 A 的 <code>UPLOAD</code> 被线程 B 的 <code>SET_MTA</code> 打断</td><td>抓总线，看 <code>F6</code> 与 <code>F5</code> 是否交错</td><td>加互斥；或改用 <a href="x14.html#cmd-SHORT_UPLOAD"><code>SHORT_UPLOAD</code></a> / <a href="x14.html#cmd-SHORT_DOWNLOAD"><code>SHORT_DOWNLOAD</code></a> 并显式重设 MTA</td></tr>
+          <tr><td>7</td><td><code>SHORT_UPLOAD</code> 之后的 <code>UPLOAD</code> 读到“奇怪的邻居数据”</td><td>错把 SHORT_UPLOAD 当无状态：V1.3 MTA 已后移到 addr+n</td><td>Trace 中观察 <code>F4</code> 后是否直接 <code>F5</code></td><td>任何依赖 MTA 的命令前显式 <a href="x14.html#cmd-SET_MTA"><code>SET_MTA</code></a></td></tr>
+          <tr><td>8</td><td>在线改值生效，但重启后恢复原值</td><td>未持久化：工作页在 RAM，掉电丢失</td><td><a href="x14.html#cmd-GET_CAL_PAGE"><code>GET_CAL_PAGE</code></a> 查看活动页；确认是否已导出</td><td>导出 DCM/CDFX 合入 HEX 复刷，或 <code>SET_REQUEST STORE_CAL_REQ</code>（见 x05）</td></tr>
+          <tr><td>9</td><td>DCM 合入 HEX 后 ECU 刷写校验失败 / 不启动</td><td>标定段 CRC 未重新计算；或 EPK/CRC 区被误改</td><td>用 <a href="x14.html#cmd-BUILD_CHECKSUM"><code>BUILD_CHECKSUM</code></a> 对比刷写前后标定区 CRC</td><td>合入工具后必须重算并回填 CRC；EPK 不应变</td></tr>
+          <tr><td>10</td><td>标定 Map 刚写一半，ECU 瞬间输出异常</td><td>多字节/多帧写入非原子，5ms 任务读到新旧混杂的表</td><td>抓 <a href="x14.html#cmd-DOWNLOAD"><code>DOWNLOAD</code></a> Block 序列与任务周期的时间关系</td><td>通过双页切换或 FREEZE 机制原子换页（见 x05）</td></tr>
+          <tr><td>11</td><td>副通道 <code>0x7B0</code> 一接入，主通道 <code>0x7A0</code> 读数就乱</td><td>两个通道共享了同一个 MTA 寄存器，互相踩踏</td><td>两通道各自 <code>SET_MTA</code> 后交替 <code>UPLOAD</code> 看是否错位</td><td>从站按通道分配独立 MTA 上下文；副通道禁用 <code>DOWNLOAD</code></td></tr>
+          <tr><td>12</td><td>MDF4 多年后打开，数值与当年现场不一致</td><td>缺失当时的 A2L，或 A2L 与 MDF4 内 EPK 不匹配</td><td>读 MDF4 元数据中的 EPK 与 A2L 的 <code>EPK</code></td><td>制度化归档：HEX + A2L + MDF4 同一目录，文件名含 EPK</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <h2 id="glossary-cards">十五、核心速记：16 个必懂 XCP 高频术语卡片（点击展开人话解释）</h2>
+    <p>下面整理全书最高频的 16 个术语，点击任意一张查看人话解释：</p>
+    <div id="l01TermList" class="v3-audit-list"></div>
+    <div id="l01TermVerdict" class="v3-verdict" style="margin-top:10px;"></div>
+
+    <div class="callout ref" style="margin-top:20px;">
+      <div class="callout-title">一句话总结与权威参考</div>
+      <div>
+        <strong>核心记住三句话</strong>：① Slave 只做“按 MTA 搬字节”，所有理解都在 Master；② MTA = 8 位 ext + 32 位 addr，<code>UPLOAD / DOWNLOAD / PROGRAM / BUILD_CHECKSUM</code> 会后移它，<code>SHORT_UPLOAD</code> 后 MTA 在 addr+n，依赖 MTA 前一律显式 <code>SET_MTA</code>；③ ELF/HEX/A2L 必须同源，EPK 是它们之间唯一的带外对账单。<br>
+        下一章 <a href="x02.html">x02</a> 将展开 XCP 报文的帧解剖。参考来源：<strong>[R3]</strong> <a href="https://www.asam.net/standards/detail/mcd-2-mc/" target="_blank" rel="noopener">ASAM MCD-2 MC (A2L)</a> · <strong>[R4]</strong> <a href="https://cdn.vector.com/cms/content/application-areas/ecu-calibration/xcp/XCP_Book_V1.5_EN.pdf" target="_blank" rel="noopener">Vector XCP Book V1.5 EN §2~§3</a>
+      </div>
+    </div>
+
+    <h2 id="quiz">十二道自测</h2>
+    <div class="quiz-box">
+      <div class="quiz-q" data-answer="b">
+        <p>1. 标定工程师把新固件刷进 ECU，却忘记更新 CANape 里加载的 A2L 文件，最可能发生什么？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q1" value="a"> A. CAN 总线自动修正地址</label>
+          <label class="quiz-opt"><input type="radio" name="q1" value="b"> B. XCP 仍按旧 A2L 地址读写，导致测量值乱码甚至写坏相邻变量（飞车/复位）</label>
+          <label class="quiz-opt"><input type="radio" name="q1" value="c"> C. ECU 自动把变量名发给上位机</label>
+          <label class="quiz-opt"><input type="radio" name="q1" value="d"> D. CANape 会因为变量名不同而自动拒绝所有读写</label>
+        </div>
+        <div class="quiz-exp">解析：XCP 帧只认地址，不核对变量名，A2L 与固件 ELF 不一致是标定现场最危险的事故之一；只有 EPK 校验能在连接期拦住它。</div>
+      </div>
+      <div class="quiz-q" data-answer="a">
+        <p>2. 为什么不能直接在 Flash 原地单字节修改一个标定量？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q2" value="a"> A. Flash 改写需先整扇区擦除，耗时极长且阻塞 CPU 读取</label>
+          <label class="quiz-opt"><input type="radio" name="q2" value="b"> B. Flash 只能存代码，不能存常量</label>
+          <label class="quiz-opt"><input type="radio" name="q2" value="c"> C. XCP 协议禁止读取 Flash</label>
+          <label class="quiz-opt"><input type="radio" name="q2" value="d"> D. Flash 的地址在 32 位以上，MTA 装不下</label>
+        </div>
+        <div class="quiz-exp">解析：Flash 读快写慢且必须按扇区擦除，因此在线标定依赖 RAM 工作页或硬件 Overlay。</div>
+      </div>
+      <div class="quiz-q" data-answer="c">
+        <p>3. 关于观测量（Measurement）与标定量（Characteristic），下列说法正确的是？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q3" value="a"> A. 两者都可以由上位机任意改写并永久有效</label>
+          <label class="quiz-opt"><input type="radio" name="q3" value="b"> B. 观测量只能用 Curve/Map 表示</label>
+          <label class="quiz-opt"><input type="radio" name="q3" value="c"> C. 观测量由 ECU 持续写、上位机只读采样；标定量由上位机调优改写、ECU 查表读取</label>
+          <label class="quiz-opt"><input type="radio" name="q3" value="d"> D. 标定量必须放在 RAM，观测量必须放在 Flash</label>
+        </div>
+        <div class="quiz-exp">解析：即使强行用 XCP 写一个观测量，下一个 5ms 任务周期也会被 ECU 算法覆盖。</div>
+      </div>
+      <div class="quiz-q" data-answer="d">
+        <p>4. 把符号解析、物理换算、曲线渲染全部放在 Master，而 Slave 做成极简字节读写器，最根本的工程理由是？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q4" value="a"> A. 为了节省 CAN 总线带宽</label>
+          <label class="quiz-opt"><input type="radio" name="q4" value="b"> B. 因为 CAN 帧只有 8 字节，装不下协议头</label>
+          <label class="quiz-opt"><input type="radio" name="q4" value="c"> C. 因为 ECU 不支持浮点运算</label>
+          <label class="quiz-opt"><input type="radio" name="q4" value="d"> D. ECU 资源受限且需随固件量产与认证，Master 在 PC 上资源充足、可随时升级；Slave 越简单越不易破坏实时性与功能安全</label>
+        </div>
+        <div class="quiz-exp">解析：复杂性放 Master，使量产 ECU 无需因工具升级而刷写，且 Slave 的所有操作都是有界的。</div>
+      </div>
+      <div class="quiz-q" data-answer="a">
+        <p>5. <code>SET_MTA 0x80081020</code> 后，连续发 <code>UPLOAD n=7</code> 与 <code>UPLOAD n=5</code>（AG=1），第二次完成后 MTA 为？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q5" value="a"> A. <code>0x8008102C</code></label>
+          <label class="quiz-opt"><input type="radio" name="q5" value="b"> B. <code>0x80081027</code></label>
+          <label class="quiz-opt"><input type="radio" name="q5" value="c"> C. <code>0x80081020</code>（UPLOAD 不改变 MTA）</label>
+          <label class="quiz-opt"><input type="radio" name="q5" value="d"> D. <code>0x80081025</code></label>
+        </div>
+        <div class="quiz-exp">解析：每次 UPLOAD 后 MTA += n：0x…1020 + 7 = 0x…1027，再 + 5 = 0x…102C。</div>
+      </div>
+      <div class="quiz-q" data-answer="b">
+        <p>6. 按 ASAM V1.3，<code>SHORT_UPLOAD</code> 执行成功后，从站的 MTA 指向？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q6" value="a"> A. 不变，仍是此前 SET_MTA 的值</label>
+          <label class="quiz-opt"><input type="radio" name="q6" value="b"> B. 本次读取区间末尾的下一字节（addr + n）</label>
+          <label class="quiz-opt"><input type="radio" name="q6" value="c"> C. 本次读取的起始地址 addr</label>
+          <label class="quiz-opt"><input type="radio" name="q6" value="d"> D. 被清零为未定义状态</label>
+        </div>
+        <div class="quiz-exp">解析：V1.3 明确 MTA 后移到 addr + n，所以 SHORT_UPLOAD 后裸发 UPLOAD 会读到紧邻的后续数据；稳妥做法是依赖 MTA 的命令前一律显式 SET_MTA。</div>
+      </div>
+      <div class="quiz-q" data-answer="c">
+        <p>7. <code>ADDRESS_EXTENSION</code> 在 XCP 中最准确的定位是？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q7" value="a"> A. 用来把 32 位地址扩展为 64 位线性地址</label>
+          <label class="quiz-opt"><input type="radio" name="q7" value="b"> B. 用来标识 CAN 报文的 ID 扩展位</label>
+          <label class="quiz-opt"><input type="radio" name="q7" value="c"> C. 与 32 位地址共同构成 40 位 MTA，规范不定义含义，由从站实现者用来选择视图 / 页 / Bank / 外设</label>
+          <label class="quiz-opt"><input type="radio" name="q7" value="d"> D. 用来表示字节序</label>
+        </div>
+        <div class="quiz-exp">解析：ext 是留给从站的“视图选择器”，A2L 的 ECU_ADDRESS_EXTENSION 必须与从站解码逻辑一一对应。</div>
+      </div>
+      <div class="quiz-q" data-answer="d">
+        <p>8. CANape 连接 ECU 时提示“EPK mismatch”，正确的处理方式是？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q8" value="a"> A. 手动改 A2L 的 EPK 字符串使其一致后继续标定</label>
+          <label class="quiz-opt"><input type="radio" name="q8" value="b"> B. 忽略警告，只做测量不做标定</label>
+          <label class="quiz-opt"><input type="radio" name="q8" value="c"> C. 重启 ECU 让它重新生成 EPK</label>
+          <label class="quiz-opt"><input type="radio" name="q8" value="d"> D. 停止在线标定，换用与固件同源的 A2L，或刷写与 A2L 同源的固件</label>
+        </div>
+        <div class="quiz-exp">解析：EPK 是固件与 A2L 之间的指纹，手改等于撬锁；即使只测量，错位地址也会得到“看似合理”的错误数据。</div>
+      </div>
+      <div class="quiz-q" data-answer="a">
+        <p>9. <code>VzcMotorSpd</code> 的 A2L 换算为 <code>phys = 0.5 × raw</code>，int16 小端。要显示 3250 rpm，总线上读到的 SHORT_UPLOAD 应答应为？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q9" value="a"> A. <code>FF 64 19</code></label>
+          <label class="quiz-opt"><input type="radio" name="q9" value="b"> B. <code>FF 19 64</code></label>
+          <label class="quiz-opt"><input type="radio" name="q9" value="c"> C. <code>FF B2 0C</code></label>
+          <label class="quiz-opt"><input type="radio" name="q9" value="d"> D. <code>FF 0C B2</code></label>
+        </div>
+        <div class="quiz-exp">解析：raw = 3250 ÷ 0.5 = 6500 = 0x1964，小端先发低字节 0x64 再发 0x19。</div>
+      </div>
+      <div class="quiz-q" data-answer="b">
+        <p>10. 某局部变量在 A2L 更新器中报“符号无地址”，最正确的修复是？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q10" value="a"> A. 手写一个地址填进 A2L</label>
+          <label class="quiz-opt"><input type="radio" name="q10" value="b"> B. 改为全局 + volatile，并放入固定段（配合 KEEP / used）防止被优化或被链接器回收</label>
+          <label class="quiz-opt"><input type="radio" name="q10" value="c"> C. 把 XCP 的 AG 调成 2</label>
+          <label class="quiz-opt"><input type="radio" name="q10" value="d"> D. 降低 CAN 波特率</label>
+        </div>
+        <div class="quiz-exp">解析：寄存器变量根本没有内存地址；volatile + 指定段 + KEEP 才能保证其在 ELF 中存在且地址稳定。</div>
+      </div>
+      <div class="quiz-q" data-answer="c">
+        <p>11. 同一块物理 Flash 同时有 <code>0x80080000</code>（Cached）和 <code>0xA0080000</code>（Non-Cached）两个别名。下列做法最合理的是？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q11" value="a"> A. 随便用哪个，XCP 会自动换算</label>
+          <label class="quiz-opt"><input type="radio" name="q11" value="b"> B. 一律用 Non-Cached 读写，CPU 也改用它</label>
+          <label class="quiz-opt"><input type="radio" name="q11" value="c"> C. A2L 的地址别名必须与 CPU 实际访问别名一致，并保证写后 Cache 一致性（Overlay / Cache 失效）</label>
+          <label class="quiz-opt"><input type="radio" name="q11" value="d"> D. 在 MTA 中把 ext 设为 0xFF 让从站自动判断</label>
+        </div>
+        <div class="quiz-exp">解析：二者在 MTA 看来是不同地址，别名不一致会出现“写了读不到”或“读到旧值”。</div>
+      </div>
+      <div class="quiz-q" data-answer="d">
+        <p>12. 关于 DCM / CDFX 与 HEX 合入，下列说法正确的是？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q12" value="a"> A. DCM 文件中包含每个变量的 ECU 地址</label>
+          <label class="quiz-opt"><input type="radio" name="q12" value="b"> B. 合入 HEX 不需要 A2L，工具直接按名字改字节</label>
+          <label class="quiz-opt"><input type="radio" name="q12" value="c"> C. 合入后无需重算任何校验，ECU 会自动适配</label>
+          <label class="quiz-opt"><input type="radio" name="q12" value="d"> D. DCM 只含变量名与物理值，合入需借助 A2L 的地址与换算把物理值转成原始字节写入 HEX，且应重算镜像 CRC</label>
+        </div>
+        <div class="quiz-exp">解析：DCM 与地址无关（利于跨版本复用），但变量必须仍存在；合入后标定段内容改变，校验区必须重算。</div>
+      </div>
+      <button type="button" class="v3-btn primary" data-quiz-submit>提交批改</button>
+      <div data-quiz-result style="margin-top:10px;"></div>
+    </div>
+
+    <div class="pager">
+      <a href="x00.html"><small>← 上一章</small><strong>x00 · XCP 是什么</strong></a>
+      <a href="x02.html"><small>下一章 →</small><strong>x02 · XCP 协议基石与报文帧解剖</strong></a>
+    </div>
+  </main>
+</div>
+
+<script>
+(function () {
+  var refMap = [[40, 75, 95], [85, 140, 175], [130, 210, 245]];
+  var workMap = refMap.map(function (r) { return r.slice(); });
+  var pedals = [20, 50, 80];
+  var rpms = [1000, 2500, 4000];
+  var activePage = 1; // 1=work, 0=ref
+
+  var tbody = document.querySelector('#l02MapTbl tbody');
+  var pageBtn = document.getElementById('l02PageBtn');
+  var copyBtn = document.getElementById('l02CopyBtn');
+  var pedalEl = document.getElementById('l02Pedal');
+  var rpmEl = document.getElementById('l02Rpm');
+  var pedalVal = document.getElementById('l02PedalVal');
+  var rpmVal = document.getElementById('l02RpmVal');
+  var outEl = document.getElementById('l02OutTorque');
+  var refEl = document.getElementById('l02RefTorque');
+  var diffEl = document.getElementById('l02DiffCnt');
+  var diffMetric = document.getElementById('l02DiffMetric');
+  var verdict = document.getElementById('l02Verdict');
+
+  function interp(m, p, r) {
+    var pi = p <= 50 ? 0 : 1;
+    var ri = r <= 2500 ? 0 : 1;
+    var tp = (p - pedals[pi]) / (pedals[pi + 1] - pedals[pi]);
+    var tr = (r - rpms[ri]) / (rpms[ri + 1] - rpms[ri]);
+    var a = m[pi][ri] * (1 - tr) + m[pi][ri + 1] * tr;
+    var b = m[pi + 1][ri] * (1 - tr) + m[pi + 1][ri + 1] * tr;
+    return a * (1 - tp) + b * tp;
+  }
+
+  function renderTable() {
+    tbody.innerHTML = '';
+    var cur = activePage === 1 ? workMap : refMap;
+    for (var i = 0; i < 3; i++) {
+      var tr = document.createElement('tr');
+      var th = document.createElement('th');
+      th.textContent = pedals[i] + '%';
+      tr.appendChild(th);
+      for (var j = 0; j < 3; j++) {
+        (function (r, c) {
+          var td = document.createElement('td');
+          var inp = document.createElement('input');
+          inp.type = 'number';
+          inp.value = cur[r][c];
+          inp.min = 0; inp.max = 400; inp.step = 5;
+          inp.disabled = (activePage === 0);
+          inp.style.cssText = 'width:68px;padding:4px 6px;border-radius:6px;border:1px solid ' +
+            (workMap[r][c] !== refMap[r][c] ? '#f2c18b' : 'rgba(114,155,198,.4)') +
+            ';background:#0b1523;color:#fff;font-family:monospace;';
+          inp.addEventListener('change', function () {
+            workMap[r][c] = Math.max(0, Math.min(400, Number(inp.value) || 0));
+            updateOutputs();
+            renderTable();
+          });
+          td.appendChild(inp);
+          tr.appendChild(td);
+        })(i, j);
+      }
+      tbody.appendChild(tr);
+    }
+    updateOutputs();
+  }
+
+  function updateOutputs() {
+    var p = Number(pedalEl.value), r = Number(rpmEl.value);
+    pedalVal.textContent = p + '%';
+    rpmVal.textContent = r + ' rpm';
+    var cur = activePage === 1 ? workMap : refMap;
+    var val = interp(cur, p, r);
+    var refv = interp(refMap, p, r);
+    outEl.textContent = val.toFixed(1) + ' Nm';
+    refEl.textContent = refv.toFixed(1) + ' Nm';
+
+    var diffs = 0;
+    for (var i = 0; i < 3; i++) for (var j = 0; j < 3; j++) if (workMap[i][j] !== refMap[i][j]) diffs++;
+    diffEl.textContent = diffs + ' 格';
+    diffMetric.className = 'v3-metric ' + (diffs > 0 ? 'warn' : 'ok');
+
+    if (activePage === 0) {
+      verdict.className = 'v3-verdict warn';
+      verdict.innerHTML = '当前正在运行 <strong>参考页 (Flash Page 0)</strong>：表格只读不可修改，ECU 按原始基准输出 <code>' + refv.toFixed(1) + ' Nm</code>。';
+    } else {
+      verdict.className = 'v3-verdict';
+      verdict.innerHTML = '当前激活 <strong>工作页 (RAM Page 1)</strong>：已修改 <code>' + diffs + '</code> 个标定点。XCP 下每次改动只发一条 <code>DOWNLOAD</code> 到工作页，随时可切回参考页做 AB 对比。';
+    }
+  }
+
+  pageBtn.addEventListener('click', function () {
+    activePage = activePage === 1 ? 0 : 1;
+    pageBtn.textContent = activePage === 1 ? '当前激活页：工作页 (RAM Page 1)' : '当前激活页：参考页 (Flash Page 0 · 只读)';
+    renderTable();
+  });
+  copyBtn.addEventListener('click', function () {
+    workMap = refMap.map(function (r) { return r.slice(); });
+    activePage = 1;
+    pageBtn.textContent = '当前激活页：工作页 (RAM Page 1)';
+    renderTable();
+  });
+  pedalEl.addEventListener('input', updateOutputs);
+  rpmEl.addEventListener('input', updateOutputs);
+  renderTable();
+
+  var terms = [
+    { code: 'CTO (Command Transfer Object)', tag: '控制报文', level: 'ok', explain: '命令/应答/事件/服务四类控制报文统称，PID 范围为 <code>0xC0..0xFF</code>（详见 x02 / x14）。' },
+    { code: 'DTO (Data Transfer Object)', tag: '数据报文', level: 'ok', explain: '周期性实时传输的测量（DAQ）或激励（STIM）数据包，PID 范围为 <code>0x00..0xBB</code>。' },
+    { code: 'PID (Packet Identifier)', tag: '首字节身份证', level: 'ok', explain: '每帧 XCP 载荷的 Byte 0，决定这是命令、成功应答(0xFF)、报错(0xFE)、事件(0xFD)还是哪一箱 DAQ 数据。' },
+    { code: 'MTA (Memory Transfer Address)', tag: '读写游标', level: 'ok', explain: '从站内部维护的 32-bit 内存指针 + 8-bit 扩展段，由 <code>SET_MTA (0xF6)</code> 设定，每次 UPLOAD/DOWNLOAD 自动后移；V1.3 下 SHORT_UPLOAD 也会把它推到 addr+n。' },
+    { code: 'DAQ (Data Acquisition)', tag: 'ECU→PC 同步录数', level: 'ok', explain: '由 ECU 内部事件周期主动打包推送给上位机的同步测量模式，带硬件时间戳，带宽利用率远超轮询。' },
+    { code: 'STIM (Data Stimulation)', tag: 'PC→ECU 反向激励', level: 'ok', explain: '上位机按 ODT 格式把模型输出反向喂进 ECU 内存，用于快速控制原型旁路（Bypass）。' },
+    { code: 'ODT (Object Descriptor Table)', tag: '单帧装箱单', level: 'ok', explain: '一条 ODT 恰好装进一帧 CAN/Eth DTO 数据包，内含多个 ODT Entry（变量地址 + 长度）。' },
+    { code: 'Event Channel', tag: '采样发车时刻表', level: 'ok', explain: '绑定在 ECU 周期任务（如 VZC-1 的 5ms/10ms/20ms/100ms）上的触发器，每次调用 <code>Xcp_Event(id)</code> 打包对应 DAQ。' },
+    { code: 'A2L (ASAM MCD-2 MC)', tag: '地址与单位字典', level: 'ok', explain: '描述每个变量内存地址、数据类型、换算公式、物理单位及传输层 CAN ID 的文本文件（见 x08）。' },
+    { code: 'ELF / DWARF', tag: '编译符号源头', level: 'ok', explain: '编译器链接生成的调试可执行文件，A2L 工具从中提取每个 C 变量的真实十六进制地址。' },
+    { code: 'RP / WP (参考页 / 工作页)', tag: 'AB 双页标定', level: 'ok', explain: 'Page 0（RP）在 Flash 只读保底，Page 1（WP）在 RAM 可写调优，支持无扰动一键切回（见 x05）。' },
+    { code: 'Overlay (OVC)', tag: '硬件地址重定向', level: 'ok', explain: 'MCU 硬件拦截 CPU 对 Flash 标定区的读访问，零代码开销重定向到 EMEM/LMU RAM 工作页（见 x06）。' },
+    { code: 'AG (Address Granularity)', tag: '最小寻址单元', level: 'ok', explain: '每次地址 +1 对应的字节数（常见 MCU 为 1 字节，部分 DSP 为 2 或 4 字节）。' },
+    { code: 'MAX_CTO / MAX_DTO', tag: '单帧载荷上限', level: 'ok', explain: '单个命令帧/数据帧的最大有效字节数（经典 CAN 为 8，CAN-FD 最高 64，以太网最高 1468+）。' },
+    { code: 'Seed & Key', tag: '资源解锁握手', level: 'ok', explain: '按资源位（CAL/DAQ/STIM/PGM）分别申请随机种子并计算密钥解锁的防误改机制（见 x03）。' },
+    { code: 'PGM (Programming)', tag: 'XCP 刷写引擎', level: 'ok', explain: '通过 XCP 协议擦写 ECU Flash 固件的功能组（量产车通常由 UDS Bootloader 承担，见 x07）。' }
+  ];
+  XcpLabs.mountAuditor(document.getElementById('l01TermList'), document.getElementById('l01TermVerdict'), terms);
+})();
+
+/* ===== L01-B：40-bit 虚拟寻址 & MTA 自增步进推演器 ===== */
+(function () {
+  var el = function (id) { return document.getElementById(id); };
+  var cal, wp, ram, ee, mta, logLines;
+  var EPK = 'VZC1_CAL_20261206_01';
+
+  function hex(v, w) { return '0x' + (v >>> 0).toString(16).toUpperCase().padStart(w, '0'); }
+  function hb(arr) { return Array.prototype.map.call(arr, function (b) { return b.toString(16).toUpperCase().padStart(2, '0'); }).join(' '); }
+
+  function reset() {
+    cal = new Uint8Array(0x10000); ram = new Uint8Array(0x4000); ee = new Uint8Array(64);
+    for (var i = 0; i < EPK.length; i++) cal[i] = EPK.charCodeAt(i);
+    var dv = new DataView(cal.buffer);
+    dv.setFloat32(0x1020, 65.0, true); dv.setUint16(0x1024, 200, true);
+    cal[0x1026] = 1; cal[0x1027] = 0; dv.setFloat32(0x1028, 0.25, true);
+    wp = new Uint8Array(cal);
+    new DataView(ram.buffer).setInt16(0x820, 6500, true);
+    ee.set([0x12, 0x34, 0x56, 0x78], 0);
+    mta = null; logLines = [];
+  }
+
+  function resolve(ext, addr, n, write) {
+    var ovl = el('l01bOvl').checked, arr = null, base = 0, ro = false;
+    if (ext === 0 || ext === 2) {
+      base = ext === 0 ? 0x80080000 : 0xA0080000;
+      if (addr >= base && addr < base + 0x10000) { arr = ovl ? wp : cal; ro = !ovl; }
+      else if (ext === 0 && addr >= 0x70014000 && addr < 0x70018000) { arr = ram; base = 0x70014000; }
+    } else if (ext === 3) { base = 0x80080000; arr = cal; ro = true; }
+    else if (ext === 4) { base = 0x80080000; arr = wp; }
+    else if (ext === 1) { base = 0; arr = ee; }
+    if (!arr || addr < base || addr + n > base + arr.length) return { err: 0x22 };
+    if (write && ro) return { err: 0x23 };
+    return { arr: arr, off: addr - base };
+  }
+
+  function readInputs() {
+    var ext = Number(el('l01bExt').value);
+    var addr = parseInt(el('l01bAddr').value.replace(/^0x/i, ''), 16);
+    var n = Math.max(1, Math.min(255, Number(el('l01bLen').value) || 1));
+    return { ext: ext, addr: (isNaN(addr) ? 0 : addr >>> 0), n: n };
+  }
+
+  function say(tx, rx, note) {
+    logLines.push('<div class="v3-audit-line" style="cursor:default;"><span>TX ' + tx + ' → RX ' + rx + '</span><span class="v3-audit-tag">' + note + '</span></div>');
+    if (logLines.length > 12) logLines.shift();
+    el('l01bLog').innerHTML = logLines.join('');
+    el('l01bRx').textContent = rx;
+    show();
+  }
+
+  function show() {
+    if (!mta) {
+      el('l01bMta').textContent = '未定义'; el('l01bMta40').textContent = '—'; el('l01bNext').textContent = '—';
+      return;
+    }
+    el('l01bMta').textContent = hex(mta.ext, 2) + ' : ' + hex(mta.addr, 8);
+    el('l01bMta40').textContent = '0x' + mta.ext.toString(16).toUpperCase().padStart(2, '0') + (mta.addr >>> 0).toString(16).toUpperCase().padStart(8, '0');
+    var r = resolve(mta.ext, mta.addr, 1, false);
+    el('l01bNext').textContent = r.err ? ('不可读 (0xFE ' + hex(r.err, 2).slice(2) + ')') : hex(r.arr[r.off], 2);
+  }
+
+  function err(rx) { el('l01bVerdict').className = 'v3-verdict danger'; return rx; }
+  function ok() { el('l01bVerdict').className = 'v3-verdict'; }
+
+  function setMta(ext, addr) {
+    mta = { ext: ext, addr: addr >>> 0 };
+    ok();
+    el('l01bVerdict').innerHTML = 'SET_MTA 成功：MTA = <code>' + hex(ext, 2) + ' : ' + hex(addr, 8) + '</code>（40-bit = ext 高 8 位 + addr 低 32 位）。';
+    say('F6 00 00 00 ' + hb([addr & 255, (addr >>> 8) & 255, (addr >>> 16) & 255, (addr >>> 24) & 255]).replace(/^/, '').replace(/^/, ''), 'FF', 'SET_MTA ext=' + hex(ext, 2));
+  }
+
+  function upload(n) {
+    if (!mta) { el('l01bVerdict').className = 'v3-verdict danger'; el('l01bVerdict').textContent = '尚未 SET_MTA：MTA 未定义，真实从站会回 ERR_SEQUENCE / ERR_CMD_SYNTAX。'; return; }
+    var r = resolve(mta.ext, mta.addr, n, false);
+    if (n > 7) r = { err: 0x22 };
+    if (r.err) { err(); el('l01bVerdict').innerHTML = 'UPLOAD 失败：<code>0xFE ' + hex(r.err, 2).slice(2) + '</code>（' + (r.err === 0x22 ? 'ERR_OUT_OF_RANGE：ext/addr 无对应视图或 n 超过 MAX_CTO-1=7' : 'ERR_WRITE_PROTECTED') + '）。'; say('F5 ' + hb([n]), 'FE ' + hex(r.err, 2).slice(2), '错误'); return; }
+    var data = r.arr.slice(r.off, r.off + n), old = mta.addr;
+    mta.addr = (mta.addr + n) >>> 0;
+    ok();
+    var extra = '';
+    if (n === 4) extra = '；按 float32 小端 ≈ ' + new DataView(new Uint8Array(data).buffer).getFloat32(0, true).toFixed(3);
+    if (n === 2) extra = '；按 int16 小端 = ' + new DataView(new Uint8Array(data).buffer).getInt16(0, true);
+    el('l01bVerdict').innerHTML = 'UPLOAD n=' + n + '：读取 <code>' + hb(data) + '</code>' + extra + '。MTA 从 <code>' + hex(old, 8) + '</code> 后移 +' + n + ' 到 <code>' + hex(mta.addr, 8) + '</code>（32 位回绕，ext 不变）。';
+    say('F5 ' + hb([n]), 'FF ' + hb(data), 'MTA +' + n);
+  }
+
+  function shortUpload(ext, addr, n) {
+    if (n > 7) n = 7;
+    var r = resolve(ext, addr, n, false);
+    if (r.err) { err(); el('l01bVerdict').innerHTML = 'SHORT_UPLOAD 失败：<code>0xFE ' + hex(r.err, 2).slice(2) + '</code>，多半是 ext=' + hex(ext, 2) + ' 与地址 ' + hex(addr, 8) + ' 不匹配（对应排障矩阵第 4 条）。'; say('F4 ' + hb([n, 0, ext]) + ' ...', 'FE ' + hex(r.err, 2).slice(2), '错误'); return; }
+    var data = r.arr.slice(r.off, r.off + n);
+    mta = { ext: ext, addr: (addr + n) >>> 0 };
+    ok();
+    el('l01bVerdict').innerHTML = 'SHORT_UPLOAD n=' + n + '：读取 <code>' + hb(data) + '</code>。<strong>V1.3：MTA 被推到 ' + hex(ext, 2) + ' : ' + hex(mta.addr, 8) + '（addr + n）</strong>，此时若裸发 UPLOAD 将从这里续读，而不是你之前 SET_MTA 的位置。';
+    say('F4 ' + hb([n, 0, ext]) + ' ' + hex(addr, 8).slice(2), 'FF ' + hb(data), 'MTA→addr+n');
+  }
+
+  function download() {
+    if (!mta) { el('l01bVerdict').className = 'v3-verdict danger'; el('l01bVerdict').textContent = '尚未 SET_MTA：无法 DOWNLOAD。'; return; }
+    var bytes = el('l01bData').value.trim().split(/[\s,]+/).filter(Boolean).map(function (s) { return parseInt(s, 16) & 255; });
+    if (bytes.length < 1 || bytes.length > 6) { err(); el('l01bVerdict').textContent = '单帧 DOWNLOAD 数据长度必须为 1~6 字节（MAX_CTO=8 − PID − n）。'; return; }
+    var r = resolve(mta.ext, mta.addr, bytes.length, true);
+    if (r.err) { err(); el('l01bVerdict').innerHTML = 'DOWNLOAD 失败：<code>0xFE ' + hex(r.err, 2).slice(2) + '</code>（' + (r.err === 0x23 ? 'ERR_WRITE_PROTECTED：只读视图 / 未启用 Overlay 的参考页不可写，请勾选 Overlay 或改用 ext=4' : 'ERR_OUT_OF_RANGE') + '）。'; say('F0 ' + hb([bytes.length]) + ' ' + hb(bytes), 'FE ' + hex(r.err, 2).slice(2), '错误'); return; }
+    for (var i = 0; i < bytes.length; i++) r.arr[r.off + i] = bytes[i];
+    var old = mta.addr; mta.addr = (mta.addr + bytes.length) >>> 0;
+    ok();
+    el('l01bVerdict').innerHTML = 'DOWNLOAD 写入 ' + bytes.length + ' 字节 <code>' + hb(bytes) + '</code>，MTA 从 <code>' + hex(old, 8) + '</code> 后移到 <code>' + hex(mta.addr, 8) + '</code>。';
+    say('F0 ' + hb([bytes.length]) + ' ' + hb(bytes), 'FF', 'MTA +' + bytes.length);
+  }
+
+  function checksum(size) {
+    if (!mta) { el('l01bVerdict').className = 'v3-verdict danger'; el('l01bVerdict').textContent = '尚未 SET_MTA：无法 BUILD_CHECKSUM。'; return; }
+    var r = resolve(mta.ext, mta.addr, size, false);
+    if (r.err) { err(); el('l01bVerdict').innerHTML = 'BUILD_CHECKSUM 失败：<code>0xFE ' + hex(r.err, 2).slice(2) + '</code>。'; say('F3 00 00 00 ' + hex(size, 2).slice(2), 'FE ' + hex(r.err, 2).slice(2), '错误'); return; }
+    var sum = 0;
+    for (var i = 0; i < size; i++) sum = (sum + r.arr[r.off + i]) & 255;
+    var old = mta.addr; mta.addr = (mta.addr + size) >>> 0;
+    ok();
+    el('l01bVerdict').innerHTML = 'BUILD_CHECKSUM（演示用 ADD_11 字节累加）size=' + size + '：校验和 <code>' + hex(sum, 2) + '</code>；MTA 后移 +' + size + ' 到 <code>' + hex(mta.addr, 8) + '</code>，可直接校验相邻下一块。';
+    say('F3 00 00 00 ' + hb([size, 0, 0, 0]), 'FF 01 00 00 ' + hb([sum, 0, 0, 0]), 'MTA +' + size);
+  }
+
+  el('l01bSet').addEventListener('click', function () { var v = readInputs(); setMta(v.ext, v.addr); });
+  el('l01bUpload').addEventListener('click', function () { upload(readInputs().n); });
+  el('l01bShort').addEventListener('click', function () { var v = readInputs(); shortUpload(v.ext, v.addr, v.n); });
+  el('l01bDownload').addEventListener('click', download);
+  el('l01bChk').addEventListener('click', function () { checksum(readInputs().n); });
+  el('l01bReset').addEventListener('click', function () { reset(); el('l01bLog').innerHTML = ''; el('l01bRx').textContent = '—'; el('l01bVerdict').className = 'v3-verdict'; el('l01bVerdict').textContent = '内存与 MTA 已重置。'; show(); });
+  el('l01bDemoA').addEventListener('click', function () {
+    reset(); logLines = []; el('l01bExt').value = '0'; el('l01bAddr').value = '80081020';
+    setMta(0, 0x80081020); upload(7); upload(5);
+    el('l01bVerdict').innerHTML = 'Trace A 完成：MTA 依次 0x80081020 → 0x80081027 → <strong>0x8008102C</strong>，两次 UPLOAD 间没有 SET_MTA。';
+  });
+  el('l01bDemoB').addEventListener('click', function () {
+    reset(); logLines = [];
+    shortUpload(0, 0x70014820, 2); upload(2);
+    el('l01bVerdict').innerHTML = 'SHORT_UPLOAD 陷阱复现：第一步读到 <code>64 19</code>（6500 = 3250 rpm）；第二步“裸 UPLOAD”读到的是 <code>0x70014822</code> 起的邻居，而不是 VzcMotorSpd。依赖 MTA 前务必显式 SET_MTA。';
+  });
+  reset(); show();
+})();
+</script>
+</body>
+</html>

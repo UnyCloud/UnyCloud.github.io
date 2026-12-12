@@ -1,0 +1,42 @@
+@startuml
+!include _style.puml
+title 图 5-2 · Block Mode 帧序与 ERR_SEQUENCE 断点重传
+
+participant "Master\n(0x7A0)" as M
+participant "CAN 总线 /\nRx FIFO" as BUS
+participant "XCP Slave\n(0x7A1)" as S
+
+== A. Master Block 正常写 14B (MAX_CTO=8, AG=1) ==
+M -> BUS : F0 0E d0..d5 (n=14, 启动 Block)
+BUS -> S : 写 6B，ExpectRem=8 (静默不回)
+M -> BUS : [>=MIN_ST] EF 08 d6..d11
+BUS -> S : 0x08 匹配，写 6B，ExpectRem=2
+M -> BUS : [>=MIN_ST] EF 02 d12 d13 (末帧)
+BUS -> S : 0x02 匹配，写 2B，Rem=0
+S --> M : FF (仅末帧回 1 次 RES，MTA+=14)
+
+== B. 中间帧丢包 -> ERR_SEQUENCE (0x29) 断点续传 ==
+M -> BUS : F0 0E d0..d5 (n=14)
+BUS -> S : 写前 6B，ExpectRem=8
+M -x BUS : EF 08 d6..d11  <<Rx FIFO 溢出丢帧!>>
+M -> BUS : EF 02 d12 d13  (remain=2)
+BUS -> S : 收到 0x02 != ExpectRem(0x08)!
+S --> M : FE 29 08 (Byte2=期望剩余 0x08)
+
+note over M, S
+  Master 解析 Byte2=0x08：知晓前 6B 已落盘，
+  直接从 d6 续发 DOWNLOAD_NEXT，无需重发 SET_MTA！
+end note
+
+M -> BUS : EF 08 d6..d11 (断点续传)
+BUS -> S : 写 6B，ExpectRem=2
+M -> BUS : EF 02 d12 d13
+BUS -> S : 写 2B，Rem=0
+S --> M : FF (完整 14B 续传成功)
+
+== C. Slave Block 连续读 16B (UPLOAD 0xF5) ==
+M -> S : F5 10 (UPLOAD n=16, 单帧请求)
+S --> M : FF d0..d6 (7B)
+S --> M : FF d7..d13 (7B)
+S --> M : FF d14 d15 (2B, Master 自行计数防丢)
+@enduml

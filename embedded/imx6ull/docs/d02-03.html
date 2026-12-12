@@ -1,0 +1,175 @@
+<!doctype html><html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>程序加载与内存布局：段、栈、堆、core dump · 卷 02 | i.MX6ULL 学习手册</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/viz.css">
+<link rel="stylesheet" href="../assets/iviz.css">
+<link rel="stylesheet" href="../assets/anim2.css">
+<link rel="stylesheet" href="../assets/anim.css">
+<link rel="stylesheet" href="../assets/cpu3.css">
+<link rel="stylesheet" href="../assets/ikit.css">
+<link rel="stylesheet" href="../assets/doc-compat.css">
+<link rel="stylesheet" href="../assets/mobile.css">
+<script src="../assets/readmode.js"></script>
+<script src="../assets/ikit.js" defer></script>
+<script src="../assets/anime.iife.min.js" defer></script>
+<script src="../assets/viz.js" defer></script>
+<script src="../assets/iviz.js" defer></script>
+<script src="../assets/anim2.js" defer></script>
+<script src="../assets/cpu3.js" defer></script>
+<script src="../assets/cpu-cycle.js" defer></script>
+<script src="../assets/catalog.js" defer></script>
+<script src="../assets/sidebar.js" defer></script>
+</head><body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+    <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+    <div class="spacer"></div>
+    <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home hide-sm" href="../juan/j02.html">☰ 本卷目录</a>
+  <a class="home" href="../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+<aside id="sidebar" data-root="../" data-page="docs/d02-03.html"></aside>
+<main class="doc">
+  <div class="doc-kicker">卷 02<span>·</span>编译与运行<span>·</span>02.06</div>
+  <h1>程序加载与内存布局：段、栈、堆、core dump</h1>
+  
+  <div class="doc-chips">
+    <span class="hot">★ 一读</span>
+    <span>纯读约 2 小时</span>
+    <span>左侧是本卷目录</span>
+    <span>理论为主 · 实作可跳</span>
+  </div>
+
+<details class="lab-embed" open>
+  <summary><span class="pill">先玩再读</span><span>互动动画：内存地址格子、小端序与结构体对齐实验室</span><span class="tip">动手修改指针与结构体排列，把内存布局彻底可视化</span><a class="open-full" href="../viz/c-memory.html" target="_blank" onclick="event.stopPropagation()">↗ 全屏玩</a></summary>
+  <iframe src="../viz/c-memory.html" loading="lazy" style="height:640px" title="C 指针与内存布局实验室"></iframe>
+</details>
+
+
+<p class="lead">磁盘上的可执行文件和内存里的进程，不是同一件东西。文件里是「段 + 偏移」，内存里是「页 + 地址」。把这两者对上，你就同时理解了启动、崩溃和 core dump。</p>
+
+<h2 id="s1">先玩一下：一个程序在内存里长什么样</h2>
+
+<p>把鼠标在条上移动，看每一段装的是什么、地址往哪边长。注意堆和栈是<strong>相向生长</strong>的，中间那块空白就是它们共用的余地。</p>
+
+<div class="ikit" data-type="mem" data-json='{"title":"32 位进程的地址空间（从低到高）","badge":"mem",
+"segments":[
+{"name":".text","len":34,"color":"rgba(95,241,239,.4)","addr":"0x0001_0000","note":"代码段，只读可执行。来自文件的 PT_LOAD，按页映射。"},
+{"name":".rodata","len":10,"color":"rgba(110,168,254,.34)","addr":"0x0003_0000","note":"字符串常量、跳转表。只读，同样来自文件。"},
+{"name":".data","len":10,"color":"rgba(251,191,36,.4)","addr":"0x0004_0000","note":"已初始化的全局/静态变量。文件里有初值，加载时按页拷入。"},
+{"name":".bss","len":12,"color":"rgba(52,211,153,.34)","addr":"0x0004_2000","note":"未初始化变量。文件里只记「要多大」，加载时映射零页，不占磁盘。"},
+{"name":"堆 heap","len":16,"color":"rgba(251,113,133,.34)","addr":"向上 ↑ brk","note":"malloc 从这里往上要。小块走 brk，大块走 mmap。"},
+{"name":"共享库","len":14,"color":"rgba(167,139,250,.3)","addr":"0xB6F0_0000","note":"libc 等 .so 由 ld.so 映射到此，每个库一段。"},
+{"name":"栈 stack","len":12,"color":"rgba(255,255,255,.18)","addr":"向下 ↓","note":"局部变量、返回地址、参数。默认 8 MB（ulimit -s），超了就栈溢出。"}]}'></div>
+
+<p>四个静态段（<code>.text/.rodata/.data/.bss</code>）的地址在链接时就定了（PIE 除外，那是「相对固定」）；堆和栈是运行时长出来的。<code>.bss</code> 是最容易被误解的一段：它在文件里几乎不占空间，但在内存里占满——这后面的机制叫「零页」。先记住结论，卷 03 讲 MMU 时会再回来。</p>
+
+<h2 id="s2">一、加载是内核干的，不是 ld.so 干的</h2>
+
+<p>很多人以为「加载」是动态链接器做的。准确地说，<code>execve</code> 进内核后，内核里的 <code>load_elf_binary</code>（在 <code>fs/binfmt_elf.c</code>）才是主角。它做四件事：</p>
+
+<ol>
+  <li>读 ELF 头，找到<strong>程序头表</strong>（Program Header，<code>PT_LOAD</code> 项），而不是段表。段表是给链接器和调试器看的。</li>
+  <li>对每个 <code>PT_LOAD</code>，按 <code>p_offset</code> 把文件内容 <code>mmap</code> 到 <code>p_vaddr</code>；<code>p_memsz &gt; p_filesz</code> 的部分（<code>.bss</code>）补零。</li>
+  <li>建立用户栈：把 <code>argc/argv/envp</code> 和 <code>auxv</code>（含 AT_ENTRY、AT_PHDR、AT_SYSINFO_EHDR）压进去。这就是 <code>main()</code> 能拿到参数的原因。</li>
+  <li>若存在 <code>PT_INTERP</code>（即动态链接的程序），把控制权交给 <code>ld.so</code> 的入口；否则直接跳到 ELF 头的 <code>e_entry</code>。</li>
+</ol>
+
+<div class="ikit" data-type="hop" data-json='{"title":"execve 之后的五站","badge":"hop","packet":"ELF",
+"nodes":[{"n":"磁盘","s":"文件"},{"n":"页缓存","s":"page cache"},{"n":"页表","s":"mmap 建映射"},{"n":"用户栈","s":"argv/env"},{"n":"e_entry","s":"开始执行"}],
+"hops":[
+{"at":"磁盘","pkt":"ELF 文件","label":"读 ELF 头与程序头","note":"只读头部，正文还没进内存。"},
+{"at":"页缓存","pkt":"PT_LOAD","label":"按页拷入页缓存","note":"同一份文件被多个进程共享，物理页只有一份。"},
+{"at":"页表","pkt":"VMA","label":"建立虚拟映射","note":"此时只是「登记」，真正取指才触发缺页。"},
+{"at":"用户栈","pkt":"argv[]","label":"铺好栈与 auxv","note":"SP 指向 argc，argc 后面紧跟 argv 指针数组。"},
+{"at":"e_entry","pkt":"_start","label":"跳到入口","note":"动态程序这里跳的是 ld.so，由它再跳到真正的 _start。"}]}'></div>
+
+<p>注意第三站的措辞：映射建立时<strong>并没有真的读磁盘</strong>。第一次访问那一页会触发缺页异常，内核这时才去页缓存取。这套「懒加载」让一个只用到 10% 代码的程序只付 10% 的 IO。</p>
+
+<h2 id="s3">二、地址是谁定的：VMA 与 LMA</h2>
+
+<p>链接脚本里有两个词值得记住：</p>
+
+<ul>
+  <li><strong>VMA</strong>（Virtual Memory Address）：运行时它在这个虚拟地址上。</li>
+  <li><strong>LMA</strong>（Load Memory Address）：烧录/加载时它被放在哪个物理位置。</li>
+</ul>
+
+<p>在 PC 上两者通常相同，所以感觉不到。在板子上它们经常不同：镜像烧在 Flash 的 <code>0x8000_0000</code>（LMA），运行时却要在 DDR 的 <code>0x8000_0000</code> 或 <code>0x4000_0000</code>（VMA），于是启动代码里必须有一段「把 .data 从 LMA 搬到 VMA」的循环。U-Boot 的 <code>relocate_code</code>、内核的 <code>__relocate_dtb</code> 都是干这个的。</p>
+
+<div class="cal tip"><span class="h">一个立刻能用的判断</span>程序里出现「函数能跑，但全局变量初值全是 0」——九成是 <code>.data</code> 的搬运段没执行。这不是编译器问题，是启动代码少了一段拷贝。</div>
+
+<h2 id="s4">三、对齐的代价：页是最小单位</h2>
+
+<p>内存按 4 KB 页管理，而链接器按字节排段。于是「段有多大」和「实际占多少物理内存」不是一回事。</p>
+
+<div class="ikit" data-type="param" data-json='{"title":"段大小 → 实际占用页数","badge":"param",
+"fields":[{"k":"seg","label":"段大小","min":1,"max":64,"step":1,"val":9,"unit":"KB"},
+{"k":"pg","label":"页大小","min":4,"max":16,"step":4,"val":4,"unit":"KB"},
+{"k":"n","label":"段数","min":1,"max":8,"step":1,"val":3,"unit":"个"}],
+"outs":[
+{"label":"每段占用页数","expr":"ceil(V.seg / V.pg)","unit":" 页"},
+{"label":"总占用","expr":"ceil(V.seg / V.pg) * V.n","unit":" 页"},
+{"label":"实际用到的字节","expr":"V.seg * V.n * 1024","unit":" B"},
+{"label":"浪费（内部碎片）","expr":"(ceil(V.seg / V.pg) * V.pg - V.seg) * V.n","unit":" KB"}],
+"bar":{"expr":"((ceil(V.seg / V.pg) * V.pg - V.seg) / (ceil(V.seg / V.pg) * V.pg)) * 100"},
+"verdict":{"expr":"(ceil(V.seg / V.pg) * V.pg - V.seg) / (ceil(V.seg / V.pg) * V.pg) < 0.05","ok":"对齐浪费很小，可以忽略","bad":"段太小或页太大：考虑合并段，或换更小的页"},
+"note":"拖动滑块，看「段大小」与「页大小」谁在决定浪费。这也解释了为什么把一堆小段合并成一个大段，往往比省字节更有效。"}'></div>
+
+<h2 id="s5">四、core dump：把地址空间拍成一张快照</h2>
+
+<p>进程崩了，内核可以把它当时的地址空间写成一个 ELF 文件——注意，core 文件<strong>本身就是 ELF 格式</strong>，只是类型是 <code>ET_CORE</code>，段表里放的是内存映射而不是磁盘内容。</p>
+
+<table>
+<thead><tr><th>部分</th><th>内容</th><th>gdb 用它做什么</th></tr></thead>
+<tbody>
+<tr><td>PT_NOTE</td><td><code>NT_PRSTATUS</code>（各线程寄存器）、<code>NT_PRPSINFO</code>（命令行、信号）、<code>NT_FILE</code>（映射的文件与偏移）</td><td>还原调用栈、还原信号与线程状态</td></tr>
+<tr><td>PT_LOAD</td><td>各段内存内容（可按映射裁剪）</td><td>读变量、看堆上的数据</td></tr>
+<tr><td>PT_AUXV</td><td>辅助向量</td><td>定位 vDSO、页大小</td></tr>
+</tbody></table>
+
+<p>常用命令：<code>ulimit -c unlimited</code> 打开；<code>/proc/sys/kernel/core_pattern</code> 决定文件名与落点；<code>gdb ./app core</code> 直接进现场。<strong>没有二进制就没有 core</strong>——所以产品里要保留带符号的镜像，或用 <code>build-id</code> 找到对应版本。</p>
+
+<div class="cal warn"><span class="h">误解：core 文件里什么都有，随便就能还原</span>core 只含当时映射进来的页，被换出或从未触及的页不在其中；而且没有 <code>vmlinux</code>/<code>app</code> 的符号，你只能看到一串地址。core 的价值一半在快照，一半在你手上的符号文件。</div>
+
+<h2 id="s6">动手（可选）：看一次真实的加载</h2>
+
+<div class="cal q"><span class="h">只在 🔧 实作模式展开</span>PC 上即可，不需要板子。</div>
+
+<ol>
+  <li><code>readelf -l ./app</code> 看程序头：每个 <code>PT_LOAD</code> 的 <code>VirtAddr</code>、<code>FileSiz</code>、<code>MemSiz</code>、<code>Flg</code>（R/W/X）。</li>
+  <li>启动后在 <code>/proc/&lt;pid&gt;/maps</code> 里对照：文件段、<code>[heap]</code>、<code>[stack]</code>、<code>[vvar]/[vdso]</code> 都在。</li>
+  <li>往 <code>.bss</code> 里放一个 100 MB 的数组，看 <code>ls -l</code> 的文件大小几乎没变，而 <code>maps</code> 里 <code>.bss</code> 的区间变大了——这就是零页。</li>
+  <li>制造一次段错误（解引用空指针），用 <code>ulimit -c unlimited</code> 后再跑，拿到 core，<code>gdb ./app core</code> 里 <code>bt</code>。</li>
+</ol>
+
+<h2 id="s7">离开这一篇，你应该能</h2>
+
+<ul class="qa">
+  <li>区分程序头表与段表：谁给加载器看，谁给链接器看。</li>
+  <li>解释 <code>.bss</code> 为什么「文件里不占空间、内存里占满」。</li>
+  <li>说出 core 文件为什么是 ELF，以及没有符号文件时它有多大价值。</li>
+</ul>
+
+<p>到这里，「程序怎么被造出来、怎么被装进内存」这条线就闭合了。卷 03 会往下钻一层：地址到底怎么变成物理内存，Cache 和 MMU 在中间做了什么。</p>
+
+
+
+
+<div class="rm-bridge">
+  <div class="rb-h">🧭 延伸对照：直达对应芯片手册白板 / 实战指南</div>
+  <div class="rb-links"><a href="../docs/c-embedded-core.html"><code>实战</code> 嵌入式 C 生死七关 →</a><a href="../viz/c-memory.html"><code>动画</code> C 指针与结构体对齐实验室 →</a></div>
+</div>
+<nav class="pager">
+  <a href="d02-02.html"><span>← 上一篇</span><b>静态库与动态链接：PLT / GOT / PIC 全链路</b></a>
+  <a class="nx" href="course-20.html"><span>下一篇 →</span><b>存储层次</b></a>
+</nav>
+<footer class="doc-foot">本篇属于《i.MX6ULL · 从比特到产品》十四卷主线，共 113 篇。左侧是本卷篇目；「动手 / 实作」段落默认折叠，右下角可一键展开。</footer>
+</main>
+</div>
+</body></html>

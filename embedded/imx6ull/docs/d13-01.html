@@ -1,0 +1,130 @@
+<!doctype html><html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AArch64 / RISC-V / x86：三套体系横向对照 · 卷 13 | i.MX6ULL 学习手册</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/viz.css">
+<link rel="stylesheet" href="../assets/iviz.css">
+<link rel="stylesheet" href="../assets/anim2.css">
+<link rel="stylesheet" href="../assets/anim.css">
+<link rel="stylesheet" href="../assets/cpu3.css">
+<link rel="stylesheet" href="../assets/ikit.css">
+<link rel="stylesheet" href="../assets/doc-compat.css">
+<link rel="stylesheet" href="../assets/mobile.css">
+<script src="../assets/readmode.js"></script>
+<script src="../assets/ikit.js" defer></script>
+<script src="../assets/anime.iife.min.js" defer></script>
+<script src="../assets/viz.js" defer></script>
+<script src="../assets/iviz.js" defer></script>
+<script src="../assets/anim2.js" defer></script>
+<script src="../assets/cpu3.js" defer></script>
+<script src="../assets/cpu-cycle.js" defer></script>
+<script src="../assets/catalog.js" defer></script>
+<script src="../assets/sidebar.js" defer></script>
+</head><body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+    <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+    <div class="spacer"></div>
+    <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home hide-sm" href="../juan/j13.html">☰ 本卷目录</a>
+  <a class="home" href="../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+<aside id="sidebar" data-root="../" data-page="docs/d13-01.html"></aside>
+<main class="doc">
+  <div class="doc-kicker">卷 13<span>·</span>拔高<span>·</span>13.02</div>
+  <h1>AArch64 / RISC-V / x86：三套体系横向对照</h1>
+  <p class="lede">i.MX6ULL 是 ARMv7。往上看 AArch64，往旁边看 RISC-V 与 x86，三套体系的差异其实只有五个维度。</p>
+  <div class="doc-chips">
+    <span class="hot">● 一读</span>
+    <span>纯读约 4 小时</span>
+    <span>左侧是本卷目录</span>
+    <span>理论为主 · 实作可跳</span>
+  </div>
+
+<p class=\"lead\">i.MX6ULL 是 ARMv7-A、32 位、单核。它的天花板不在主频，而在<strong>地址空间、异常等级与页表层数</strong>。往上看 AArch64，往旁边看 RISC-V 与 x86，差异其实只有五个维度。</p>
+
+<h2 id="s1">先玩一下：同一个函数，三套汇编</h2>
+
+<p>点「单步」。看参数怎么传、返回值放哪、栈怎么动——这是三套体系最日常的差异。</p>
+
+<div class="ikit" data-type="code" data-json='{"title":"int add(int a,int b) 的三种写法","badge":"code",
+"regs":[{"n":"a","v":"1"},{"n":"b","v":"2"},{"n":"ret","v":"3"}],
+"lines":[
+{"c":"ARMv7 (AAPCS):  r0=a, r1=b; add r0, r0, r1; bx lr","set":{"ret":"3"},"note":"前 4 个参数用 r0–r3，返回值放 r0。32 位寄存器，16 个可见。"},
+{"c":"AArch64 (AAPCS64): w0=a, w1=b; add w0, w0, w1; ret","set":{"ret":"3"},"note":"前 8 个参数用 x0–x7，31 个 64 位通用寄存器，SP 独立。"},
+{"c":"RISC-V (RV32I): a0=a, a1=b; add a0, a0, a1; ret","set":{"ret":"3"},"note":"a0–a7 传参，a0 返回；32 个通用寄存器，第 0 个恒为 0。"},
+{"c":"x86-64: edi=a, esi=b; lea eax,[rdi+rsi]; ret","set":{"ret":"3"},"note":"System V ABI 用 rdi/rsi…；指令变长，编码最复杂。"},
+{"c":"三者的共同点：调用约定决定一切","set":{"ret":"3"},"note":"寄存器名字不同，但「谁传参、谁保存、谁返回」的逻辑是同一套工程约束。"}]}'></div>
+
+<h2 id="s2">一、五个维度对照</h2>
+
+<table>
+<thead><tr><th>维度</th><th>ARMv7（i.MX6ULL）</th><th>AArch64</th><th>RISC-V</th><th>x86-64</th></th></tr></thead>
+<tbody>
+<tr><td>通用寄存器</td><td>16 × 32 位</td><td>31 × 64 位 + SP</td><td>32 × XLEN</td><td>16 × 64 位</td></tr>
+<tr><td>特权级</td><td>7 种 mode（USR/SVC/IRQ/FIQ/ABT/UND/SYS）</td><td>EL0–EL3</td><td>U/S/M（可选 H）</td><td>ring 0–3</td></tr>
+<tr><td>页表</td><td>两级，4 KB 页，32 位 VA</td><td>4 级（39 位 VA），4 KB 页</td><td>Sv39 三级</td><td>4 级（48 位 VA）</td></tr>
+<tr><td>指令长度</td><td>固定 4 字节（Thumb 2 字节）</td><td>固定 4 字节</td><td>4 字节（C 扩展可 2 字节）</td><td>变长 1–15 字节</td></tr>
+<tr><td>传参</td><td>r0–r3</td><td>x0–x7</td><td>a0–a7</td><td>rdi, rsi, rdx, rcx, r8, r9</td></tr>
+</tbody></table>
+
+<p>这五条决定了很多「上层看不着」的事：为什么 32 位进程只能寻址 4 GB；为什么 AArch64 的内核要四级页表；为什么 RISC-V 的汇编看起来最规整；为什么 x86 的反汇编最难读。</p>
+
+<h2 id="s3">二、特权级：从 mode 到 EL</h2>
+
+<div class="ikit" data-type="stack" data-json='{"title":"特权级的分层（以 ARM 为例）","badge":"stack","word":"层级",
+"note0":"最底层是硬件；越往上权限越小。",
+"payload":"硬件",
+"layers":[
+{"name":"EL3 / Monitor","header":"安全监控","hint":"TrustZone 的安全世界入口","color":"#fb7185"},
+{"name":"EL2 / Hypervisor","header":"虚拟化","hint":"KVM 所在层，管 stage-2 页表","color":"#a78bfa"},
+{"name":"EL1 / Kernel","header":"内核","hint":"Linux 内核、驱动","color":"#5ff1ef"},
+{"name":"EL0 / User","header":"用户态","hint":"应用进程，不能直接碰硬件","color":"#34d399"}],
+"notes":["ARMv7 用 mode 表达同样的分层：USR 对应 EL0，SVC 对应 EL1，HYP 对应 EL2，MON 对应 EL3。","异常发生时硬件自动切到更高特权级，把返回地址与状态存进 SPSR/ELR。","「用户态不能直接访问硬件」不是软件限制，是 MMU 与特权级的硬件约束。"]}'></div>
+
+<p>ARMv7 的 7 种 mode 与 AArch64 的 4 个 EL 是同一件事的两种表达。差异在于 AArch64 把「安全世界」与「虚拟化」做成了独立的异常等级，而不是靠协处理器与 mode 组合。</p>
+
+<h2 id="s4">三、页表：为什么 32 位只有两级</h2>
+
+<p>32 位虚拟地址 + 4 KB 页 → 页内偏移 12 位，剩 20 位要分给页表。ARMv7 拆成 12 + 8：一级表 4096 项（覆盖 1 GB），二级表 256 项（覆盖 1 MB）。一级表本身 16 KB，常驻。</p>
+
+<p>AArch64 用 39 位 VA（可扩到 48），拆成 9 + 9 + 9 + 12，四级表每级 512 项。多一级的好处是「稀疏地址空间不必为空洞建表」——64 位世界里空洞是常态。</p>
+
+<div class="cal warn"><span class="h">误解：64 位就是「地址空间无限」</span>当前实现通常只用 39 或 48 位 VA（用户态 256 TB 左右）。真正的限制来自页表层数与物理地址位宽，不是「64 位」这三个字。</div>
+
+<div class="cal tip"><span class="h">怎么快速看懂一套新架构</span>按这五问：几个通用寄存器？几个特权级？几级页表、页多大？指令定长吗？前几个参数放哪？五分钟就能把「陌生架构」变成「熟悉架构的变体」。</div>
+
+<h2 id="s5">动手（可选）：同一段 C 编三遍</h2>
+
+<div class="cal q"><span class="h">只在 🔧 实作模式展开</span>PC 上装交叉编译器即可。</div>
+
+<ol>
+  <li>写一个带 4 个参数的函数，分别用 <code>arm-linux-gnueabihf-gcc -S</code>、<code>aarch64-linux-gnu-gcc -S</code>、<code>riscv64-linux-gnu-gcc -S</code> 生成汇编。</li>
+  <li>对比参数寄存器、返回值、栈帧建立方式。</li>
+  <li>把参数加到 10 个，看哪些开始走栈——这就是 ABI 的边界。</li>
+  <li>用 <code>objdump -d</code> 看指令编码长度差异（x86 最明显）。</li>
+</ol>
+
+<h2 id="s6">离开这一篇，你应该能</h2>
+
+<ul class="qa">
+  <li>用五个维度对比 ARMv7 / AArch64 / RISC-V / x86。</li>
+  <li>解释 32 位两级页表与 AArch64 四级页表的算术来源。</li>
+  <li>说出 ARMv7 mode 与 AArch64 EL 的对应关系。</li>
+</ul>
+
+<p>架构看完了，接下来「造一遍」：xv6 用几千行代码把进程、页表、中断全串起来。下一篇。</p>
+
+
+<nav class="pager">
+  <a href="course-44.html"><span>← 上一篇</span><b>总复盘</b></a>
+  <a class="nx" href="d13-02.html"><span>下一篇 →</span><b>xv6 或自制一个最小 OS：把操作系统造一遍</b></a>
+</nav>
+<footer class="doc-foot">本篇属于《i.MX6ULL · 从比特到产品》十四卷主线，共 113 篇。左侧是本卷篇目；「动手 / 实作」段落默认折叠，右下角可一键展开。</footer>
+</main>
+</div>
+</body></html>

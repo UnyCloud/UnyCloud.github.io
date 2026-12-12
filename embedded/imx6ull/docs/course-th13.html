@@ -1,0 +1,369 @@
+<!doctype html><html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>最小系统必需外设（下）：存储、DMA、以太网、USB · 卷 07 | i.MX6ULL 学习手册</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/viz.css">
+<link rel="stylesheet" href="../assets/iviz.css">
+<link rel="stylesheet" href="../assets/anim2.css">
+<link rel="stylesheet" href="../assets/anim.css">
+<link rel="stylesheet" href="../assets/cpu3.css">
+<link rel="stylesheet" href="../assets/ikit.css">
+<link rel="stylesheet" href="../assets/doc-compat.css">
+<link rel="stylesheet" href="../assets/mobile.css">
+<script src="../assets/readmode.js"></script>
+<script src="../assets/ikit.js" defer></script>
+<script src="../assets/anime.iife.min.js" defer></script>
+<script src="../assets/viz.js" defer></script>
+<script src="../assets/iviz.js" defer></script>
+<script src="../assets/anim2.js" defer></script>
+<script src="../assets/cpu3.js" defer></script>
+<script src="../assets/cpu-cycle.js" defer></script>
+<script src="../assets/catalog.js" defer></script>
+<script src="../assets/sidebar.js" defer></script>
+</head><body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+    <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+    <div class="spacer"></div>
+    <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home hide-sm" href="../juan/j07.html">☰ 本卷目录</a>
+  <a class="home" href="../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+<aside id="sidebar" data-root="../" data-page="docs/course-th13.html"></aside>
+<main class="doc">
+  <div class="doc-kicker">卷 07<span>·</span>芯片与硬件底座<span>·</span>07.10</div>
+  <h1>最小系统必需外设（下）：存储、DMA、以太网、USB</h1>
+  <p class="lede">上一章讲的是「让 CPU 能跑、能说话、会数时间」的外设。这一章讲存得住、搬得动、连得上的那一类：SD/eMMC/NAND 三种存储、DMA 引擎、以太网、USB。它们的共同特点是都有自己的协议与状态机，不像 GPIO 那样寄存器一写就到。</p>
+  <div class="doc-chips">
+    <span class="hot">★ 一读</span>
+    <span>纯读约 5 小时</span>
+    <span>左侧是本卷目录</span>
+    <span>理论为主 · 实作可跳</span>
+  </div>
+
+
+
+    
+    
+    <div class="viz" data-kind="flow" data-title="SDMA 搬运一次数据的六步" data-sub="CPU 只做三件事：设源、设目的、按开始" data-json='{"play":true,"steps":[{"n":"分配通道","d":"从 32 个通道里抢一个"},{"n":"设源地址","d":"内存缓冲区物理地址"},{"n":"设目的地址","d":"外设数据寄存器"},{"n":"设长度与位宽","d":"多少次、每次几字节"},{"n":"触发","d":"写通道使能位"},{"n":"搬完中断","d":"CPU 才知道可以继续"}],"note":"注意 DMA 要的是物理地址。如果你传了一个 malloc 出来的虚拟地址，DMA 会往一个「看不见的地方」写——数据丢失，而且没有任何报错。"}'></div>
+
+
+    <div class="card">
+      <h4>本章要解决的问题</h4>
+      <p>① SD 卡、eMMC、NAND 到底该选哪个；② NAND 为什么必须有 ECC，坏块怎么标记；③ DMA 到底是 CPU 的帮手还是新的麻烦；④ 网口不通时先查 PHY 还是先查 MAC；⑤ USB 为什么同一根线既当主又当从。</p>
+    </div>
+
+    <div class="card">
+      <h4>读完你应该能回答</h4>
+      <ul>
+        <li>eMMC 与 NAND 在 Linux 里为什么是两套完全不同的驱动？</li>
+        <li>一页 2KB + 64B OOB 的 NAND，ECC 怎么放、坏块标记放哪？</li>
+        <li>DMA 传完数据后为什么要和 cache 打交道，操作方向搞反会怎样？</li>
+        <li>RMII 与 MII 的区别是什么，50MHz 参考时钟谁给？</li>
+        <li>OTG 口在设备树里怎么写才能既当主又当从？</li>
+      </ul>
+    </div>
+
+    <div class="anim2" data-json='{"title":"最小系统（下）：能跑之后才轮到它们","hint":"开发阶段的黄金组合","nodes":[{"k":"SD 卡","s":"放 U-Boot"},{"k":"DDR","s":"跑内核与程序"},{"k":"网口","s":"tftp / nfs"},{"k":"rootfs","s":"挂上就能登录"}],"frames":[{"i":0,"d":"SD 卡最容易换，调试阶段都把 U-Boot 放在它上面；拨码开关指着 SD 就从这里起。"},{"i":1,"d":"DDR 的初始化参数写在 DCD 里，错一个就花屏或死机——这是新手最容易踩的坑。"},{"i":2,"d":"网口让内核从 tftp 拉、rootfs 从 nfs 挂：改一行代码只重启，不用重新烧卡。"},{"i":3,"d":"rootfs 起来后能登录、能跑你的程序，一条完整链路才算通。"}],"kind":"flow"}'></div>
+
+    <h2 id="s1">1. 三种存储：SD、eMMC、NAND</h2>
+
+    <p>三者都能「存住代码和数据」，但在 Linux 眼里是完全不同的三条路径：</p>
+
+    <table>
+      <thead><tr><th></th><th>SD / microSD</th><th>eMMC</th><th>NAND（裸片）</th></tr></thead>
+      <tbody>
+        <tr><td>控制器</td><td>uSDHC1 0x0219_0000</td><td>同一控制器，MMC 模式</td><td>GPMI 0x0180_0000 + BCH</td></tr>
+        <tr><td>接口</td><td>4 线 DAT + CMD + CLK</td><td>8 线 DAT，可选 HS200/HS400</td><td>8/16 位并行 IO，ALE/CLE/WE/RE</td></tr>
+        <tr><td>有内部控制器吗</td><td>有，卡内自带</td><td>有，芯片内有 FTL</td><td><b>没有</b>，全靠 SoC 管</td></tr>
+        <tr><td>坏块管理</td><td>卡自己管</td><td>芯片自己管</td><td><b>软件必须管</b></td></tr>
+        <tr><td>Linux 子系统</td><td>MMC 子系统</td><td>MMC 子系统</td><td>MTD 子系统</td></tr>
+        <tr><td>能不能直接执行代码</td><td>不能，要走文件系统</td><td>不能</td><td>不能，NOR 才可以 XIP</td></tr>
+      </tbody>
+    </table>
+
+    <div class="tip">
+      <b>为什么 eMMC 比裸 NAND 好写驱动</b>
+      eMMC 芯片内部自带闪存转换层（FTL），对外表现得像一块「按块读写的硬盘」，你只要发 CMD17/CMD18 这类标准命令。裸 NAND 则要你自己处理页编程、块擦除、ECC、坏块表、磨损均衡——所以它走 MTD 而不是块设备。
+    </div>
+
+    <h3>1.1 uSDHC 初始化的关键步骤</h3>
+
+    <div class="steps">
+      <ol>
+        <li>给 uSDHC 供时钟（CCGR 里打开，频率通常 198MHz 或 52MHz 分档）。</li>
+        <li>配 IOMUXC：CLK、CMD、DAT0–DAT3（或 DAT0–DAT7）全部切到 uSDHC 功能，DAT 线上拉。</li>
+        <li>写 <code>SYSCTL</code> 的 <code>SDCLKFS</code> 与 <code>DVS</code> 得到卡时钟：识别阶段必须 ≤ 400kHz。</li>
+        <li>发 CMD0 复位 → CMD8 查电压 → ACMD41 等卡退出 idle → CMD2 取 CID → CMD3 取 RCA。</li>
+        <li>切高速时钟（25/50MHz），CMD7 选中卡，ACMD6 设 4 位总线。</li>
+        <li>Linux 下这些由 MMC 子系统自动完成，设备树里只要写对总线宽度与 <code>no-1-8-v</code> 等属性。</li>
+      </ol>
+    </div>
+
+    <div class="warn">
+      <b>「卡不识别」九成是这三件事</b>
+      ① 时钟没开或分频错；② IOMUXC 没配或上拉没开；③ 1.8V/3.3V 电平切换配错。用示波器看 CLK 有没有波形，是最快判据。
+    </div>
+
+    <h2 id="s2">2. NAND 与 ECC：为什么它这么难伺候</h2>
+
+    <p>NAND 的物理特性决定了它必须「按页读写、按块擦除」，而且<b>写入会出错</b>。所以每写一页，硬件都要算一份校验码一起存进去，读的时候再校验——这就是 ECC。</p>
+
+    <p>一页 NAND 的典型布局（2KB 页 + 64B 备用区）：</p>
+
+    <table>
+      <thead><tr><th>区域</th><th>大小</th><th>放什么</th></tr></thead>
+      <tbody>
+        <tr><td>主数据区</td><td>2048 B</td><td>真正的数据（文件系统块或内核镜像）</td></tr>
+        <tr><td>OOB 备用区</td><td>64 B</td><td>ECC 校验码 + 坏块标记 + 文件系统元数据</td></tr>
+      </tbody>
+    </table>
+
+    <div class="calc">
+      <h5>算一笔：BCH40 的 ECC 要占多少 OOB</h5>
+      <div class="line">BCH40 表示「每 512 字节数据能纠正 40 bit 错误」</div>
+      <div class="line">2048 B = 4 个 512B 扇区，每扇区 40 bit ≈ 5 字节，按 7 字节对齐</div>
+      <div class="line">ECC 总量 ≈ 4 × 7 = <b>28 字节</b>，加坏块标记 2 字节与文件系统标记，64B OOB 够用</div>
+      <div class="line">若选 BCH8（每 512B 纠 8 bit），ECC 约 8 字节，余量大但纠错力弱</div>
+    </div>
+
+    <div class="note">
+      <b>坏块标记的位置是约定俗成的</b>
+      厂商约定：块内<b>第一页的 OOB 第一个字节</b>（或前两个字节）非 0xFF 即坏块。所以 OOB 布局不能随便改，改了以后坏块表读不出来，量产时会「莫名其妙丢数据」。
+    </div>
+    <h2 id="s3">3. DMA：把「搬数据」从 CPU 手里拿走</h2>
+    <div class="viz" data-kind="pipe" data-title="一次 DMA：六步，少一步就搬错数据" data-sub="CPU 只负责开局和收尾" data-json='{"stages":[{"n":"① 配源/目的","d":"物理地址 + 长度","c":"cy"},{"n":"② 配模式","d":"burst、位宽、循环","c":"vi"},{"n":"③ 启动","d":"写使能位","c":"or"},{"n":"④ 搬运","d":"不占 CPU，DMA 自己跑","c":"gr"},{"n":"⑤ 完成中断","d":"清标志、唤醒等待者","c":"rd"},{"n":"⑥ cache 处理","d":"invalidate / flush","c":"cy"}],"note":"最常见的 bug：DMA 写内存后 CPU 读到旧值——因为 cache 里还是旧行，要先 invalidate 再读。"}'></div>
+
+
+    <p>i.MX6ULL 里的 DMA 引擎叫 <b>SDMA</b>（Smart DMA，基址 0x0209_0000），它本质是一个独立的小处理器：你给它一串「脚本」（channel control block），它按脚本自己搬运数据，完成后发中断。NAND 另有 <b>APBH-DMA</b> 专门配合 GPMI 用。</p>
+
+    <p>三种传数据方式的成本完全不同：</p>
+
+    <table>
+      <thead><tr><th>方式</th><th>CPU 占用</th><th>适用场景</th></tr></thead>
+      <tbody>
+        <tr><td>CPU 逐字节拷贝</td><td>100% 全程占用</td><td>几十字节以内的小数据</td></tr>
+        <tr><td>CPU 循环读 FIFO</td><td>与数据量成正比</td><td>几百字节，无 DMA 可用时</td></tr>
+        <tr><td>DMA 搬运</td><td>只剩配置与中断开销</td><td>音频流、网络包、SD 大块读写</td></tr>
+      </tbody>
+    </table>
+
+    <h3>3.1 DMA 与 cache 的冲突（这一段最重要）</h3>
+
+    <p>CPU 有 cache，DMA 没有。这导致两个方向的问题，方向搞反就是「数据凭空丢失」：</p>
+
+    <div class="reg">// 方向 1：CPU 写 → DMA 读（发送方向）
+CPU 写完 buf，数据可能还在 cache 里没进内存
+必须先 clean（把 cache 刷回内存），DMA 才能读到正确内容
+漏了 → DMA 读到旧数据
+
+// 方向 2：DMA 写 → CPU 读（接收方向）
+DMA 把数据写进内存，但 cache 里可能还留着旧副本
+必须先 invalidate（作废 cache 行），CPU 才能看到新数据
+漏了 → CPU 读到旧数据
+
+// 关键约束：操作粒度是 cache line（ARM Cortex-A7 为 64 字节）
+若 buf 与相邻变量共享一个 cache line，invalidate 会顺手把邻居的脏数据作废</div>
+
+    <p>工程上三条保命规则：</p>
+
+    <ol>
+      <li>DMA 缓冲区用 <code>dma_alloc_coherent()</code> 分配，它返回的是<b>一致性内存</b>（通常不开 cache），省掉全部手工同步。</li>
+      <li>若必须用普通内存，缓冲区大小取 cache line 整数倍，且地址对齐。</li>
+      <li>同步函数成对使用：<code>dma_map_single()</code> 之后一定 <code>dma_unmap_single()</code>，否则平台代码里的同步不会执行。</li>
+    </ol>
+
+    <h2 id="s4">4. 以太网：MAC 与 PHY 的分工</h2>
+
+    <p>一个网口是<b>两颗芯片</b>：SoC 内的 <b>MAC</b>（ENET1 基址 0x0218_8000）负责组帧、CRC、DMA 收发描述符；板上的 <b>PHY</b>（如 KSZ8081）负责电气层：编码、自协商、双绞线驱动。</p>
+
+    <div class="flow">
+      <span>应用</span><span>→</span><span>TCP/IP</span><span>→</span><span>MAC 组帧</span><span>→</span><span>RMII/MII</span><span>→</span><span>PHY</span><span>→</span><span>网线</span>
+    </div>
+
+    <p>两者靠两组信号连起来：</p>
+
+    <table>
+      <thead><tr><th>接口</th><th>线数</th><th>特点</th></tr></thead>
+      <tbody>
+        <tr><td>MII</td><td>约 16 根</td><td>收发数据各 4 位，需要 25MHz 时钟，引脚多</td></tr>
+        <tr><td>RMII</td><td>约 9 根</td><td>收发各 2 位，需要 <b>50MHz</b> 参考时钟，省引脚，板上最常用</td></tr>
+        <tr><td>MDIO/MDC</td><td>2 根</td><td>管理通道，读 PHY 内部寄存器（自协商状态、链路速率）</td></tr>
+      </tbody>
+    </table>
+
+    <div class="calc">
+      <h5>算一笔：RMII 为什么必须是 50MHz</h5>
+      <div class="line">RMII 每根数据线 2 bit，两个方向共 4 bit 并行</div>
+      <div class="line">100Mbps 需要每秒传 100M bit，2 bit 一组 → 需要 50M 组/秒</div>
+      <div class="line">所以参考时钟 = <b>50MHz</b>，由 SoC 输出或 PHY 晶振提供，二者只能有一个给</div>
+      <div class="line">若时钟给成 25MHz，链路会「自协商成功但收发包全错」</div>
+    </div>
+
+    <p>网口不通时的排查顺序（照这个走，别乱猜）：</p>
+
+    <div class="steps">
+      <ol>
+        <li>先看 PHY 的复位与供电，量 50MHz 时钟有没有。</li>
+        <li><code>ethtool eth0</code> 看 Link detected 与速率：有 Link 说明 PHY 与对端协商成功，问题在 MAC 以上。</li>
+        <li><code>ethtool -S eth0</code> 看 rx/tx 错误计数，能区分是物理层噪声还是驱动丢包。</li>
+        <li><code>ip link</code> 看接口是否 up、MAC 地址是否读到（MAC 地址读不到说明设备树里没配 <code>mac-address</code> 或 OTP 未烧）。</li>
+        <li>最后才怀疑 TCP/IP 配置——物理层没通，上层怎么配都没用。</li>
+      </ol>
+    </div>
+    <h2 id="s5">5. USB：主从结构决定了驱动怎么写</h2>
+
+    <p>USB 是<b>严格的主从总线</b>：一条总线上只能有一个 Host，所有通信都由 Host 发起。i.MX6ULL 的 USB 控制器是 Chipidea 的 OTG 控制器，一根 USB 线可以扮演两种角色：</p>
+
+    <table>
+      <thead><tr><th>角色</th><th>谁发起通信</th><th>Linux 里的驱动框架</th><th>典型场景</th></tr></thead>
+      <tbody>
+        <tr><td>Host（主）</td><td>板子</td><td>USB Host 子系统 + 各类 class 驱动</td><td>插 U 盘、键盘、4G 模块</td></tr>
+        <tr><td>Device / Gadget（从）</td><td>PC</td><td>Gadget 框架 + function（如 mass_storage、rndis）</td><td>板子当 U 盘、当网卡给 PC 用</td></tr>
+      </tbody>
+    </table>
+
+    <p>角色由 OTG 的 ID 引脚决定：ID 接地 → Host；ID 悬空 → Device。设备树里用 <code>dr_mode</code> 属性覆盖这个自动判断：</p>
+
+    <div class="reg">usbotg1: usb@2184000 {
+    dr_mode = "otg";        // "host" / "peripheral" / "otg" 三选一
+    vbus-supply = <&reg_usb_otg1_vbus>;   // Host 模式才需要供电
+};</div>
+
+    <p>USB 枚举的四个步骤（Host 视角）：</p>
+
+    <div class="steps">
+      <ol>
+        <li><b>总线复位</b>：D+/D− 拉低一段时间，让设备回到默认状态（地址 0）。</li>
+        <li><b>分配地址</b>：SET_ADDRESS，之后设备只响应新地址。</li>
+        <li><b>读描述符</b>：先读 8 字节设备描述符拿 <code>bMaxPacketSize0</code>，再读完整描述符、配置描述符、接口与端点描述符。</li>
+        <li><b>选择配置</b>：SET_CONFIGURATION，设备进入工作状态，驱动开始绑定接口。</li>
+      </ol>
+    </div>
+
+    <div class="warn">
+      <b>Host 模式不供 VBUS 是最常见的「插 U 盘没反应」</b>
+      很多开发板的 OTG 口 VBUS 由一颗 MOSFET 控制，需要设备树里配 <code>vbus-supply</code> 并在驱动里拉高。只配 <code>dr_mode</code> 不配供电，设备根本没上电。
+    </div>
+
+    <h2 id="s6">6. 其余常用外设速览</h2>
+    <div class="viz" data-kind="layers" data-title="以太网：MAC 与 PHY 的分工" data-sub="一个管协议，一个管电平和变压器" data-json='{"items":[{"n":"应用/协议栈","d":"IP、TCP、ARP","c":"gr"},{"n":"MAC（SoC 内）","d":"组帧、CRC、DMA 收发包","c":"cy"},{"n":"MII/RMII","d":"并行接口，时钟与数据线","c":"vi"},{"n":"PHY（芯片外）","d":"编解码、协商速率","c":"or"},{"n":"变压器/RJ45","d":"隔离、差分驱动","c":"rd"}],"note":"link 不通时先分：MDIO 能不能读到 PHY ID（说明 MII 通）、PHY 有没有 link up（说明对面/线序）。"}'></div>
+
+
+    <p>下面这些不属于「最小系统」，但几乎每个项目都会用到。它们的坑高度相似：<b>协议简单、时序细节多</b>。</p>
+
+    <table>
+      <thead><tr><th>外设</th><th>关键点</th><th>最常见故障</th></tr></thead>
+      <tbody>
+        <tr><td>I2C</td><td>开漏 + 上拉电阻、7 位地址、时钟延展</td><td>上拉没焊/阻值过大，总线拉不高；地址写错（7 位左移一位）</td></tr>
+        <tr><td>SPI</td><td>CPOL/CPHA 四种模式、CS 有效电平、时钟频率</td><td>模式配错读回全 0xFF 或全 0x00</td></tr>
+        <tr><td>PWM</td><td>周期与占空比两个寄存器、时钟源分频</td><td>输出频率算错，占空比 100% 时引脚恒定不翻转</td></tr>
+        <tr><td>ADC</td><td>参考电压、采样时间、通道选择</td><td>参考电压没接或接错，读数整体偏移</td></tr>
+        <tr><td>看门狗</td><td>见 T11，使能后通常不可关闭</td><td>调试时反复复位，误以为程序跑飞</td></tr>
+        <tr><td>LCD / eLCDIF</td><td>像素时钟、时序参数（HSW/HBP/HFP）、帧缓冲地址</td><td>像素时钟算错导致图像偏移或花屏</td></tr>
+      </tbody>
+    </table>
+
+    <div class="tip">
+      <b>一条通用规律</b>
+      凡是「总线型」外设（I2C、SPI、SD、USB），故障首先怀疑<b>电气与时钟</b>；凡是「寄存器型」外设（GPIO、PWM、定时器），故障首先怀疑<b>复用与门控</b>。按这个顺序查，命中率很高。
+    </div>
+    <h2 id="s7">7. 常见误解</h2>
+
+    <table>
+      <thead><tr><th>误解</th><th>真相</th></tr></thead>
+      <tbody>
+        <tr><td>「NAND 和 eMMC 都是 flash，驱动可以复用」</td><td>eMMC 有内部 FTL，走 MMC 子系统；裸 NAND 走 MTD，两套完全不同的框架。</td></tr>
+        <tr><td>「NAND 不用 ECC 也能读写」</td><td>短时间可能「看起来正常」，但出厂就有坏位，长时间使用必然丢数据，几乎没有例外。</td></tr>
+        <tr><td>「坏块标记放哪都行」</td><td>位置是厂商与文件系统共同约定，改了坏块表就读不出来。</td></tr>
+        <tr><td>「DMA 一定比 CPU 拷贝快」</td><td>小数据量下 DMA 的配置与中断开销更大，几十字节用 DMA 反而更慢。</td></tr>
+        <tr><td>「DMA 缓冲区直接 malloc 就行」</td><td>普通内存开 cache，必须手工 clean/invalidate，否则数据错乱；推荐 <code>dma_alloc_coherent</code>。</td></tr>
+        <tr><td>「网口不通先查 IP 配置」</td><td>先看 Link 与 50MHz 时钟，物理层没通，上层怎么配都白搭。</td></tr>
+        <tr><td>「RMII 与 MII 可以随便换」</td><td>引脚数与参考时钟频率都不同，混接必然不通。</td></tr>
+        <tr><td>「USB 插上就能识别」</td><td>Host 模式必须供 VBUS，OTG 的 ID 引脚与 <code>dr_mode</code> 也要匹配。</td></tr>
+      </tbody>
+    </table>
+
+    <h2 id="s8">8. 自检：能答出来才算懂</h2>
+
+    <div class="q"><span class="n">1</span><p>eMMC 与裸 NAND 在 Linux 里分别走哪个子系统，为什么？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>eMMC 走 MMC 子系统（内部有 FTL，对外像块设备）；裸 NAND 走 MTD（需要软件管坏块、ECC、磨损均衡）。</p>
+    </div></details>
+
+    <div class="q"><span class="n">2</span><p>2KB 页 + 64B OOB、BCH40，ECC 大约占多少字节？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>4 个 512B 扇区，每扇区约 7 字节 → 约 28 字节，加坏块与文件系统标记，64B 够用。</p>
+    </div></details>
+
+    <div class="q"><span class="n">3</span><p>识别 SD 卡时为什么要先把时钟降到 400kHz 以下？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>协议规定初始化阶段必须低速，保证各种电压/时序的卡都能可靠通信；识别完成后再切高速。</p>
+    </div></details>
+
+    <div class="q"><span class="n">4</span><p>DMA 发送方向（CPU 写、DMA 读）该做 clean 还是 invalidate？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p><b>clean</b>：把 cache 里的新数据刷回内存，让 DMA 读到正确内容。接收方向才是 invalidate。</p>
+    </div></details>
+
+    <div class="q"><span class="n">5</span><p>ARM Cortex-A7 的 cache line 是多少字节，为什么这个数字重要？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>64 字节。cache 维护按整行操作，缓冲区若不是整行对齐，一次 invalidate 会把邻居的脏数据一起丢掉。</p>
+    </div></details>
+
+    <div class="q"><span class="n">6</span><p>RMII 需要多少 MHz 参考时钟，为什么？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>50MHz。RMII 每方向 2 bit 并行，100Mbps 需要每秒 50M 组，故 50MHz。</p>
+    </div></details>
+
+    <div class="q"><span class="n">7</span><p>USB 枚举的四个步骤是什么？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>总线复位 → SET_ADDRESS 分配地址 → 读设备/配置/接口/端点描述符 → SET_CONFIGURATION。</p>
+    </div></details>
+
+    <div class="q"><span class="n">8</span><p>插 U 盘不识别，除了 <code>dr_mode</code> 还要检查什么？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>VBUS 供电（<code>vbus-supply</code> 与 MOSFET 控制），以及 OTG 的 ID 引脚电平。</p>
+    </div></details>
+
+    <h2 id="s9">9. 这一章要动手的命令</h2>
+
+    <div class="steps">
+      <ol>
+        <li><code>ls /sys/class/mmc_host/</code> 与 <code>cat /sys/block/mmcblk0/size</code> —— 确认卡被识别与容量。</li>
+        <li><code>cat /proc/mtd</code> —— 看 MTD 分区表（裸 NAND/NOR 才有）。</li>
+        <li><code>dmesg | grep -i -E "mmc|nand|mtd|dma"</code> —— 看存储与 DMA 初始化日志。</li>
+        <li><code>ethtool eth0</code> —— 看链路状态、速率、双工。</li>
+        <li><code>ethtool -S eth0</code> —— 看收发错误计数，区分物理层与协议层问题。</li>
+        <li><code>lsusb</code> 与 <code>ls /sys/bus/usb/devices/</code> —— 确认 Host 模式枚举到设备。</li>
+        <li><code>cat /sys/kernel/debug/dma/</code> 或 <code>dmesg | grep -i sdma</code> —— 看 DMA 通道占用情况。</li>
+      </ol>
+    </div>
+
+    <div class="note">
+      <b>下一章预告</b>
+      T14 转向操作系统本身：分页、地址翻译、缺页、内存回收与 OOM，把「内存管理」这一整套机制拆到页表项级别。
+    </div>
+
+
+    <div class="iviz" data-kind="pick" data-iviz="1" data-json='{"title":"最小系统（下）：能跑起来之后才轮到它们","items":[{"b":"DDR","d":"程序要跑起来必须有大内存。DDR 需要初始化时序参数，这些参数写在 DCD 里，错一个就花屏或死机。"},{"b":"eMMC / SD","d":"放 U-Boot、内核、设备树、rootfs。SD 卡最容易换，所以调试阶段都用它。"},{"b":"网口","d":"用来 tftp 加载内核、nfs 挂根文件系统。开发阶段有它，改一行代码不用重新烧卡。"},{"b":"USB","d":"OTG 口既能烧写（mfgtool），也能接键盘鼠标。调试时是最省事的烧写通道。"}],"note":"开发阶段的黄金组合：SD 卡放 U-Boot，内核从 tftp 拉，rootfs 用 nfs 挂。改代码只重启，不用动卡。"}'></div>
+  
+
+
+
+<div class="rm-bridge">
+  <div class="rb-h">🧭 延伸对照：直达对应芯片手册白板 / 实战指南</div>
+  <div class="rb-links"><a href="../rm/c58.html"><code>白板</code> RM58 uSDHC SD/eMMC →</a><a href="../rm/c46.html"><code>白板</code> RM46 SDMA 引擎 →</a><a href="../rm/c22.html"><code>白板</code> RM22 ENET 以太网 →</a><a href="../rm/c56.html"><code>白板</code> RM56 USB OTG →</a></div>
+</div>
+<nav class="pager">
+  <a href="course-th12.html"><span>← 上一篇</span><b>最小系统必需外设（上）：DDR、中断、定时器、GPIO、UART</b></a>
+  <a class="nx" href="course-th16.html"><span>下一篇 →</span><b>BSP 与设备树原理</b></a>
+</nav>
+<footer class="doc-foot">本篇属于《i.MX6ULL · 从比特到产品》十四卷主线，共 113 篇。左侧是本卷篇目；「动手 / 实作」段落默认折叠，右下角可一键展开。</footer>
+</main>
+</div>
+</body></html>

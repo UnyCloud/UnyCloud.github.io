@@ -1,0 +1,379 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>4.1 职责链模式 CHAIN OF RESPONSIBILITY · C 与 C++ 双实现</title>
+<meta name="description" content="职责链：客服 FAQ → 技术支持 → 工程师，工单逐级升级。">
+<meta name="theme-color" content="#08090c">
+<link rel="stylesheet" href="../assets/pd.css">
+<script src="../assets/dp-demo.js"></script>
+</head>
+<body>
+<div class="bg" aria-hidden="true"></div>
+
+<header class="topbar">
+  <div class="topbar-in">
+    <label for="navChk" class="nav-toggle">☰ 目录</label>
+    <a class="brand" href="../index.html"><i></i>设计模式<small>C / C++ 双实现</small></a>
+    <span class="tb-sp"></span>
+    <a class="tb" href="../p1/c01.html">导读</a>
+    <a class="tb" href="../../../index.html">知识库</a>
+    <a class="tb" href="../index.html">目录</a>
+  </div>
+</header>
+
+<input type="checkbox" id="navChk" class="nav-chk" hidden>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+
+<div class="shell">
+  <aside id="sidebar">
+    <div class="vol-h" id="sideHead">设计模式全书 · 25 章<label for="navChk" class="nav-x" aria-label="收起目录">✕</label></div>
+    <ol id="sideList"></ol>
+    <div class="vol-nav" id="volNav"></div>
+  </aside>
+
+  <div class="wrap">
+  <div class="ch-meta"><span class="lv">篇四 · 行为型</span><span class="sep">/</span>第 1 章<span class="sep">/</span>约 28 分钟</div>
+  <h1>职责链模式<span class="en">CHAIN OF RESPONSIBILITY</span></h1>
+  <p class="lede">用户工单难度不同：改密码 FAQ 就能答，连不上要找技术支持，服务器 500 得工程师上。如果写成层层嵌套的 <code>if</code>，每加一级就再缩进一层。职责链把每一级串起来：<b>能处理就处理，处理不了就交给下一级</b>。</p>
+  <div class="chips"><span class="chip ok">逐级升级</span><span class="chip">链的顺序可配</span><span class="chip">C 用 next 指针 · C++ 用 unique_ptr 链</span></div>
+
+  <section class="sec" id="s1">
+    <h2><span class="n">01</span>问题：坏代码长什么样</h2>
+    
+    
+      <div class="prose">
+        <p>坏写法是嵌套判断：</p>
+        <pre><code>if (level == 1) faq();
+else if (level == 2) tech();
+else if (level == 3) engineer();
+else printf("没人处理");</code></pre>
+        <p>每加一级就改这段；某一级想“先看情况再决定转不转”，<code>else if</code> 根本表达不了。</p>
+        <p>职责链把“判断”分散到各级：每级只回答“这事我管不管”，不管就 <code>next</code>。顺序改了只改接线。</p>
+      </div>
+  </section>
+
+  <section class="sec" id="s2">
+    <h2><span class="n">02</span>结构：一条单向链，逐级升级</h2>
+    <p class="subh">左边是工单，中间三级处理者，右边是兜底工程师。</p>
+    
+  
+    <div class="fig">
+      <div class="fig-h"><b>一条单向链，谁接谁负责</b><span>structure</span></div>
+      <div class="diagram">
+<svg viewBox="0 0 880 360" role="img" aria-label="一条单向链，谁接谁负责">
+  <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5876a4"/></marker></defs>
+  <g class="node" data-role="ticket" data-note="请求只带等级和描述，不指定处理人。"><rect x="24" y="140" width="150" height="76" rx="10"/><text class="nm" x="38" y="164">工单</text><text class="ty" x="38" y="183">请求</text><text class="mt" x="38" y="201">L1/L2/L3</text></g>
+  <g class="node" data-role="faq" data-note="FAQ 只处理最简单的；其余转下一级。"><rect x="250" y="56" width="190" height="74" rx="10"/><text class="nm" x="264" y="80">FAQ</text><text class="ty" x="264" y="99">第 1 级</text><text class="mt" x="264" y="117">level&lt;=1</text></g>
+  <g class="node" data-role="tech" data-note="技术支持接住 L2，再接不住就继续转。"><rect x="250" y="150" width="190" height="74" rx="10"/><text class="nm" x="264" y="174">技术支持</text><text class="ty" x="264" y="193">第 2 级</text><text class="mt" x="264" y="211">level&lt;=2</text></g>
+  <g class="node" data-role="eng" data-note="最后一级不再转，保证请求不会悬空。"><rect x="250" y="244" width="190" height="74" rx="10"/><text class="nm" x="264" y="268">工程师</text><text class="ty" x="264" y="287">兜底</text><text class="mt" x="264" y="305">全部都接</text></g>
+  <line x1="174" y1="178" x2="250" y2="93" stroke="#5876a4" stroke-width="1.4" marker-end="url(#ar)"/>
+  <line x1="440" y1="93" x2="250" y2="187" stroke="#5876a4" stroke-width="1.4" marker-end="url(#ar)"/>
+  <text x="345.0" y="132.0" fill="#8fa3c4" font-size="10.5" text-anchor="middle">转</text>
+  <line x1="440" y1="187" x2="250" y2="281" stroke="#5876a4" stroke-width="1.4" marker-end="url(#ar)"/>
+  <text x="345.0" y="226.0" fill="#8fa3c4" font-size="10.5" text-anchor="middle">转</text>
+</svg>
+      </div>
+      <div class="rolebar"><span class="rb-h">职责</span><span class="rb-t">每级只判断“我能不能”，不判断“后面还有谁”。</span></div>
+    </div>
+    <div class="fig puml-fig"><div class="fig-h"><b>标准 UML 类图</b><span>GoF 角色命名 · plantuml.com 渲染</span></div><div class="puml-shot"><img src="../assets/puml/cls-4-1.svg" alt="职责链模式 的标准 UML 类图" decoding="async"></div></div><details class="puml-box"><summary>PlantUML 源码 · cls-4-1.puml</summary><pre><code>@startuml
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+abstract class Handler {
+  -next : Handler
+  +setNext(h)
+  +handle(req)
+}
+class ConcreteHandlerA {
+  +handle(req)
+}
+class ConcreteHandlerB {
+  +handle(req)
+}
+class ConcreteHandlerC {
+  +handle(req)
+}
+class Client
+Handler &lt;|-- ConcreteHandlerA
+Handler &lt;|-- ConcreteHandlerB
+Handler &lt;|-- ConcreteHandlerC
+Handler o--&gt; Handler : next
+Client ..&gt; Handler
+note right of Handler : 能处理就处理，\n否则转给 next
+@enduml</code></pre></details>
+  </section>
+
+  <section class="sec" id="s3">
+    <h2><span class="n">03</span>两份实现：C 与 C++</h2>
+    
+    <p class='subh'>C 版处理者是结构体 + <code>next</code> 指针；C++ 版用 <code>unique_ptr</code> 串链，父节点持有子节点。</p>
+      <div class="codecard">
+        <div class="ch"><span class="lang">C</span><span class="fn">chain.c</span><button class="copy">复制</button></div>
+        <pre><code>/* 职责链 · 客服逐级升级
+ * gcc -std=c11 -Wall -Wextra chain.c -o chain
+ */
+#include &lt;stdio.h&gt;
+
+typedef struct handler handler_t;
+typedef int (*handle_fn)(int level, const char *msg);
+
+struct handler {
+    const char *name;
+    int max_level;
+    handle_fn fn;
+    handler_t *next;
+};
+
+static int faq(int level, const char *msg) {
+    if (level &lt;= 1) { printf("  FAQ：%s\n", msg); return 1; }
+    return 0;
+}
+static int tech(int level, const char *msg) {
+    if (level &lt;= 2) { printf("  技术支持：%s\n", msg); return 1; }
+    return 0;
+}
+static int engineer(int level, const char *msg) {
+    printf("  工程师：%s\n", msg); return 1; (void)level;
+}
+
+static void dispatch(handler_t *h, int level, const char *msg)
+{
+    printf("工单 L%d「%s」\n", level, msg);
+    for (; h; h = h-&gt;next)
+        if (h-&gt;fn(level, msg)) { printf("  -&gt; %s 接手\n", h-&gt;name); return; }
+    printf("  没人处理\n");
+}
+
+int main(void)
+{
+    handler_t eng  = { "工程师", 9, engineer, NULL };
+    handler_t techh= { "技术支持", 2, tech, &amp;eng };
+    handler_t faqh = { "FAQ", 1, faq, &amp;techh };
+
+    dispatch(&amp;faqh, 1, "怎么改密码");
+    dispatch(&amp;faqh, 2, "客户端连不上");
+    dispatch(&amp;faqh, 3, "服务器 500");
+    return 0;
+}</code></pre>
+      </div>
+    <div class="run">
+      <div class="ch"><b>RUN</b><span>./chain.exe</span></div>
+      <pre>工单 L1「怎么改密码」
+  FAQ：怎么改密码
+  -&gt; FAQ 接手
+工单 L2「客户端连不上」
+  技术支持：客户端连不上
+  -&gt; 技术支持 接手
+工单 L3「服务器 500」
+  工程师：服务器 500
+  -&gt; 工程师 接手</pre>
+    </div>
+      <div class="codecard">
+        <div class="ch"><span class="lang">C++</span><span class="fn">chain.cpp</span><button class="copy">复制</button></div>
+        <pre><code>// 职责链 · 客服逐级升级
+// g++ -std=c++17 -Wall -Wextra chain.cpp -o chain_cpp
+#include &lt;cstdio&gt;
+#include &lt;memory&gt;
+#include &lt;string&gt;
+
+class Handler {
+public:
+    explicit Handler(std::string name, int maxLevel)
+        : name_(std::move(name)), maxLevel_(maxLevel) {}
+    virtual ~Handler() = default;
+
+    Handler&amp; setNext(std::unique_ptr&lt;Handler&gt; next) {
+        next_ = std::move(next);
+        return *next_;
+    }
+
+    void dispatch(int level, const std::string&amp; msg) {
+        std::printf("工单 L%d「%s」\n", level, msg.c_str());
+        Handler* h = this;
+        while (h) {
+            if (h-&gt;canHandle(level, msg)) {
+                std::printf("  -&gt; %s 接手\n", h-&gt;name_.c_str());
+                return;
+            }
+            h = h-&gt;next_.get();
+        }
+        std::puts("  没人处理");
+    }
+
+protected:
+    virtual bool canHandle(int level, const std::string&amp; msg) = 0;
+    std::string name_;
+
+private:
+    int maxLevel_;
+    std::unique_ptr&lt;Handler&gt; next_;
+};
+
+class Faq final : public Handler {
+public:
+    Faq() : Handler("FAQ", 1) {}
+protected:
+    bool canHandle(int level, const std::string&amp; msg) override {
+        if (level &lt;= 1) { std::printf("  FAQ：%s\n", msg.c_str()); return true; }
+        return false;
+    }
+};
+
+class Tech final : public Handler {
+public:
+    Tech() : Handler("技术支持", 2) {}
+protected:
+    bool canHandle(int level, const std::string&amp; msg) override {
+        if (level &lt;= 2) { std::printf("  技术支持：%s\n", msg.c_str()); return true; }
+        return false;
+    }
+};
+
+class Engineer final : public Handler {
+public:
+    Engineer() : Handler("工程师", 9) {}
+protected:
+    bool canHandle(int level, const std::string&amp; msg) override {
+        (void)level;
+        std::printf("  工程师：%s\n", msg.c_str());
+        return true;
+    }
+};
+
+int main()
+{
+    auto faq = std::make_unique&lt;Faq&gt;();
+    auto tech = std::make_unique&lt;Tech&gt;();
+    auto eng = std::make_unique&lt;Engineer&gt;();
+    faq-&gt;setNext(std::move(tech)).setNext(std::move(eng));
+
+    faq-&gt;dispatch(1, "怎么改密码");
+    faq-&gt;dispatch(2, "客户端连不上");
+    faq-&gt;dispatch(3, "服务器 500");
+    return 0;
+}</code></pre>
+      </div>
+    <div class="run">
+      <div class="ch"><b>RUN</b><span>./chain_cpp.exe</span></div>
+      <pre>工单 L1「怎么改密码」
+  FAQ：怎么改密码
+  -&gt; FAQ 接手
+工单 L2「客户端连不上」
+  技术支持：客户端连不上
+  -&gt; 技术支持 接手
+工单 L3「服务器 500」
+  工程师：服务器 500
+  -&gt; 工程师 接手</pre>
+    </div>
+    <div class="srcbar">
+      <div class="srcbar-h"><b>本章源码与编译</b><span>gcc -std=c11 -Wall -Wextra chain.c -o chain · g++ -std=c++17 -Wall -Wextra chain.cpp -o chain_cpp</span></div>
+      <div class="srcbar-links">
+        <a class="src-dl" href="../src/chain.c" download>⬇ chain.c</a>
+        <a class="src-dl" href="../src/chain.cpp" download>⬇ chain.cpp</a>
+        <a class="src-dl" href="../src/Makefile" download>⬇ Makefile</a>
+      </div>
+      <p class="srcbar-tip">全站 24 组源码：<code>make -C src</code> 一键编译到 <code>src/bin/</code>，<code>make -C src run</code> 编译并逐个运行，<code>make -C src clean</code> 清理。</p>
+    </div>
+  </section>
+
+  <section class="sec" id="s4">
+    <h2><span class="n">04</span>运行与演示</h2>
+    
+    
+<div class="demo" id="demo">
+  <div class="demo-h"><b>三张工单，看它停在哪一级</b><span>L1 改密码、L2 连不上、L3 服务器 500。</span></div>
+  <div class="stage">
+    <div class="dflow" id="dflow"></div>
+    <div class="dbar" id="dbar">未开始</div>
+    <div class="dctl">
+      <button class="btn" id="dPrev">复位</button>
+      <button class="btn" id="dNext">单步</button>
+      <button class="btn" id="dPlay">自动</button>
+      <button class="btn" id="dReset">清日志</button>
+    </div>
+    <div class="dnote" id="dnote">点上面的方框，看它在这次流程里负责什么。</div>
+    <div class="log" id="dlog"></div>
+  </div>
+</div>
+<script>dpDemo({nodes:[{id:'t',label:'工单',sub:'L1/L2/L3',note:''}, {id:'f',label:'FAQ',sub:'≤1',note:''}, {id:'tech',label:'技术支持',sub:'≤2',note:''}, {id:'eng',label:'工程师',sub:'兜底',note:''}],steps:[{hi:['t', 'f'],t:'L1「怎么改密码」→ FAQ 接住'}, {hi:['t', 'f', 'tech'],t:'L2「客户端连不上」→ FAQ 不管，转技术支持'}, {hi:['tech'],t:'技术支持接住 L2'}, {hi:['t', 'f', 'tech', 'eng'],t:'L3「服务器 500」→ 一路转下来'}, {hi:['eng'],t:'工程师兜底处理 L3'}]});</script>
+
+  </section>
+
+  <section class="sec" id="s5">
+    <h2><span class="n">05</span>C 与 C++ 对照</h2>
+    
+    
+    <div class="tbl">
+      <table>
+        <thead><tr><th>角色</th><th>C 版</th><th>C++ 版</th><th>差别意味着什么</th></tr></thead>
+        <tbody><tr><td>链怎么接</td><td><code>handler.next</code> 指针</td><td><code>unique_ptr&lt;Handler&gt;</code></td><td>C 手动接，C++ 所有权随链</td></tr><tr><td>判断在哪</td><td>每级的 <code>handle_fn</code></td><td>每级的 <code>canHandle</code></td><td>都分散到各级</td></tr><tr><td>兜底</td><td>最后一级无条件处理</td><td>最后一级无条件处理</td><td>没有兜底就会丢请求</td></tr><tr><td>顺序调整</td><td>改 next 指向</td><td>改 setNext 调用</td><td>都不改各级实现</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="sec" id="s6">
+    <h2><span class="n">06</span>代价与坑</h2>
+    
+    <div class="prose"><p class="subh">参考教程：<a href="https://refactoringguru.cn/design-patterns/chain-of-responsibility" target="_blank" rel="noopener">refactoringguru.cn</a></p><ul><li><b>链没有兜底</b>请求一路传到空指针还没人接，必须有一级无条件处理。</li><li><b>每级都处理又都转</b>同一请求被处理两次；要么处理后返回，要么只转不处理。</li><li><b>链成环</b>A→B→A 会死循环；构造时保证单向。</li></ul></div>
+  </section>
+
+  <section class="sec" id="s7">
+    <h2><span class="n">07</span>生产实例与 PlantUML</h2>
+    
+    
+    <p class="subh">生产实例：报销审批链（风控 / 主管 / 总监 / CFO）</p>
+    <div class="prose">
+      <p>报销审批按金额分级：1000 以下主管，10000 以下总监，再往上 CFO。最先过的不是金额，而是<b>风控黑名单</b>：失信供应商、重复发票直接拒绝。职责链把每一关串起来，谁先命中谁负责，后级不再执行。</p>
+<ul><li><b>顺序</b>：风控必须在金额审批之前，否则黑名单单据会先被批出去。</li>
+<li><b>可跳过</b>：总监休假时由代理审批人接替，链结构不变，只换节点。</li>
+<li><b>留痕</b>：每关记录通过/拒绝和耗时，出问题能定位卡在哪。</li></ul>
+      <h3 class="mini-h">生产约束</h3>
+      <ul class="cons"><li>最后一关必须兜底，不能把单据传丢</li><li>同一关不能既处理又继续往下传</li><li>链的顺序要在配置里校验，禁止成环</li></ul>
+    </div>
+    <div class="fig puml-fig">
+      <div class="fig-h"><b>PlantUML · sequence</b><span>plantuml.com 渲染</span></div>
+      <div class="puml-shot"><img src="../assets/puml/dp-4-1.svg" alt="生产实例：报销审批链（风控 / 主管 / 总监 / CFO） 的 PlantUML 图" decoding="async"></div>
+    </div>
+    <details class="puml-box"><summary>PlantUML 源码 · dp-4-1.puml</summary><pre><code>@startuml
+autonumber
+participant "Employee" as E
+participant "RiskCheck" as R
+participant "Supervisor" as S
+participant "Director" as D
+participant "CFO" as C
+
+E -&gt; R: submit(claim=6800, vendor="V-88")
+R -&gt; R: blacklist + invoice dedup
+alt 命中黑名单
+  R --&gt; E: REJECTED(risk)
+else 通过
+  R -&gt; S: handle(6800)
+  alt &lt;= 1000
+    S --&gt; E: APPROVED by Supervisor
+  else 超过阈值
+    S -&gt; D: handle(6800)
+    alt &lt;= 10000
+      D --&gt; E: APPROVED by Director
+    else 超过阈值
+      D -&gt; C: handle(6800)
+      C --&gt; E: APPROVED by CFO
+    end
+  end
+end
+@enduml</code></pre></details>
+    
+    <div class="refs"><h3 class="mini-h">真实出处 · 点开看真代码与原文档</h3><ul class="refs-list"><li><a class="rf-n" href="https://netfilter.org/documentation/HOWTO/netfilter-hacking-HOWTO-3.html" target="_blank" rel="noopener">netfilter hooks（按优先级串起来的处理链）</a><span class="rf-w">netfilter.org · Linux netfilter Hacking HOWTO › Architecture</span><span class="rf-t">同一 hook 点上注册的回调按优先级依次被调用，每个回调返回 NF_ACCEPT（继续）、NF_DROP（丢弃并终止）、NF_STOLEN、NF_QUEUE、NF_REPEAT —— 一条链，逐级决定是否放行。</span></li></ul></div>
+
+  </section>
+  <div class="ch-nav" id="chNav"></div>
+  </div>
+</div>
+
+<script src="../assets/pd.js"></script>
+<script src="../assets/dp-data.js"></script>
+<script src="../assets/dp-nav.js"></script>
+<script>dpNav('p4');</script>
+</body>
+</html>

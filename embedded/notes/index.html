@@ -1,0 +1,362 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>嵌入式经验库 · A 核 / M 核 症状检索</title>
+<meta name="description" content="按现场症状检索的嵌入式排障经验：Cortex-A + Linux 与 Cortex-M + RTOS 双线，每条给出症状、根因、先查什么、处理与站内延伸阅读。">
+<meta name="theme-color" content="#08090c">
+<style>
+:root{
+  --bg:#08090c; --line:#20242e; --line2:#2b3140;
+  --fg:#e7eaf0; --muted:#98a1b2; --dim:#6b7385;
+  --ac:#7c9cff; --ac2:#43d6a8; --warn:#f0b45e;
+  --mono:ui-monospace,SFMono-Regular,"Cascadia Mono","Consolas",monospace;
+}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{
+  margin:0;min-height:100vh;background:var(--bg);color:var(--fg);
+  font:16px/1.75 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  overflow-x:hidden;
+}
+.bg{
+  position:fixed;inset:0;z-index:0;pointer-events:none;
+  background:
+    radial-gradient(900px 500px at 10% -10%, rgba(124,156,255,.14), transparent 70%),
+    radial-gradient(720px 440px at 94% 4%, rgba(67,214,168,.09), transparent 72%),
+    linear-gradient(180deg,#0a0c11 0%,#08090c 48%,#07080a 100%);
+}
+a{color:#8fb0ff;text-decoration:none}
+a:hover{color:#cfe0ff;text-decoration:underline}
+
+.top{position:relative;z-index:1;border-bottom:1px solid var(--line);background:rgba(8,9,12,.82);backdrop-filter:blur(10px)}
+.top-in{max-width:960px;margin:0 auto;padding:13px clamp(16px,4vw,32px);display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.brand{display:flex;align-items:baseline;gap:9px;font-weight:700;font-size:15px;color:#eaf0ff}
+.brand i{width:7px;height:7px;border-radius:50%;background:var(--ac2);box-shadow:0 0 10px var(--ac2);display:inline-block}
+.brand small{font-weight:500;font-size:11.5px;color:var(--dim);letter-spacing:.02em}
+.top nav{margin-left:auto;display:flex;gap:16px;font-size:12.5px;font-family:var(--mono)}
+.top nav a{color:#9eb0cf}
+
+.wrap{position:relative;z-index:1;max-width:960px;margin:0 auto;padding:clamp(28px,5vw,52px) clamp(16px,4vw,32px) 48px}
+
+.kicker{font:600 11px/1 var(--mono);letter-spacing:.2em;color:#8ea3cc;text-transform:uppercase;margin:0 0 14px}
+h1{margin:0;font-size:clamp(26px,5vw,40px);line-height:1.25;font-weight:800;letter-spacing:-.01em;
+   background:linear-gradient(96deg,#fff 10%,#cfd8ff 48%,#8fe9cf 94%);
+   -webkit-background-clip:text;background-clip:text;color:transparent}
+.lede{margin:13px 0 0;max-width:64ch;color:#b6bfcd;font-size:15px}
+.stats{display:flex;flex-wrap:wrap;gap:7px;margin-top:16px}
+.stat{font:500 11.5px/1.2 var(--mono);color:#98a4bc;padding:5px 10px;border:1px solid var(--line);border-radius:8px;background:rgba(255,255,255,.02)}
+
+.sec-h{display:flex;align-items:baseline;gap:10px;margin:clamp(30px,5vw,44px) 0 12px;padding-bottom:9px;border-bottom:1px solid var(--line);scroll-margin-top:150px}
+.sec-h h2{margin:0;font-size:15.5px;font-weight:700;color:#e8eeff}
+.sec-h span{font:500 11.5px/1 var(--mono);color:var(--dim);margin-left:auto}
+
+/* 双核对照 */
+.vs-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:12px;background:#0b0f17;-webkit-overflow-scrolling:touch}
+table{width:100%;min-width:600px;border-collapse:collapse;font-size:13px}
+th,td{padding:10px 13px;text-align:left;vertical-align:top;border-bottom:1px solid rgba(32,36,46,.9);line-height:1.6}
+th{font:600 11.5px/1.4 var(--mono);letter-spacing:.06em;color:#9eb3df;background:#0d121c;white-space:nowrap}
+tbody tr:last-child td{border-bottom:0}
+td:first-child{color:#cfd8ea;font-weight:600;white-space:nowrap}
+td:nth-child(2){color:#a9c2ff}
+td:nth-child(3){color:#7fe3c0}
+
+/* 工具栏 */
+.tools{position:sticky;top:0;z-index:5;margin:22px 0 14px;padding:12px 0 12px;background:#08090c;border-bottom:1px solid rgba(32,36,46,.75)}
+.tools::after{content:"";position:absolute;left:0;right:0;bottom:-16px;height:16px;pointer-events:none;background:linear-gradient(#08090c,rgba(8,9,12,0))}
+.search{width:100%;padding:11px 14px;border-radius:10px;border:1px solid var(--line2);background:#0a0f1a;color:#eef4ff;font:14px/1.4 inherit}
+.search::placeholder{color:#5f6a80}
+.search:focus{outline:none;border-color:var(--ac2);box-shadow:0 0 0 3px rgba(67,214,168,.10)}
+.rows{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin-top:10px}
+.seg{display:flex;align-items:center;gap:6px}
+.seg b{font:500 11px/1 var(--mono);color:var(--dim);letter-spacing:.08em;margin-right:2px}
+.seg button{
+  font:500 12px/1 var(--mono);color:#9eb0cf;background:rgba(124,156,255,.04);
+  border:1px solid rgba(124,156,255,.18);border-radius:7px;padding:6px 10px;cursor:pointer;transition:.15s;
+}
+.seg button:hover{border-color:rgba(67,214,168,.5);color:#8fe9cf}
+.seg button.on{background:rgba(67,214,168,.12);border-color:rgba(67,214,168,.62);color:#8ff5d6}
+.count{margin-left:auto;font:500 11.5px/1 var(--mono);color:var(--dim)}
+
+/* 条目 */
+.item{
+  border:1px solid var(--line);border-radius:12px;margin:0 0 10px;background:linear-gradient(180deg,rgba(255,255,255,.035),rgba(255,255,255,.012));
+  transition:border-color .18s,background .18s;overflow:hidden;scroll-margin-top:170px;
+}
+.item:hover{border-color:#3a4560}
+.item[open]{border-color:#39445e;background:linear-gradient(180deg,rgba(124,156,255,.06),rgba(255,255,255,.012))}
+.item summary{
+  display:flex;align-items:center;gap:11px;padding:14px 16px;cursor:pointer;list-style:none;
+}
+.item summary::-webkit-details-marker{display:none}
+.item summary::after{content:"+";font:400 17px/1 var(--mono);color:#5d6880;margin-left:4px;transition:transform .2s}
+.item[open] summary::after{content:"−";color:var(--ac2)}
+.no{flex:none;font:700 11px/1 var(--mono);letter-spacing:.06em;padding:4px 6px;border-radius:5px;background:rgba(255,255,255,.05);color:#c3cee4}
+.item[data-core="A"] .no{background:rgba(124,156,255,.14);color:#a9c2ff}
+.item[data-core="M"] .no{background:rgba(67,214,168,.13);color:#7fe3c0}
+.item[data-core="X"] .no{background:rgba(240,180,94,.14);color:#f2c078}
+.ti{flex:1;min-width:0;font-size:15px;font-weight:600;line-height:1.5;color:#e6ecf8}
+.ch{flex:none;font:500 10.5px/1 var(--mono);letter-spacing:.05em;color:#7c879b;border:1px solid var(--line2);border-radius:5px;padding:4px 6px}
+@media(max-width:520px){.ch{display:none}}
+
+.bd{padding:2px 16px 16px}
+.bd dl{margin:0;border-top:1px solid rgba(32,36,46,.85);padding-top:12px}
+.bd dt{font:600 11px/1.4 var(--mono);letter-spacing:.05em;color:#8fa8d6;margin:10px 0 3px}
+.bd dt:first-child{margin-top:0}
+.bd dd{margin:0;font-size:14px;line-height:1.75;color:#b9c4d6}
+.see{margin-top:12px;font-size:13px;color:#8b96a9;display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}
+.see b{font:600 10.5px/1 var(--mono);letter-spacing:.06em;color:#6f7b90}
+.tags{margin-top:10px;display:flex;flex-wrap:wrap;gap:5px}
+.tags span{font:500 10.5px/1 var(--mono);color:#7f8da6;border:1px solid rgba(124,156,255,.16);border-radius:999px;padding:4px 7px}
+.rel a{font:500 12px/1.5 inherit;color:#8fc9ff;border:1px solid rgba(124,156,255,.22);border-radius:6px;padding:3px 8px;background:rgba(124,156,255,.05)}
+.rel a:hover{border-color:rgba(67,214,168,.55);color:#8fe9cf;text-decoration:none;background:rgba(67,214,168,.08)}
+.perm{margin-left:auto;font:500 10.5px/1 var(--mono);color:#5f6a80}
+.perm:hover{color:#8fe9cf}
+.empty{margin:26px 0;padding:22px;text-align:center;border:1px dashed var(--line2);border-radius:12px;color:#7f8da6;font-size:14px}
+
+footer{margin-top:clamp(38px,7vw,64px);padding-top:18px;border-top:1px solid var(--line);display:flex;flex-wrap:wrap;gap:8px 18px;justify-content:space-between;font-size:12.5px;color:var(--dim)}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<div class="bg" aria-hidden="true"></div>
+
+<header class="top">
+  <div class="top-in">
+    <a class="brand" href="../../index.html"><i></i>嵌入式经验库 <small>A 核 / M 核 · 症状检索</small></a>
+    <nav>
+      <a href="../../index.html">知识库</a>
+      <a href="../imx6ull/index.html">i.MX6ULL</a>
+      <a href="../tvii/index.html">TRAVEO</a>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <p class="kicker">EMBEDDED · FIELD NOTES</p>
+  <h1>板子出问题时，先搜症状</h1>
+  <p class="lede">两套专题书讲原理，这里只讲现场判断。每条以你看到的现象开头，给出根因、先量什么、怎么处理，能指回书里章节的都给了链接。</p>
+  <div class="stats">
+    <span class="stat">A 核 16 条</span>
+    <span class="stat">M 核 16 条</span>
+    <span class="stat">双核共性 8 条</span>
+    <span class="stat" id="totalStat">共 40 条</span>
+  </div>
+
+  <div class="sec-h" id="vs"><h2>同一件事，两种核的查法</h2><span>A / M 对照</span></div>
+  <div class="vs-wrap">
+    <table>
+      <thead><tr><th>问题</th><th>Cortex-A + Linux</th><th>Cortex-M + RTOS</th></tr></thead>
+      <tbody>
+        <tr><td>起不来</td><td>BootROM → SPL → U-Boot → kernel，四段定位</td><td>向量表 → Reset_Handler → SystemInit，三步定位</td></tr>
+        <tr><td>内存越界</td><td>oops 日志 + addr2line 还原到行</td><td>HardFault + 压栈帧还原 PC</td></tr>
+        <tr><td>死机现场</td><td>panic 日志、kdump、core</td><td>看门狗复位前把现场存 RAM</td></tr>
+        <tr><td>中断不响应</td><td>/proc/interrupts 计数是否增长</td><td>NVIC 使能位与 pending 位</td></tr>
+        <tr><td>时序问题</td><td>ftrace / perf</td><td>翻转 GPIO + 逻辑分析仪</td></tr>
+        <tr><td>调试手段</td><td>gdb + 串口 + kgdb</td><td>SWD/JTAG + RTT/SWO</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="tools">
+    <input id="q" class="search" type="search" placeholder="搜症状或关键字，如：串口、probe、HardFault、中断、cache、启动…" autocomplete="off" aria-label="搜索症状">
+    <div class="rows">
+      <div class="seg" id="coreSeg" role="group" aria-label="按核筛选">
+        <b>核</b>
+        <button type="button" data-v="all" class="on">全部</button>
+        <button type="button" data-v="A">A 核</button>
+        <button type="button" data-v="M">M 核</button>
+        <button type="button" data-v="X">共性</button>
+      </div>
+      <div class="seg" id="chipSeg" role="group" aria-label="按芯片筛选">
+        <b>芯片</b>
+        <button type="button" data-v="all" class="on">全部</button>
+        <button type="button" data-v="imx6ull">i.MX6ULL</button>
+        <button type="button" data-v="tvii">TRAVEO</button>
+      </div>
+      <span class="count" id="count"></span>
+    </div>
+  </div>
+
+  <div id="list"></div>
+  <p class="empty" id="empty" hidden>没有匹配的条目。换个词试试，或把筛选切回「全部」。</p>
+
+  <footer>
+    <span>静态页面 · 无统计脚本 · 无第三方请求</span>
+    <a href="../../sitemap.html">☰ 浏览全站页面目录</a>
+  </footer>
+
+</main>
+
+<script src="assets/notes-data.js"></script>
+<script>
+(function () {
+  var DATA = window.NOTES || [];
+  var list = document.getElementById('list');
+  var empty = document.getElementById('empty');
+  var count = document.getElementById('count');
+  var q = document.getElementById('q');
+  var totalStat = document.getElementById('totalStat');
+  var state = { q: '', core: 'all', chip: 'all' };
+
+  var CORE_NAME = { A: 'A 核', M: 'M 核', X: '共性' };
+  var CHIP_NAME = { imx6ull: 'i.MX6ULL', tvii: 'TRAVEO' };
+  var MAP = {};
+  DATA.forEach(function (n) { MAP[n.id] = n; });
+
+  function esc(s) {
+    return String(s).replace(/[&<>"]/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
+    });
+  }
+  function numOf(id) { return String(parseInt(id.slice(1), 10)); }
+  function chipLabel(chips) {
+    if (!chips || !chips.length) return '通用';
+    if (chips.length > 1) return 'A + M';
+    return CHIP_NAME[chips[0]] || chips[0];
+  }
+  function hay(item) {
+    return [item.title, item.symptom, item.cause, item.check, item.fix,
+      (item.tags || []).join(' '), CORE_NAME[item.core] || ''].join(' ').toLowerCase();
+  }
+  function match(item) {
+    if (state.core !== 'all' && item.core !== state.core) return false;
+    if (state.chip !== 'all' && (item.chip || []).indexOf(state.chip) < 0) return false;
+    if (state.q && hay(item).indexOf(state.q) < 0) return false;
+    return true;
+  }
+
+  function build(item) {
+    var d = document.createElement('details');
+    d.className = 'item';
+    d.id = item.id;
+    d.dataset.core = item.core;
+
+    var s = document.createElement('summary');
+    s.innerHTML =
+      '<span class="no">' + esc(item.core + numOf(item.id)) + '</span>' +
+      '<span class="ti">' + esc(item.title) + '</span>' +
+      '<span class="ch">' + esc(chipLabel(item.chip)) + '</span>';
+    d.appendChild(s);
+
+    var bd = document.createElement('div');
+    bd.className = 'bd';
+    var rows = [
+      ['症状', item.symptom],
+      ['根因', item.cause],
+      ['先查什么', item.check],
+      ['处理', item.fix]
+    ];
+    var html = '<dl>';
+    rows.forEach(function (r) {
+      html += '<dt>' + r[0] + '</dt><dd>' + esc(r[1]) + '</dd>';
+    });
+    html += '</dl>';
+
+    if (item.see && item.see.length) {
+      html += '<div class="see"><b>详见</b>';
+      item.see.forEach(function (x) {
+        html += '<a href="' + esc(x.u) + '">' + esc(x.t) + ' →</a>';
+      });
+      html += '</div>';
+    }
+    if (item.rel && item.rel.length) {
+      html += '<div class="see rel"><b>相关</b>';
+      item.rel.forEach(function (rid) {
+        var r = MAP[rid];
+        if (!r) return;
+        html += '<a class="rel-link" data-id="' + esc(rid) + '" href="#' + esc(rid) + '">' +
+          esc(r.core + numOf(rid) + ' ' + r.title) + '</a>';
+      });
+      html += '</div>';
+    }
+    if (item.tags && item.tags.length) {
+      html += '<div class="tags">';
+      item.tags.forEach(function (t) { html += '<span>' + esc(t) + '</span>'; });
+      html += '</div>';
+    }
+    html += '<div class="see"><a class="perm" href="#' + esc(item.id) + '">#' + esc(item.id) + '</a></div>';
+    bd.innerHTML = html;
+    d.appendChild(bd);
+    return d;
+  }
+
+  function render() {
+    var hits = DATA.filter(match);
+    list.innerHTML = '';
+    var frag = document.createDocumentFragment();
+    hits.forEach(function (item) { frag.appendChild(build(item)); });
+    list.appendChild(frag);
+    count.textContent = '显示 ' + hits.length + ' / ' + DATA.length + ' 条';
+    empty.hidden = hits.length > 0;
+  }
+
+  function openHash() {
+    var id = (location.hash || '').replace('#', '');
+    if (!id) return;
+    var el = document.getElementById(id);
+    if (!el) return;
+    el.open = true;
+    el.scrollIntoView({ block: 'center' });
+  }
+
+  q.addEventListener('input', function () {
+    state.q = this.value.trim().toLowerCase();
+    render();
+  });
+
+  function bindSeg(id, key) {
+    var box = document.getElementById(id);
+    box.addEventListener('click', function (e) {
+      var btn = e.target.closest('button');
+      if (!btn) return;
+      state[key] = btn.dataset.v;
+      Array.prototype.forEach.call(box.querySelectorAll('button'), function (b) {
+        b.classList.toggle('on', b === btn);
+      });
+      render();
+    });
+  }
+  bindSeg('coreSeg', 'core');
+  bindSeg('chipSeg', 'chip');
+
+  // 相关条目：先清掉筛选，再定位到目标
+  list.addEventListener('click', function (e) {
+    var a = e.target.closest('a.rel-link');
+    if (!a) return;
+    e.preventDefault();
+    var id = a.getAttribute('data-id');
+    state.q = ''; state.core = 'all'; state.chip = 'all';
+    q.value = '';
+    Array.prototype.forEach.call(document.querySelectorAll('#coreSeg button, #chipSeg button'), function (b) {
+      b.classList.toggle('on', b.dataset.v === 'all');
+    });
+    render();
+    var el = document.getElementById(id);
+    if (el) {
+      el.open = true;
+      el.scrollIntoView({ block: 'center' });
+      try { history.replaceState(null, '', '#' + id); } catch (err) { }
+    }
+  });
+
+  // 支持 ?core=A / ?core=M / ?core=X 直达，供首页快捷入口使用
+  var pre = String(new URLSearchParams(location.search).get('core') || '').toUpperCase();
+  if (pre === 'A' || pre === 'M' || pre === 'X') {
+    state.core = pre;
+    Array.prototype.forEach.call(document.querySelectorAll('#coreSeg button'), function (b) {
+      b.classList.toggle('on', b.dataset.v === pre);
+    });
+  }
+  if (totalStat) totalStat.textContent = '共 ' + DATA.length + ' 条';
+
+  window.addEventListener('hashchange', openHash);
+  render();
+  openHash();
+})();
+</script>
+</body>
+</html>

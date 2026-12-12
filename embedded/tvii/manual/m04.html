@@ -1,0 +1,364 @@
+<!doctype html><html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="RW、RW1C、保留位、读-改-写、权限与 HardFault 怎么理解？"><title>m04 读写陷阱 | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="manual.css"><link rel="stylesheet" href="../chip/deep.css"><script src="m04.js" defer></script><link rel="stylesheet" href="../shared/v3-stage.css"><script src="../shared/v3-stage.js" defer></script><script src="wave4-v3.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script></head><body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录"><header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ 入门目录</a><a class="home" href="../index.html">⌂ 总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label><div class="shell"><aside id="sidebar" aria-label="手册阅读入门 · 6 章"><div class="vol-h">手册阅读入门 · 6 章</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li><li><a href="m00.html"><span class="no">00</span><span>资料地图</span></a></li><li><a href="m01.html"><span class="no">01</span><span>型号与版本</span></a></li><li><a href="m02.html"><span class="no">02</span><span>读 Datasheet</span></a></li><li><a href="m03.html"><span class="no">03</span><span>读寄存器表</span></a></li><li><a href="m04.html" class="active" aria-current="page"><span class="no">04</span><span>读写陷阱</span></a></li><li><a href="m05.html"><span class="no">05</span><span>引脚查找法</span></a></li></ol><div class="vol-nav"><a href="../index.html">全书总目录</a></div></aside><main class="doc"><div class="doc-kicker">手册阅读入门 · 04</div><h1>会读位，不代表能安全写：寄存器读写陷阱</h1><p class="lede">寄存器看起来像一块内存，其实是一扇通向硬件的门：有的位写 1 才是清零，有的位你一读它就变了，有的地址用错宽度就会让 CPU 进异常。本篇带你逐行读懂寄存器手册的“访问类型”，再用一个模拟寄存器沙盒，把最常见的几种翻车现场亲手复现一遍。</p>
+<div class="notice"><strong>证据范围：</strong>访问类型、权限和总线规则来自 Registers TRM 002-29852 Rev.*E（下称 D2）第 2–5 页和具体寄存器页，保护与总线错误来自 Architecture TRM 002-19314 Rev.*J（下称 D3）。<strong>本篇所有“写”操作都只发生在模拟寄存器上</strong>，不提供任何实板写寄存器的步骤；出现的真实寄存器只用于只读讲解。处理器异常模型属于 Arm 公开架构知识，具体章节号标为<span class="ev todo">待核实</span>。</div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol><li><a href="#v3-m04-microscope">🔬 00 V3 显微镜：RW1C 读改写误杀隔壁中断 + 写缓冲假重入 + 密钥保护剧场</a></li>
+<li><a href="#why">本篇解决什么问题</a></li><li><a href="#concept">一句话概念与资料</a></li><li><a href="#types">访问类型全表：SW 列和 HW 列</a></li><li><a href="#label">标签和描述打架时听谁的</a></li><li><a href="#rw1c">RW1C：写 1 才是清零</a></li><li><a href="#rmw">读-改-写竞争</a></li><li><a href="#reserved">保留位、写忽略与锁</a></li><li><a href="#width">访问宽度、对齐与地址空洞</a></li><li><a href="#side">读也有副作用</a></li><li><a href="#wbuf">写缓冲与“写后读回”</a></li><li><a href="#prot">权限、保护与 HardFault</a></li><li><a href="#hb1">课堂板 HB-1：三个真实场景</a></li><li><a href="#lab">动手：模拟寄存器沙盒</a></li><li><a href="#calc">纸面算例</a></li><li><a href="#debug">排障：症状 → 证据 → 下一步</a></li><li><a href="#quiz">自测</a></li><li><a href="#sources">来源与边界</a></li></ol></nav>
+
+
+<h2 id="v3-m04-microscope">零、读写陷阱显微镜：RW1C 经典血案、写后回读同步与原子 SET/CLR 剧场</h2>
+<div class="v3-hero-badges">
+  <span class="v3-pill">🔬 RW1C / 写缓冲 / 密钥锁显微镜</span>
+  <span class="v3-pill">⚡ 4 套无损清标志/误杀隔壁/假重入/写保护忽略剧本</span>
+  <span class="v3-pill">📐 UML 图解（可放大）</span>
+  <span class="v3-pill warn">🛡 寄存器安全操作逐行审计器</span>
+</div>
+<div class="v3-analogy-grid">
+  <div class="v3-card"><strong>1. RW1C 绝禁使用 |= !</strong><span>看到 RW1C（写 1 清零），只想清 bit0 必须直接写 INTR = (1U &lt;&lt; 0)！用 |= 会把隔壁刚置 1 的 bit1 一并杀掉！</span></div>
+  <div class="v3-card"><strong>2. 清中断后必补一次回读</strong><span>CM4 跑 160MHz 极快，写命令还堵在总线写缓冲里就退出了 ISR——加一句 (void)REG-&gt;INTR 彻底消灭假重入！</span></div>
+  <div class="v3-card"><strong>3. 同组多脚用 OUT_SET/CLR</strong><span>对 GPIO-&gt;OUT 做 |= 在多任务/中断并发时会丢写！改用硬件自带的 OUT_SET / OUT_CLR 实现零锁原子翻转！</span></div>
+  <div class="v3-card"><strong>4. 带密钥寄存器改完必回读</strong><span>如 CM4_PWR_CTL 需填 0x05FA 密钥、WDT 需先解锁——漏填会被硬件静默丢弃，写完立刻回读验真伪！</span></div>
+</div>
+
+<div id="m04-trap-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ① · RW1C 原子清零 vs |= 误杀隔壁中断 &amp; 写缓冲回读同步显微镜</h3>
+    <span class="ev ds">CYT2BL Registers TRM · ARM Cortex-M4 Bus Write Buffer</span>
+  </div>
+  <div class="v3-controls">
+    <label for="v3m04-sc" style="color:#9cb8d4;font-size:.88rem">读写陷阱剧本：</label>
+    <select id="v3m04-sc">
+      <option value="ok">✅ 安全标准：直接赋值 INTR = (1U &lt;&lt; 0) 保住隔壁 bit1 + (void)INTR 回读防假重入</option>
+      <option value="rmw_wipe">💥 惨案 1：对 RW1C 写 INTR |= (1U &lt;&lt; 0) → 读出隔壁 bit1=1 再写回，瞬间误杀隔壁中断！</option>
+      <option value="no_readback">💥 惨案 2：清标志后不回读直接退 ISR → 写命令还在缓冲，立刻重复进一次空 ISR！</option>
+      <option value="key_locked">⚠ 惨案 3：修改带写保护/0x05FA 密钥寄存器漏解锁 → 硬件静默丢弃写入，配了像没配！</option>
+    </select>
+    <button type="button" id="v3m04-auto" class="v3-btn primary">▶ 自动慢放 RW1C 事故</button>
+    <button type="button" id="v3m04-next" class="v3-btn">下一拍 →</button>
+    <button type="button" id="v3m04-reset" class="v3-btn">重置</button>
+  </div>
+  <div class="v3-svg-stage" aria-label="🔬 实验 ① · RW1C 原子清零 vs |= 误杀隔壁中断 &amp; 写缓冲回读同步显微镜">
+    <svg viewBox="0 -8 680 180" width="680" height="180" role="img" aria-label="🔬 实验 ① · RW1C 原子清零 vs |= 误杀隔壁中断 &amp; 写缓冲回读同步显微镜">
+      <defs><marker id="m04m-cy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#3DDBD9"/></marker></defs>
+      <path id="w-m4-1" d="M 186 86 L 246 86" fill="none" stroke="#60A5FA" stroke-width="2.8" class="v3-wire idle" marker-end="url(#m04m-cy)"/>
+      <path id="w-m4-2" d="M 436 86 L 494 86" fill="none" stroke="#3DDBD9" stroke-width="2.8" class="v3-wire idle" marker-end="url(#m04m-cy)"/>
+      <path id="w-m4-3" d="M 580 130 L 580 154 L 340 154 L 340 130" fill="none" stroke="#34D399" stroke-width="2.8" class="v3-wire idle" marker-end="url(#m04m-cy)"/>
+      <g id="b-m4-cpu"><rect x="14" y="36" width="172" height="94" rx="10" fill="#13253A" stroke="#60A5FA" stroke-width="1.6"/><text x="100" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#93C5FD">CM4 指令发出</text><text x="100" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">INTR = 1&lt;&lt;0 vs |=</text><text x="100" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">注意写保护密钥!</text></g>
+      <g id="b-m4-reg"><rect x="248" y="36" width="188" height="94" rx="10" fill="#102C32" stroke="#3DDBD9" stroke-width="1.6"/><text x="342" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#3DDBD9">外设 RW1C 寄存器</text><text x="342" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">bit0=1 · bit1=1(隔壁)</text><text x="342" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">写 1 清零 · 写 0 不变</text></g>
+      <g id="b-m4-sync"><rect x="496" y="36" width="170" height="94" rx="10" fill="#132F26" stroke="#34D399" stroke-width="1.6"/><text x="581" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#6EE7B7">写缓冲与回读</text><text x="581" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">(void)INTR 强制冲刷</text><text x="581" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">退 ISR 零假重入!</text></g>
+      <g id="v3m04-orb" class="v3-orb" style="opacity:0">
+        <rect x="-56" y="-13" width="112" height="26" rx="13" fill="#156B70" stroke="#8FE3C5" stroke-width="2"/>
+        <text id="v3m04-orb-txt" x="0" y="4" text-anchor="middle" font-size="10.5" font-weight="700" font-family="Consolas,monospace" fill="#FFFFFF">待命</text>
+      </g>
+    </svg>
+    <small id="v3m04-svg-cap" class="v3-svg-caption">待命</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="v3m04-m-attr"><small>寄存器属性</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3m04-m-op"><small>写入方式</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3m04-m-side"><small>隔壁位/副作用</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3m04-m-sync"><small>总线同步态</small><strong>—</strong></div>
+  </div>
+  <div id="v3m04-verdict" class="v3-verdict"></div>
+</div>
+
+<div id="m04-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🛡 实验 ② · RW1C、OUT_SET 原子操作与密钥保护逐行审计器</h3>
+    <div style="display:flex;gap:.4rem;flex-wrap:wrap">
+      <button type="button" class="v3-btn primary" data-audit-mode="good">✅ 合规标杆配置</button>
+      <button type="button" class="v3-btn danger" data-audit-mode="bad">💥 高危排雷反例</button>
+    </div>
+  </div>
+  <div class="v3-audit-grid">
+    <div class="v3-audit-list" data-audit-list></div>
+    <div class="v3-verdict" data-audit-detail>点击左侧任一行配置/代码，查看逐行工程裁决。</div>
+  </div>
+</div>
+
+<div class="v3-diagram-grid">
+  <figure class="v3-diagram-card">
+    <img src="diagrams/v3-m04-rw1c.svg" alt="RW1C 误杀隔壁中断事故 vs 原子赋值+回读同步完整时序图" loading="lazy">
+    <figcaption>
+      <span><strong>高清 PlantUML 图解：</strong>RW1C 误杀隔壁中断事故 vs 原子赋值+回读同步完整时序图</span>
+      <span class="v3-diagram-actions">
+        <button type="button" class="v3-btn primary" data-v3-zoom-src="diagrams/v3-m04-rw1c.svg" data-v3-zoom-title="RW1C 误杀隔壁中断事故 vs 原子赋值+回读同步完整时序图">🔍 180% 放大查看</button>
+        <a class="v3-btn" href="diagrams/v3-m04-rw1c.puml" download style="text-decoration:none">⬇ .puml 源码</a>
+      </span>
+    </figcaption>
+  </figure>
+</div>
+
+
+<h2 id="why">一、本篇解决什么问题</h2>
+<p>先看三个在课堂板 HB-1<span class="ev board">假想板卡</span>上很容易遇到的现象。HB-1 是本书统一使用的教学板，据一份真实原理图改写并去掉了所有身份信息，第一次介绍见 <a href="../chip/c01.html#hb1">c01</a>。</p>
+<ol>
+<li><strong>中断“偶尔丢一次”。</strong>SBC 的中断线 SBC_INT_N 接在 P2.1 上，下降沿触发。同一个端口上还有别的边沿中断。驱动在中断服务程序里“清掉所有标志再说”，结果每隔几百次就有一次别的引脚的事件没人处理。</li>
+<li><strong>复位线莫名其妙抖一下。</strong>P11.0 是安全元件复位 SE_RST_N，P11.1 是协处理器 B 复位 COPB_RST_N，两根线在同一个端口 11。一个核在操作 P11.0 的同时，另一个核（或者一个中断）在操作 P11.1，偶尔会把对方刚设好的电平改回去。</li>
+<li><strong>改了一行“优化”，程序进了 HardFault。</strong>有人把一个 32 位控制寄存器声明成结构体位域，编译器为了只改 8 个位生成了一条字节写指令，CPU 当场进异常。</li>
+</ol>
+<p>三个现象的根源都不在“逻辑写错了”，而在于<strong>没读懂寄存器的访问语义</strong>：哪些位写 1 是清零、读和写之间会不会被别人插队、这个地址允许几位宽的访问、当前程序有没有权限碰它。寄存器手册把这些都写在了每一个位域旁边的两三个字母里，本篇就是教你把这两三个字母读懂。</p>
+<p>先修：<a href="m03.html">m03 读寄存器表</a>（基址、偏移、位域表的版面）。读完本篇后，<a href="../chip/c06.html#regs">c06 寄存器入口</a>、<a href="../chip/c07.html#regs">c07 中断寄存器</a>和 <a href="../minimum/s04.html#fault-locate">s04 故障定位</a>会好读很多。</p>
+
+<h2 id="concept">二、一句话概念与资料</h2>
+<p><strong>一句话：</strong>寄存器的每个位域都有“软件怎么读写它”和“硬件怎么读写它”两套规则，必须两套一起看，再加上“谁有权限、用多宽去访问”，才知道一次读写真正会发生什么。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>要回答的问题</th><th>查哪里</th><th>页码</th></tr></thead><tbody>
+<tr><td>权限名（FULL、READ 等）是什么意思</td><td>D2 Definitions · Register Permission</td><td>第 2 页<span class="ev ds">原厂手册</span></td></tr>
+<tr><td>R、RW、RW1C、W1S… 软件读写各发生什么</td><td>D2 Definitions · Software Access 表</td><td>第 3 页</td></tr>
+<tr><td>同一个位域硬件能怎么改它</td><td>D2 Definitions · Hardware Access 表</td><td>第 4 页</td></tr>
+<tr><td>访问宽度、MMIO 与存储结构的区别、地址空洞</td><td>D2 Core, Bus and Memory Access</td><td>第 5 页</td></tr>
+<tr><td>保护违例会怎样</td><td>D3 §6 Protection unit</td><td>第 51 页、第 58 页（PPU 与写缓冲注释）</td></tr>
+<tr><td>某个外设对非法宽度、空洞的处理</td><td>以 SCB 为例：D3 §24.2.1</td><td>第 397 页</td></tr>
+<tr><td>本篇用到的真实寄存器（只读讲解）</td><td>D2：GPIO_PRT_OUT/OUT_CLR/INTR/INTR_MASK/INTR_MASKED/INTR_SET；WDT_LOCK；CLK_ILO0_CONFIG；CPUSS_CM4_PWR_CTL</td><td>第 997、998、1002–1005、1746、1678、731 页</td></tr>
+</tbody></table></div>
+<p>提醒一句：D2 是“TVII-B-E-4M”寄存器手册，第 6 页的料号表里列出了 CYT2BL3CAS（64-LQFP，Code Flash 4160 KB、Work Flash 128 KB、SRAM 512 KB），说明这份手册适用于本书的芯片。读任何寄存器手册之前先确认这一点，方法见 <a href="m01.html">m01</a>。</p>
+
+<h2 id="types">三、访问类型全表：SW 列和 HW 列</h2>
+<p>打开 D2 任意一个寄存器页，位域表都有这样几列：<code>Bits</code>、<code>Name</code>、<code>SW</code>、<code>HW</code>、<code>Default or Enum</code>、<code>Description</code>。新手最常忽略的是 <code>HW</code> 列，它告诉你“这个位除了软件，还有谁会去改它”。</p>
+<h3>SW 列：软件读写会发生什么（D2 第 3 页）</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>SW 标记</th><th>软件读到</th><th>软件写入</th><th>一句话记忆</th></tr></thead><tbody>
+<tr><td>R</td><td>寄存器内容</td><td>被忽略</td><td>只读；但“只读”不等于“不变”，硬件可能随时更新</td></tr>
+<tr><td>RW</td><td>寄存器内容</td><td>写入什么就是什么</td><td>普通读写</td></tr>
+<tr><td>RW1S / RW0S</td><td>寄存器内容</td><td>写 1（或写 0）的位被置 1，其他位不变</td><td>“写 1 置位”</td></tr>
+<tr><td>RW1C / RW0C</td><td>寄存器内容</td><td>写 1（或写 0）的位被清 0，其他位不变</td><td>“写 1 清零”，中断标志最常见</td></tr>
+<tr><td>W</td><td>读出 0</td><td>写入什么就是什么</td><td>只写；读不回来，别指望靠读确认</td></tr>
+<tr><td>W1S / W0S / W1C / W0C</td><td>读出 0</td><td>按位置位或清零</td><td>只写版本的置位/清零</td></tr>
+<tr><td>RW1SC、RW0SC、W1SC、W0SC、A</td><td>—</td><td>—</td><td>手册明确标为 Illegal（软件侧不存在这种组合）</td></tr>
+</tbody></table></div>
+<h3>HW 列：硬件那一侧（D2 第 4 页）</h3>
+<p>HW 列可能出现 <code>R</code>（硬件只读这个位，比如一个配置位，硬件只会照着它干活）、<code>RW</code>（硬件也会写它，比如状态位）、<code>A</code> 等。D2 第 4 页那张表的意思可以归纳为：<strong>HW 写 A 时，表示硬件对它的“写”是以软件动作的结果出现的</strong>——典型就是 OUT_CLR、INTR_SET 这类“操作寄存器”，你写它，它去改另一个寄存器。HW 为 <code>RW</code> 而 SW 为 <code>RW1C</code> 的组合，就是“硬件置位、软件写 1 清零”的中断状态位，表中写作“Hardware read and clear”一类说明。</p>
+<figure class="diagram inline-svg" role="img" aria-label="一个寄存器位有两个写者：软件通过总线写，硬件通过事件写；SW 列和 HW 列分别描述两侧的规则">
+<svg viewBox="0 0 760 250" width="100%" xmlns="http://www.w3.org/2000/svg"><defs><marker id="m4a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10z" fill="#e2eaf2"/></marker></defs>
+<rect x="290" y="80" width="180" height="90" rx="10" fill="none" stroke="#70d5d0" stroke-width="2"/><text x="318" y="112" fill="#e2eaf2" font-size="15">一个状态位</text><text x="306" y="138" fill="#aabbd0" font-size="13">例：引脚边沿标志</text><text x="320" y="158" fill="#f2c18b" font-size="13">SW=RW1C HW=RW</text>
+<rect x="20" y="40" width="200" height="70" rx="8" fill="none" stroke="#8fe3c5"/><text x="36" y="68" fill="#8fe3c5" font-size="14">软件（CPU 经总线）</text><text x="36" y="92" fill="#aabbd0" font-size="12">读：得到当前值</text>
+<rect x="20" y="140" width="200" height="70" rx="8" fill="none" stroke="#8fe3c5"/><text x="36" y="168" fill="#8fe3c5" font-size="14">软件写 1</text><text x="36" y="192" fill="#aabbd0" font-size="12">→ 这个位被清 0</text>
+<rect x="540" y="40" width="200" height="70" rx="8" fill="none" stroke="#b9c8ff"/><text x="556" y="68" fill="#b9c8ff" font-size="14">硬件（引脚边沿）</text><text x="556" y="92" fill="#aabbd0" font-size="12">事件发生 → 置 1</text>
+<rect x="540" y="140" width="200" height="70" rx="8" fill="none" stroke="#b9c8ff"/><text x="556" y="168" fill="#b9c8ff" font-size="14">硬件随时可能再置 1</text><text x="556" y="192" fill="#aabbd0" font-size="12">与软件的读写交错</text>
+<path d="M220,75 L288,110" stroke="#e2eaf2" marker-end="url(#m4a)"/><path d="M220,175 L288,145" stroke="#e2eaf2" marker-end="url(#m4a)"/><path d="M540,75 L472,110" stroke="#e2eaf2" marker-end="url(#m4a)"/><path d="M540,175 L472,145" stroke="#e2eaf2" marker-end="url(#m4a)"/>
+<text x="200" y="238" fill="#aabbd0" font-size="12">读 SW 列只知道左半边；读 HW 列才知道右边还有一个写者</text></svg>
+<figcaption>简化图：一个状态位的两个写者。来源：据 D2 第 3–4 页访问类型表绘制。</figcaption></figure>
+<p>记住这张图的结论：<strong>只要 HW 列不是“R”，这个位就可能在你两次访问之间被硬件改掉。</strong>后面的读-改-写陷阱全部从这里来。</p>
+
+<h2 id="label">四、标签和描述打架时听谁的</h2>
+<p>D2 的 SW 列是自动生成的，偶尔会和下面的文字描述“看起来不一致”。遇到这种情况，<strong>以 Comment 和 Description 的文字为准</strong>，并把它当作一条需要记住的特例。三个真实例子（只读讲解）：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>寄存器（D2 页）</th><th>SW / HW 列</th><th>文字描述</th><th>实际含义</th></tr></thead><tbody>
+<tr><td>GPIO_PRT_OUT_CLR（第 998 页）</td><td>RW / A</td><td>写 1 的引脚输出清 0，写 0 不影响；读出与 OUT 相同</td><td>它是一个“操作口”：写 1 清零、读回的是 OUT 的值，不是你上次写进去的值</td></tr>
+<tr><td>GPIO_PRT_INTR_SET（第 1005 页）</td><td>RW1S / A</td><td>写 1 把 INTR 的对应位置 1；读出与 INTR 相同</td><td>给固件或调试器“人为制造”一个中断用，读它等于读 INTR</td></tr>
+<tr><td>CPUSS_CM4_PWR_CTL 的 VECTKEYSTAT（第 731 页）</td><td>R（高 16 位）</td><td>写入时必须带 0x05FA 才生效，读出永远是 0xFA05</td><td>“口令字段”：标成只读，但写整个寄存器时它是必须带上的口令；读回值和你写的值不同是正常现象</td></tr>
+</tbody></table></div>
+<p>第三个例子特别值得记住：这个寄存器的默认值是 <code>0xFA05_0001</code>（D2 第 731 页），高 16 位读出 0xFA05，而写入要求高 16 位是 0x05FA。如果你用“读出来、改低两位、写回去”的方式操作它，写回的高 16 位是 0xFA05，口令不对，写入不生效，而且<strong>不会有任何报错</strong>。这一类寄存器只能“整字构造”，不能读改写。这个寄存器本身控制 CM4 的电源状态，手册还要求 CM4 正在执行时不得修改它，详细讨论见 <a href="../chip/c02.html#cm4-ctrl">c02</a>，本篇只把它当作“读回值 ≠ 写入值”的标本。</p>
+<p>读描述时还要特别留意这些字眼：<em>When read, returns…</em>（读出的不是本寄存器）、<em>Writes to this field are ignored unless…</em>（有条件写忽略）、<em>Should be written with…</em>（口令）、<em>Always write a zero</em>（保留位写法）、<em>cleared on read / set on read</em>（读有副作用）。它们比 SW 列的两三个字母更重要。</p>
+
+<h2 id="rw1c">五、RW1C：写 1 才是清零</h2>
+<p>中断状态寄存器几乎都是 RW1C：硬件在事件发生时把位置 1，软件处理完写 1 把它清掉。以 GPIO 端口中断状态寄存器 GPIO_PRT_INTR 为例（D2 第 1002 页，偏移 0x14，默认 0x0）：</p>
+<ul>
+<li>位 [7:0] EDGE0–EDGE7：SW 为 <code>RW1C</code>，表示对应引脚检测到了边沿；</li>
+<li>位 [8] FLT_EDGE：滤波引脚的边沿；</li>
+<li>位 [23:16] IN_IN0–7、位 [24] FLT_IN_IN：读出的是引脚当前逻辑电平（和 IN 寄存器一样），方便一次读到“标志 + 电平”。</li>
+</ul>
+<p>这一页的 Comment 里有一句话，几乎就是为本篇写的：<strong>“不建议写 0xFF 来清除全部中断原因，因为在读寄存器和清除之间可能已经产生了新的中断原因。”</strong>它还说明了这些引脚中断可以把系统从 DeepSleep 唤醒。</p>
+<h3>正确的写法和三种常见错法</h3>
+<p>设一个端口上 pin0 和 pin2 都开了边沿中断。某一时刻读到 <code>INTR[7:0] = 0000_0101b</code>（0x05）。下面四种“清标志”写法的后果<span class="ev hyp">假想示例</span>：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>写法</th><th>写入值</th><th>结果</th><th>评价</th></tr></thead><tbody>
+<tr><td>A：一把清空</td><td>0xFF</td><td>pin0、pin2 都清掉；若 pin2 还没处理，它的事件丢失</td><td class="bad">手册明确不建议</td></tr>
+<tr><td>B：当普通变量做“或”运算 <code>INTR |= 0x01</code></td><td>读到 0x05，写回 0x05</td><td>pin0、pin2 都清掉</td><td>本想只清 pin0，结果误清 pin2</td></tr>
+<tr><td>C：当普通变量做“与非” <code>INTR &amp;= ~0x01</code></td><td>读到 0x05，写回 0x04</td><td>清掉了 pin2，pin0 反而还在</td><td>完全反了：写 1 才是清零</td></tr>
+<tr><td>D：只写要清的位</td><td>0x01</td><td>只清 pin0，pin2 保留，等下一轮处理</td><td>正确</td></tr>
+</tbody></table></div>
+<p>写法 B 是新手最常写出来的，因为 C 语言里“置位用或、清零用与非”已经成了肌肉记忆。对 RW1C 寄存器，<strong>任何形式的“读出来再写回去”都会把读到的所有 1 一起清掉</strong>。</p>
+<h3>“读到什么就清什么”为什么是常用的安全写法</h3>
+<p>另一种常用写法是：先把 INTR 读到一个局部变量 <code>s</code>，处理 <code>s</code> 里所有为 1 的位，最后把 <code>s</code> 原样写回。它的好处是：在“读”和“写”之间新出现的<strong>其他引脚</strong>的事件，在 <code>s</code> 里对应位是 0，写 0 对 RW1C 没有作用，所以不会被误清，下一次进中断还能看到。</p>
+<p>它解决不了的情况是：<strong>同一个引脚</strong>在读和写之间又来了一次边沿。这时位本来就是 1，又被置 1 一次，看起来没有变化，然后被你写回的 1 清掉——第二次事件被“合并”掉了。对边沿计数类应用（比如要数脉冲个数），这就是丢计数；对“有事件就去读 SBC 状态”这类应用，合并通常没关系，因为处理函数会重新读一次真实状态。是否能接受，要按应用判断，这也是 <a href="../minimum/s04.html#hb1">s04 的 SBC 中断例子</a>要求“处理完再复查电平”的原因。</p>
+<h3>MASK 与 MASKED：别清错寄存器</h3>
+<p>同一组里还有两个容易搞混的寄存器：GPIO_PRT_INTR_MASK（第 1003 页，SW=RW）只决定“要不要把中断转发给 CPU”，<strong>它不影响 INTR 是否记录事件</strong>，手册原话是 it does not enable/disable the logging of interrupts into the INTR register；GPIO_PRT_INTR_MASKED（第 1004 页，SW=R）是 INTR 与 MASK 按位与的结果，只读。所以：屏蔽了的引脚，标志位照样会被置 1；以后一旦打开屏蔽，积攒的旧标志会立刻触发中断。打开屏蔽前先清一次对应标志，是一个常见的稳妥习惯。</p>
+
+<h2 id="rmw">六、读-改-写竞争</h2>
+<p>“读-改-写”（RMW）是指：读出整个寄存器 → 在 CPU 寄存器里改某几位 → 写回整个寄存器。它在 C 里写成一行 <code>REG |= BIT;</code>，编译出来却是至少三条指令：LDR、ORR、STR。只要这三条之间有别人能插进来改同一个寄存器，就会出事。</p>
+<figure class="diagram inline-svg" role="img" aria-label="读改写竞争时间线：任务读出 OUT 等于 0，中断插入把 bit0 置 1，任务写回 0x02 覆盖了中断的修改">
+<svg viewBox="0 0 760 230" width="100%" xmlns="http://www.w3.org/2000/svg"><defs><marker id="m4b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10z" fill="#e2eaf2"/></marker></defs>
+<line x1="40" y1="200" x2="730" y2="200" stroke="#5d6f86"/><text x="690" y="220" fill="#aabbd0" font-size="12">时间 →</text>
+<text x="20" y="50" fill="#8fe3c5" font-size="13">任务</text><text x="20" y="120" fill="#f2c18b" font-size="13">中断</text><text x="20" y="180" fill="#b9c8ff" font-size="13">OUT</text>
+<rect x="70" y="32" width="120" height="30" rx="5" fill="none" stroke="#8fe3c5"/><text x="82" y="52" fill="#e2eaf2" font-size="12">LDR 读 OUT=0x00</text>
+<rect x="220" y="102" width="200" height="30" rx="5" fill="none" stroke="#f2c18b"/><text x="230" y="122" fill="#e2eaf2" font-size="12">读 0x00 → 或 0x01 → 写 0x01</text>
+<rect x="450" y="32" width="110" height="30" rx="5" fill="none" stroke="#8fe3c5"/><text x="460" y="52" fill="#e2eaf2" font-size="12">ORR 得 0x02</text>
+<rect x="590" y="32" width="120" height="30" rx="5" fill="none" stroke="#8fe3c5"/><text x="600" y="52" fill="#e2eaf2" font-size="12">STR 写 OUT=0x02</text>
+<text x="80" y="180" fill="#e2eaf2" font-size="13">0x00</text><text x="330" y="180" fill="#e2eaf2" font-size="13">0x01</text><text x="640" y="180" fill="#ff9f9f" font-size="13">0x02（bit0 丢了）</text>
+<path d="M190,47 L218,110" stroke="#e2eaf2" marker-end="url(#m4b)"/><path d="M420,117 L448,55" stroke="#e2eaf2" marker-end="url(#m4b)"/></svg>
+<figcaption>简化图：读-改-写被中断打断，后写者覆盖了先写者的修改。来源：通用并发原理，寄存器为模拟。</figcaption></figure>
+<p>D2 在 GPIO_PRT_OUT 的 Comment 里说“用这个寄存器可以在部分引脚为输入的端口上安全地做读-改-写”（第 997 页）。这里的“安全”指的是<strong>读回的是输出数据而不是输入引脚的电平</strong>，所以不会把输入脚的状态误写到输出锁存里；它<strong>不</strong>保证在中断或另一个核插队时安全。为了解决并发问题，GPIO 专门提供了 OUT_CLR（偏移 0x4）、OUT_SET（0x8）、OUT_INV（0xC）三个操作口：每次只需一条写指令，只影响写 1 的那些引脚，没有“读”这一步，也就没有窗口。</p>
+<h3>插队的人可能是谁</h3>
+<ul>
+<li><strong>同一个核上的中断：</strong>任务做 RMW 时被 ISR 打断，ISR 也改同一个寄存器。</li>
+<li><strong>另一个核：</strong>CYT2BL 有 CM0+ 和 CM4 两个核，它们访问的是同一套外设寄存器。关中断只能挡住本核的中断，挡不住另一个核。</li>
+<li><strong>DMA：</strong>DMA 通道也能写外设寄存器（见 <a href="../chip/c13.html">c13</a>）。</li>
+<li><strong>硬件本身：</strong>HW 列为 RW 的位，硬件随时会改（第三节）。对这类位做 RMW，等于把硬件刚写进去的值用旧值覆盖。</li>
+</ul>
+<h3>有没有“SET/CLR 口”的寄存器怎么办</h3>
+<p>GPIO 的 OUT 有操作口，但很多寄存器没有。比如端口配置寄存器 GPIO_PRT_CFG，每个引脚占 4 位（驱动模式 3 位加输入使能 1 位，见 <a href="../chip/c06.html#regs">c06</a>），8 个引脚挤在一个 32 位寄存器里，只能 RMW。对这类寄存器的规则是：</p>
+<ol>
+<li><strong>确定唯一的主人：</strong>运行期只允许一个软件模块（通常就是 Port 驱动）去改它。AUTOSAR 里 Port 驱动的运行期改方向接口就是为此存在的（<a href="../autosar/a02.html#port-api">a02</a>）。</li>
+<li><strong>同核内用临界区：</strong>RMW 前后关中断或用 OS 资源，让三条指令不被本核打断（<a href="../autosar/a09.html#lock">a09</a>）。</li>
+<li><strong>跨核用锁：</strong>两个核都可能改时，需要核间锁（IPC 锁或 OS 自旋锁，见 <a href="../chip/c02.html#ipc">c02</a>）。更好的办法是在设计时就让同一个端口只归一个核。</li>
+</ol>
+
+<h2 id="reserved">七、保留位、写忽略与锁</h2>
+<h3>保留位：位域表里的 “None”</h3>
+<p>D2 的位域图里，没有功能的位写作 <code>None [15:8]</code> 这样的形式。D2 第 2–5 页的定义部分<strong>没有</strong>给出“保留位统一写什么”的规则<span class="ev todo">待核实是否有全局约定</span>，所以要逐个寄存器看描述。一个真实例子：CLK_ILO0_CONFIG（D2 第 1678 页，默认 0x8000_0000）的位 30 ILO0_MON_ENABLE 描述写的是“Reserved. Always write a zero”。这告诉你两件事：</p>
+<ul>
+<li>保留位不一定画成 “None”，它也可能有名字、标着 RW，只在描述里说“保留”；</li>
+<li>“写 0”是这个位的规定写法。如果用整字常量写这个寄存器，常量里这一位必须是 0；如果用读-改-写，读回的值在这一位应该本来就是 0（默认 0），原样写回即可。</li>
+</ul>
+<p>实用的两条规则：<strong>其一</strong>，整字写入时，所有 None 和保留位写 0，除非描述另有规定；<strong>其二</strong>，读-改-写时，只改你要改的字段，其余位原样保留，不要用 0xFFFFFFFF 之类的“全开”常量偷懒。这两条在绝大多数情况下都不会出错，例外以具体页面为准。</p>
+<h3>写忽略：写了不报错，也不生效</h3>
+<p>CLK_ILO0_CONFIG 的位 0 ILO0_BACKUP、位 31 ENABLE 的描述里都有一句：<strong>除非用 WDT_LOCK 解锁，否则写这个字段会被忽略</strong>。“被忽略”的意思是：总线访问正常完成，不产生错误，寄存器保持原值。这是最隐蔽的一类问题——程序看起来执行了，示波器上什么也没变，调试器里读回来还是旧值。</p>
+<p>排查这类问题的固定动作是<strong>写完立刻读回比较</strong>。读回值和期望不同，就回到描述里找 “ignored unless”、“only when”、“locked” 之类的条件。</p>
+<h3>锁：需要“两次不同的写入”</h3>
+<p>WDT_LOCK（D2 第 1746 页，偏移 0x40，默认 0x3）只有两位，枚举值为：0 = 无影响，1 = 清 bit0，2 = 清 bit1，3 = 两位都置 1。当它不等于 0 时，禁止写看门狗相关的控制和配置寄存器（还包括 ILO0 的设置）。手册特意说明：这个字段做成 2 位，<strong>就是为了强制至少两次不同的写入才能解锁</strong>——一次野指针写入不可能同时把两位都清掉。</p>
+<p>理解锁的意义比记住解锁顺序更重要：它防的是“程序跑飞时一次随机写就把看门狗关掉”。所以在你的代码里，解锁应该紧挨着要改的那次配置，改完立即上锁；不要在初始化开头一次解锁、然后一直开着。看门狗本身的配置方法见 <a href="../chip/c15.html#wdt">c15</a>，本篇不给实板操作顺序。</p>
+
+<h2 id="width">八、访问宽度、对齐与地址空洞</h2>
+<p>D2 第 5 页把总线上的从设备区域分成两类，规则不同：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>类型</th><th>例子</th><th>允许的访问宽度</th><th>其他宽度</th><th>区域是否连续</th></tr></thead><tbody>
+<tr><td>MMIO 寄存器</td><td>外设控制、状态寄存器</td><td>除非另有说明，<strong>只能 32 位</strong></td><td>产生 AHB-Lite 总线错误</td><td>不一定连续，可能有空洞</td></tr>
+<tr><td>存储结构</td><td>Flash、SRAM、ROM，以及外设内部的存储（如 CAN 消息 RAM、加密模块缓冲）</td><td>8、16、32 位</td><td>产生总线错误</td><td>连续，没有空洞</td></tr>
+</tbody></table></div>
+<p>同一个从设备区域里可能既有 MMIO 寄存器又有存储结构，中间还可能有空隙。手册对空隙的说法是：<strong>地址空间中的空隙是保留的，不要访问；访问可能导致 HardFault 或总线错误，取决于该地址属于哪个总线段或外设。</strong></p>
+<h3>同一条规则，不同外设的落地细节不同</h3>
+<p>以 SCB 为例（D3 第 397 页），它的 AHB-Lite 接口对 64 KB 地址窗口的处理是：非 32 位访问 → 总线错误；非对齐的 32 位访问 → 总线错误；<strong>读没有寄存器的位置 → 返回 0；写没有寄存器的位置 → 被忽略，不报错</strong>。加密模块（D3 第 567 页）则是：MMIO 寄存器只能 32 位访问，8/16 位访问出总线错误；它的存储缓冲可以 8/16/32 位访问。</p>
+<p>看出问题了吗？在 SCB 里，你把寄存器偏移算错 4 个字节，写到了一个空位置，<strong>什么错误也不会发生</strong>，只是配置没生效。D2 第 5 页那句“可能 HardFault”是总体警告，具体某个外设到底报不报错，要看该外设章节。不要把“没进异常”当成“地址对了”的证据。</p>
+<h3>编译器怎样悄悄改了你的访问宽度</h3>
+<ul>
+<li><strong>结构体位域：</strong>把寄存器声明成 <code>struct { uint32_t a:8; uint32_t b:8; … }</code>，写 <code>reg.b = 3</code> 时，编译器可能生成一条字节写（STRB），直接违反“MMIO 只能 32 位”。</li>
+<li><strong>uint8_t 指针：</strong>为了“省事”用字节指针去读某个状态字节，同样是 8 位访问。</li>
+<li><strong>memcpy / memset：</strong>对寄存器区调用库函数，库函数可能按字节或按块拷贝。</li>
+</ul>
+<p>正确做法是用 <code>volatile uint32_t</code> 整字访问，在 CPU 寄存器里做位运算，再整字写回（同时注意第六节的竞争）。原厂和 AUTOSAR MCAL 的头文件一般已经遵守这个约束，问题大多出在自己写的调试代码和移植代码里。</p>
+
+<h2 id="side">九、读也有副作用</h2>
+<p>普通内存“读一下”不会改变任何东西，有些寄存器却会：</p>
+<ul>
+<li><strong>读后清零 / 读后置位：</strong>CAN FD 控制器的协议状态寄存器里，最近错误码等字段在读出后会被硬件复位（详见 <a href="../chip/c08.html#states">c08</a>）。如果你的轮询任务和错误处理中断都去读它，先读的一方会把后读的一方要看的信息“吃掉”。</li>
+<li><strong>FIFO 读口：</strong>串口、SPI 的接收 FIFO 读寄存器，每读一次就弹出一个数据（SCB 的 FIFO 机制见 <a href="../chip/c09.html#regs">c09</a>）。读一次是取数据，多读一次就丢一个字节。</li>
+<li><strong>调试器也是“读者”：</strong>在调试器的内存窗口或外设窗口里展开一个有读副作用的寄存器，调试器会去读它，你就在不知不觉中清掉了状态或弹出了数据。“一打开外设窗口程序就不正常”往往是这个原因。</li>
+</ul>
+<p>判断方法：在描述里找 read、cleared、pop、on read 等字眼；有副作用的寄存器，代码里应该只有一个地方去读它，读到的值存到变量里给大家用。</p>
+
+<h2 id="wbuf">十、写缓冲与“写后读回”</h2>
+<p>CPU 发出一条写指令，并不意味着这次写在下一条指令执行前已经到达外设。Cortex-M4 内部和片上总线都可能有写缓冲：写指令把数据交给缓冲就算完成，CPU 继续往下走，缓冲稍后才把数据送到目标<span class="ev todo">Arm 架构手册具体章节待核实</span>。大多数时候这无所谓，但在以下几种场合会出问题：</p>
+<ol>
+<li><strong>清中断标志后马上退出中断：</strong>写 1 清标志的那次写还在路上，CPU 已经执行中断返回；中断控制器看到外设的请求还在，又把中断挂起，于是同一个中断多进一次（“空中断”）。常见对策是清标志后读回一次同一个寄存器，读操作会等前面的写完成。</li>
+<li><strong>改保护属性后马上访问被保护的区域：</strong>D3 第 58 页有明确注释：在总线写缓冲开启（CPUSS_BUFF_CTL.WRITE_BUFF = 1）时，新写入的 PPU 属性不会立即作用到相邻的区域；要确保属性生效，要么用非缓冲写，要么<strong>在访问目标区域之前先读回 PPU 属性</strong>。</li>
+<li><strong>进入低功耗之前：</strong><a href="../chip/c14.html#deep">c14</a> 引用了 D3 的要求——执行 WFI 前的最后一次写，应再读回同一地址，确保写已生效。</li>
+</ol>
+<p>“写后读回”的成本只是一次总线读，换来的是顺序上的确定性，在上面这些关键点上值得加。它也顺带完成了第七节说的“写忽略”检查。</p>
+
+<h2 id="prot">十一、权限、保护与 HardFault</h2>
+<h3>权限名怎么读（D2 第 2 页）</h3>
+<p>D2 的寄存器汇总表里，每个寄存器有一列 Permission。第 2 页给出的五种权限按顺序是<span class="ev ds">原厂手册</span>（PDF 文本提取时列有错位，下表按原表顺序对应<span class="ev todo">建议对照 PDF 原版式复核</span>）：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>权限名</th><th>用户模式</th><th>特权模式</th><th>非安全访问</th></tr></thead><tbody>
+<tr><td>READ</td><td>读</td><td>读</td><td>允许</td></tr>
+<tr><td>PRIVILEGE - WRITE</td><td>读</td><td>读写</td><td>允许</td></tr>
+<tr><td>NO-ACCESS</td><td>不可访问</td><td>不可访问</td><td>允许</td></tr>
+<tr><td>SECURE - READ</td><td>读</td><td>读</td><td>不允许</td></tr>
+<tr><td>FULL</td><td>读写</td><td>读写</td><td>允许</td></tr>
+</tbody></table></div>
+<p>前面看过的 GPIO 寄存器在汇总表里都是 FULL（D2 第 980 页）。但这只是寄存器本身的属性；能不能真正访问到，还要过一道道“关卡”：</p>
+<figure class="diagram inline-svg" role="img" aria-label="一次寄存器访问的关卡：宽度与地址检查、MPU、SMPU、PPU，任一关失败产生总线错误，CM4 上进入 BusFault 或升级为 HardFault，CM0+ 上直接 HardFault">
+<svg viewBox="0 0 760 260" width="100%" xmlns="http://www.w3.org/2000/svg"><defs><marker id="m4c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10z" fill="#e2eaf2"/></marker></defs>
+<rect x="10" y="30" width="110" height="46" rx="6" fill="none" stroke="#8fe3c5"/><text x="22" y="58" fill="#e2eaf2" font-size="13">CPU 发出访问</text>
+<rect x="150" y="30" width="110" height="46" rx="6" fill="none" stroke="#70d5d0"/><text x="166" y="50" fill="#e2eaf2" font-size="12">本核 MPU</text><text x="160" y="68" fill="#aabbd0" font-size="11">特权/用户、区域</text>
+<rect x="290" y="30" width="110" height="46" rx="6" fill="none" stroke="#70d5d0"/><text x="314" y="50" fill="#e2eaf2" font-size="12">SMPU</text><text x="298" y="68" fill="#aabbd0" font-size="11">按保护上下文</text>
+<rect x="430" y="30" width="110" height="46" rx="6" fill="none" stroke="#70d5d0"/><text x="460" y="50" fill="#e2eaf2" font-size="12">PPU</text><text x="440" y="68" fill="#aabbd0" font-size="11">外设区域属性</text>
+<rect x="570" y="30" width="170" height="46" rx="6" fill="none" stroke="#70d5d0"/><text x="582" y="50" fill="#e2eaf2" font-size="12">外设接口</text><text x="582" y="68" fill="#aabbd0" font-size="11">宽度、对齐、空洞</text>
+<path d="M120,53 L148,53" stroke="#e2eaf2" marker-end="url(#m4c)"/><path d="M260,53 L288,53" stroke="#e2eaf2" marker-end="url(#m4c)"/><path d="M400,53 L428,53" stroke="#e2eaf2" marker-end="url(#m4c)"/><path d="M540,53 L568,53" stroke="#e2eaf2" marker-end="url(#m4c)"/>
+<rect x="250" y="130" width="260" height="40" rx="6" fill="none" stroke="#ff9f9f"/><text x="268" y="155" fill="#ff9f9f" font-size="13">任一关失败 → 总线错误，访问不到达目标</text>
+<path d="M205,76 L330,128" stroke="#ff9f9f" marker-end="url(#m4c)"/><path d="M345,76 L360,128" stroke="#ff9f9f" marker-end="url(#m4c)"/><path d="M485,76 L420,128" stroke="#ff9f9f" marker-end="url(#m4c)"/><path d="M655,76 L470,128" stroke="#ff9f9f" marker-end="url(#m4c)"/>
+<rect x="60" y="200" width="300" height="44" rx="6" fill="none" stroke="#f2c18b"/><text x="72" y="220" fill="#e2eaf2" font-size="12">CM4：BusFault（若已使能）</text><text x="72" y="237" fill="#aabbd0" font-size="11">未使能或无法处理 → 升级为 HardFault</text>
+<rect x="420" y="200" width="300" height="44" rx="6" fill="none" stroke="#f2c18b"/><text x="432" y="220" fill="#e2eaf2" font-size="12">CM0+：没有 BusFault</text><text x="432" y="237" fill="#aabbd0" font-size="11">总线错误直接进入 HardFault</text>
+<path d="M330,170 L230,198" stroke="#e2eaf2" marker-end="url(#m4c)"/><path d="M430,170 L540,198" stroke="#e2eaf2" marker-end="url(#m4c)"/></svg>
+<figcaption>简化图：一次访问要通过的保护关卡。来源：D3 第 51 页（保护违例产生总线错误、MPU/SMPU 优先于 PPU）；异常类型为 Arm v7-M / v6-M 公开架构知识。</figcaption></figure>
+<p>D3 第 51 页的原话可以概括为三点：违反保护结构的总线传输产生总线错误；<strong>传输不会到达目标</strong>（所以“写进去了但被拒绝”的情况不会改变外设）；一个已经被 MPU 或 SMPU 拒绝的外设访问不会再走到 PPU，即 MPU、SMPU 优先于 PPU。保护上下文（PC）和三类保护单元的原理见 <a href="../chip/c17.html#units">c17</a>。</p>
+<h3>CM4 和 CM0+ 的异常不一样</h3>
+<p>Cortex-M4（Armv7-M）有独立的 BusFault、MemManage、UsageFault，它们可以单独使能；没有使能时，这些故障升级为 HardFault。CM4 的故障状态寄存器能区分“精确”与“不精确”的总线错误：精确错误时故障地址寄存器有效，你能直接看到出错的地址；写缓冲中的写出错往往是“不精确”的，异常发生时 PC 已经跑到后面好几条指令，地址也拿不到。Cortex-M0+（Armv6-M）没有这些可配置故障，总线错误直接进 HardFault，信息也少得多。详细的定位步骤见 <a href="../minimum/s04.html#fault-locate">s04 故障定位五步</a>。</p>
+<h3>“外设时钟没开”又会怎样</h3>
+<p>外设所在的时钟组可以通过 PERI_GRx_SL_CTL 开关（D3 第 240 页）。D3 第 171 页还专门警告：误写 PERI_GR2_SL_CTL 可能停掉内核功能块的时钟，所以它受一个固定 PPU 结构保护。至于“访问一个时钟没开、或被保持在复位的外设”到底是返回 0、写忽略、总线错误还是总线挂起，本书没有在 D2/D3 中找到统一的明确描述<span class="ev todo">待核实</span>。实践上的结论是：<strong>先确保时钟和使能条件满足，再访问外设寄存器</strong>；如果某个外设一访问就异常或者卡死，把“时钟组是否开启”放进排查清单的前几项。</p>
+
+<h2 id="hb1">十二、课堂板 HB-1：三个真实场景</h2>
+<div class="board-card"><h3>场景 1：P2.1 的 SBC 中断和同端口的其他中断<span class="ev board">假想板卡</span></h3>
+<p>SBC_INT_N 在 64-LQFP 第 6 脚，即 P2.1（D1 Table 14，第 39 页），板上 47 kΩ 上拉到 3.3 V，SBC 有事件时拉低。端口 2 的中断状态在 GPIO_PRT2_INTR 里，EDGE1 对应 P2.1。设想同一端口还有另一根边沿中断线<span class="ev hyp">假想示例</span>。ISR 必须按第五节的写法 D 或“读到什么清什么”来清标志，绝不能写 0xFF。因为 SBC 的中断输出在事件未处理前可能一直保持低电平（是脉冲还是保持<span class="ev todo">待核实</span>），清掉边沿标志之后，处理函数还应该再读一次引脚电平：如果仍然是低，说明还有未处理的事件，需要继续读 SBC 状态。</p></div>
+<div class="board-card"><h3>场景 2：端口 11 上三根归属不同的线<span class="ev board">假想板卡</span></h3>
+<p>P11.0 = SE_RST_N（安全元件复位），P11.1 = COPB_RST_N（协处理器 B 复位，开漏），P11.2 = COPB_HS_IN（握手输入）。设想一种分工：CM0+ 管安全元件，CM4 管协处理器 B<span class="ev hyp">假想示例</span>。两个核都要改 GPIO_PRT11_OUT 的某一位。</p>
+<ul><li>用 OUT_SET / OUT_CLR：每个核只写自己那一位，一条写指令完成，互不干扰——推荐。</li>
+<li>用 OUT 做读-改-写：两个核的 RMW 交错时，一方的修改会被另一方覆盖，表现为复位线“无缘无故”跳一下——必须避免。</li>
+<li>运行期还要改驱动模式（例如把开漏改成输入去读线状态）：GPIO_PRT11_CFG 没有 SET/CLR 口，必须让一个核独占这个端口的配置，或者用核间锁保护。</li></ul></div>
+<div class="board-card"><h3>场景 3：一行“优化”引起的 HardFault<span class="ev board">假想板卡</span></h3>
+<p>某段调试代码为了改 SCB4 的某个 8 位字段，用字节指针写了一次。SCB 接口对非 32 位访问产生总线错误（D3 第 397 页）。在 CM4 上，如果 BusFault 已使能，会进 BusFault，故障状态显示精确总线错误、故障地址就是那个寄存器；如果没使能，升级为 HardFault。修正方法是改成整字读-改-写，并确认这个寄存器只由 Spi 驱动一个主人去改。</p></div>
+
+<h2 id="lab">十三、动手：模拟寄存器沙盒</h2>
+<p>下面是一个<strong>完全虚构</strong>的“教学端口 TP”<span class="ev hyp">假想示例</span>，规则仿照前面讲过的真实寄存器设计，但地址和名字都不对应任何芯片：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>模拟寄存器</th><th>偏移</th><th>位域与访问类型</th></tr></thead><tbody>
+<tr><td>TP_OUT</td><td>0x00</td><td>[7:0] RW，输出锁存</td></tr>
+<tr><td>TP_OUT_SET / TP_OUT_CLR</td><td>0x04 / 0x08</td><td>[7:0] 写 1 置位 / 清零 TP_OUT；读出等于 TP_OUT</td></tr>
+<tr><td>TP_INTR</td><td>0x0C</td><td>[7:0] SW=RW1C、HW=RW：引脚边沿由“硬件”置 1</td></tr>
+<tr><td>TP_CTL</td><td>0x10</td><td>[3:0] MODE RW；[15:4] 保留，必须写 0；[31] ENABLE RW；TP_LOCK≠0 时写入被忽略</td></tr>
+<tr><td>TP_LOCK</td><td>0x14</td><td>[1:0]：0 无影响、1 清 bit0、2 清 bit1、3 两位置 1；默认 3</td></tr>
+</tbody></table></div>
+<p>所有 TP 寄存器都是 MMIO，只接受 32 位访问；选 8 位或 16 位宽度写入会得到“总线错误”。你可以手动读写，也可以选一个预设场景，用“下一步”逐条执行，观察每一步之后寄存器的值和日志。</p>
+<div class="lab" id="m4-lab">
+<div class="lab-row"><label for="m4-scn">预设场景</label><select id="m4-scn"><option value="w0xff">① RW1C：一把写 0xFF</option><option value="rmwor">② RW1C：当变量做“或”运算</option><option value="readclr">③ 读到什么清什么（含同位合并）</option><option value="outrace">④ OUT 读-改-写被中断插队</option><option value="outset">⑤ 用 OUT_SET 避免竞争</option><option value="resv">⑥ 保留位被写 1</option><option value="width">⑦ 8 位访问 MMIO</option><option value="lock">⑧ 锁住时写入被忽略</option></select><button type="button" id="m4-load">载入场景</button><button type="button" id="m4-step">下一步</button><button type="button" id="m4-reset">复位</button></div>
+<div class="lab-row"><label for="m4-reg">手动访问</label><select id="m4-reg"><option value="OUT">TP_OUT</option><option value="OUT_SET">TP_OUT_SET</option><option value="OUT_CLR">TP_OUT_CLR</option><option value="INTR">TP_INTR</option><option value="CTL">TP_CTL</option><option value="LOCK">TP_LOCK</option></select><label for="m4-val">值</label><input id="m4-val" value="0x01" size="12"><label for="m4-w">宽度</label><select id="m4-w"><option value="32">32 位</option><option value="16">16 位</option><option value="8">8 位</option></select><button type="button" id="m4-wr">写</button><button type="button" id="m4-rd">读</button></div>
+<div class="lab-row"><label for="m4-pin">硬件事件</label><select id="m4-pin"><option>0</option><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option></select><button type="button" id="m4-edge">引脚产生边沿</button></div>
+<output id="m4-state" class="lab-out" aria-live="polite"></output>
+<output id="m4-log" class="lab-out" aria-live="polite"></output>
+<noscript><p>纸面版：① INTR=0x05 时写 0xFF → INTR=0x00，pin2 事件丢失；② 读 0x05 写回 0x05 → 同样两位都清；③ 读 0x01，期间 pin3 来边沿（INTR=0x09），写回 0x01 → INTR=0x08，pin3 保留；若期间来的是 pin0 的第二次边沿，写回后 INTR=0x00，两次事件合并为一次；④ 任务读 OUT=0x00，中断把 OUT 改成 0x01，任务写回 0x02 → bit0 丢失；⑤ 任务写 OUT_SET=0x02、中断写 OUT_SET=0x01 → OUT=0x03；⑥ 向 TP_CTL 写 0xFFFF_FFFF → 保留位 [15:4] 被写 1，模型标记为“结果未定义”；⑦ 8 位写 TP_CTL → 总线错误；⑧ TP_LOCK=3 时写 TP_CTL 被忽略，需先写 1 再写 2（两次不同写入）使 LOCK=0。</p></noscript>
+</div>
+
+<h2 id="calc">十四、纸面算例</h2>
+<h3>算例 1：RW1C 寄存器的四种写法</h3>
+<p>设某端口中断状态寄存器读到 <code>0x0081_0105</code><span class="ev hyp">假想示例</span>。按 GPIO_PRT_INTR 的布局（D2 第 1002 页）拆开：[7:0] = 0x05 → EDGE0、EDGE2 为 1；[8] = 1 → FLT_EDGE 为 1；[23:16] = 0x81 → IN0、IN7 当前为高。只想清 EDGE0：</p>
+<div class="calc">正确写入：0x0000_0001        → 只清 EDGE0
+错误 1：写 0x0000_01FF         → 清 EDGE0、EDGE2、FLT_EDGE（以及本来为 0 的位，无影响）
+错误 2：读回值原样写回 0x0081_0105 → 清 EDGE0、EDGE2、FLT_EDGE；[23:16] 是只读电平，写入无效
+错误 3：写 读回值 &amp; ~1 = 0x0081_0104 → 清 EDGE2 和 FLT_EDGE，EDGE0 反而保留</div>
+<p>注意错误 2 中 IN 字段被“写”了也没关系（它们的 SW 是只读），真正的伤害在 [8:0] 里那些读到的 1。</p>
+<h3>算例 2：读-改-写的窗口有多长</h3>
+<p>CM4 跑在 120 MHz<span class="ev hyp">假想示例</span>，一次 <code>REG |= BIT</code> 编译成 LDR + ORR + STR。外设寄存器读要经过总线桥，按 6 个时钟周期估算<span class="ev hyp">假想示例</span>，ORR 1 个周期，从总线读回数据、到 ORR 算完、再到 STR 把新值送上总线，中间至少隔着两三个周期，再加上流水线和总线等待，这里按 10 个周期估算，约 83 ns。在这 83 ns 里，任何别的写者改了同一个寄存器，它的修改都会被随后的 STR 覆盖。如果一个 10 kHz 的中断每次也对同一寄存器做 RMW（中断间隔 100 µs），而任务每毫秒做一次 RMW，那么任务的窗口被中断命中的概率约为 83 ns ÷ 100 µs ≈ 0.08%。每秒 1000 次 RMW，平均约每 1.2 秒就会撞上一次。这就是“偶尔才出一次”的问题为什么在实验室里也能复现——频率乘上时间，偶尔就变成了必然。</p>
+<p>反过来想：要把这个概率降到 0，不能靠“让窗口更短”，只能消灭窗口——用 SET/CLR 这样的单次写操作口，或者让 RMW 在临界区里完成。缩短窗口只会让问题更难复现，而不是消失；这也是为什么评审时看到对共享寄存器的裸 RMW，就应该直接要求改写，而不是先等测试暴露问题。</p>
+<h3>算例 3：保留位常量检查</h3>
+<p>模拟寄存器 TP_CTL 要设 MODE = 5、ENABLE = 1。正确的整字常量是 <code>(1u &lt;&lt; 31) | 5u = 0x8000_0005</code>。若有人写成 <code>0xFFFF_FFF5</code>（“其他位全开无所谓”），则 [15:4] 保留位全被写 1，违反“必须写 0”。用掩码检查：<code>0xFFFF_FFF5 &amp; 0x0000_FFF0 = 0x0000_FFF0 ≠ 0</code>，代码评审时一眼可见。</p>
+
+<h2 id="debug">十五、排障：症状 → 证据 → 下一步</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>症状</th><th>先看的证据</th><th>下一步</th></tr></thead><tbody>
+<tr><td>偶尔丢中断事件</td><td>ISR 里的清标志写法；同端口是否有多个中断源</td><td>改成只写要清的位，或“读到什么清什么”；处理后复查电平</td></tr>
+<tr><td>同一中断每次都进两次</td><td>清标志后是否立即返回；第二次进入时标志是否为 0</td><td>清标志后读回同一寄存器再返回</td></tr>
+<tr><td>某根输出线偶尔被改回旧值</td><td>同一端口是否有多个写者（中断、另一核、DMA）；是否用 OUT 做 RMW</td><td>改用 OUT_SET/OUT_CLR；配置寄存器确定唯一主人或加锁</td></tr>
+<tr><td>写了寄存器但读回还是旧值</td><td>描述中的 ignored unless / locked / key；是否有口令字段</td><td>满足解锁或口令条件；整字构造写入值</td></tr>
+<tr><td>写后没有效果，也没有异常</td><td>地址偏移是否算错落进空洞（某些外设写空洞会被忽略）</td><td>按寄存器页的 Address 栏逐位核对；写后读回</td></tr>
+<tr><td>一访问就进 HardFault（CM4）</td><td>故障状态是否为精确总线错误、故障地址</td><td>查访问宽度和对齐、地址是否在空洞、保护配置；见 <a href="../minimum/s04.html#fault-locate">s04</a></td></tr>
+<tr><td>HardFault 但地址拿不到（CM4）</td><td>是否为不精确总线错误</td><td>在可疑写之后临时加读回，让错误变成在确定位置发生</td></tr>
+<tr><td>CM0+ 上莫名 HardFault</td><td>CM0+ 没有 BusFault，只能看栈帧中的 PC</td><td>从压栈的 PC 找到出错指令，再看它访问的地址和宽度</td></tr>
+<tr><td>打开调试器外设窗口后行为异常</td><td>窗口里是否包含读后清零或 FIFO 读口</td><td>关闭这些寄存器的自动刷新</td></tr>
+<tr><td>屏蔽打开后立即来一个“旧”中断</td><td>INTR 在屏蔽期间仍在记录事件</td><td>打开屏蔽前先清对应标志</td></tr>
+<tr><td>保护配置改了但访问仍按旧规则</td><td>写缓冲是否开启</td><td>按 D3 第 58 页：改完先读回保护属性再访问目标</td></tr>
+</tbody></table></div>
+
+<h2 id="quiz">十六、自测</h2>
+<div class="quiz">
+<details><summary>1. SW 列写着 RW1C，你读到 0x0C，想只清 bit2，应该写多少？写 0x0C 会怎样？</summary><p>写 0x04。写 0x0C 会把 bit2 和 bit3 一起清掉；对 RW1C，写回读到的值等于清掉读到的所有 1。</p></details>
+<details><summary>2. GPIO_PRT_OUT 的手册说可以“安全地做读-改-写”，为什么还推荐用 OUT_SET/OUT_CLR？</summary><p>那句“安全”只是说读回的是输出锁存而不是输入电平，不会把输入脚状态写进输出；它不能防止中断、另一个核或 DMA 在读和写之间插队。OUT_SET/OUT_CLR 一条写完成，没有窗口。</p></details>
+<details><summary>3. 用读-改-写方式修改 CPUSS_CM4_PWR_CTL 为什么会“没反应”？</summary><p>它的高 16 位读出 0xFA05，写入却要求 0x05FA 才生效。读回再写回的高 16 位口令不对，写被忽略且不报错。这种寄存器必须整字构造写入值。</p></details>
+<details><summary>4. 在 SCB 的地址窗口里写一个空位置会发生什么？在别的外设呢？</summary><p>SCB：写空位置被忽略，不产生总线错误；读空位置返回 0（D3 第 397 页）。其他外设要看各自章节；D2 第 5 页只给出总体警告：空洞是保留的，访问可能导致 HardFault 或总线错误。</p></details>
+<details><summary>5. 同一个非法访问，在 CM4 和 CM0+ 上表现有何不同？</summary><p>CM4 可以进入 BusFault（若已使能）并给出精确或不精确的故障信息，未使能时升级为 HardFault；CM0+ 没有 BusFault，总线错误直接进 HardFault。</p></details>
+<details><summary>6. 为什么 WDT_LOCK 要做成 2 位，并要求两次不同的写？</summary><p>防止程序跑飞时一次随机写入就解锁看门狗配置。两位必须分别被清除（写 1 清 bit0、写 2 清 bit1），一次写入不可能完成。</p></details>
+</div>
+
+<h2 id="sources">十七、来源与边界</h2>
+<ul class="source">
+<li>D2：Registers TRM 002-29852 Rev.*E——第 2 页 Register Permission；第 3 页 Software Access；第 4 页 Hardware Access；第 5 页 Core, Bus and Memory Access；第 6 页料号表；第 980 页 GPIO 寄存器汇总；第 997 页 GPIO_PRT_OUT；第 998 页 GPIO_PRT_OUT_CLR；第 1002 页 GPIO_PRT_INTR；第 1003 页 GPIO_PRT_INTR_MASK；第 1004 页 GPIO_PRT_INTR_MASKED；第 1005 页 GPIO_PRT_INTR_SET；第 1678 页 CLK_ILO0_CONFIG；第 1746 页 WDT_LOCK；第 731 页 CPUSS_CM4_PWR_CTL。</li>
+<li>D3：Architecture TRM 002-19314 Rev.*J——第 51 页保护违例与总线错误；第 58 页 PPU 属性与写缓冲注释；第 171 页 PERI_GR2_SL_CTL 误写警告；第 240 页时钟组开关；第 397 页 SCB 的 AHB-Lite 接口规则；第 567 页加密模块访问宽度。</li>
+<li>D1：Datasheet 002-28876 Rev.*J——Table 14 第 39 页（P2.1 在 64-LQFP 为第 6 脚）。</li>
+<li>Arm 架构：Cortex-M4 的 BusFault/MemManage/UsageFault 与精确/不精确总线错误、Cortex-M0+ 只有 HardFault、写缓冲行为——公开架构知识，具体章节号<span class="ev todo">待核实</span>。</li>
+<li>假想内容：课堂板 HB-1 的引脚分工与核分工、模拟寄存器 TP、算例中的时钟频率与周期数。HB-1 据一份真实原理图改写，不代表任何产品。</li>
+<li>待核实：保留位是否有全局写入约定；访问时钟未开启外设的总线行为；SBC 中断输出为脉冲还是保持；D2 第 2 页权限表的列对应（文本提取有错位）。</li>
+<li>边界：本篇没有任何实板写寄存器的操作步骤；锁、口令、保护相关寄存器只做原理讲解。</li>
+</ul>
+<div class="pager"><a href="m03.html">← 读寄存器表</a><a class="nx" href="m05.html">下一篇：引脚查找法 →</a></div></main></div></body></html>

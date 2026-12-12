@@ -1,0 +1,473 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="如何区分器件能力、固件功能和验证结论？"><title>p06 安全/HSM 与 OTA 的常见边界 | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="../chip/deep.css"><link rel="stylesheet" href="../ota/ota.css"><script src="p06.js" defer></script><script src="../ota/o02.js" defer></script><script src="../ota/o05.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script>  <link rel="stylesheet" href="../shared/v3-stage.css"/>
+</head>
+<body style="--acc:#72c8ff"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn">☰ 目录</label><a class="home hide-sm" href="index.html">实践卷目录</a><a class="home" href="../index.html">⌂ 总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell"><aside id="sidebar" aria-label="通用实践"><div class="vol-h">通用实践 · 6 章</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li><li><a href="p01.html"><span class="no">p01</span><span>开发资料怎么分工</span></a></li><li><a href="p02.html"><span class="no">p02</span><span>双核启动分析方法</span></a></li><li><a href="p03.html"><span class="no">p03</span><span>存储和镜像基础</span></a></li><li><a href="p04.html"><span class="no">p04</span><span>调试接口、符号与 SVD</span></a></li><li><a href="p05.html"><span class="no">p05</span><span>时钟、引脚和 CAN 的核对方法</span></a></li><li><a href="p06.html" class="active" aria-current="page"><span class="no">p06</span><span>安全/HSM 与 OTA 的常见边界</span></a></li></ol><div class="vol-nav"><a href="../minimum/index.html">最小系统</a><a href="../index.html#part-p">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">脱敏的通用实践 · p06</div>
+<h1>安全/HSM 与 OTA 的常见边界<br><em>能力、功能、配置、验证：一句话怎么说才不会说过头</em></h1>
+<p class="lede">产品评审会上有人问：“这颗芯片有 HSM、有安全启动、有双 bank，我们的 OTA 是不是就是安全的？”这个问题没法用“是”或“否”回答，因为“有”这个字在四种完全不同的意义上被使用：器件具备这种能力；所用固件或软件提供这种功能；这一次构建把它配置并写入了；在具体版本和条件下它被验证过。本篇给出一把四级的尺子，教你把别人的一句话拆成四级，并说清每一级需要什么证据、不能推出什么；然后用一个假想的升级事务和十个常见误判训练这种判断。</p>
+<div class="notice"><strong>证据范围与边界：</strong>器件事实摘自 CYT2BL Datasheet（D1，002-28876 Rev.*J）、Registers TRM（D2，002-29852 Rev.*E）和 Body Entry Architecture TRM（D3，002-19314 Rev.*J），标 <span class="ev ds">原厂手册</span>；密码服务栈的接口规则按 AUTOSAR CP R22-11 的 Csm、CryIf、Crypto Driver 规范核对。课堂板 HB-1 是据一份真实原理图改写的假想板卡，标 <span class="ev board">假想板卡</span>；事务、状态、测试矩阵全部是本站构造的教学模型，标 <span class="ev hyp">假想示例</span>，不对应任何真实系统。<strong>本篇只讲原理与风险，不描述任何实际的更新机制、分区、状态机、签名或密钥管理方式，也不提供生命周期迁移、eFuse 烧写、保护设置、擦写解锁等不可逆操作的任何可执行步骤；不连接硬件。</strong></div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#why">场景：一句“支持安全 OTA”在说什么</a></li>
+<li><a href="#ladder">四级阶梯：能力、功能、配置、验证</a></li>
+<li><a href="#cap">C1 器件能力：手册说了什么、没说什么</a></li>
+<li><a href="#fw">C2 固件与软件功能：谁提供、哪个版本</a></li>
+<li><a href="#cfg">C3 已配置：配置与映像能证明什么</a></li>
+<li><a href="#ver">C4 已验证：什么才算验证</a></li>
+<li><a href="#txn">把一次更新拆开：假想事务与声明矩阵</a></li>
+<li><a href="#myths">十个常见误判</a></li>
+<li><a href="#case">两条失败记录与一次断点推演</a></li>
+<li><a href="#lab">交互：能力—验证结论分级器</a></li>
+<li><a href="#ota-arch-uml">进阶实战：多节点 OTA UML 架构、三层套娃流式解包与两级异步排空</a></li>
+<li><a href="#lab-stream">交互动画 A：三层套娃流式解包切片机 &amp; BSC 回绕沙盒</a></li>
+<li><a href="#lab-triage">交互动画 B：5 大量产 OTA 事故排障沙盘 &amp; 8 断点掉电恢复表</a></li>
+<li><a href="#review">评审清单与措辞模板</a></li>
+<li><a href="#debug">追问表：对方一句话之后该问什么</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#sources">来源与边界</a></li>
+</ol></nav>
+
+
+
+
+
+<div class="v3-intro-banner" id="p06-secota-microscope-sec">
+  <span class="v3-badge">V3 显微镜标杆 · 大白话 → 芯片/工程级实战</span>
+  <h2>🔬 互动实验室：安全 / HSM 与 OTA 治理边界显微镜</h2>
+  <p>彻底区分“芯片硬件支持”与“实板台架已验收”，把 Flash 锁粒、$51 确认后切 Bank 与排空边界刻进骨髓，并联动下方三层解包沙盒！</p>
+</div>
+
+<div id="p06-secota-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🧪 实验 ① · p06 安全 / HSM 四层能力阶梯与 OTA 治理边界</h3>
+    <div class="v3-controls">
+      <select class="v3-select" id="v3p06-sc" aria-label="选择实战剧本">
+          <option value="ok">✅ 合规边界：分清 4 层能力阶梯 → 验签不占锁 → $51 确认后切 Bank</option>
+          <option value="lock_hold">💥 惨案 1：长达 2 秒的 HSM 验签期间死抱 Flash 锁，把 NvM/Fee 全卡死</option>
+          <option value="stub_as_hw">💥 惨案 2：把 PC 主机桩测试 PASS 说成实板已验证，上车遇 RWW/掉电变砖</option>
+          <option value="reset_early">💥 惨案 3：没等 $51 01 发出确认就抢先复位，诊断仪超时判刷写失败</option>
+      </select>
+      <button type="button" class="v3-btn primary" id="v3p06-auto">▶ 自动慢放安全OTA边界</button>
+      <button type="button" class="v3-btn" id="v3p06-next">⏭ 下一步</button>
+      <button type="button" class="v3-btn" id="v3p06-reset">↺ 重置</button>
+    </div>
+  </div>
+  <div class="v3-microscope-stage">
+    <svg class="v3-stage-svg" viewBox="0 0 680 185" role="img" aria-label="p06 安全 / HSM 四层能力阶梯与 OTA 治理边界">
+      <rect width="680" height="185" rx="10" fill="#0B131E"/>
+          <path id="w-p6-1" class="v3-wire" d="M 166 86 L 270 86" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="218" y="76" fill="#8FB0D0" font-size="10.5" text-anchor="middle">安全边界隔离</text>
+          <path id="w-p6-2" class="v3-wire" d="M 410 86 L 514 86" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="462" y="76" fill="#8FB0D0" font-size="10.5" text-anchor="middle">PASS→写 Seal</text>
+          <path id="w-p6-3" class="v3-wire" d="M 584 124 L 584 156 L 96 156 L 96 124" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="340" y="148" fill="#8FB0D0" font-size="10.5" text-anchor="middle">异常 DRAINING + 实板掉电验收</text>
+          <g id="b-p6-cap" class="v3-box"><rect x="26" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#2EC4B6" stroke-width="1.8"/><text x="96" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">4 层能力阶梯</text><text x="96" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">硬件≠配置≠已验</text></g>
+          <g id="b-p6-hsm" class="v3-box"><rect x="270" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#4CC9F0" stroke-width="1.8"/><text x="340" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">HSM 验签与锁粒</text><text x="340" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">验签不持 Flash 锁</text></g>
+          <g id="b-p6-ota" class="v3-box"><rect x="514" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#F7B801" stroke-width="1.8"/><text x="584" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">安全切换+台架验</text><text x="584" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">$51确认→切Bank→掉电</text></g>
+      <g id="v3p06-orb" class="v3-orb" style="opacity:0">
+        <rect x="-76" y="-14" width="152" height="28" rx="14" fill="#1B3B5A" stroke="#7DE8F8" stroke-width="1.6"/>
+        <text id="v3p06-orb-txt" x="0" y="4" fill="#E6F1FF" font-size="11" font-weight="700" text-anchor="middle">准备就绪</text>
+      </g>
+    </svg>
+    <small id="v3p06-svg-cap" class="v3-svg-caption">点击“自动慢放”或切换实战剧本，用显微镜透视关键信号与工程边界。</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="v3p06-m-cap"><small>能力边界</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3p06-m-hsm"><small>HSM 与锁</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3p06-m-ota"><small>切换与回退</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3p06-m-verdict"><small>证据等级</small><strong>—</strong></div>
+  </div>
+  <div id="v3p06-verdict" class="v3-verdict">提示：切换不同惨案剧本，直观对比合规做法与量产高频踩坑。</div>
+</div>
+
+<div id="p06-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🛡 实验 ② · 逐行工程审计器（合规做法 vs 血泪反例）</h3>
+    <div style="display:flex;gap:.4rem;flex-wrap:wrap">
+      <button type="button" class="v3-btn primary" data-audit-mode="good">✅ 合规标杆配置</button>
+      <button type="button" class="v3-btn danger" data-audit-mode="bad">💥 高危排雷反例</button>
+    </div>
+  </div>
+  <div class="v3-audit-grid">
+    <div class="v3-audit-list" data-audit-list></div>
+    <div class="v3-verdict" data-audit-detail>点击左侧任一行配置/代码，查看逐行工程裁决。</div>
+  </div>
+</div>
+
+<div class="v3-diagram-grid">
+  <figure class="v3-diagram-card">
+    <img src="diagrams/v3-p06-secota.svg" alt="p06 安全 / HSM 四层能力阶梯与 OTA 治理边界" loading="lazy">
+    <figcaption>
+      <span><strong>高清 PlantUML 图解：</strong>p06 安全 / HSM 四层能力阶梯与 OTA 治理边界</span>
+      <span class="v3-diagram-actions">
+        <button type="button" class="v3-btn primary" data-v3-zoom-src="diagrams/v3-p06-secota.svg" data-v3-zoom-title="p06 安全 / HSM 四层能力阶梯与 OTA 治理边界">🔍 180% 放大查看</button>
+        <a class="v3-btn" href="diagrams/v3-p06-secota.puml" download style="text-decoration:none">⬇ .puml 源码</a>
+      </span>
+    </figcaption>
+  </figure>
+</div>
+
+
+<h2 id="why">一、场景：一句“支持安全 OTA”在说什么</h2>
+<div class="ota-analogy">
+  <span class="tag">大白话先秒懂：一主带多从的车载 OTA 怎么不炸内存、不变砖？</span>
+  <p>一块车规域控板上通常有一颗主控 MCU（如 CYT2BL，SRAM 只有几百 KB）带着蓝牙、UWB、多个锚点从节点。1 MB 的升级包像<strong>俄罗斯套娃（L1 外壳 → L2 多芯片目录 → L3 各节点多段镜像）</strong>，根本塞不进主控 RAM！所以必须用<strong>“流式削甘蔗”</strong>：每收到 4 KB 就边拆边路由（遇到 4 个同类从节点就自动 1 对 4 扇出），遇到中途断电或取消，则必须走<strong>两级异步排空（ABORTING + DRAINING）</strong>等底层硬件彻底停手才开门迎接下一次升级！</p>
+</div>
+<p>设想你刚加入一个项目，需求文档里写着：“系统支持带安全启动的 OTA 升级，升级包经 HSM 校验。”三句话，每一句都可以被理解成四种不同强度的陈述。下面的对照表把它们摊开：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">说法</th><th scope="col">读成“能力”</th><th scope="col">读成“功能”</th><th scope="col">读成“已配置”</th><th scope="col">读成“已验证”</th></tr></thead><tbody>
+<tr><td>“支持安全启动”</td><td>芯片有这套机制（手册）</td><td>启动固件里有认证流程</td><td>这块板子的状态选择了它</td><td>篡改的应用被拒绝启动，有记录</td></tr>
+<tr><td>“经 HSM 校验”</td><td>订货码里含 HSM 选项</td><td>HSM 固件提供校验服务</td><td>应用侧配了这条服务路径</td><td>错误的升级包被判为失败</td></tr>
+<tr><td>“支持 OTA”</td><td>存储有双 bank 与读写同时进行</td><td>有写入、切换、确认的软件</td><td>布局与映射策略已写入映像</td><td>各断点掉电后都能恢复</td></tr>
+</tbody></table></div>
+<p>五个格子里，只有最右一列才是“系统真的这样工作”。需求文档、产品页、供应商宣传，常常把最左一列的话说成最右一列的意思。<strong>这并不一定是故意夸大，大多数时候只是语言习惯</strong>：“有”字太省力了。但工程上它造成的后果很具体：评审时放过本该有的验证，事故后才发现“其实只有第一列”。</p>
+<p>本篇的做法很简单：每听到一句“有……”，就在后面补问“哪一级”。能回答，就把话改写到准确的强度；回答不出，就记成“待证实”。这是一种沟通纪律，不需要任何工具。如果你刚读过 <a href="p05.html">p05</a>，会觉得眼熟：p05 把“证据”分成了五级用于排障，本篇把同样的思路用在“声明”上，只是尺子从“证据级别”换成了“声明强度”。</p>
+
+<h2 id="ladder">二、四级阶梯：能力、功能、配置、验证</h2>
+<figure class="diagram inline-svg" role="img" aria-label="四级阶梯：C1 器件能力，证据来自原厂手册；C2 固件与软件功能，证据来自固件发布说明、软件包与源码；C3 已配置，证据来自配置工程、生成物与映像；C4 已验证，证据来自带版本与条件的测试记录。每一级右侧给出可以说的话和不能说的话。">
+<svg viewBox="0 0 820 380" width="100%" xmlns="http://www.w3.org/2000/svg">
+<rect width="820" height="380" fill="#0d1726"/>
+<g font-size="13" fill="#e2eaf2">
+<text x="20" y="22" fill="#9bb3c9" font-size="12">级别与证据来源</text>
+<text x="470" y="22" fill="#9bb3c9" font-size="12">可以说 / 不能说</text>
+<rect x="20" y="300" width="400" height="60" rx="8" fill="rgba(242,193,139,.10)" stroke="#f2c18b"/><text x="36" y="324" font-size="15">C1 器件能力</text><text x="36" y="346" fill="#aabbd0">证据：Datasheet、TRM（E1 手册事实）</text>
+<text x="470" y="322">可以说：“该型号在手册所列条件下具备……”</text><text x="470" y="344" fill="#ff9f9f">不能说：“本系统使用了……”</text>
+<rect x="60" y="222" width="400" height="60" rx="8" fill="rgba(185,200,255,.10)" stroke="#b9c8ff"/><text x="76" y="246" font-size="15">C2 固件与软件功能</text><text x="76" y="268" fill="#aabbd0">证据：固件发布说明、软件包、源码（E2）</text>
+<text x="510" y="244">可以说：“所用固件版本 V 提供……”</text><text x="510" y="266" fill="#ff9f9f">不能说：“本构建已启用……”</text>
+<rect x="100" y="144" width="400" height="60" rx="8" fill="rgba(143,227,197,.10)" stroke="#8fe3c5"/><text x="116" y="168" font-size="15">C3 已配置</text><text x="116" y="190" fill="#aabbd0">证据：配置工程、生成物、映像（E3/E4）</text>
+<text x="550" y="166">可以说：“本构建选用并写入了……”</text><text x="550" y="188" fill="#ff9f9f">不能说：“运行时确实这样工作”</text>
+<rect x="140" y="66" width="400" height="60" rx="8" fill="rgba(112,213,208,.14)" stroke="#70d5d0"/><text x="156" y="90" font-size="15">C4 已验证</text><text x="156" y="112" fill="#aabbd0">证据：带版本与条件的测试记录（E5）</text>
+<text x="590" y="88">可以说：“在 V 与条件 Y 下观察到……”</text><text x="590" y="110" fill="#ff9f9f">不能说：“任何条件下都成立”</text>
+</g></svg>
+<figcaption>图 1：四级阶梯。每一级都以前一级为前提，但不能被前一级推出。简化图。证据级别 E1–E5 沿用 <a href="p05.html#ledger">p05</a> 的五级证据。</figcaption></figure>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">级别</th><th scope="col">回答的问题</th><th scope="col">典型证据</th><th scope="col">不能推出</th></tr></thead><tbody>
+<tr><td>C1 器件能力</td><td>这颗芯片在手册条件下能做什么？</td><td>Datasheet、Registers TRM、Architecture TRM 的原文；订货码字段</td><td>软件提供了它；这一块板子用了它；它被正确使用</td></tr>
+<tr><td>C2 固件与软件功能</td><td>所用的固件、软件包、驱动里有没有这项功能？</td><td>固件发布说明、软件包版本、源码、模块描述</td><td>这一次构建把它打开了；它在运行时被调用了</td></tr>
+<tr><td>C3 已配置</td><td>这一次构建的输入、生成物、映像里，是不是选用了它？</td><td>配置工程、生成的源、映像里的数据（E3/E4）</td><td>运行时它真的这样工作；条件改变后依然如此</td></tr>
+<tr><td>C4 已验证</td><td>在具体版本和条件下，观察到了什么？</td><td>带版本、条件、测试用例、结果的记录（E5）</td><td>其他版本、其他条件下也成立</td></tr>
+</tbody></table></div>
+<p>三点说明。第一，<strong>每一级都以前一级为前提，却不能被前一级推出</strong>：只有 C1 没有 C2，说明芯片能做但软件没做；有 C2 没有 C3，说明软件会做但这次没打开；有 C3 没有 C4，说明打开了但没验证过。第二，<strong>C4 是最脆弱的一级</strong>：它只对记录里的版本和条件成立，换一次编译、换一种工况，就要重新判断，不会自动继承。第三，四级对应 p05 里的证据级别：C1 来自 E1，C2 来自 E2，C3 来自 E3/E4，C4 来自 E5；本篇的价值在于把“证据级别”翻译成“可以说什么话”。</p>
+
+<h2 id="cap">三、C1 器件能力：手册说了什么、没说什么</h2>
+<p>C1 是最容易理解、也最容易被滥用的一级：手册白纸黑字写着“支持”。读 C1 要掌握一个习惯：<strong>每个“支持”后面都带着前提</strong>，前提可能是订货选项、生命周期状态、供电条件、工作模式，也可能是“由单独的固件提供”。下面把和安全、更新相关的几项能力逐条列出，每项都给出手册事实、常见误读和要升到 C3 还差什么。<span class="ev ds">原厂手册</span></p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">能力</th><th scope="col">手册事实（出处）</th><th scope="col">常见误读</th><th scope="col">要升到 C3 还差什么</th></tr></thead><tbody>
+<tr><td>eSHE / HSM</td><td>Datasheet 表 1（第 9 页）写的是 “eSHE/HSM: By separate firmware”；订货码的硬件选项字段决定带不带（表 60/61，第 206–207 页）；特性页脚注：加密引擎特性只在部分料号提供（第 1 页）</td><td>“型号带 HSM，所以密码服务已经可用”</td><td>HSM 固件的存在与版本；应用侧服务路径的配置；密钥已就位（本站不涉及）</td></tr>
+<tr><td>加密引擎</td><td>Datasheet §3.1.6（第 12 页）列出算法族；Architecture TRM §27（第 566 页）：在安全系统实现中，加密引擎只能由安全主机 CM0+ 访问，其他主机经 IPC 发系统调用请求；大部分操作由 CM0+ 经 IPC 发起（第 568 页）</td><td>“硬件有 AES，应用里直接调”</td><td>CM4 侧的 IPC 客户端驱动；CM0+ 侧的服务；两侧的通道与权限</td></tr>
+<tr><td>安全启动</td><td>生命周期 SECURE 与 SECURE_WITH_DEBUG 下，启动时认证 Flash boot 与应用；ROM boot 是信任根，比较预存哈希，不一致进入 DEAD（TRM §11.3.3，第 165 页；§14.1，第 197 页）；认证耗时：64 KB 应用做 RSA-2048 认证最大 5000 µs（Datasheet SID81B，第 147 页）</td><td>“芯片有安全启动，所以每块板子启动时都在认证”</td><td>生命周期状态确实处于安全阶段（不可逆，本站不讨论怎么达到）；映像带有符合要求的认证数据</td></tr>
+<tr><td>生命周期</td><td>由 eFuse 记录，只能单向前进；上电后由启动代码算出一个易失的保护状态（TRM §11.3.1，第 164 页；表 13-1，第 195–196 页）</td><td>“开发板和量产板的行为一样”</td><td>确认当前板子处于哪个阶段；不同阶段的调试、编程、认证行为不同</td></tr>
+<tr><td>最大器件安全</td><td>启用最大器件安全时，所有编程、调试和测试接口都被禁用（Datasheet §2.1，第 11 页）</td><td>“上了安全就能再调试”</td><td>生产与返修流程在这种状态下还能不能工作，需要提前确认</td></tr>
+<tr><td>双 bank 与读写同时进行</td><td>Code Flash 双 bank 下每半 2080 KB；映射 A/B 只改变读视图，不改变编程路径（TRM §8.2.4.1，第 137 页；Datasheet 表 6–11，第 22 页）</td><td>“有双 bank，所以升级失败可以自动回到旧版本”</td><td>切换时机、条件、确认与回退的软件；版本防回退策略（c16）</td></tr>
+<tr><td>ECC</td><td>Flash 与 SRAM 的纠错与检测，针对存储位的翻转（c16 §ecc）</td><td>“有 ECC，所以数据是对的”</td><td>内容校验与来源认证，是另外两件事</td></tr>
+<tr><td>用户 eFuse</td><td>共 1024 位，其中 192 位给用户；只能由 0 变 1，不可擦除；读写经 ROM 系统调用，且在受控的生产环境中进行（Datasheet §3.3.9，第 18 页；TRM §33.6.1，第 707 页）</td><td>“拿它当小容量 Flash 用”</td><td>产线流程、权限、追溯（只能由原厂工具与受控流程完成）</td></tr>
+</tbody></table></div>
+<p>这张表里，“要升到 C3 还差什么”一列是评审时最实用的一列：它把“有这个能力”转成了一组具体的追问。比如“有安全启动”之后，应当追问两件事：这块板子的生命周期现在在哪个阶段？映像里的认证数据是谁、按什么要求生成的？两个问题回答不上来，这句话就只到 C1。<span class="ev todo">待核实</span> 64-LQFP 封装上 eFuse 编程的供电条件由哪路电源满足，手册要求的 VDDIO_1_EFP 在 64 脚封装上没有单独引出脚（c18），这类“封装相关”的前提尤其容易在讨论中被忽略。</p>
+<p>另一个关于 C1 的常见陷阱是<strong>把系列最大值当本型号</strong>。同一份 Datasheet 写的是整个系列，具体到 CYT2BL3CAS 的 64-LQFP，有的功能没有引出、有的料号没有这项选项。从手册里摘一句话进文档时，要把条件一并带上：型号字段、封装列、生命周期、模式。省掉条件的摘录，比没有摘录更危险，因为它看起来像事实。</p>
+
+<h2 id="fw">四、C2 固件与软件功能：谁提供、哪个版本</h2>
+<p>C2 回答的是：器件之外，<strong>所用的固件、驱动、软件包里有没有这项功能</strong>。这一级最容易被忽略，因为它夹在“手册”和“配置”之间，既不是硬件事实，也不是你自己写的东西。三个典型对象：</p>
+<ul>
+<li><strong>HSM 固件。</strong>Datasheet 说得很清楚，eSHE/HSM 是“由单独的固件提供”。它运行在 CM0+ 上，受保护上下文与保护单元隔离（<a href="../chip/c17.html#crypto">c17</a>）。固件提供哪些服务、能并行处理几个请求、完成通知在哪种上下文里发出，都由固件版本决定，同一颗芯片装不同版本的固件，服务清单可以不同。所以“这颗芯片支持某种算法”和“我们的固件支持某种算法”是两句话。<span class="ev todo">待核实</span> 固件版本与服务清单要查原厂的固件发布说明，本站没有。</li>
+<li><strong>标准软件栈。</strong>AUTOSAR 的 Csm、CryIf、Crypto Driver 只规定骨架：服务接口、作业与密钥元素的概念、同步与异步的行为。驱动对象数量、支持的原语、异步完成的通知上下文、密钥持久化的方式，都是供应商决定的（<a href="../autosar/a07.html#vendor">a07</a>）。同一个工程里常常并存“硬件驱动”和“软件驱动”两套 Crypto Driver，各自预配置不同的原语，读配置时要逐个作业核对，不能因为 API 名字里有 Crypto，就推断发生了硬件运算。</li>
+<li><strong>引导与更新软件。</strong>应用级的接收、验证、切换、确认逻辑，是软件而不是硬件。芯片提供双 bank 与读写同时进行，只是给软件提供了“可以这样做”的材料；谁来选启动目标、谁来确认新版本、失败后回到哪里，全是软件和流程要回答的问题（<a href="../chip/c16.html#ota">c16 OTA</a>）。</li>
+</ul>
+<p>C2 的证据有三种来源：<strong>发布说明与手册</strong>（这个版本说它提供什么，属于“说法”）；<strong>源码或软件包内容</strong>（代码里确实有，属于 E2）；<strong>运行得到的版本信息</strong>（目标上跑的固件版本，属于 E5）。其中前两种只能证明“存在”，第三种才能证明“目标上的就是它”。接手项目时一个很实用的习惯，是把“所用固件版本”写进每一份评审记录的第一行：它的变化会让所有下游结论失效。</p>
+<p>C2 里还有一个值得单独拿出来说的细节，就是<strong>异步</strong>。R22-11 的 Csm 对异步作业的规定是：请求返回时，只把必要的信息交给了下层，作业完成之后才调用配置的回调（SWS_Csm_00036、SWS_Csm_00039）。也就是说“请求已接受”与“作业已完成”是两件事。这一点在升级流程里后果严重：如果软件在校验请求返回后、完成通知还没到之前，就把候选镜像标成“可启动”，而校验后来失败了，这个提前发布的状态就与真实结果矛盾了。<span class="ev ds">原厂手册</span> 回调在什么上下文里执行，规范没有统一规定，所以应用回调要按“可能在中断上下文里执行”来写；这一项属于 C2 的供应商差异（a07 §sync）。</p>
+
+<h2 id="cfg">五、C3 已配置：配置与映像能证明什么</h2>
+<p>C3 的核心问题是：<strong>这一次构建的输入、生成物和映像里，是不是选用并写入了这项功能？</strong>它依赖的证据是 E3（配置工程）和 E4（生成物、映像），处理好这一级需要两个动作：对上和对新。</p>
+<p><strong>对上：</strong>配置工程里的选项、生成的配置结构、最终映像里的数据，三者要互相一致。常见的不一致有：配置里选了某个安全选项，但生成物里没有对应的常量；生成物里有，映像里被链接脚本丢掉了；映像里有，但与启动软件期望的位置、格式对不上。每一对都要单独检查，不能靠“应该一样”。<strong>对新：</strong>三者的时间要一致，不能是上一次构建的残留（p05 里“生成物过期”的例子在这里同样适用）。</p>
+<p>C3 还有一个特别的陷阱：<strong>配置里看到密钥引用，不等于看到了密钥。</strong>标准里密钥由一个或多个密钥元素组成，应用侧配置里出现的是密钥的编号和元素的引用；真正的密钥材料存在受保护的存储中，应用可读的地址空间里从来没有（<a href="../autosar/a07.html#key">a07 密钥与密钥元素</a>、c17）。把“配置里有这个引用”读成“系统里有这把密钥”，是 C3 误判里最常见的一种；而“能从配置里读出密钥”则是严重的安全事故信号，不应该在任何正常设计里发生。</p>
+<p>另一方面，C3 与生命周期之间有天然的不对称：这块板子的生命周期阶段是由一次不可逆的操作决定的，不是配置工程里的一个选项。你可以在配置工程里“选择安全启动”，却改变不了板子当前的生命周期；两者不一致时，系统的行为由板子的实际状态决定。所以 C3 的结论里必须写明“这块板子”处于哪个阶段，而不是只写工程里选了什么。<span class="ev todo">待核实</span> 不同阶段的具体行为差异按 Architecture TRM 与原厂文档核对。</p>
+
+<h2 id="ver">六、C4 已验证：什么才算验证</h2>
+<p>C4 说的是：在具体版本和条件下，<strong>观察到了什么</strong>。它是唯一能说“系统真的这样工作”的一级，门槛也最高。一个合格的验证记录至少包含六项：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">项</th><th scope="col">写什么</th><th scope="col">缺了会怎样</th></tr></thead><tbody>
+<tr><td>对象与版本</td><td>被验证的软件、固件版本，板子的状态</td><td>换一次编译后无法判断结论是否仍然有效</td></tr>
+<tr><td>条件</td><td>温度、供电、负载、总线状态、台架设置</td><td>“在台架上通过”被当成“在任何条件下通过”</td></tr>
+<tr><td>用例</td><td>输入、预期结果、触发方式</td><td>别人无法重复</td></tr>
+<tr><td>正向与负向</td><td>正确输入应当通过；<strong>错误输入应当被拒绝</strong></td><td>只验证了“能工作”，没有验证“不该工作时拒绝”</td></tr>
+<tr><td>结果证据</td><td>日志、读数、记录的位置</td><td>结论停留在口头上</td></tr>
+<tr><td>适用范围声明</td><td>这些结论覆盖什么、不覆盖什么</td><td>被无意识地外推</td></tr>
+</tbody></table></div>
+<p>其中最容易被省略的是第四项的<strong>负向</strong>。对安全功能来说，“正确的升级包被接受”几乎没有价值，真正有价值的是“被篡改的升级包被拒绝”“版本更低的包被拒绝”“中途掉电后系统仍然处在一个已批准的状态”。如果记录里没有任何一条“应该被拒绝，结果被拒绝了”，那么这个验证就只证明了系统“愿意工作”，没有证明它“知道什么时候不该工作”。</p>
+<p>此外，<strong>一次成功不能覆盖掉电、复位和失败回退</strong>。验证里至少要把这几类场景分别记录：正常链路、候选被拒、掉电或复位恢复、合法降级策略。任何涉及实板、保护或生命周期的操作，都由授权的验证流程处理，不在本站范围内。</p>
+
+<h2 id="txn">七、把一次更新拆开：假想事务与声明矩阵</h2>
+<p>前面四级都是“对一句话”的拆法。更新这件事本身也值得拆开，因为很多“OTA 有问题”的说法，其实是在把几个不同的状态混为一谈。下面是一个<strong>假想事务</strong>，用六个状态描述一次升级的生命历程。它只用来画分析表，不指定任何地址、镜像头、引导实现、密钥设置或写入过程，也不对应任何真实系统。<span class="ev hyp">假想示例</span></p>
+<figure class="diagram inline-svg" role="img" aria-label="假想升级事务的六个状态：接收中、具备验证条件、验证通过、待试运行、试运行、确认。每个状态下方标出进入时应有的证据。失败时从各状态回到已批准的当前版本。">
+<svg viewBox="0 0 820 250" width="100%" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="p6b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#e2eaf2"/></marker></defs>
+<rect width="820" height="250" fill="#0d1726"/>
+<g font-size="12.5" fill="#e2eaf2" text-anchor="middle">
+<rect x="12" y="30" width="118" height="46" rx="8" fill="none" stroke="#70d5d0"/><text x="71" y="58">接收中</text>
+<rect x="148" y="30" width="118" height="46" rx="8" fill="none" stroke="#70d5d0"/><text x="207" y="58">具备验证条件</text>
+<rect x="284" y="30" width="118" height="46" rx="8" fill="none" stroke="#70d5d0"/><text x="343" y="58">验证通过</text>
+<rect x="420" y="30" width="118" height="46" rx="8" fill="none" stroke="#70d5d0"/><text x="479" y="58">待试运行</text>
+<rect x="556" y="30" width="118" height="46" rx="8" fill="none" stroke="#70d5d0"/><text x="615" y="58">试运行</text>
+<rect x="692" y="30" width="118" height="46" rx="8" fill="none" stroke="#8fe3c5"/><text x="751" y="58">确认</text>
+<path d="M130 53 H146" stroke="#e2eaf2" marker-end="url(#p6b)"/><path d="M266 53 H282" stroke="#e2eaf2" marker-end="url(#p6b)"/><path d="M402 53 H418" stroke="#e2eaf2" marker-end="url(#p6b)"/><path d="M538 53 H554" stroke="#e2eaf2" marker-end="url(#p6b)"/><path d="M674 53 H690" stroke="#e2eaf2" marker-end="url(#p6b)"/>
+<g fill="#aabbd0" font-size="11.5">
+<text x="71" y="98">数据可计数</text><text x="71" y="114">来源与格式已识别</text>
+<text x="207" y="98">区间齐全</text><text x="207" y="114">边界与格式检查完成</text>
+<text x="343" y="98">授权路径报告成功</text><text x="343" y="114">结果关联本次候选</text>
+<text x="479" y="98">启动选择已建立</text><text x="479" y="114">恢复方案已在</text>
+<text x="615" y="98">新软件确实在运行</text><text x="615" y="114">版本与健康观测匹配</text>
+<text x="751" y="98">健康测试完成</text><text x="751" y="114">状态可跨复位保持</text>
+</g>
+<rect x="12" y="150" width="798" height="40" rx="8" fill="rgba(255,159,159,.08)" stroke="#ff9f9f"/><text x="411" y="175" fill="#ffb3b3">任意状态中断或失败：保持已批准的当前版本，或进入预先定义的恢复路径（不得临时放宽启动规则）</text>
+<g fill="#9bb3c9" font-size="11.5"><text x="411" y="222">每个状态都要问：进入它的证据是什么？在它里面掉电或复位，重启后读到什么、据此做出什么决定？</text></g>
+</g></svg>
+<figcaption>图 2：假想升级事务的六个状态。简化图，是本站构造的教学模型，不对应任何真实系统。断点推演见 <a href="../chip/c16.html#ota">c16</a>。</figcaption></figure>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">状态</th><th scope="col">进入时应有的证据</th><th scope="col">中断时要问的问题</th></tr></thead><tbody>
+<tr><td>接收中</td><td>来源与预期格式由协议识别，收到数据可计数</td><td>掉电后会把半份数据误当成候选吗？</td></tr>
+<tr><td>具备验证条件</td><td>所需区间齐全，格式、边界与目标检查完成</td><td>复位后如何区分“齐全”与“只写了一半”？</td></tr>
+<tr><td>验证通过</td><td>授权验证路径报告成功，结果关联本次候选</td><td>复位或换候选后，旧的通过结果会被误用吗？</td></tr>
+<tr><td>待试运行</td><td>允许的启动选择依策略建立，已有恢复方案</td><td>启动条件没有满足时，能否回到批准的恢复路径？</td></tr>
+<tr><td>试运行</td><td>新软件确实已运行，版本和健康观测匹配</td><td>试运行中反复重启，是怎样处理并记录的？</td></tr>
+<tr><td>确认</td><td>规定的健康测试完成，接受状态能跨适用复位生效</td><td>掉电恢复后，能否辨认确认提交是否完整？</td></tr>
+</tbody></table></div>
+<p>“下载 100%，复位后还是旧版本”这类现象，就可以用这张表定位：<strong>找最早缺证据的那个状态</strong>。是接收阶段数据不齐？验证没有关联到本次候选？启动选择没有建立？还是试运行失败后进入了恢复？每个答案对应不同的责任人，而在“OTA 没成功”这个笼统的说法里，它们全被混在一起。</p>
+<h3>声明矩阵：常见说法拆成四级</h3>
+<p>把四级尺子与更新相关的几种常见说法对照，结果是一张评审时很好用的矩阵。每一行最后一列“常见只到哪一级”是经验判断：绝大多数项目在文档层面能做到 C1 和 C2，C3 要靠审查，C4 往往是缺口。<span class="ev hyp">假想示例</span></p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">说法</th><th scope="col">C1 能力</th><th scope="col">C2 功能</th><th scope="col">C3 已配置</th><th scope="col">C4 已验证</th><th scope="col">常见只到</th></tr></thead><tbody>
+<tr><td>“支持双 bank OTA”</td><td>双 bank 与读写同时进行（手册）</td><td>写入、切换、确认的软件</td><td>双 bank 模式与映射策略写入映像</td><td>各断点掉电与切换失败后都能恢复</td><td>C1</td></tr>
+<tr><td>“支持安全启动”</td><td>ROM 信任根与认证机制（手册）</td><td>启动固件与认证流程</td><td>板子处于相应生命周期，映像带认证数据</td><td>被篡改的应用被拒，失败行为有记录</td><td>C1</td></tr>
+<tr><td>“有 HSM”</td><td>订货选项含 HSM（手册）</td><td>HSM 固件版本与服务清单</td><td>应用侧服务路径与密钥引用已配置</td><td>正向与负向作业都做过</td><td>C1–C2</td></tr>
+<tr><td>“镜像已签名”</td><td>加密引擎支持相应算法</td><td>签名与校验的软件与流程</td><td>映像里带有签名数据</td><td>正确镜像通过、被改动的镜像被拒</td><td>C3</td></tr>
+<tr><td>“有回滚”</td><td>双 bank 在物理上保留了旧版本</td><td>确认、尝试计数、回退的软件</td><td>回退条件与阈值已配置</td><td>新版本故障注入下回到旧版本，并且不被防回退规则拒绝</td><td>C1</td></tr>
+<tr><td>“报文已认证”</td><td>硬件加速的 MAC 运算</td><td>通信认证模块与驱动</td><td>作业、密钥引用已配置</td><td>被篡改的报文被丢弃并记录</td><td>C2–C3</td></tr>
+</tbody></table></div>
+<p>表里“有回滚”这一行值得多说一句：<strong>回滚与防回退天然矛盾</strong>。防回退要求版本只能前进（常用做法是在只增不减的存储里记一个版本计数），回滚恰恰要回到较低的版本。要两者共存，系统必须清楚地定义：什么情况下允许回到较旧的已批准版本，由谁批准，计数怎样处理。这些是策略问题，芯片的双 bank 不会替你决定。</p>
+
+<h2 id="myths">八、十个常见误判</h2>
+<p>下面十条，都是“把低一级说成高一级”的变体。每一条给出它错在哪一级、该补什么证据。</p>
+<ol>
+<li><strong>“芯片有 HSM，所以系统启用了安全启动。”</strong>HSM 是 C1；安全启动是生命周期、启动固件和映像认证数据共同决定的，二者是独立的功能。</li>
+<li><strong>“有双 bank，所以有回滚。”</strong>双 bank 只提供“旧版本还在”的物理可能；回滚需要确认、尝试计数、回退条件的软件（C2）并被验证过（C4）；还要与防回退策略协调。</li>
+<li><strong>“ECC 没报错，所以数据是对的。”</strong>ECC 检测存储位的翻转，不检测“写进去的就是错的内容”（c16）。</li>
+<li><strong>“校验和通过，所以来源可信。”</strong>校验和与哈希说明内容与某个参考值一致；如果参考值与内容来自同一个不可信的来源，它无法发现篡改。只有签名验证才说明内容来自持有私钥的一方；而验证用的公钥或其摘要，本身要由信任根保护。</li>
+<li><strong>“配置里能看到密钥引用，所以密钥在系统里。”</strong>引用是编号，不是材料（C3 的陷阱）。</li>
+<li><strong>“下载成功、写入成功、验证成功是一回事。”</strong>它们是三个状态；还有“已切换”“已确认”。每一对之间都可以掉电。</li>
+<li><strong>“在台架上跑通一次，就是验证了。”</strong>一次成功覆盖不了掉电、复位和失败回退；没有负向用例的验证，只证明了“愿意工作”。</li>
+<li><strong>“开发板上行为正常，量产板也一样。”</strong>生命周期不同，调试、编程、认证行为不同；“最大器件安全”会关闭所有外部接口（Datasheet §2.1）。开发状态的结论不能搬到量产状态。</li>
+<li><strong>“固件版本升级后，原来的验证结论仍然有效。”</strong>C4 只对记录里的版本有效，版本变化后要重新判断；供应商发布说明里没提的行为变化，同样可能影响结论。</li>
+<li><strong>“供应商说支持，所以我们这个版本支持。”</strong>“支持”是 C1/C2 的说法；你用的版本、选的变体、开的选项，决定它是否到 C3。</li>
+</ol>
+
+<h2 id="case">九、两条失败记录与一次断点推演</h2>
+<h3>记录一：“传输完成”和“验证失败”同时出现</h3>
+<p>设想一份虚构的台架记录里有两行：“候选传输完成”“验证失败”。这两个结果可以同时成立，因为前者描述传输状态，后者是授权验证路径对候选内容得出的结论。随后要查的是：候选身份与验证结果有没有正确关联；软件是否把这次拒绝记录下来，并维持了已批准的状态；而不是统计“传输成功率”来声称安装通过。<span class="ev hyp">假想示例</span> 用四级尺子看：这条记录给出的是对某个版本、某个条件的 C4 观察，它既没有说明验证路径是否可靠，也没有说明失败后系统有没有回到安全状态。</p>
+<h3>记录二：一次心跳不等于确认</h3>
+<p>候选验证通过，复位后曾出现一次新版本的心跳，但随后系统进入了已批准的恢复路径。这个现象证明了“候选获准”和“试运行”的某些环节发生过，没有证明“确认”事务成功。给试运行的健康条件逐条建立指标（服务可用性、超时、重启次数），每一项写清楚需要哪些输入、结果代表什么、由谁收集。具体的阈值应来自应用安全、可靠性和产品需求，不由芯片有没有双 bank、算法跑多快决定。</p>
+<p>顺带区分三个词：<strong>错误</strong>是工作已得出否定结论；<strong>拒绝</strong>是按规则不接受；<strong>超时</strong>只说明观察者没有在约定的窗口里看到终态，后台是否仍然在运行，要查所用接口的约定，不能默认取消的同一时刻所有执行实体都已停止访问内存。</p>
+<h3>断点推演：掉电发生在不同的地方</h3>
+<p>用假想事务的状态标签做一次纸面推演。设有两个逻辑槽：槽 X 是当前运行的已批准版本，槽 Y 接收候选。下面只用状态推理，不对应任何真实地址或协议。<span class="ev hyp">假想示例</span></p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">断点</th><th scope="col">此时的真实状态</th><th scope="col">重启后可读到的证据</th><th scope="col">据此应做的决定</th><th scope="col">证据来自</th></tr></thead><tbody>
+<tr><td>Y 擦除或写入到一半</td><td>Y 的内容未知</td><td>Y 的“完成标记”不存在或不完整</td><td>继续从 X 启动；不得因为 Y 头部看起来像合法镜像就选择它</td><td>软件写入的状态记录</td></tr>
+<tr><td>Y 写完、尚未验证</td><td>Y 的内容可能正确也可能不正确</td><td>“验证通过”标记不存在</td><td>重新验证或重新写入；验证结果必须持久记录，而这个记录本身的写入也可能被打断</td><td>软件记录 + 验证结果</td></tr>
+<tr><td>Y 已验证、已切换、首次运行未确认</td><td>新版本正在试运行</td><td>复位原因；“已切换未确认”的状态记录；尝试计数</td><td>满足系统定义的健康条件才确认；条件不满足、超时或反复重启就回到 X；在这一步之前绝不擦掉 X</td><td>硬件的复位原因 + 软件的持久状态</td></tr>
+</tbody></table></div>
+<p>三行里有一条共同的规律：<strong>能被可靠读到的证据，要么是硬件自己记录的（复位原因、故障计数），要么是软件在掉电前已经持久写入的；而“易失的内存里记着”不算证据。</strong>如果试运行确认只记录在易失 RAM 里，系统重启后分不清“尚未确认”还是“确认之后复位丢了记录”，这就是一个设计缺陷。纸面答案需要指出持久状态的语义、允许的恢复结果和可证实的事务边界，不能仅仅建议“把等待时间拉长”。</p>
+
+<h2 id="lab">十、交互：能力—验证结论分级器</h2>
+<p>选一个常见的说法，勾选你手上已经有的证据，工具会告诉你<strong>这句话最多能说到哪一级</strong>，缺什么，并给出一句准确强度的措辞。四级是逐级往上的：只有当前一级的条目全部勾上，才算到达下一级。工具不连接任何设备，只做纸面推演。<span class="ev hyp">假想示例</span></p>
+<div class="lab" id="p06-lab">
+<div class="lab-row"><label for="p06-claim">说法</label><select id="p06-claim"></select>
+<label for="p06-ver">版本 / 条件（选填，会写进措辞）</label><input id="p06-ver" size="26" placeholder="如：固件 V、映像 X、台架条件 Y"></div>
+<div id="p06-items"></div>
+<div class="lab-row"><button type="button" id="p06-run">判定</button><button type="button" id="p06-reset">清空勾选</button></div>
+<output id="p06-out" class="lab-out" aria-live="polite">选择说法，勾选已有证据，然后点“判定”。</output>
+</div>
+<noscript><p class="notice">纸面版：对每个说法，依次问四组问题。C1：手册的原文页与前提条件是否都写明了？C2：所用固件或软件包的版本与发布说明是否确认包含这项功能？C3：本构建的配置、生成物、映像三者是否一致且为同一次构建？C4：是否有带版本、条件、用例、正向与负向结果的记录？某一组有一项没做到，说法最多只能写到前一级；四组都做到，才可以写“已验证”，并且仍然要写明适用的版本和条件。</p></noscript>
+<p>分级器背后的规则只有两条：<strong>逐级累积</strong>，上一级没有满足，下一级的勾选不算；<strong>措辞随级别降档</strong>，每一级对应一种可以写进文档的句式，到不了 C4 就不能写“已验证”。</p>
+
+<h2 id="ota-arch-uml">进阶实战：多节点 OTA UML 架构、三层套娃流式解包与两级异步排空</h2>
+<p>有了前面的 C1–C4 四级验证阶梯，怎么把“一台主控带着多个片外无线/传感节点升级”做成经得起 C4 实板验证的工程架构？下面是一套完整的教学脱敏架构模型 <span class="ev hyp">假想示例</span>：</p>
+
+<figure class="diagram inline-svg" role="img" aria-label="多节点 OTA 7 模块 UML 组件架构图：DcmAdapter 解耦 Dcm 与业务，SM 与 TransferGuard 管状态机与 BSC 防跳号，DownloadRouter 调 PkgParser 做 L1/L2/L3 流式解包并按目标节点扇出，JobRunner 按计划串行执行准备/验签/激活步骤，最底层经统一节点表驱动主控双 Bank 与多从节点">
+<svg viewBox="0 0 880 310" xmlns="http://www.w3.org/2000/svg">
+  <defs><marker id="p6cA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#70d5d0"/></marker></defs>
+  <rect width="880" height="310" fill="#0d1726" rx="8"/>
+  <g font-size="11.5" fill="#e6f0f8">
+    <rect x="24" y="24" width="166" height="58" rx="8" fill="#1b2c44" stroke="#b9c8ff" stroke-width="1.6"/>
+    <text x="107" y="47" text-anchor="middle" font-weight="700">«adapter» DcmAdapter</text>
+    <text x="107" y="66" text-anchor="middle" font-size="10" fill="#c7d5f5">隔离 Dcm / NRC 0x78 / 取消</text>
+
+    <rect x="234" y="24" width="212" height="58" rx="8" fill="#173a3c" stroke="#3ddbd9" stroke-width="2"/>
+    <text x="340" y="47" text-anchor="middle" font-weight="700" fill="#9ff5f0">«controller» StateMachine</text>
+    <text x="340" y="66" text-anchor="middle" font-size="10" fill="#c7e6e4">9 主态 + 3 下载子态 + 激活门禁</text>
+
+    <rect x="490" y="24" width="174" height="58" rx="8" fill="#2c241b" stroke="#f2c18b" stroke-width="1.6"/>
+    <text x="577" y="47" text-anchor="middle" font-weight="700" fill="#ffe1bd">«guard» TransferGuard</text>
+    <text x="577" y="66" text-anchor="middle" font-size="10" fill="#e8cfa8">BSC 回绕 · 重传幂等 · 防跳号</text>
+
+    <rect x="706" y="24" width="150" height="58" rx="8" fill="#1f2f45" stroke="#8fe3c5" stroke-width="1.6"/>
+    <text x="781" y="47" text-anchor="middle" font-weight="700" fill="#d5f9ea">«plan» JobRunner</text>
+    <text x="781" y="66" text-anchor="middle" font-size="10" fill="#bde3d4">顺序编排 · 3 种错误策略</text>
+
+    <rect x="136" y="132" width="244" height="62" rx="8" fill="#153545" stroke="#72c8ff" stroke-width="1.8"/>
+    <text x="258" y="156" text-anchor="middle" font-weight="700" fill="#b4e2ff">«router» DownloadRouter (DR)</text>
+    <text x="258" y="176" text-anchor="middle" font-size="10" fill="#c3dcf0">单播路由 / 1 对 4 顺序扇出 + driving 防递归</text>
+
+    <rect x="434" y="132" width="218" height="62" rx="8" fill="#1d2f2b" stroke="#8fe3c5" stroke-width="1.8"/>
+    <text x="543" y="156" text-anchor="middle" font-weight="700" fill="#c8f7e4">«parser» PkgParser</text>
+    <text x="543" y="176" text-anchor="middle" font-size="10" fill="#b7ded0">L1→L2→L3 流式解包 · 过滤 0xFF 填充</text>
+
+    <rect x="70" y="236" width="740" height="52" rx="8" fill="#142336" stroke="#70d5d0" stroke-width="1.8"/>
+    <text x="440" y="258" text-anchor="middle" font-weight="700" fill="#a8f5f0">«interface» NodeTable（统一 7 接口 + Cancel：Prepare / Start / Write / End / Verify / Activate / Reset / Cancel）</text>
+    <text x="440" y="276" text-anchor="middle" font-size="10.5" fill="#9fb5ca">节点 0: 主控双 Bank (CYT2BL)   |   节点 1: BLE 协处理器   |   节点 2: UWB 主节点   |   节点 3..6: 4 个锚点从节点</text>
+
+    <line x1="190" y1="53" x2="232" y2="53" stroke="#70d5d0" stroke-width="1.6" marker-end="url(#p6cA)"/>
+    <line x1="446" y1="53" x2="488" y2="53" stroke="#70d5d0" stroke-width="1.6" marker-end="url(#p6cA)"/>
+    <line x1="340" y1="82" x2="280" y2="130" stroke="#70d5d0" stroke-width="1.6" marker-end="url(#p6cA)"/>
+    <line x1="380" y1="163" x2="432" y2="163" stroke="#70d5d0" stroke-width="1.6" marker-end="url(#p6cA)"/>
+    <line x1="781" y1="82" x2="781" y2="234" stroke="#70d5d0" stroke-width="1.6" marker-end="url(#p6cA)"/>
+    <line x1="258" y1="194" x2="258" y2="234" stroke="#70d5d0" stroke-width="1.6" marker-end="url(#p6cA)"/>
+  </g>
+</svg>
+<figcaption>图 3：多节点车载 OTA 7 模块 UML 组件架构图 <span class="ev hyp">假想示例</span>。每层各司其职：上层换诊断协议只改 Adapter，新增从节点只需往 NodeTable 注册一条记录，主状态机一行不用动。</figcaption>
+</figure>
+
+<figure class="diagram inline-svg" role="img" aria-label="两级异步排空 UML 时序图：Dcm 触发 DCM_CANCEL 后，SM 进入 ABORTING 并下发 Cancel，同时对期间闯入的新 FF00 回复 NRC 0x21；主控驱动进入 DRAINING 等待底层 Flash 和 HSM 空闲后再释放 Flash 锁并回报 ABORT_DONE，最后 SM 回到 IDLE">
+<svg viewBox="0 0 880 250" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="p6qA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#70d5d0"/></marker>
+    <marker id="p6qE" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#ff9f9f"/></marker>
+    <marker id="p6qW" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#f2c18b"/></marker>
+  </defs>
+  <rect width="880" height="250" fill="#0d1726" rx="8"/>
+  <g font-size="11" fill="#e6f0f8">
+    <rect x="28" y="14" width="128" height="28" rx="6" fill="#183049" stroke="#72c8ff"/><text x="92" y="32" text-anchor="middle" font-weight="700">诊断仪 / Dcm</text>
+    <rect x="242" y="14" width="166" height="28" rx="6" fill="#3a1922" stroke="#ff9f9f"/><text x="325" y="32" text-anchor="middle" font-weight="700">SM (ABORTING)</text>
+    <rect x="492" y="14" width="176" height="28" rx="6" fill="#2c241b" stroke="#f2c18b"/><text x="580" y="32" text-anchor="middle" font-weight="700">主控驱动 (DRAINING)</text>
+    <rect x="728" y="14" width="128" height="28" rx="6" fill="#14293d" stroke="#70d5d0"/><text x="792" y="32" text-anchor="middle" font-weight="700">CFls / HSM 硬件</text>
+    <g stroke="#2a405d" stroke-dasharray="4 4">
+      <line x1="92" y1="42" x2="92" y2="236"/><line x1="325" y1="42" x2="325" y2="236"/>
+      <line x1="580" y1="42" x2="580" y2="236"/><line x1="792" y1="42" x2="792" y2="236"/>
+    </g>
+    <line x1="92" y1="68" x2="323" y2="68" stroke="#ff9f9f" stroke-width="1.8" marker-end="url(#p6qE)"/><text x="208" y="61" text-anchor="middle" fill="#ffd2d2">DCM_CANCEL（禁止再写响应！）</text>
+    <line x1="325" y1="96" x2="578" y2="96" stroke="#f2c18b" stroke-width="1.6" marker-end="url(#p6qW)"/><text x="452" y="89" text-anchor="middle" fill="#ffe1bd">Cancel() → 进 DRAINING 排空</text>
+    <line x1="92" y1="126" x2="323" y2="126" stroke="#ff9f9f" stroke-width="1.6" marker-end="url(#p6qE)"/><text x="208" y="119" text-anchor="middle" fill="#ff9f9f">此时新来 FF00（抢跑重刷！）</text>
+    <line x1="325" y1="148" x2="94" y2="148" stroke="#ff9f9f" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#p6qE)"/><text x="208" y="142" text-anchor="middle" fill="#ffd2d2">立拒 NRC 0x21 (busyRepeatRequest)</text>
+    <line x1="792" y1="176" x2="582" y2="176" stroke="#70d5d0" stroke-width="1.6" marker-end="url(#p6qA)"/><text x="687" y="169" text-anchor="middle" fill="#8fe3c5">CFls + HSM 彻底 IDLE</text>
+    <line x1="580" y1="204" x2="327" y2="204" stroke="#70d5d0" stroke-width="1.8" marker-end="url(#p6qA)"/><text x="452" y="197" text-anchor="middle" fill="#a8f5f0">释 Flash 锁 + ABORT_DONE → SM 回 IDLE</text>
+  </g>
+</svg>
+<figcaption>图 4：两级异步排空 UML 时序图 <span class="ev hyp">假想示例</span>。若在硬件尚未停手时立刻回到 <code>IDLE</code>，迟到的旧回调会在下一次刷写中途突然冒出来，直接把新会话毒杀！</figcaption>
+</figure>
+
+<h2 id="lab-stream">交互动画 A：三层套娃流式解包切片机 &amp; BSC 回绕沙盒</h2>
+<section class="lab ota-lab" id="p06-lab-o02" aria-labelledby="p06-lab-o02-h">
+  <h3 id="p06-lab-o02-h">交互动画实验室 A：流式解包切片机 &amp; BSC 0xFE→0xFF→0x00 回绕沙盒</h3>
+  <p>亲手切碎 3 层嵌套升级包（L1 外壳 → L2 多芯片目录 → L3 多段镜像 + <code>0xFF</code> 填充过滤）：试试切到 <strong>“模式 B：魔鬼小块（26 B 专切包头）”</strong> 观察半截包头如何被缓冲拼接，或点 <strong>“⚡ 篡改 0xFF 填充”</strong> 触发 <code>NRC 0x31</code> 拦停！</p>
+  <div class="ota-ctrl">
+    <button type="button" id="o2-m-norm" class="pri active">模式 A：常规大块（80 B/块）</button>
+    <button type="button" id="o2-m-evil" class="warn">模式 B：魔鬼小块（26 B 专切包头!）</button>
+    <button type="button" id="o2-m-wrap" class="pri">模式 C：从 BSC=0xFE 起步演练回绕</button>
+    <button type="button" id="o2-feed" class="pri">送入下一块 $36 ▶</button>
+    <button type="button" id="o2-dup">↻ 重传上一块</button>
+    <button type="button" id="o2-badpad" class="bad">⚡ 篡改 0xFF 填充</button>
+    <button type="button" id="o2-reset">⟲ 重新开始</button>
+    <span class="ota-pos" id="o2-pos">已消费 0 / 240 B</span>
+  </div>
+  <div class="byte-strip" id="o2-strip" aria-label="三层升级包字节切片可视化"></div>
+  <div class="ota-badges" id="o2-kv"></div>
+  <div class="ota-explain" id="o2-note" aria-live="polite"></div>
+  <div class="ota-log" id="o2-log" aria-label="流式解包逐项输出日志"></div>
+</section>
+
+<h2 id="lab-triage">交互动画 B：5 大量产 OTA 事故排障沙盘 &amp; 8 断点掉电恢复表</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>掉电时刻</th><th>非活动 Bank 状态</th><th>重启后谁运行？</th><th>会不会变砖？</th></tr></thead><tbody>
+<tr><td>1. <code>FF00</code> 擦除中途断电</td><td>半擦半旧，无有效封印</td><td>原活动 Bank</td><td><strong style="color:#8fe3c5">安全！</strong>下次重发 <code>FF00</code> 全擦重来</td></tr>
+<tr><td>2. <code>$36</code> 写首页后断电</td><td>已跳过 16 B 封印槽</td><td>原活动 Bank</td><td><strong style="color:#8fe3c5">安全！</strong>无封印绝不误启</td></tr>
+<tr><td>3. <code>$36</code> 写第 142 块断电</td><td>半份镜像，无封印</td><td>原活动 Bank</td><td><strong style="color:#8fe3c5">安全！</strong>不留半成品隐患</td></tr>
+<tr><td>4. <code>FF01</code> 验签中途断电</td><td>未落印</td><td>原活动 Bank</td><td><strong style="color:#8fe3c5">安全！</strong></td></tr>
+<tr><td>5. 落印完但未切 Bank 断电</td><td>新 Bank 有效，但映射仍是旧 Bank</td><td>原活动 Bank</td><td><strong style="color:#8fe3c5">安全！</strong>旧系统照跑</td></tr>
+<tr><td>6. <code>$51 01</code> 发出后未切 Bank 断电</td><td>未翻转映射</td><td>原活动 Bank</td><td><strong style="color:#8fe3c5">安全！</strong>读版本可知未切换</td></tr>
+<tr><td>7. 切 Bank 原子操作超时</td><td>查实时标记 → <code>SwitchBankRevert</code></td><td>原活动 Bank</td><td><strong style="color:#8fe3c5">安全！</strong>后悔药兜底</td></tr>
+<tr><td>8. 切 Bank 成功已硬复位</td><td>新 Bank 经安全启动接管</td><td>新 Bank v2.0</td><td><strong style="color:#8fe3c5">升级成功！</strong></td></tr>
+</tbody></table></div>
+
+<section class="lab ota-lab" id="p06-lab-o05" aria-labelledby="p06-lab-o05-h">
+  <h3 id="p06-lab-o05-h">交互动画实验室 B：5 大量产 OTA 事故排障沙盘（像首席专家一样破案！）</h3>
+  <p>逐个点击下方 5 个经典量产 OTA 故障现场，根据案情线索做出正确根因诊断与修复方案，看你能否一口气 <strong>5/5 通关</strong>！</p>
+  <div class="ota-ctrl">
+    <button type="button" id="o5-c0" class="bad active">案1：迟到回调毒杀新升级</button>
+    <button type="button" id="o5-c1" class="warn">案2：第142块拔电瓶</button>
+    <button type="button" id="o5-c2" class="warn">案3：NRC 0x78 触顶取消</button>
+    <button type="button" id="o5-c3" class="bad">案4：擦除饿死 SBC 看门狗</button>
+    <button type="button" id="o5-c4" class="warn">案5：验签拖垮全车 NvM</button>
+    <span class="ota-pos" id="o5-score">破案进度：0 / 5</span>
+  </div>
+  <div class="ota-badges" id="o5-kv"></div>
+  <div class="ota-log" id="o5-log" aria-label="故障现场抓包与日志证据"></div>
+  <div class="ota-ctrl" id="o5-choices" style="margin-top:12px"></div>
+  <div class="ota-explain" id="o5-note" aria-live="polite"></div>
+</section>
+
+<h2 id="review">十一、评审清单与措辞模板</h2>
+<p>下面的清单可以贴进评审记录。它只要求回答“哪一级”，不要求任何敏感信息。</p>
+<ol>
+<li>被评的说法写成一句话了吗？里面的“支持”“有”“已”分别指哪一级？</li>
+<li>C1：手册里的原文页和前提条件（型号字段、封装列、生命周期、模式）都写明了吗？</li>
+<li>C2：所用固件与软件包的版本是什么？发布说明里是否确认包含这项功能？</li>
+<li>C3：配置工程、生成物、映像三者是同一次构建吗？有没有把“选项被选中”当成“功能被启用”？</li>
+<li>C3：这块板子当前的生命周期与保护状态是什么？与配置工程里选的一致吗？</li>
+<li>C4：验证记录里有版本、条件、用例吗？有没有至少一条“应该被拒绝而被拒绝了”的负向用例？</li>
+<li>C4：掉电与复位恢复覆盖了哪些断点？每个断点重启后读到的证据是什么？</li>
+<li>结论的适用范围写了吗？版本变化后由谁重新判断？</li>
+<li>密钥相关内容有没有出现在文档、日志或配置截图里？公开材料中不应出现。</li>
+<li>所有涉及生命周期、保护、eFuse、擦写的操作，是否都由授权的流程与原厂工具完成？</li>
+</ol>
+<p>措辞也有规范。下面四档对应四级，各给一个“坏例子”和一个“好例子”：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">级别</th><th scope="col">句式</th><th scope="col">坏例子</th><th scope="col">好例子</th></tr></thead><tbody>
+<tr><td>C1</td><td>“手册（版本）列出该型号在〔条件〕下具备〔能力〕。”</td><td>“我们的芯片有安全启动。”</td><td>“Architecture TRM Rev.*J 描述了安全阶段下对 Flash boot 与应用的认证机制；是否用于本系统待确认。”</td></tr>
+<tr><td>C2</td><td>“所用〔固件/软件〕版本 V 提供〔功能〕。”</td><td>“HSM 能做签名校验。”</td><td>“发布说明 V 列出签名校验服务；本构建是否启用待确认。”</td></tr>
+<tr><td>C3</td><td>“本构建（版本/校验值）的配置选用并写入了〔功能〕。”</td><td>“已启用安全启动。”</td><td>“本构建的配置与映像中带有认证数据且前后一致；板子的生命周期状态待确认，运行验证待完成。”</td></tr>
+<tr><td>C4</td><td>“在〔版本〕、〔条件〕下，对〔用例集〕观察到〔结果〕。”</td><td>“OTA 已验证。”</td><td>“在固件 V、台架条件 Y 下，正向 3 例通过，负向 2 例被拒绝，掉电断点 4 个中 4 个恢复；其他版本与条件未验证。”</td></tr>
+</tbody></table></div>
+
+<h2 id="debug">十二、追问表：对方一句话之后该问什么</h2>
+<p>接手别人的项目或评审供应商材料时，对方的话往往只给出一个级别。下面按常见说法给出第一条追问和这条追问想区分的两种可能。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">对方说</th><th scope="col">第一条追问</th><th scope="col">想区分</th></tr></thead><tbody>
+<tr><td>“芯片支持……”</td><td>手册哪一页？前提条件是什么？</td><td>C1 与“摘录时丢了条件”</td></tr>
+<tr><td>“固件/软件支持……”</td><td>版本号？发布说明在哪？</td><td>C2 与“只是供应商宣传”</td></tr>
+<tr><td>“已经配好了”</td><td>配置、生成物、映像是同一次构建吗？</td><td>C3 与“工程里选了但没生成”</td></tr>
+<tr><td>“测过了”</td><td>哪个版本、什么条件、有没有被拒绝的用例？</td><td>C4 与“演示通过一次”</td></tr>
+<tr><td>“下载 100%，复位后还是旧版本”</td><td>候选完整、验证、启动选择、试运行、确认五个事件里，最早缺证据的是哪一个？</td><td>是哪个状态没有到达，而不是“OTA 坏了”</td></tr>
+<tr><td>“校验通过”</td><td>是 ECC、哈希还是签名？参考值从哪来？</td><td>存储完整性、内容一致、来源可信</td></tr>
+<tr><td>“密钥已配置”</td><td>配置里是引用还是材料？谁在受保护存储里？</td><td>C3 的引用与真实的密钥对象</td></tr>
+<tr><td>“量产也是这样”</td><td>量产板的生命周期状态与开发板一致吗？</td><td>开发状态结论被外推</td></tr>
+</tbody></table></div>
+
+<h2 id="quiz">十三、自测</h2>
+<div class="quiz">
+<details><summary>1. “芯片有 HSM，所以我们的 OTA 是安全的。”这句话错在哪几级？</summary><p>“有 HSM”最多是 C1（订货选项）或 C2（固件提供）；“OTA 是安全的”是 C4 的结论，需要升级事务在掉电、篡改、回滚各场景下的验证记录，也需要 C3 级别的配置与板子状态。把 C1 说成 C4，是典型的过度外推。</p></details>
+<details><summary>2. 配置工程里“选择了安全启动”，能不能说这块板子在做安全启动？</summary><p>不能。生命周期阶段由一次不可逆操作决定，不是配置选项；板子的实际状态与配置工程不一致时，行为由板子的实际状态决定。这个说法最多到 C3，而且要写明“板子的状态待确认”。</p></details>
+<details><summary>3. 为什么异步作业“请求返回 E_OK”不能当作“作业完成”？</summary><p>R22-11 的 Csm 对异步作业只把必要信息交给下层，完成后才调用配置的回调（SWS_Csm_00036、00039）。如果在请求返回时就把候选镜像标成可启动，校验后来失败了，这个状态就与真实结果矛盾。应当等待完成结果并核查终态，再进入后续步骤。</p></details>
+<details><summary>4. 某次验证只记录了“正确升级包被接受”，缺什么？</summary><p>负向用例：被篡改的包、较低版本的包被拒绝；掉电或复位在各个状态下的恢复；失败后保持已批准状态的证据。没有这些，只能说系统“愿意工作”，说不出“知道什么时候不该工作”。</p></details>
+<details><summary>5. 双 bank 能提供回滚吗？回滚和防回退为什么会矛盾？</summary><p>双 bank 只提供“旧版本还在”的物理可能，回滚还需要确认、尝试计数和回退条件的软件。防回退要求版本只能前进，回滚恰恰要回到较低的已批准版本，二者要共存必须由策略明确定义何时、由谁允许回到旧版本。</p></details>
+<details><summary>6. 为什么试运行确认只记录在易失 RAM 里是设计缺陷？</summary><p>重启后无法区分“尚未确认”与“确认后复位丢了记录”。可靠的证据只有硬件自己记录的（复位原因等）和软件已经持久写入的两类；确认这种需要跨复位的结论，必须落在持久状态里，并有能识别“写到一半”的方式。</p></details>
+</div>
+
+<h2 id="sources">十四、来源与边界</h2>
+<p class="source"><strong>原厂资料：</strong>CYT2BL Datasheet 002-28876 Rev.*J：特性页（第 1 页）、表 1（第 9 页）、§2.1（第 11 页）、§3.1.6（第 12 页）、§3.3.9（第 18 页）、表 6–11（第 22 页）、SID80A/80B/81A/81B（第 146–147 页）、订货信息表 59–61（第 203–207 页）；Registers TRM 002-29852 Rev.*E：CPUSS_PROTECTION 状态转换规则（第 755 页）；Body Entry Architecture TRM 002-19314 Rev.*J：§8.2.4.1（第 137 页）、§11.3.1/11.3.3（第 164–165 页）、§13.2.1 与表 13-1（第 195–196 页）、§14.1（第 197 页）、§27（第 566–568 页）、§33.6.1（第 707 页）。各项细节整理见本站 <a href="../chip/c16.html">c16 Flash 与 OTA</a>、<a href="../chip/c17.html">c17 安全与保护</a>、<a href="../chip/c18.html">c18 其他资源与 eFuse</a>。</p>
+<p class="source"><strong>AUTOSAR CP R22-11：</strong>Csm（异步作业 SWS_Csm_00036、SWS_Csm_00039）、CryIf、Crypto Driver 的规则整理见 <a href="../autosar/a07.html">a07 密码与 HSM</a>；存储栈与监督链见 <a href="../autosar/a05.html">a05</a>。</p>
+<p class="source"><strong>相关章节：</strong><a href="../chip/c03.html">c03 内存和地址空间</a> · <a href="../minimum/s01.html">s01 启动流程</a> · <a href="p05.html">p05 核对方法与证据级别</a>。</p>
+<p class="source">本篇属于“可手工推导的示意”：假想事务、六个状态、断点推演、声明矩阵、测试矩阵全部是本站构造的教学模型（<span class="ev hyp">假想示例</span>），不对应任何真实系统；课堂板 HB-1 来自原理图改写（<span class="ev board">假想板卡</span>）；未做实板或升级操作。<span class="ev todo">待核实</span>项：HSM 固件的版本与服务清单；不同生命周期阶段下启动、调试、认证行为的具体差异；64-LQFP 封装上 eFuse 编程的供电条件；所用供应商 Crypto Driver 的完成通知上下文；Architecture TRM 中保护单元最小粒度的描述存在前后不一致（见 c17）。</p>
+<div class="tipbox" hidden><strong>延伸专题 · 交互动画版：</strong>想进一步演练多节点 OTA 全链路（三层流式解包、1 对 4 扇出防递归、8 个生死断电点与 5 大量产事故排障沙盘）？进入第 7 卷 <a href="../ota/index.html">车载 OTA 与双 Bank 刷写专题（o00–o05）</a>。</div>
+<div class="pager"><a href="p05.html">← 时钟、引脚和 CAN 的核对方法</a><a class="nx" href="index.html">实践卷目录 →</a></div>
+<section class="v4-bench-check" id="v4-bench-p06" data-check-key="p06">
+  <h3><span class="v4-badge">工位核对清单</span> p06 量产交付与故障沙盘工位清单</h3>
+  <p class="v4-lead">边点板边打勾（进度自动保存在当前浏览器，支持离线工位复核）：</p>
+  <ul class="v4-check-list">
+    <li><input type="checkbox" id="v4chk-p06-1"><label for="v4chk-p06-1">【全工况压测】高低温 + 欠压/过压 + 抛负载 + 满负载总线并发运行，零非预期复位、零 Bus-Off。</label></li>
+    <li><input type="checkbox" id="v4chk-p06-2"><label for="v4chk-p06-2">【静态与覆盖审计】核对栈峰值使用率 ≤ 75%、CPU 负载峰值 ≤ 70%、关键 ISR 最坏执行时间留足裕量。</label></li>
+    <li><input type="checkbox" id="v4chk-p06-3"><label for="v4chk-p06-3">【安全封口复核】核对正式量产包的 SWD 保护策略、安全启动签名链与熔丝配置（不可逆操作双人签核）。</label></li>
+    <li><input type="checkbox" id="v4chk-p06-4"><label for="v4chk-p06-4">【黑匣子可回溯】确认异常复位后可通过 UDS / Backup Reg 读出复位原因、故障码与版本号。</label></li>
+    <li><input type="checkbox" id="v4chk-p06-5"><label for="v4chk-p06-5">【脱敏与版本归档】归档源码 Tag、编译器哈希、MAP/HEX/S19 与测试报告，确保十年后仍可原样复现。</label></li>
+  </ul>
+  <div class="v4-check-bar"><span class="v4-check-stat">工位已核对：0 / 5</span><button type="button" class="v4-check-reset">清空本页勾选</button></div>
+</section>
+
+</main></div><script src="../shared/v3-stage.js" defer></script>
+<script src="wave5-prac-v3.js" defer></script>
+</body></html>

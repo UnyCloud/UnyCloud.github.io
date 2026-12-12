@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>4.4 去耦与 PDN：目标阻抗、谐振、224 阵列 | 第四篇 · 设计与计算 | i.MX6ULL 学习手册</title>
+<meta name="description" content="从目标阻抗算起，讲电容频域模型、ESL 谐振、反谐振、安装电感，并用本板 CORE 第 2/3 页的 224 阵列解释去耦电容到底怎么排。">
+<link rel="stylesheet" href="../../assets/style.css">
+<link rel="stylesheet" href="../../assets/book.css">
+<link rel="stylesheet" href="../../assets/mobile.css">
+</head><body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+  <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+  <div class="spacer"></div>
+  <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home" href="../../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+
+<div class="shell">
+  <aside id="sidebar"><div class="vol-h">第四篇 · 设计与计算</div><ol id="sideList"></ol><div class="vol-nav" id="volNav"></div></aside>
+  <main class="doc book">
+    <div class="ch-meta"><span class="lv">第四篇 · 计算</span><span class="sep">/</span>第 4 章<span class="sep">/</span>约 65 分钟</div>
+    <h1>去耦与 PDN：目标阻抗、谐振、224 阵列</h1>
+    <p class="lede">「每个电源脚配一颗 100nF」是口诀，不是设计。<b>为什么是 100nF 而不是 1µF？为什么本板用 224（0.22µF）？并联会不会反谐振？</b>这一章把 PDN 当成一个阻抗问题来算，最后落到本板 CORE 第 2/3 页那 30 多颗电容的真实排布。</p>
+
+    <figure class="fig sch">
+      <div class="scroller"><img src="../../assets/img/sch/core_p2_caps.png" alt="CORE 第 2 页 SoC 电源球与去耦阵列"></div>
+      <figcaption>CORE 第 2 页裁切：VDD_ARM_CAP 用 224 + 22µF，VDD_SOC_CAP 用 224 阵列 + 22µF，VDD_HIGH_CAP/VDD_SNVS_CAP 也同样成对。这颗 224（0.22µF）不是随手选的，见 4.4.3。</figcaption>
+    </figure>
+
+    <div class="goals">
+      <h4>读完这一章，你应该能</h4>
+      <ol>
+        <li>用 Z=ΔV/ΔI 算出本板 1.35V 域的目标阻抗</li>
+        <li>画出单个电容的 |Z|–f 曲线，说出 ESR 平台与 ESL 上升段</li>
+        <li>解释 0402/0.22µF 的自谐振频率，以及为什么高频段只认「小容值」</li>
+        <li>识别两种容值并联后的反谐振峰，知道怎么用 ESR 或磁珠压下去</li>
+        <li>算安装电感（走线 + 过孔），判断「电容放得远」等于没放</li>
+        <li>看懂本板 17×224 + 2×22µF 的排布逻辑</li>
+      </ol>
+    </div>
+
+    <h2><span class="n">4.4.1</span>为什么要去耦：电流不是从电源来的</h2>
+    <p>SoC 内核在 1ns 内从 0.3A 跳到 1.0A，di/dt = 700A/µs。即使电源平面阻抗只有 10mΩ，也会产生 7mV 跌落；而真正的限制是<b>电感</b>：从 DCDC 输出到芯片的路径有 10nH，ΔV = L·di/dt = 10n×0.7A/ns = <b>7V</b>——完全不可能。</p>
+    <p>所以高频电流必须由<b>芯片附近的电容</b>提供：电容在 ns 级时间内放电，把 di/dt 的路径长度缩到毫米级。去耦电容不是「滤波」，是「本地电池」。</p>
+
+    <h2><span class="n">4.4.2</span>目标阻抗：唯一的设计指标</h2>
+    <p style="text-align:center">Z<sub>target</sub> = ΔV<sub>allowed</sub>/ΔI<sub>step</sub></p>
+    <p>本板 1.35V 域允许 ±5%（67.5mV），最坏阶跃 1A ⇒ Z<sub>target</sub> = <b>67.5 mΩ</b>。这个阻抗必须在<b>整个关注频段</b>（通常 1kHz–100MHz）都低于目标。</p>
+    <p>3.3V 域允许 ±5%（165mV），阶跃 0.5A ⇒ Z<sub>target</sub>=<b>330 mΩ</b>，宽松得多。这就是为什么 3.3V 域的电容排布没那么讲究。</p>
+    <p>注意：Z<sub>target</sub> 是<b>频域</sub>指标。要在全频段压住，只能靠「电容 + 平面 + 封装」三级协同。</p>
+
+    <h2><span class="n">4.4.3</span>单颗电容的 |Z|–f 曲线</h2>
+    <p>真实电容是 C + ESR + ESL 串联：</p>
+    <p style="text-align:center">Z(f) = ESR + j(2πfL − 1/(2πfC))</p>
+    <p>三个特征点：</p>
+    <ol>
+      <li><b>低频段</b>：|Z|≈1/(2πfC)，随频率下降（容性）</li>
+      <li><b>自谐振 f<sub>0</sub>=1/(2π√(LC))</b>：|Z| 最小，等于 ESR</li>
+      <li><b>高频段</b>：|Z|≈2πfL，随频率上升（感性，电容「失效」）</li>
+    </ol>
+    <p>算几颗本板实际用的：</p>
+    <table>
+      <thead><tr><th>封装/容值</th><th>C</th><th>ESL</th><th>f<sub>0</sub></th><th>ESR</th><th>高频失效点</th></tr></thead>
+      <tbody>
+        <tr><td class="nm">0402 100nF</td><td>0.1µF</td><td>0.5nH</td><td>22.5MHz</td><td>30mΩ</td><td>&gt;50MHz</td></tr>
+        <tr><td class="nm">0402 224</td><td>0.22µF</td><td>0.5nH</td><td>15.2MHz</td><td>20mΩ</td><td>&gt;40MHz</td></tr>
+        <tr><td class="nm">0603 1µF</td><td>1µF</td><td>0.8nH</td><td>5.6MHz</td><td>10mΩ</td><td>&gt;20MHz</td></tr>
+        <tr><td class="nm">0805 22µF</td><td>22µF</td><td>1.2nH</td><td>0.98MHz</td><td>3mΩ</td><td>&gt;8MHz</td></tr>
+      </tbody>
+    </table>
+    <p><b>为什么本板用 224 而不是 100nF</b>：224 在同样封装下容值翻倍，低频阻抗更低，自谐振只从 22.5MHz 降到 15MHz，而 DDR/SoC 的主要噪声能量在 1–20MHz（开关电源 + 内核跳变）。用 224 相当于把「有用频段」整体压低阻抗，代价是 40MHz 以上略差——那一段由封装内电容和平面兜底。</p>
+    <p>反过来，<b>100nF 在高频段并不比 224 好</b>：两者 ESL 相同（同封装），高频都变成电感。真正决定 100MHz 以上的是<b>封装内的硅电容</b>（几分之一个 nH），板级电容无能为力。</p>
+
+    <h2><span class="n">4.4.4</span>反谐振：并联不一定更好</h2>
+    <p>把 22µF（ESL 1.2nH）与 224（ESL 0.5nH）并联，会在两者之间出现一个<b>并联谐振峰</b>：</p>
+    <p style="text-align:center">f<sub>anti</sub> ≈ 1/(2π√(L<sub>大</sub>·C<sub>小</sub>)) = 1/(2π√(1.2n×0.22µ)) ≈ <b>9.8 MHz</b></p>
+    <p>在这个频率上，大电容呈感性、小电容呈容性，两者并联反而变成一个「高阻」LC 并联回路，|Z| 可能从 3mΩ 冲到 50mΩ 以上——<b>恰好落在 DDR 时钟与内核噪声频段</b>。</p>
+    <p>三种压法：</p>
+    <ul>
+      <li><b>靠 ESR 阻尼</b>：把大电容选 ESR 稍大的型号（如 5–10mΩ），Q 值降低，峰变矮。这也是为什么板上不全是「超低 ESR」电容。</li>
+      <li><b>多值分散</b>：不要 22µF + 0.22µF 两档硬拼，中间补 1µF/4.7µF，让峰彼此错开、互相填平。</li>
+      <li><b>磁珠隔离</b>：在不同域之间串磁珠（本板 L3 220R、L4 120R 用在网口电源），把谐振「关」在局部。</li>
+    </ul>
+    <p>本板 DDR 域用「17 颗 224 + 2 颗 22µF」，就是把 224 铺满、只用少量 22µF 打底，峰值靠数量与 ESR 压住。</p>
+
+    <h2><span class="n">4.4.5</span>安装电感：放远了等于没放</h2>
+    <p>电容的 <b>ESL 由封装决定，但回路电感由布局决定</b>。经验值：</p>
+    <table>
+      <thead><tr><th>路径</th><th>电感</th></tr></thead>
+      <tbody>
+        <tr><td class="nm">1mm 宽 0.2mm 厚走线，1mm 长</td><td>约 1nH</td></tr>
+        <tr><td class="nm">0.3mm 过孔（板厚 1.6mm）</td><td>约 0.5–0.8nH</td></tr>
+        <tr><td class="nm">电容到电源脚 5mm 走线</td><td>约 5nH</td></tr>
+      </tbody>
+    </table>
+    <p>5nH 在 100MHz 时阻抗 = 2π×100M×5n = <b>3.1Ω</b>，比电容本身高两个数量级——这颗电容等于没装。</p>
+    <p>规则：<b>去耦电容到电源脚的总回路电感 ≤ 1nH</b>，即走线 ≤1mm、过孔 ≤1 个，且电源与地过孔成对放置（电流一进一出，互感抵消）。本板 CORE 的 224 都紧贴 BGA 焊盘，就是这个道理。</p>
+
+    <h2><span class="n">4.4.6</span>本板 PDN 三层结构</h2>
+    <table>
+      <thead><tr><th>层级</th><th>元件</th><th>负责频段</th></tr></thead>
+      <tbody>
+        <tr><td class="nm">第一层</td><td>DCDC 输出 22µF/470µF</td><td>1kHz–1MHz，储能与环路稳定</td></tr>
+        <tr><td class="nm">第二层</td><td>板级 224/1µF 阵列</td><td>1–50MHz，本地瞬态</td></tr>
+        <tr><td class="nm">第三层</td><td>封装内电容 + 电源/地平面</td><td>50MHz–1GHz</td></tr>
+      </tbody>
+    </table>
+    <p>平面为什么重要：两层铜（间距 0.1mm）构成的平板电容 C = ε·A/d，10cm² 面积约 1nF，且 ESL 极低。它是 100MHz 以上唯一的「低阻抗通路」。所以叠层设计（第五篇）会专门讲「电源地平面紧邻」。</p>
+
+    <div class="demo">
+      <div class="dh"><b>PDN 目标阻抗 / 电容数量计算器</b><span>给定电压、允许跌落、阶跃电流与频段，算 Z<sub>target</sub> 与所需并联电容数</span></div>
+      <div class="db">
+        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px">
+          <div><div class="lbl">电压 <b id="vv">1.35</b> V</div><input id="v" class="r" type="range" min="0.8" max="5" step="0.05" value="1.35"></div>
+          <div><div class="lbl">允许跌落 <b id="pv">5</b> %</div><input id="p" class="r" type="range" min="1" max="10" step="1" value="5"></div>
+          <div><div class="lbl">阶跃电流 <b id="iv">1.0</b> A</div><input id="i" class="r" type="range" min="0.1" max="3" step="0.1" value="1"></div>
+          <div><div class="lbl">关注频率 <b id="fv">10</b> MHz</div><input id="f" class="r" type="range" min="1" max="100" step="1" value="10"></div>
+          <div><div class="lbl">单颗容值 <b id="cv">0.22</b> µF</div><input id="c" class="r" type="range" min="0.01" max="22" step="0.01" value="0.22"></div>
+          <div><div class="lbl">单颗 ESR <b id="ev">20</b> mΩ</div><input id="e" class="r" type="range" min="1" max="100" step="1" value="20"></div>
+        </div>
+        <div id="pdnOut" style="margin-top:12px;padding:14px 16px;border-radius:12px;border:1px solid rgba(95,241,239,.3);background:rgba(95,241,239,.06);font-size:13.5px;line-height:2;color:#cfdcf7"></div>
+      </div>
+    </div>
+
+    <h3>练习</h3>
+    <details class="quiz"><summary>1. 1.35V、±5%、1A 阶跃，Z<sub>target</sub> 是多少？</summary><div class="ans">0.0675V/1A=67.5mΩ。</div></details>
+    <details class="quiz"><summary>2. 0402 0.22µF、ESL 0.5nH 的自谐振频率？</summary><div class="ans">f=1/(2π√(0.5n×0.22µ))≈15.2MHz。</div></details>
+    <details class="quiz"><summary>3. 为什么高频段换更小容值没用？</summary><div class="ans">同封装 ESL 相同，高频都呈感性，|Z|=2πfL 与容值无关。</div></details>
+    <details class="quiz"><summary>4. 22µF 与 0.22µF 并联的反谐振大概在多少？</summary><div class="ans">约 9.8MHz，落在 DDR/内核噪声频段，需 ESR 或中间容值压峰。</div></details>
+    <details class="quiz"><summary>5. 电容离电源脚 5mm，100MHz 时阻抗多少？</summary><div class="ans">5nH×2π×100M≈3.1Ω，基本失效。</div></details>
+    <details class="quiz"><summary>6. 本板 DDR 域为什么用 17 颗 224 而不是 17 颗 100nF？</summary><div class="ans">224 低频阻抗更低，自谐振仍在 15MHz，刚好覆盖主要噪声频段。</div></details>
+    <details class="quiz"><summary>7. 平面电容为什么能管 100MHz 以上？</summary><div class="ans">面积大、间距小，C 约 nF 级且 ESL 极低，是高频唯一低阻通路。</div></details>
+
+    <div class="ch-nav">
+      <a href="c03.html"><span>上一篇</span><b>← 4.3 LDO 热设计</b></a>
+      <a class="nx" id="chNavNext" href="c05.html"><span>下一章</span><b>4.5 上下拉与终端取值 →</b></a>
+    </div>
+  </main>
+</div>
+
+<script src="../../assets/parts.js"></script>
+<script src="../../assets/part.js"></script>
+<script>
+renderPart('p4','c04.html');
+(function(){
+  function calc(){
+    var v=+document.getElementById('v').value, pct=+document.getElementById('p').value;
+    var i=+document.getElementById('i').value, f=+document.getElementById('f').value*1e6;
+    var c=+document.getElementById('c').value*1e-6, esr=+document.getElementById('e').value/1000;
+    var dv=v*pct/100, zt=dv/i;
+    var zc=1/(2*Math.PI*f*c);
+    var n=Math.ceil(zc/zt);
+    document.getElementById('vv').textContent=v.toFixed(2);
+    document.getElementById('pv').textContent=pct;
+    document.getElementById('iv').textContent=i.toFixed(1);
+    document.getElementById('fv').textContent=(f/1e6).toFixed(0);
+    document.getElementById('cv').textContent=(c*1e6).toFixed(2);
+    document.getElementById('ev').textContent=(esr*1000).toFixed(0);
+    document.getElementById('pdnOut').innerHTML=
+      '允许跌落 ΔV = '+ (dv*1000).toFixed(1) +' mV ⇒ Z<sub>target</sub> = <b style="color:#5ff1ef">'+ (zt*1000).toFixed(1) +' mΩ</b><br>'+
+      '单颗在 '+(f/1e6).toFixed(0)+'MHz 的容性阻抗 = '+(zc*1000).toFixed(1)+' mΩ（ESR '+(esr*1000).toFixed(0)+'mΩ）<br>'+
+      '理论上至少需要 <b style="color:#5ff1ef">'+ n +' 颗</b> 并联（不含反谐振与安装电感影响，实际取 1.5 倍 ≈ '+(Math.ceil(n*1.5))+' 颗）';
+  }
+  ['v','p','i','f','c','e'].forEach(function(id){document.getElementById(id).addEventListener('input',calc)});
+  calc();
+})();
+</script>
+<style>
+.demo .lbl{font-size:12px;color:#9fb0c7}
+.demo .r{width:100%;accent-color:#5ff1ef}
+</style>
+</body>
+</html>
+

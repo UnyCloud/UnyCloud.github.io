@@ -1,0 +1,38 @@
+@startuml
+!include _style.puml
+skinparam participantPadding 10
+skinparam maxMessageSize 220
+title VZC-1 端到端 PDU 路由链与十六进制帧流（变体 B · CAN-FD 64B）
+
+participant "Master\n(CANape)" as M
+participant "MCAL Can\n(MCMCAN)" as CAN
+participant "CanIf + EcuC\n(+可选 PduR)" as CANIF
+participant "Xcp 核心\n(CPU1)" as XCP
+
+== 下行 Rx：CONNECT (0xFF) 从物理帧到协议状态机 ==
+M -> CAN : CAN-FD 0x7A0, DLC=8\n[FF 00 00 00 00 00 00 00]
+CAN -> CANIF : CanIf_RxIndication(\nHrh_Xcp0, Id=0x7A0)
+note over CANIF
+  CanIfRxPduCfg:
+  0x7A0->RxPduId=0, 64B(EcuC)
+  UL=XCP (或经 PduR)
+end note
+CANIF -> XCP : Xcp_CanIfRxIndication(\nPdu=0, [FF 00...], Len=8)
+XCP -> XCP : 查门控 ENABLE -> 解析 0xFF\n转 CONNECTED，组 8B RES
+
+== 上行 Tx：RES 应答与 TxConfirmation 释放状态机 ==
+XCP -> CANIF : CanIf_Transmit(TxPdu=0,\n[FF 0D 80 40 40 00 01 01])
+note over XCP
+  0xFF=RES | 0x0D=CAL|DAQ|STIM
+  0x80=LE+AG1+OPT | 0x40=CTO(64)
+  0x0040=DTO(64) | 置 TX_BUSY=1
+end note
+CANIF -> CAN : TxPdu=0 -> 0x7A1 (FD)\nCan_Write(Hth_Xcp0)
+CAN -> M : CAN-FD 0x7A1, DLC=8\n[FF 0D 80 40 40 00 01 01]
+CAN -> CANIF : CAN TX 完成中断
+CANIF -> XCP : Xcp_CanIfTxConfirmation(\nTxPdu=0, result=E_OK)
+note over XCP
+  收到 TxConf -> 清 TX_BUSY=0
+  漏配回调则第 2 帧永久卡死!
+end note
+@enduml

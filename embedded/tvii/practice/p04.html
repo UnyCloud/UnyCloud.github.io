@@ -1,0 +1,432 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="目标核、连接接口、程序符号和寄存器描述如何配合？"><title>p04 调试接口、符号与 SVD | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="../chip/deep.css"><script src="p04.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script>  <link rel="stylesheet" href="../shared/v3-stage.css"/>
+</head>
+<body style="--acc:#72c8ff"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn">☰ 目录</label><a class="home hide-sm" href="index.html">实践卷目录</a><a class="home" href="../index.html">⌂ 总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell"><aside id="sidebar" aria-label="通用实践"><div class="vol-h">通用实践 · 6 章</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li><li><a href="p01.html"><span class="no">p01</span><span>开发资料怎么分工</span></a></li><li><a href="p02.html"><span class="no">p02</span><span>双核启动分析方法</span></a></li><li><a href="p03.html"><span class="no">p03</span><span>存储和镜像基础</span></a></li><li><a href="p04.html" class="active" aria-current="page"><span class="no">p04</span><span>调试接口、符号与 SVD</span></a></li><li><a href="p05.html"><span class="no">p05</span><span>时钟、引脚和 CAN 的核对方法</span></a></li><li><a href="p06.html"><span class="no">p06</span><span>安全/HSM 与 OTA 的常见边界</span></a></li></ol><div class="vol-nav"><a href="../minimum/index.html">最小系统</a><a href="../index.html#part-p">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">脱敏的通用实践 · p04</div><h1>调试接口、符号与 SVD：你看到的每一个数，从哪来，能信几分</h1>
+<p class="lede">调试器的窗口里写着变量名、寄存器名、位域名和一个个漂亮的数字，很容易让人觉得“看到的就是芯片里的真相”。其实窗口里的每一行，都是三样东西拼起来的：<strong>目标芯片里真实的字节</strong>、<strong>符号文件</strong>告诉调试器“这个地址叫什么”、<strong>寄存器描述文件</strong>告诉调试器“这个地址的某几位叫什么”。其中任何一样出错，窗口都不会报警，只会显示一个看起来很合理的错误结果。这一篇教你把三样东西拆开，一个一个验证。</p>
+<div class="notice"><strong>证据范围：</strong>调试架构事实取自 Body Entry Architecture TRM 002-19314 Rev. *J §32 与 §17.3.6、Registers TRM 002-29852 Rev. *E 的 CPUSS 章、Datasheet 002-28876 Rev. *J §27.10.1；符号表、SVD 片段、读回数字全部来自与 <a href="p03.html">p03</a> 共用的假想项目 Q-Demo，<span class="ev hyp">假想示例</span>，不对应任何真实项目、探针或脚本。课堂板 HB-1 <span class="ev board">假想板卡</span> 的连接取自一份被改写的原理图。本篇只讲<strong>只读观察</strong>，没有任何写寄存器、擦写 Flash 或改变保护状态的步骤，也没有连接过任何硬件。</div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#why">场景：连上了，但不对劲</a></li>
+<li><a href="#concept">三层“翻译”和资料</a></li>
+<li><a href="#map">调试通路总图</a></li>
+<li><a href="#iface">接口层：SWD 与 JTAG</a></li>
+<li><a href="#ap">访问端口：到底在看哪颗核</a></li>
+<li><a href="#power">电源与复位怎样改变你看到的东西</a></li>
+<li><a href="#symbols">符号文件：地址有名字，不等于对</a></li>
+<li><a href="#svd">SVD：寄存器的名字和位域</a></li>
+<li><a href="#reconcile">符号与芯片内容对不上：怎样发现</a></li>
+<li><a href="#readonly">只读观察清单</a></li>
+<li><a href="#hb1">课堂板 HB-1：把方法用一遍</a></li>
+<li><a href="#exercise">动手练习</a></li>
+<li><a href="#lab">交互：符号查询与 SVD 计算器</a></li>
+<li><a href="#ledger">调试环境记录模板</a></li>
+<li><a href="#debug">排障：症状、证据、下一步</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#sources">来源与边界</a></li>
+</ol></nav>
+
+
+
+
+
+<div class="v3-intro-banner" id="p04-dbg-microscope-sec">
+  <span class="v3-badge">V3 显微镜标杆 · 大白话 → 芯片/工程级实战</span>
+  <h2>🔬 互动实验室：调试接口、符号与 SVD 联调显微镜</h2>
+  <p>玩透 BuildID 防错版 ELF、.map 查落段、SVD 透视硬件寄存器与硬件 Watchpoint，避开调试器偷吃 FIFO 陷阱！</p>
+</div>
+
+<div id="p04-dbg-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🧪 实验 ① · p04 SWD + 对版 ELF + .map + SVD 四件套联调模型</h3>
+    <div class="v3-controls">
+      <select class="v3-select" id="v3p04-sc" aria-label="选择实战剧本">
+          <option value="ok">✅ 正常联调：对版 ELF + .map 内存图 + SVD 寄存器透视全闭环</option>
+          <option value="wrong_elf">💥 惨案 1：板内跑旧固件、本地挂新 ELF，单步跳进注释行看假值</option>
+          <option value="svd_read_clr">💥 惨案 2：Live Watch 长期展开 RX_FIFO_RD，调试器把收包全偷吃光</option>
+          <option value="opt_var">⚠ 惨案 3：-O2 编译下变量显示 optimized out，切汇编+寄存器秒解</option>
+      </select>
+      <button type="button" class="v3-btn primary" id="v3p04-auto">▶ 自动慢放四件套联调</button>
+      <button type="button" class="v3-btn" id="v3p04-next">⏭ 下一步</button>
+      <button type="button" class="v3-btn" id="v3p04-reset">↺ 重置</button>
+    </div>
+  </div>
+  <div class="v3-microscope-stage">
+    <svg class="v3-stage-svg" viewBox="0 0 680 185" role="img" aria-label="p04 SWD + 对版 ELF + .map + SVD 四件套联调模型">
+      <rect width="680" height="185" rx="10" fill="#0B131E"/>
+          <path id="w-p4-1" class="v3-wire" d="M 166 86 L 270 86" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="218" y="76" fill="#8FB0D0" font-size="10.5" text-anchor="middle">源码↔地址映射</text>
+          <path id="w-p4-2" class="v3-wire" d="M 410 86 L 514 86" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="462" y="76" fill="#8FB0D0" font-size="10.5" text-anchor="middle">直读硬件真态</text>
+          <path id="w-p4-3" class="v3-wire" d="M 584 124 L 584 156 L 96 156 L 96 124" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="340" y="148" fill="#8FB0D0" font-size="10.5" text-anchor="middle">避开读清副作用+双核 DAP 切换</text>
+          <g id="b-p4-elf" class="v3-box"><rect x="26" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#2EC4B6" stroke-width="1.8"/><text x="96" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">对版 .elf 符号</text><text x="96" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">先核 BuildID 一致</text></g>
+          <g id="b-p4-map" class="v3-box"><rect x="270" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#4CC9F0" stroke-width="1.8"/><text x="340" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">.map 内存地图</text><text x="340" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">查段地址/栈/越界</text></g>
+          <g id="b-p4-svd" class="v3-box"><rect x="514" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#F7B801" stroke-width="1.8"/><text x="584" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">.svd + Watchpoint</text><text x="584" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">透视寄存器抓野指针</text></g>
+      <g id="v3p04-orb" class="v3-orb" style="opacity:0">
+        <rect x="-76" y="-14" width="152" height="28" rx="14" fill="#1B3B5A" stroke="#7DE8F8" stroke-width="1.6"/>
+        <text id="v3p04-orb-txt" x="0" y="4" fill="#E6F1FF" font-size="11" font-weight="700" text-anchor="middle">准备就绪</text>
+      </g>
+    </svg>
+    <small id="v3p04-svg-cap" class="v3-svg-caption">点击“自动慢放”或切换实战剧本，用显微镜透视关键信号与工程边界。</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="v3p04-m-elf"><small>ELF 一致性</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3p04-m-map"><small>.map 核查</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3p04-m-svd"><small>SVD 透视</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3p04-m-live"><small>观测副作用</small><strong>—</strong></div>
+  </div>
+  <div id="v3p04-verdict" class="v3-verdict">提示：切换不同惨案剧本，直观对比合规做法与量产高频踩坑。</div>
+</div>
+
+<div id="p04-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🛡 实验 ② · 逐行工程审计器（合规做法 vs 血泪反例）</h3>
+    <div style="display:flex;gap:.4rem;flex-wrap:wrap">
+      <button type="button" class="v3-btn primary" data-audit-mode="good">✅ 合规标杆配置</button>
+      <button type="button" class="v3-btn danger" data-audit-mode="bad">💥 高危排雷反例</button>
+    </div>
+  </div>
+  <div class="v3-audit-grid">
+    <div class="v3-audit-list" data-audit-list></div>
+    <div class="v3-verdict" data-audit-detail>点击左侧任一行配置/代码，查看逐行工程裁决。</div>
+  </div>
+</div>
+
+<div class="v3-diagram-grid">
+  <figure class="v3-diagram-card">
+    <img src="diagrams/v3-p04-dbgkit.svg" alt="p04 SWD + 对版 ELF + .map + SVD 四件套联调模型" loading="lazy">
+    <figcaption>
+      <span><strong>高清 PlantUML 图解：</strong>p04 SWD + 对版 ELF + .map + SVD 四件套联调模型</span>
+      <span class="v3-diagram-actions">
+        <button type="button" class="v3-btn primary" data-v3-zoom-src="diagrams/v3-p04-dbgkit.svg" data-v3-zoom-title="p04 SWD + 对版 ELF + .map + SVD 四件套联调模型">🔍 180% 放大查看</button>
+        <a class="v3-btn" href="diagrams/v3-p04-dbgkit.puml" download style="text-decoration:none">⬇ .puml 源码</a>
+      </span>
+    </figcaption>
+  </figure>
+</div>
+
+
+<h2 id="why">一、场景：连上了，但不对劲</h2>
+<p>设想你接手了一块双核板子，前任留下的交接记录只有一句话：“调试器能连上，CM4 的程序在跑，变量窗口里一切正常。”你把调试器接到课堂板 HB-1 的 8 针调试口上，几分钟内遇到了四件怪事：</p>
+<ol>
+<li>变量窗口里 <code>g_frame_cnt</code> 的值一直是 0，而总线分析仪上明明每 10 ms 有一帧；</li>
+<li>寄存器窗口里定时器的 <code>CTRL</code> 寄存器显示“MODE = 连续模式，EN = 1”，可输出引脚上根本没有波形；</li>
+<li>在 <code>main</code> 里下了断点，程序从来没停下来；</li>
+<li>你想测睡眠电流，调试器一接上，电流从几十微安涨到了几毫安。</li>
+</ol>
+<p>这四件事有一个共同点：<strong>每一件都有一个“窗口显示的”和“芯片里实际的”之间的落差</strong>，而且落差的来源各不相同——第一件是符号文件对应的核不对；第二件是寄存器描述文件和芯片版本对不上（或者外设时钟没开）；第三件是断点设在了另一颗核上；第四件是调试器本身改变了芯片的电源行为。如果凭直觉“再试一次”，你会一直在窗口里打转；而按本篇的方法，先分清“接口 → 访问端口 → 符号 → 寄存器描述”四层，每一层都用一个只读的小检查排除，最多十几分钟就能定位到是哪一层。</p>
+<p>p03 讲的是“文件里的东西怎么变成芯片里的东西”，本篇讲的是反方向——“芯片里的东西怎么变成你眼睛里的东西”。两篇合起来，才是完整的“从镜像到所见”的链路。</p>
+
+<h2 id="concept">二、三层“翻译”和资料</h2>
+<p>一句话概念：<strong>调试器是一台翻译机，把芯片里的字节翻译成名字和数值，翻译机可以被各个层面的资料误导。</strong>下表是这台翻译机的四个环节，以及每个环节“会错在哪里、我从哪个资料查证”。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">环节</th><th scope="col">它提供什么</th><th scope="col">会错在哪里</th><th scope="col">用什么查证</th></tr></thead><tbody>
+<tr><td>① 接口（SWD / JTAG）</td><td>把调试器的电信号送到芯片的调试端口</td><td>脚被应用改成了别的功能；时钟过快；电平不对；芯片处于不允许连接的状态</td><td>D1 §27.10.1（第 191–192 页）；D3 §32.2.1；原理图</td></tr>
+<tr><td>② 访问端口（AP）</td><td>决定“你以谁的视角”访问系统：CM0+、CM4 或系统总线</td><td>选错 AP；某个 AP 被保护设置禁用；通过系统总线读寄存器绕开了 CPU 的权限</td><td>D3 §32.2.1（第 653 页）；m01 第八节</td></tr>
+<tr><td>③ 符号文件</td><td>把地址翻译成变量名、函数名、源码行</td><td>不是同一次构建；是另一颗核的；Thumb 地址最低位；被优化掉的变量</td><td>入口对账、首字节对账、构建指纹</td></tr>
+<tr><td>④ 寄存器描述文件（SVD）</td><td>把外设地址翻译成寄存器名、位域名、枚举含义</td><td>版本与手册不对应；包含本封装没有的外设；访问宽度、访问类型不准确</td><td>Registers TRM（D2）的寄存器页；m03 的读法</td></tr>
+</tbody></table></div>
+<p>请注意这里的“证据等级”和 p03 是同一套思路：调试器窗口里的名字是<strong>低一级的证据</strong>——它来自符号文件和描述文件的“意图”，不是芯片的“事实”。能在账本里写成“已证实”的，只有用只读方式读回的原始字节，加上你亲自完成的对账。</p>
+<p>本篇用到的芯片事实：<span class="ev ds">原厂手册</span> 芯片的调试口是 SWD/JTAG 合一的 SWJ 接口，经调试端口连到三个访问端口：CM0-AP、CM4-AP、System-AP（D3 第 653 页）；M0+ 带 4 KB 的微跟踪缓冲（MTB），M4F 带嵌入式跟踪宏单元（ETM）、指令跟踪宏单元（ITM）和 8 KB 的 ETB（D3 第 652、654 页；c01 的框图一节）。调试器是系统里的第七个 AHB 主设备（D3 第 652 页），所以它能读写几乎任何地址——这正是它强大的原因，也是你必须自觉“只读”的原因。</p>
+<p class="source">先修：<a href="../manual/m01.html#tool">m01 工具里的目标器件与目标核</a>、<a href="../manual/m03.html">m03 读寄存器手册</a>、<a href="../manual/m04.html">m04 读写陷阱</a>、<a href="../chip/c01.html#debug">c01 排障</a>、<a href="../chip/c04.html#hb1">c04 复位与调试口</a>、<a href="../minimum/s01.html">s01 启动链（调试监听窗口）</a>、<a href="../minimum/s06.html">s06 休眠与唤醒</a>、<a href="p03.html">p03 存储和镜像基础</a>。</p>
+
+<h2 id="map">三、调试通路总图</h2>
+<figure class="diagram inline-svg" role="img" aria-label="调试通路：调试器和主机经 SWD/JTAG 引脚连到芯片的调试端口，再经 DAP 总线进入 CM0-AP、CM4-AP 和 System-AP；主机侧的符号文件和 SVD 把读回的字节翻译成名字"><svg viewBox="0 0 760 420" xmlns="http://www.w3.org/2000/svg" font-size="13" fill="#e2eaf2">
+<defs><marker id="p4a" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8z" fill="#aabbd0"/></marker></defs>
+<rect x="8" y="12" width="236" height="188" rx="10" fill="#0f1d2f" stroke="#b9c8ff"/><text x="20" y="34" fill="#b9c8ff">主机侧（翻译层）</text>
+<rect x="20" y="46" width="212" height="36" rx="6" fill="none" stroke="#f2c18b"/><text x="30" y="68">符号文件：地址 → 名字、类型、源码行</text>
+<rect x="20" y="90" width="212" height="36" rx="6" fill="none" stroke="#f2c18b"/><text x="30" y="112">SVD：地址 → 寄存器、位域、枚举</text>
+<rect x="20" y="134" width="212" height="56" rx="6" fill="none" stroke="#70d5d0"/><text x="30" y="156">调试器软件：窗口、断点、内存读写</text><text x="30" y="176" fill="#aabbd0">只负责“请求”和“显示”</text>
+<path d="M244,106 H292" stroke="#aabbd0" marker-end="url(#p4a)"/><text x="248" y="96" fill="#aabbd0">SWD / JTAG</text><text x="248" y="124" fill="#aabbd0">(共用引脚)</text>
+<rect x="294" y="12" width="458" height="394" rx="10" fill="#0d1726" stroke="#70d5d0"/><text x="306" y="34" fill="#70d5d0">芯片</text>
+<rect x="306" y="46" width="200" height="60" rx="6" fill="none" stroke="#70d5d0"/><text x="316" y="68">SWJ 调试端口（DP）</text><text x="316" y="88" fill="#aabbd0">DeepSleep 域；SWD 脚在 DeepSleep 可用</text>
+<path d="M406,106 V132" stroke="#aabbd0" marker-end="url(#p4a)"/>
+<rect x="306" y="134" width="200" height="40" rx="6" fill="none" stroke="#70d5d0"/><text x="316" y="158">DAP 总线</text>
+<path d="M330,174 V212" stroke="#aabbd0" marker-end="url(#p4a)"/><path d="M406,174 V212" stroke="#aabbd0" marker-end="url(#p4a)"/><path d="M482,174 V212" stroke="#aabbd0" marker-end="url(#p4a)"/>
+<rect x="306" y="214" width="70" height="54" rx="6" fill="none" stroke="#8fe3c5"/><text x="312" y="236">CM0-AP</text><text x="312" y="256" fill="#aabbd0">M0+ 视角</text>
+<rect x="382" y="214" width="70" height="54" rx="6" fill="none" stroke="#8fe3c5"/><text x="388" y="236">CM4-AP</text><text x="388" y="256" fill="#aabbd0">M4 视角</text>
+<rect x="458" y="214" width="84" height="54" rx="6" fill="none" stroke="#8fe3c5"/><text x="462" y="236">System-AP</text><text x="462" y="256" fill="#aabbd0">经 MPU 保护</text>
+<path d="M341,268 V300" stroke="#aabbd0" marker-end="url(#p4a)"/><path d="M417,268 V300" stroke="#aabbd0" marker-end="url(#p4a)"/><path d="M500,268 V300" stroke="#aabbd0" marker-end="url(#p4a)"/>
+<rect x="306" y="302" width="440" height="40" rx="6" fill="none" stroke="#2c3e55"/><text x="316" y="326">系统总线：Flash · SRAM · 外设寄存器 · ROM 表 · 调试组件</text>
+<text x="306" y="372" fill="#aabbd0">三个 AP 可以被保护设置各自单独禁用（D3 第 653 页）</text><text x="306" y="394" fill="#aabbd0">调试组件（跟踪、交叉触发）在 Active 电源域，DP 在 DeepSleep 域</text>
+<text x="14" y="226" fill="#f2c18b">任何一层出错，窗口都不会</text><text x="14" y="246" fill="#f2c18b">报警，只会显示一个“合理”的错误结果。</text>
+<text x="14" y="290" fill="#aabbd0">取证顺序：接口 → AP → 符号 → SVD，</text><text x="14" y="310" fill="#aabbd0">从下往上逐层只读验证。</text>
+</svg><figcaption>图 1：调试通路与两层翻译（简化图，依据 D3 §32 的结构整理）。</figcaption></figure>
+<p>这张图里有两个值得记住的细节。第一，调试端口（DP）本身在 DeepSleep 电源域，所以调试器可以在芯片睡着时连上它；但访问任何系统资源之前，要先通过 DP 的控制/状态寄存器里的两个“电源请求位”把芯片叫到 Active，并在整个会话期间保持它们（D3 第 653 页）。第二，System-AP 不经过任何一颗 CPU，所以它读到的是总线上的真实内容，适合“CPU 已经卡死”时的取证；但它同样受保护设置约束，并且它的访问还受一个 MPU 管控。</p>
+
+<h2 id="iface">四、接口层：SWD 与 JTAG</h2>
+<p>芯片的调试端口把 SWD 和 JTAG 合成一个 SWJ 接口：<strong>两者共用引脚，不能同时使用</strong>，由一个“SWD 监听器”决定当前走哪一种，默认是 JTAG（D3 第 653 页）。这个事实带来几个实际后果：</p>
+<ul>
+<li>选 SWD 时只占两根线（时钟和双向数据），选 JTAG 要多占几根（TDI、TDO，可选 TRST）。在 DeepSleep 中，<strong>只有 SWD 的两根线保持工作，JTAG 的线只在 Active 模式下工作</strong>；JTAG 调试和边界扫描要在器件上电复位之后才可用（D3 第 654 页）。所以想在低功耗应用里连调试器，应当使用 SWD。</li>
+<li>速度有上限。Datasheet 的电气参数表给出 SWD 时钟输入频率最大 10 MHz（SID300，2.7 V ≤ VDDD ≤ 5.5 V，第 191 页）；JTAG 时钟周期最小 66.7 ns（SID622，约 15 MHz，第 192 页）。线长、飞线、转接板会让实际可用频率低于这个值，“连不稳”时先降低时钟再判断。<span class="ev ds">原厂手册</span>（002-28876 表 SID301–SID304）：SWD 输入建立/保持时间均要求 <code>≥ 0.25 × T</code>（如 10 MHz 时 T=100 ns → ≥ 25 ns），SWDO 有效时间 <code>≤ 0.5 × T</code>、保持时间 <code>≥ 1 ns</code>。</li>
+<li>复位会改变连接。系统复位（XRES 引脚或软件复位请求）会复位 I/O 配置并使主机连接丢失（D3 第 654 页）。这意味着“复位一下再看”不是无代价的：连接要重新建立，调试脚的配置要重新由启动流程恢复。</li>
+</ul>
+<p>调试口的引脚本身也是需要核对的“硬件事实”。课堂板 HB-1 <span class="ev board">假想板卡</span> 的 64-LQFP 上：P23.4 是 SWJ_SWO_TDO（第 61 脚），P23.5 是 SWJ_SWCLK_TCLK（第 62 脚），P23.6 是 SWJ_SWDIO_TMS（第 63 脚），P23.7 是 SWJ_SWDOE_TDI（第 64 脚），P2.0 是 SWJ_TRSTN（第 5 脚）<span class="ev ds">原厂手册</span>（D1 表 14，第 39、51 页）。它们的 HSIOM 取值是 29（表 14 中 DS#1 那一列的表头 HCon#29，见 <a href="../chip/c06.html#hsiom">c06 的 HSIOM 编码一节</a>）：<strong>只要应用代码把这几根脚改成了别的功能，调试器就会立刻失去连接</strong>，这是“程序一跑，调试器就掉线”的最常见原因之一。同时 P23.7 在 64-LQFP 上还是唯一的 Hibernate 唤醒脚（D1 表 14，见 <a href="../chip/c14.html#hib">c14</a>），这是 HB-1 在“调试”和“唤醒”之间做的取舍。</p>
+<p>启动流程为调试留了一个入口：Flash 引导会把 SWJ 引脚配置成调试功能，并在非 Hibernate 唤醒时开一个“监听窗口”，让调试器有机会在用户代码运行之前接管 CM0+（默认 20 ms，可配置；见 <a href="../minimum/s01.html">s01 第 13.3 节</a>）。对只读取证的人来说，只需要知道两件事：用调试器观察到的“启动”可能与脱离调试器时的启动不同；如果某块板子“只有在上电的前几十毫秒才能连上”，要想到调试脚被应用复用了。<span class="ev ds">原厂手册</span>（AN228680 / TRM §34）：<code>TOC2_FLAGS</code> 位于 <code>0x1700_7C00 + 0x1F8</code>，默认 <code>CLOCK_CONFIG=0x2(50 MHz)</code>、<code>LISTEN_WINDOW=0x0(20 ms)</code>、<code>SWJ_PINS_CTL=0x2(使能 SWJ)</code>；一旦禁用 SWJ，监听窗口会自动跳过。</p>
+<p>课堂板上的 8 针调试连接器还把一条经 1 kΩ 电阻的复位线接到了 XRES（XRES 本身由 SBC 的复位输出驱动，47 kΩ 上拉、1 nF 到地，见 <a href="../chip/c04.html#hb1">c04</a>）。这条线让调试器能够发起复位，但也意味着：<strong>调试器和 SBC 是 XRES 上的两个“驱动者”</strong>，排查复位问题时要分清是谁拉的。</p>
+
+<h2 id="ap">五、访问端口：到底在看哪颗核</h2>
+<p>三个访问端口各自提供一个“视角”，这是双核芯片上调试出错的最大来源（m01 第八节已经预告过）。D3 第 653 页的描述整理如下：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">访问端口</th><th scope="col">给你的视角</th><th scope="col">能看到</th><th scope="col">典型误用</th></tr></thead><tbody>
+<tr><td>CM0-AP</td><td>等同于 CM0+ 上运行的应用</td><td>CM0+ 内部的调试组件；经 CM0+ 的总线主口访问系统其余部分</td><td>以为连上的是“整颗芯片”，其实看到的是 CM0+ 的符号、断点、寄存器</td></tr>
+<tr><td>CM4-AP</td><td>等同于 CM4 上运行的应用</td><td>CM4 内部的调试组件（含外设总线上的调试寄存器）；经 CM4 的总线主口访问系统</td><td>CM4 还没被释放时就去连，行为取决于工具和保护状态；符号文件装成了 CM0+ 的</td></tr>
+<tr><td>System-AP</td><td>不经过任何 CPU，从系统总线直接访问</td><td>系统 ROM 表（只能从这里访问，内含芯片标识）及系统其余资源，受一个 MPU 管控</td><td>在 CPU 卡死时才想起它；或者以为它不受保护设置约束</td></tr>
+</tbody></table></div>
+<p>三条原则可以让你少走很多弯路：</p>
+<ol>
+<li><strong>先选核，再装符号。</strong>调试器连到哪个 AP，就应当装哪颗核的符号文件。两个核各有自己的向量表、栈和变量，混用时变量名都“看起来对”，值却是另一颗核的内存解释。</li>
+<li><strong>断点跟着核走。</strong>在 CM4 的 <code>main</code> 里下断点，却连在 CM0+ 上，断点永远不会触发。排查“断点不命中”时，第一个检查是连接的是哪个 AP，其次才是断点本身。</li>
+<li><strong>只读到标识、读不到寄存器，先想保护。</strong>每个 AP 都可以被独立禁用（由 DAP 控制寄存器里的“禁用”位和“使能”位共同决定；“禁用”位在启动期间依据熔丝设置置位，一旦置位无法清除，“使能”位由 ROM 引导或 Flash 引导依生命周期阶段置位），这是芯片的保护特性，不是故障（D3 第 653 页；c17 的保护一节）。本篇不涉及任何改变这些状态的步骤。</li>
+</ol>
+<p>还有一个容易忽略的事实：<strong>两个 CPU 的调试从口都绕开 CPU 内部的 MPU</strong>（D3 第 653 页的注）。也就是说，调试器通过 CM0-AP 或 CM4-AP 读写内存，不受那颗核上 MPU 配置的限制——调试器“读得到”不代表软件“读得到”，反过来用调试器验证“某段内存对软件是否可访问”是不可靠的。外设保护单元（PPU）等机制是否同样绕过，要查 c17 和 D2 对应章节，<span class="ev todo">待核实</span>。</p>
+
+<h2 id="power">六、电源与复位怎样改变你看到的东西</h2>
+<p>调试器不是一个“透明”的观察者：它接上之后，芯片的行为会发生变化。D3 §17.3.6（第 225 页）把这些变化写得很清楚，用下面的图对比一下“有调试器”和“没有调试器”的 DeepSleep 流程：</p>
+<figure class="diagram inline-svg" role="img" aria-label="调试器连接对低功耗的影响：没有调试器时进入 DeepSleep，高频时钟关闭，非保持寄存器在唤醒时复位；连接调试器时请求 DeepSleep 变成 Sleep，功耗和时钟不变，非保持寄存器不会复位"><svg viewBox="0 0 760 270" xmlns="http://www.w3.org/2000/svg" font-size="13" fill="#e2eaf2">
+<text x="14" y="22" fill="#8fe3c5">没有调试器</text>
+<rect x="14" y="34" width="170" height="52" rx="8" fill="none" stroke="#70d5d0"/><text x="24" y="56">执行 WFI（请求 DeepSleep）</text><text x="24" y="76" fill="#aabbd0">两个核都发出请求</text>
+<path d="M184,60 H212" stroke="#aabbd0" fill="none"/><text x="190" y="52" fill="#aabbd0">→</text>
+<rect x="214" y="34" width="250" height="52" rx="8" fill="none" stroke="#70d5d0"/><text x="224" y="56">DeepSleep：高频时钟关，电流低</text><text x="224" y="76" fill="#aabbd0">非保持寄存器唤醒时被复位</text>
+<text x="472" y="52" fill="#aabbd0">→</text>
+<rect x="498" y="34" width="250" height="52" rx="8" fill="none" stroke="#70d5d0"/><text x="508" y="56">唤醒时间 = DeepSleep 唤醒时间</text><text x="508" y="76" fill="#aabbd0">较长，要重新起振时钟</text>
+<text x="14" y="124" fill="#ff9f9f">连着调试器（CPUSS_DP_STATUS 的 SWJ_CONNECTED = 1）</text>
+<rect x="14" y="136" width="170" height="52" rx="8" fill="none" stroke="#ff9f9f"/><text x="24" y="158">执行 WFI（请求 DeepSleep）</text><text x="24" y="178" fill="#aabbd0">同样的软件，同样的请求</text>
+<text x="190" y="154" fill="#aabbd0">→</text>
+<rect x="214" y="136" width="250" height="52" rx="8" fill="none" stroke="#ff9f9f"/><text x="224" y="158">实际转入 Sleep：电源和时钟不变</text><text x="224" y="178" fill="#aabbd0">电流和 Sleep 相同，高于 DeepSleep</text>
+<text x="472" y="154" fill="#aabbd0">→</text>
+<rect x="498" y="136" width="250" height="52" rx="8" fill="none" stroke="#ff9f9f"/><text x="508" y="158">唤醒时间 = Sleep 唤醒时间（更短）</text><text x="508" y="178" fill="#aabbd0">非保持寄存器没有被复位</text>
+<text x="14" y="224" fill="#f2c18b">三个后果：测不到真实的睡眠电流；唤醒更快；“依赖寄存器被复位才正确”的软件缺陷在调试时被掩盖。</text>
+<text x="14" y="248" fill="#aabbd0">调试器在 DeepSleep 中发起连接请求，同样会把芯片带到 Sleep；Hibernate 中无法连接，进入 Hibernate 会使调试器断开。</text>
+</svg><figcaption>图 2：调试器对低功耗行为的影响（依据 D3 §17.3.6 第 225 页整理；示意图）。</figcaption></figure>
+<p>把它翻译成实用的话：</p>
+<ul>
+<li><strong>带着调试器测出来的低功耗电流和唤醒时间都不是真实的。</strong>真实数字要脱离调试器测，或者用不连接调试器的方式取证。</li>
+<li><strong>“带调试器正常、脱离调试器出问题”是低功耗软件缺陷的经典形态。</strong>原因是非保持寄存器在 DeepSleep 唤醒时本应被复位，而连着调试器时没有；软件如果依赖“唤醒后外设已回到默认配置”，就只会在脱机时出错。s06 的“唤醒后软件要恢复什么”一节讲了完整清单。</li>
+<li><strong>Hibernate 中无法连接，进入 Hibernate 会让调试器断开。</strong>调试口的供电域不再有电（D3 第 225 页）。所以对“从 Hibernate 唤醒”的问题，调试器只能在唤醒之后重新连接，之前的过程要靠备份寄存器里的留痕来还原。</li>
+<li><strong>软件能知道调试器连着没有。</strong>CPUSS_DP_STATUS 在 0x4020_1410，复位值 0x4，三个位：位 0 SWJ_CONNECTED（调试主机接口是否处于活动状态）、位 1 SWJ_DEBUG_EN（调试时钟是否已打开）、位 2 SWJ_JTAG_SEL（选的是 JTAG 还是 SWD，复位默认 1 = JTAG），它不在保持范围内（D2 第 743 页）。D3 第 655 页还提醒：CTI 寄存器只有在调试器连接时才可访问，访问它们的代码应先用这个寄存器确认调试器在场。</li>
+</ul>
+<p>此外，调试会话期间 CPU 被调试器停住（断点、单步），芯片里的其他东西并不会自动停：DMA 和外设仍在运行，外部的 SBC 看门狗更不知情。<span class="ev ds">原厂手册</span>（AN219842 / TRM）：片内 WDT/MCWDT 提供 <code>DEBUG_RUN[31]</code> 与 <code>DEBUG_TRIGGER_EN[28]</code> 三种调试模式——① <code>0/0</code>：接上调试器即停表；② <code>0/1</code>：仅在断点停机且已通过 <strong>CTI (<code>CTI_TR_OUT0</code>) → Trigger Mux → <code>SRSS_WDT_DEBUG_FREEZE_TR_IN</code></strong> 路由触发线时冻结计数；③ <code>1/X</code>：调试时继续计数（但连接调试器时不发复位/故障）。若未配置 CTI 冻结路由，片内看门狗照常跑表，外部 SBC 看门狗更不受此控制。</p>
+
+<h2 id="symbols">七、符号文件：地址有名字，不等于对</h2>
+<p>符号文件的作用是把“一个地址”翻译成“一个名字”。最常见的符号文件是 ELF，带调试信息时还会包含类型、局部变量位置和源码行号（通常采用 DWARF 格式）。要用好它，需要分清它里面的四类内容：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">内容</th><th scope="col">回答什么</th><th scope="col">要警惕什么</th></tr></thead><tbody>
+<tr><td>符号表</td><td>每个全局/静态对象的名字、地址、大小、类型（函数或数据）</td><td>地址是链接那一刻的结果；函数符号的最低位是 Thumb 标志</td></tr>
+<tr><td>节与程序头</td><td>代码和数据各占哪个区间、初值在文件里的哪里</td><td>文件里的内容不一定在板子上；.bss 没有文件内容</td></tr>
+<tr><td>类型与变量信息</td><td>变量是什么类型、结构体里每个成员的偏移</td><td>类型信息错，数值显示就会错位（比如把 32 位当 16 位）</td></tr>
+<tr><td>行号与调用帧信息</td><td>地址 ↔ 源码行；调用栈怎么回溯</td><td>优化后的代码行号会跳；变量可能只存在于寄存器或被消除（“optimized out”）</td></tr>
+</tbody></table></div>
+<h3>Thumb 位：最容易差一个字节的地方</h3>
+<p>Cortex-M 只执行 Thumb 指令，函数的“地址”在符号表和向量表里习惯带上最低位 1（表示 Thumb 状态），而指令真正所在的字节地址是去掉最低位的偶数。所以：符号表里 <code>Reset_Handler</code> 的值是 0x1000_0101，它在 Flash 里的字节地址是 0x1000_0100；向量表第 1 个字存的是 0x1000_0101；在内存窗口里去 0x1000_0101 找，会看到错位一个字节的“乱码”。<strong>对账时先统一是否带 Thumb 位</strong>，否则会把完全正确的东西判成错的。</p>
+<h3>两个核，两份符号</h3>
+<p>Q-Demo 的 CM0+ 和 CM4 各编译成一个映像，各有一份符号表。下面是它们的摘录 <span class="ev hyp">假想示例</span>（地址与 <a href="p03.html#layout">p03 的布局</a>一致）：</p>
+<pre class="calc">CM0+ 符号表                          CM4 符号表
+名称            地址         大小    名称            地址         大小
+Reset_Handler   0x1000_0101  0x40    Reset_Handler   0x1001_8101  0x40
+main            0x1000_0141  0x60    main            0x1001_8241  0x90
+Default_Handler 0x1000_01A1  0x08    app_task        0x1001_8301  0x120
+sys_init        0x1000_01B1  0x80    g_tick          0x0800_8000  4
+ipc_send        0x1000_0231  0x70    g_frame_cnt     0x0800_8004  4
+g_mode          0x0800_0800  4       g_cfg           0x0800_8010  0x20
+g_timeout_us    0x0800_0804  4       g_shared_flag   0x0806_E000  4
+g_counter       0x0800_0810  4
+g_last          0x0800_0814  4
+g_rx_buf        0x0800_0840  0x40
+g_ipc_flag      0x0800_0A50  4
+g_shared_flag   0x0806_E000  4</pre>
+<p>用它们可以看到几个现象。<strong>同一个物理对象可以出现在两份符号表里：</strong><code>g_shared_flag</code> 位于共享区 0x0806_E000，两个核的 ELF 都有它。如果两份 ELF 对它的类型或大小声明不一致（一个当 32 位，一个当 8 位），两颗核对它的解释就不同，这类缺陷靠看单个核的符号发现不了。<strong>同名不同物：</strong><code>Reset_Handler</code>、<code>main</code> 在两份表里同名，地址完全不同，调试器按名字搜索时选错了文件，就会跳到另一颗核的代码。<strong>地址决定归属：</strong>0x0800_0810 在 CM0+ 的 SRAM 区间里，只有 CM0+ 的符号表里有它；把 CM4 的符号表装给 CM0+ 的连接，这个地址不会被解析出任何名字——“有地址、没名字”往往是“符号装错核”的第一个信号。</p>
+<h3>验证符号是否来自同一构建</h3>
+<p>最可靠的方法是“用板子上读回的字节，去比文件里的字节”。常见的三种做法，按成本从低到高：</p>
+<ol>
+<li><strong>入口对账。</strong>读 CM0+ 向量表头两个字（0x1000_0000、0x1000_0004），与符号表里的栈顶符号和 <code>Reset_Handler</code>（去掉 Thumb 位）比较。CM4 的向量表读 0x1001_8000 起两个字。两个字对得上，说明向量表一致；对不上，其余符号全部不可信。</li>
+<li><strong>函数首字节对账。</strong>在 ELF 的代码节里找到某个函数的前 16 字节，与板上同一地址读回的字节比较。这比入口对账更严格，因为向量表可能与代码来自不同构建，而函数体内容几乎不可能碰巧一致。</li>
+<li><strong>构建指纹。</strong>如果项目约定把构建号、时间戳或哈希放进一个固定符号（比如 <code>qd_build_id</code>），读回这个符号的值，与 ELF 里的值比较。这依赖项目有这个约定；没有就不能用。工具链是否自动生成一个唯一的构建标识，因工具而异，不能假设。</li>
+</ol>
+<p>另外大多数调试和下载工具都带“校验（verify）”功能：只读地把芯片里的内容和你给的文件逐字节比较。它是最省事的“同一构建”证据，但要注意：它比较的是<strong>你给它的那个文件</strong>，如果给错了文件，比较通过也只说明“芯片和那个文件一致”。</p>
+<p>最后一个提醒：把“只加载符号”和“下载并加载”区分开。有的工具提供只加载符号、不改动芯片的选项，这在取证时是对的；但在界面上两者往往只差一个勾选，选错了就会向芯片写入内容。<strong>取证时永远选只读的那一种，并在账本里写明。</strong></p>
+
+<h2 id="svd">八、SVD：寄存器的名字和位域</h2>
+<p>SVD 是一份 XML 描述：设备里有哪些外设，每个外设的基址，每个寄存器的偏移、位宽、访问类型、复位值，每个位域的位置和取值含义。调试器靠它把一个地址显示成“TMR.CTRL.MODE = 连续模式”。它很有用，但有三个根本的局限：</p>
+<ul>
+<li><strong>它不是原始资料。</strong>SVD 通常由寄存器数据库自动生成，与 Registers TRM 同源，但可能落后一个版本，也可能因为生成工具的限制而丢失信息（比如寄存器的“读即清除”副作用、特定核才能访问的限制）。</li>
+<li><strong>它描述“芯片系列”，不描述“你这颗封装”。</strong>64-LQFP 没有引出的外设实例（如 m01 提到的 SCB6）在 SVD 里照样存在，看到并不代表能用。</li>
+<li><strong>它不知道运行状态。</strong>外设时钟有没有开、所在电源域有没有上电、保护上下文是否允许当前核访问，SVD 一概不知。读不到值或读到全 0，可能是外设没供时钟，而不是寄存器真的是 0。</li>
+</ul>
+<p>下面是 Q-Demo 的 SVD 片段 <span class="ev hyp">假想示例</span>（做了简化，只保留与地址、位域、访问宽度有关的部分）：</p>
+<pre class="calc">&lt;peripheral&gt; TMR     base 0x4010_0000
+  &lt;register&gt; CTRL   offset 0x00  size 32  read-write  reset 0x0000_0000
+      EN     [0]        1 位
+      MODE   [2:1]      0 = ONESHOT, 1 = CONT, 2 = PWM, 3 = （保留）
+      PRESC  [11:8]     预分频
+  &lt;register&gt; INTR   offset 0x08  size 32  read-write（写 1 清零）
+      OVF [0]   CMP [1]
+  &lt;register&gt; CNT    offset 0x0C  size 32  read-only
+  &lt;cluster&gt;  CH%s   dim 4  dimIncrement 0x40  offset 0x100
+      &lt;register&gt; CFG     offset 0x00  size 32
+      &lt;register&gt; PERIOD  offset 0x04  size 32
+&lt;peripheral&gt; TMR1    derivedFrom TMR   base 0x4010_1000
+&lt;peripheral&gt; UARTX   base 0x4011_0000
+  &lt;register&gt; DATA   offset 0x00  size 8   read-write
+  &lt;register&gt; STAT   offset 0x04  size 32  read-only</pre>
+<h3>怎样读这份描述：地址是怎么算出来的</h3>
+<p>寄存器地址 = 外设基址 + 簇偏移（如果有簇）+ 簇序号 × 簇间隔 + 寄存器偏移。TMR 的 <code>CTRL</code>：0x4010_0000 + 0x00 = 0x4010_0000。TMR 的 <code>CH2.PERIOD</code>：0x4010_0000 + 0x100 + 2 × 0x40 + 0x04 = 0x4010_0184。<strong>派生外设</strong>（<code>derivedFrom</code>）只是复用另一个外设的结构，换一个基址：TMR1 的 <code>CH2.PERIOD</code> = 0x4010_1000 + 0x100 + 2 × 0x40 + 0x04 = 0x4010_1184。这和你在 Registers TRM 里算多实例外设的地址是同一种算法（<a href="../manual/m03.html#addr">m03 的地址算法一节</a>）。</p>
+<h3>怎样读位域：用值反推含义</h3>
+<p>设你在调试器里读到 TMR 的 <code>CTRL</code> = 0x0000_0503，按 SVD 解码：位 0 = 1，所以 EN = 1；位 [2:1] = 01，所以 MODE = 1（连续模式）；位 [11:8] = 0101，所以 PRESC = 5。窗口显示“连续模式、已使能”是对的。可是输出引脚上没有波形，这并不矛盾：<strong>寄存器里 EN = 1 只说明这个外设被软件使能了，不说明它的时钟已经供上、输出脚已经被复用到这个外设</strong>（回顾 m05：引脚要经过 HSIOM 才能连到外设）。这正是第一节里第 2 件怪事的解释。</p>
+<h3>SVD 和 D2 怎样对账</h3>
+<p>对账的做法是挑几个寄存器，把“SVD 里的地址、位宽、位域、复位值”与 Registers TRM 的寄存器页逐项比较。比如对 GPIO 的某个端口：D2 里 GPIO_PRT18 的 CFG 寄存器地址是 0x4031_0944（<a href="../manual/m03.html#gpio">m03 的 GPIO 演练</a>），SVD 里应能算出同一个地址；位域名和位置应一致。<strong>只要有一项不一致，就以 D2 为准，并在账本里把这份 SVD 标成“与手册不一致”，不要再信它的其他部分。</strong></p>
+<h3>访问宽度：SVD 说 8 位，芯片说 32 位</h3>
+<p>Q-Demo 的片段里有一个故意留的陷阱：<code>UARTX.DATA</code> 声明为 8 位。这类声明在串口数据寄存器上很常见，因为数据本身只有 8 位。但 CYT2BL 的外设寄存器（MMIO）只能用 32 位访问（D2 第 2–5 页；<a href="../manual/m04.html#width">m04 的访问宽度一节</a>）：调试器若按 SVD 声明的 8 位去读写，在这颗芯片上会读到错的值或者引发总线错误。所以<strong>在“SVD 声明的宽度”和“芯片规定的访问宽度”冲突时，以后者为准，并且用 32 位访问去读</strong>，然后自己取低 8 位。</p>
+<h3>“读”也可能有副作用</h3>
+<p>调试器的寄存器窗口会周期性地刷新，也就是不断读寄存器。对大多数寄存器这没有问题，但对“读即清除”类寄存器（比如读一次就把标志位清零或取走一个数据）可能改变系统状态。D2 对个别寄存器明确写了“调试器读取不会取走数据”这类说明（<a href="../manual/m03.html#side">m03 提到的接收 FIFO 读寄存器</a>），但这是针对那个寄存器的明确声明，<strong>不能推广到别的寄存器</strong>。取证时对不熟悉的寄存器先查 D2 的描述，再决定要不要把它放进自动刷新的窗口。</p>
+
+<h2 id="reconcile">九、符号与芯片内容对不上：怎样发现</h2>
+<p>前面各节给出了几种检查，这里把它们编成一张“发现不匹配”的对账表，用在接手任何一块板子时。表里的每一行都是只读操作：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">检查</th><th scope="col">怎么做</th><th scope="col">全部对上能说明什么</th><th scope="col">对不上怀疑什么</th></tr></thead><tbody>
+<tr><td>A 目标是谁</td><td>读 JTAG IDCODE 或工具里显示的器件识别；与 m01 的订货码对照</td><td>连上的是预期的封装与硬件选项</td><td>料号错误；保护状态让你只能看到调试端口 ID</td></tr>
+<tr><td>B 核对不对</td><td>连接的 AP、断点所在核、符号文件所属核，三者是否一致</td><td>你在“同一颗核”的视角里看</td><td>AP 选错；符号文件装错核</td></tr>
+<tr><td>C 入口对账</td><td>读向量表头两字，与符号文件里的栈顶、复位入口比较（统一 Thumb 位）</td><td>向量表与符号文件一致</td><td>不是同一构建；向量表被改；基址配置错</td></tr>
+<tr><td>D 首字节对账</td><td>读某个函数前 16 字节，与 ELF 代码节比较</td><td>代码与符号文件一致</td><td>向量表与代码来自不同构建</td></tr>
+<tr><td>E 构建指纹</td><td>读约定的构建号符号，与 ELF 值比较</td><td>构建号一致</td><td>未用约定；指纹被另一份固件覆盖</td></tr>
+<tr><td>F SVD 对账</td><td>挑 3 个寄存器与 D2 比较地址、位宽、位域、复位值</td><td>SVD 与手册同一版本</td><td>SVD 过期；包含本封装没有的外设</td></tr>
+<tr><td>G 访问宽度与权限</td><td>只用 32 位读外设；对 System-AP 读不到的区域，先看保护状态</td><td>读到的不是工具造成的错觉</td><td>8 位访问造成的错误值；保护上下文</td></tr>
+</tbody></table></div>
+<p>这张表的顺序也是证据的顺序：A、B 回答“我连的是谁”，C、D、E 回答“符号文件和板上是不是同一回事”，F、G 回答“窗口里的名字和数字能信几分”。<strong>A 到 E 全部通过之前，不要对任何变量的值下结论。</strong>对下面这些“故障现场”，这张表同样适用：</p>
+<ul>
+<li><strong>硬故障时看到的 PC。</strong>异常发生时调试器显示的 PC 是个地址，要用对应核的符号表去查它在哪个函数里。如果在 CM0+ 的符号表里查不到，而在 CM4 的符号表里能查到，说明故障发生在另一颗核——换个核再看。</li>
+<li><strong>变量值是乱码。</strong>先确认地址在哪颗核的 SRAM 区间；再看类型信息有没有把 32 位当成别的；最后才怀疑代码。</li>
+<li><strong>结构体成员错位。</strong>符号文件里的类型布局是编译时的；如果头文件在两颗核之间不一致（一个用了 packed，一个没有），共享的结构体就会在两边解释不同。这在 <code>g_shared_flag</code> 这类共享对象上尤其要核对。</li>
+</ul>
+
+<h2 id="readonly">十、只读观察清单</h2>
+<p>本卷的安全边界在本篇里变成一张“可以做什么、不要做什么”的清单。它不是在限制你，而是在保护证据：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">操作</th><th scope="col">性质</th><th scope="col">说明</th></tr></thead><tbody>
+<tr><td>读内存、读寄存器（32 位）</td><td>只读</td><td>先查读副作用；对未知寄存器不放进自动刷新</td></tr>
+<tr><td>读符号、读 ELF 节内容</td><td>只读（在主机上）</td><td>不触及芯片</td></tr>
+<tr><td>校验（verify）Flash 与文件</td><td>只读</td><td>注意比较的对象是你给的文件</td></tr>
+<tr><td>停住 CPU、单步</td><td>不写数据，但改变时间关系</td><td>看门狗、DMA、外设、外部 SBC 仍在运行，可能触发复位；要在账本里记下</td></tr>
+<tr><td>设置断点</td><td>通常使用 CPU 内置的硬件比较器</td><td>硬件断点数量有限：<span class="ev ds">原厂手册</span>（ARM Cortex-M0+/M4F TRM）CM0+ BPU 含 <strong>4 个</strong>硬件断点比较器，CM4F FPB 含 <strong>6 个</strong>指令断点 + 2 个字面量比较器；不要选择“在 Flash 里改写指令”的断点方式</td></tr>
+<tr><td>写内存、写寄存器、改 PC</td><td>改变状态</td><td>本篇不做；确需做的修改要走单独的、有恢复方案的流程</td></tr>
+<tr><td>下载、擦除、编程 Flash，改保护或熔丝</td><td>不可逆或高风险</td><td>本书一律不提供步骤；接手项目时不应由取证引发</td></tr>
+</tbody></table></div>
+<p>需要强调的是，“停住 CPU”在多数调试器里是一个很随手的动作，但在带外部看门狗的板子上它不是只读的：下一节会具体说明。</p>
+
+<h2 id="hb1">十一、课堂板 HB-1：把方法用一遍</h2>
+<p>回到第一节的四件怪事，用课堂板 HB-1 <span class="ev board">假想板卡</span> 的具体连接把它们一件件解释掉。HB-1 的相关事实是：8 针调试连接器接了 SWJ 的四根信号线（P23.4–P23.7）、TRST（P2.0）和一条经 1 kΩ 到 XRES 的复位线；XRES 同时由 SBC 的复位输出驱动（47 kΩ 上拉、1 nF 到地）；单 3.3 V 供电，SBC 带外部看门狗；两个核的分工采用 <a href="../bringup/b02.html">b02</a> 的假想方案：CM0+ 负责启动与 Flash 代办，CM4 运行 AUTOSAR 应用。</p>
+<h3>怪事 1 与 2：变量不变、寄存器对但没波形</h3>
+<p><code>g_frame_cnt</code> 一直是 0：先查 B（核对不对）。它是 CM4 的变量，地址 0x0800_8004；如果调试器连的是 CM0-AP，窗口会拿 CM0+ 的符号表去解释这个地址，什么也解释不出来，或者在你手动输入地址时显示“某个未命名的数据”。换成 CM4-AP 加载 CM4 符号文件，再读 0x0800_8004，才是 CM4 眼里的这个变量。如果换完仍是 0，再用 C（入口对账）确认符号文件和板上是同一构建。<strong>定时器 <code>CTRL</code> 对、没波形</strong>：按第八节的分析，寄存器里的“使能”不等于“输出到了引脚”，要继续用 m05 的方法检查 HSIOM 和引脚配置，以及该外设的时钟（c05、c11）。</p>
+<h3>怪事 3：断点不命中</h3>
+<p>在 CM4 的 <code>main</code> 里下断点，连的是 CM0+？这是 B 项。如果连的是 CM4-AP，还要再问一句：CM4 被释放了吗？CM4 在复位后停在复位状态，要等 CM0+ 的代码写控制寄存器释放它（c02、b02）。<strong>如果 CM0+ 的启动代码没跑到那一步，CM4 的 <code>main</code> 永远不会执行，断点自然不命中</strong>——这是启动问题而不是调试问题，该转到 <a href="p02.html">p02</a> 的方法。用 System-AP 或 CM0-AP 读 CM4 的状态寄存器（只读）可以区分这两种情况。</p>
+<h3>怪事 4：睡眠电流变大</h3>
+<p>按第六节，连着调试器时“请求 DeepSleep”会变成 Sleep，电流自然是 Sleep 的数值。HB-1 上还有一个额外的复杂度：芯片的供电和复位由 SBC 管理，SBC 自己也有睡眠模式（SBC 的睡眠电流、唤醒行为都要查 SBC 的手册，<span class="ev todo">待核实</span>）。想测 HB-1 的真实睡眠电流，要<strong>脱离调试器</strong>（并确认 SBC 进入了它预期的模式），否则测到的是“调试器造成的 Sleep”。</p>
+<h3>HB-1 特有的两个坑</h3>
+<ul>
+<li><strong>断点停住，板子重启。</strong>外部 SBC 看门狗不知道调试器的存在：在断点处停几秒，SBC 看门狗没人喂，几十毫秒后（假想值，见 <a href="../bringup/b07.html">b07</a>）SBC 拉低 XRES。按 D3 第 654 页，系统复位会复位 I/O 配置并让主机连接丢失，所以现象是“一停下来调试器就掉线、板子重启”。解决思路不是“改看门狗”，而是改变取证方式：优先用不停 CPU 的观察（运行中读内存、在关键位置翻转一个测试引脚），必须停时只做很短的动作，并在账本里记录。<span class="ev ds">原厂手册</span>（以公开车规 SBC TI TCAN2451-Q1 SLLSFO8C 为例）：可上拉其专用 <code>SW</code> 软件调试脚在工位调试期抑制看门狗触发复位（具体项目其他 SBC 须按选型手册核实）。</li>
+<li><strong>调试脚与 Hibernate 唤醒共用 P23.7。</strong>HB-1 把 P23.7 用作 TDI，同时它又是 64-LQFP 上唯一的 Hibernate 唤醒脚（c14）。这意味着：想在 HB-1 上用外部引脚唤醒 Hibernate，就要重新分配调试脚，此后调试器只能靠 Flash 引导的监听窗口（s01 第 13.3 节）接管芯片——取证时要先看清这块板子的这个取舍，再决定怎样连接。</li>
+</ul>
+<h3>接手一块板子的“十分钟只读体检”</h3>
+<ol>
+<li>写下目标器件、接口（SWD）、起始时钟（低速开始）、连接的 AP。（环节 ①②）</li>
+<li>读 IDCODE，与 <a href="../manual/m01.html#ids">m01</a> 的 Table 59 对照，确认封装和硬件选项。（对账 A）</li>
+<li>读 <code>CPUSS_DP_STATUS</code>（0x4020_1410），确认 SWJ_CONNECTED 和接口选择，顺便记下“调试器在线”这个事实。（第六节）</li>
+<li>分别连接 CM0-AP 和 CM4-AP，读各自向量表头两个字。（对账 C）</li>
+<li>对两颗核各挑一个函数，读首 16 字节与 ELF 比较。（对账 D）</li>
+<li>挑 3 个寄存器与 D2 对账 SVD。（对账 F）</li>
+<li>读 p03 里提到的几个关键内存位置（初值、栈底填充水位），不写任何值。</li>
+<li>全部记入 <a href="#ledger">账本</a>，每条标注“已证实 / 推断 / 未证实”。</li>
+</ol>
+<p>这十分钟里，没有一步需要写芯片，也没有一步依赖“程序在跑”。<strong>把它们做完，你对这块板子的第一批结论才站得住。</strong></p>
+
+<h2 id="exercise">十二、动手练习</h2>
+<p>四道题都用 Q-Demo 的符号表和 SVD 片段（见第七、八节），也可以用下面的交互工具验证自己的算法。先自己做，再点开答案。</p>
+<ol>
+<li><strong>查 PC。</strong>调试器连在 CM4-AP，却加载了 CM0+ 的符号文件。故障现场的 PC 显示为 0x1001_8268，没有解析出任何符号。这个地址属于哪颗核的映像？换成对应核的符号文件，它是哪个函数的第几个字节？</li>
+<li><strong>算 SVD 地址与位域。</strong>求 TMR1 的 <code>CH3.CFG</code> 的地址。再把 TMR 的 <code>CTRL</code> 读数 0x0000_0502 按位域解码。</li>
+<li><strong>访问宽度。</strong>你想看 <code>UARTX.DATA</code>（地址 0x4011_0000），SVD 声明为 8 位。你应该怎样访问？为什么不能直接把它放进自动刷新的窗口？</li>
+<li><strong>入口对账。</strong>读 CM4 的 0x1001_8000 起两个字，得到 0x0804_8000 和 0x1001_8181。CM4 符号表里 <code>Reset_Handler</code> = 0x1001_8101，CM4 的 SRAM 区间是 [0x0800_8000, 0x0804_8000)。能得出什么结论？下一步怎么做？</li>
+</ol>
+<details class="lesson-check"><summary>点开看答案</summary>
+<ol>
+<li>0x1001_8268 落在 Q-Demo 的 CM4 Flash 区间（0x1001_8000 起）里，属于 CM4 映像。CM4 符号表里 <code>main</code> = 0x1001_8241，去掉 Thumb 位是 0x1001_8240，大小 0x90，覆盖 [0x1001_8240, 0x1001_82D0)，所以 PC 在 <code>main</code> 的第 0x28 字节处（0x1001_8268 − 0x1001_8240）。应当换成 CM4 的符号文件；同时检查断点和连接的 AP 是不是也都在 CM4 一侧。</li>
+<li>TMR1 基址 0x4010_1000，簇偏移 0x100，CH3 偏移 3 × 0x40 = 0xC0，CFG 偏移 0，所以地址 = 0x4010_1000 + 0x100 + 0xC0 + 0x00 = 0x4010_11C0。CTRL = 0x0000_0502：位 0 = 0，EN = 0（未使能）；位 [2:1] = 01，MODE = 1（连续模式）；位 [11:8] = 0101，PRESC = 5。也就是“配置好了，但没有使能”。</li>
+<li>应当用 32 位访问读 0x4011_0000，再自己取低 8 位。因为这颗芯片的外设寄存器只能 32 位访问（D2 第 2–5 页），按 8 位访问会得到错误的值或引发总线错误。另外 <code>DATA</code> 是数据寄存器，读一次可能取走一个数据（读副作用），先查 D2 对该寄存器的描述，确认调试器读取是否无副作用，再决定能不能放进自动刷新的窗口。</li>
+<li>栈顶 0x0804_8000 与 Q-Demo 的 CM4 区间末地址一致，说明向量表第 0 项没有问题；但复位入口 0x1001_8181 与符号表的 0x1001_8101 相差 0x80，说明<strong>板上的向量表与这份符号文件不是同一次构建</strong>（或者启动代码在构建之间被移动了）。结论等级是“已证实：向量表与符号文件不一致”；至于原因是哪一种，目前只能“推断”。下一步：不要用这份符号文件解读任何 CM4 变量或函数；做函数首字节对账，并按 <a href="p03.html#path">p03 的取证路径</a>重新核对产物。</li>
+</ol></details>
+
+<h2 id="lab">十三、交互：符号查询与 SVD 计算器</h2>
+<p>两个工具都在本地运行，数据就是前面几节的 Q-Demo 符号表和 SVD 片段。第一个根据你选的符号文件（CM0+ 或 CM4）和输入的地址，告诉你地址属于哪个符号、哪颗核、是不是外设区间，并检查访问宽度；第二个按 SVD 算寄存器地址并解码位域。上面的“练习”下拉框可以一键载入第十二节的四道题。</p>
+<div class="lab" id="p4-lab">
+<div class="lab-row"><label for="p4-ex">载入练习</label><select id="p4-ex"></select></div>
+<h3>地址 → 符号</h3>
+<div class="lab-row"><label for="p4-core">加载的符号文件</label><select id="p4-core"><option value="CM0">CM0+ 符号文件</option><option value="CM4">CM4 符号文件</option></select>
+<label for="p4-addr">地址</label><input id="p4-addr" type="text" value="0x0800_0810" size="14" aria-label="地址，十六进制">
+<label for="p4-width">访问宽度</label><select id="p4-width"><option value="32">32 位</option><option value="16">16 位</option><option value="8">8 位</option></select>
+<button type="button" id="p4-find">查询</button></div>
+<output id="p4-symout" class="lab-out" aria-live="polite">点“查询”。</output>
+<h3>SVD 寄存器计算</h3>
+<div class="lab-row"><label for="p4-per">外设</label><select id="p4-per"></select>
+<label for="p4-reg">寄存器</label><select id="p4-reg"></select>
+<label for="p4-ch">通道（簇序号）</label><select id="p4-ch"></select>
+<label for="p4-val">寄存器值（可选）</label><input id="p4-val" type="text" value="0x00000503" size="12" aria-label="寄存器值，十六进制">
+<button type="button" id="p4-calc">计算</button></div>
+<output id="p4-svdout" class="lab-out" aria-live="polite">点“计算”。</output>
+</div>
+<noscript><p><strong>纸面版（没有脚本时）：</strong>“地址 → 符号”按四步走：把函数符号的最低位 1（Thumb 标志）去掉得到字节地址；看地址落在哪个符号的 [起点, 起点+大小) 里；落不进任何符号时，判断它属于另一颗核的映像区间、共享区、外设区间还是未知；外设区间要用 32 位访问。“SVD 计算”按“基址 + 簇偏移 + 簇序号 × 簇间隔 + 寄存器偏移”算地址，再按位域的位置和宽度取出各字段。第十二节的四道题就是这两个工具的输入。</p></noscript>
+
+<h2 id="ledger">十四、调试环境记录模板</h2>
+<p>m01 里说过：只写“连上了”，下一个人无法复现。下面是一份最小的调试环境记录，每一行都对应本篇的一个环节：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">项目</th><th scope="col">示例填法（假想）</th><th scope="col">等级</th></tr></thead><tbody>
+<tr><td>目标器件与识别</td><td>CYT2BL3CAS，64-LQFP；JTAG ID 0x1EA0_2069（读自工具界面）</td><td>已证实</td></tr>
+<tr><td>接口与速度</td><td>SWD，初始 1 MHz，稳定后 4 MHz</td><td>已证实</td></tr>
+<tr><td>访问端口与核</td><td>CM4-AP（读 CM4 变量时）；CM0-AP（读 CM0+ 变量时）</td><td>已证实</td></tr>
+<tr><td>符号文件指纹</td><td>CM0+、CM4 各一份；入口对账通过（0x1000_0000 起两字、0x1001_8000 起两字）</td><td>已证实（入口）/ 推断（同一构建）</td></tr>
+<tr><td>SVD 版本与对账</td><td>3 个寄存器与 D2 一致；包含 64 脚没有的外设</td><td>已证实</td></tr>
+<tr><td>电源模式状态</td><td>调试器在线（DP_STATUS 位 0 = 1），低功耗行为不代表真实</td><td>已证实</td></tr>
+<tr><td>复位历史</td><td>本次会话内发生 2 次复位；来源未确认（SBC 看门狗 / 调试器）</td><td>未证实</td></tr>
+<tr><td>操作范围</td><td>只读：内存读、寄存器读（32 位）、校验；未写、未下载</td><td>已证实</td></tr>
+</tbody></table></div>
+<p>最后一行“操作范围”最容易被漏掉，却最有价值：它告诉下一个人，板子上的现象是不是被你改变过。</p>
+
+<h2 id="debug">十五、排障：症状、证据、下一步</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">症状</th><th scope="col">先看什么证据</th><th scope="col">下一步</th></tr></thead><tbody>
+<tr><td>连不上，或者连一会儿就掉</td><td>调试脚的 HSIOM 是否被应用改了；XRES 是否被 SBC 或调试器反复拉；SWD 时钟是否太高</td><td>降低时钟；查 P23.4–P23.7 的配置；对照 s01 的监听窗口</td></tr>
+<tr><td>只读到调试端口的 ID，读不到寄存器</td><td>各 AP 是否被保护设置禁用</td><td>先怀疑保护状态而不是料号；本书不提供改变它的步骤</td></tr>
+<tr><td>断点不命中</td><td>连的是哪个 AP；断点设在哪颗核的符号里；CM4 是否被释放</td><td>换 AP 和符号；若 CM4 未释放，转到启动问题（p02）</td></tr>
+<tr><td>变量有名字、值是乱码</td><td>地址属于哪颗核的 SRAM；类型信息；Thumb 位</td><td>换对应核的符号文件；检查结构体对齐与共享类型是否一致</td></tr>
+<tr><td>寄存器窗口里值对，但外设没有动作</td><td>外设时钟、HSIOM、电源域、保护上下文</td><td>用 m05 的方法追到引脚；用 c05、c14 查时钟与电源</td></tr>
+<tr><td>读寄存器后系统行为变了</td><td>被读的是不是“读即清除”类；窗口是否在自动刷新</td><td>查 D2 对该寄存器的描述；把它移出自动刷新</td></tr>
+<tr><td>带调试器正常，脱机出问题</td><td>低功耗路径：DeepSleep 是否变成了 Sleep；非保持寄存器</td><td>在不连调试器的条件下留痕（引脚翻转、备份寄存器）并比较</td></tr>
+<tr><td>断点一停，板子就重启</td><td>外部看门狗是否仍在计时；谁拉了 XRES</td><td>缩短停住时间或改用不停 CPU 的观察；查 SBC 手册有无调试模式</td></tr>
+<tr><td>SVD 里的地址与手册不一致</td><td>SVD 版本；寄存器的实例步长</td><td>以 D2 为准，把这份 SVD 标为“与手册不一致”</td></tr>
+<tr><td>8 位读外设寄存器得到怪值</td><td>SVD 声明的位宽；芯片规定的访问宽度</td><td>改用 32 位访问，再自己取字节</td></tr>
+</tbody></table></div>
+
+<h2 id="quiz">十六、自测</h2>
+<div class="quiz">
+<details><summary>1. 调试器窗口里的变量名和寄存器位域名分别来自哪里？它们可靠吗？</summary><p>变量名来自符号文件，位域名来自 SVD；它们都是“翻译”，可靠程度取决于符号文件是否与板上同一构建、SVD 是否与手册同版本。真正的事实是只读读回的原始字节。</p></details>
+<details><summary>2. 在 CM0+ 的 AP 上能看到 CM4 的变量吗？</summary><p>CM0-AP 给的是 CM0+ 应用的视角，能经系统总线读到任何地址（包括 CM4 的 SRAM），但符号文件必须换成 CM4 的才能把地址翻译成名字；用 CM4-AP 则是 CM4 应用的视角。要区分“能读到地址”和“符号对不对”。</p></details>
+<details><summary>3. 连着调试器时让芯片进入 DeepSleep 会怎样？</summary><p>芯片转入 Sleep：电源和时钟不变，电流是 Sleep 的，唤醒更快，非保持寄存器唤醒后不会被复位（D3 §17.3.6，第 225 页）。所以带调试器测不到真实的 DeepSleep 行为。</p></details>
+<details><summary>4. 符号表里 <code>Reset_Handler</code> 是 0x1000_0101，Flash 里的字节地址是多少？为什么？</summary><p>0x1000_0100。最低位 1 是 Thumb 标志，不是地址的一部分。</p></details>
+<details><summary>5. SVD 里 TMR 基址 0x4010_0000，簇 CH 偏移 0x100、间隔 0x40，CH1.PERIOD（偏移 0x04）地址是多少？</summary><p>0x4010_0000 + 0x100 + 1 × 0x40 + 0x04 = 0x4010_0144。</p></details>
+<details><summary>6. 为什么说“只读取证”也要注意副作用？</summary><p>读“读即清除”类寄存器会改变状态；停住 CPU 会改变时间关系，外部看门狗可能因此触发复位；用错选项的“加载”会写芯片。所以每一个操作都要先问“它会改变什么”，并在账本里记下“操作范围”。</p></details>
+</div>
+
+<h2 id="sources">十七、来源与边界</h2>
+<p class="source"><strong>原厂资料：</strong>TRAVEO T2G Body Entry Architecture TRM 002-19314 Rev. *J：§32 程序与调试接口（第 652–655 页：DAP、三个访问端口、DAP 安全、DAP 电源域、ROM 表、跟踪、交叉触发）、§17.3.6 调试器对电源模式的影响（第 225 页）、§34 Flash 引导的监听窗口（参见 s01）；Registers TRM 002-29852 Rev. *E：CPUSS_DP_STATUS（第 743 页）；Infineon CYT2BL Datasheet 002-28876 Rev. *J：§27.10.1 SWD、JTAG 和 Trace 规格（第 191–192 页，SID300、SID301–304、SID620–627）、表 13/14 的 HSIOM 与引脚复用（第 37–51 页）。</p>
+<p class="source"><strong>假想与边界：</strong>Q-Demo 的符号表、SVD 片段、读回数字、构建号、课堂板 HB-1 的 SBC 行为均为教学新造或据假想板卡的推断，不对应任何真实项目、探针或脚本。本篇没有连接过任何硬件，也没有提供任何写芯片、下载、擦除或改变保护状态的步骤。</p>
+<p class="source"><strong>待核实：</strong>① 片内 WDT 在 CPU 被调试停住时是否自动暂停（查 D2 WDT 章）；② SBC 是否有调试模式、可暂停看门狗的机制；③ 监听窗口与 TOC2 相关字段的器件默认值；④ 硬件断点的实际数量；⑤ PPU 等外设保护机制是否也被调试访问绕过；⑥ 64-LQFP 上是否引出并行跟踪口及其引脚。</p>
+<p class="source">相关章节：<a href="p03.html">p03 存储和镜像基础</a> · <a href="p02.html">p02 双核启动分析方法</a> · <a href="../manual/m01.html">m01 型号与文档版本</a> · <a href="../manual/m03.html">m03 读寄存器手册</a> · <a href="../manual/m05.html">m05 引脚查找法</a> · <a href="../chip/c01.html">c01 芯片总览</a> · <a href="../chip/c14.html">c14 电源和低功耗</a> · <a href="../minimum/s01.html">s01 上电、复位和启动链</a> · <a href="../minimum/s06.html">s06 启动与休眠唤醒</a> · 下一篇 <a href="p05.html">p05 时钟、引脚和 CAN 的核对方法</a>。</p>
+<div class="pager"><a href="p03.html">← 存储和镜像基础</a><a class="nx" href="p05.html">时钟、引脚和 CAN 的核对方法 →</a></div>
+<section class="v4-bench-check" id="v4-bench-p04" data-check-key="p04">
+  <h3><span class="v4-badge">工位核对清单</span> p04 调试器只读取证与低功耗验证工位清单</h3>
+  <p class="v4-lead">边点板边打勾（进度自动保存在当前浏览器，支持离线工位复核）：</p>
+  <ul class="v4-check-list">
+    <li><input type="checkbox" id="v4chk-p04-1"><label for="v4chk-p04-1">【核对 AP 视角】确认连的是 CM0-AP / CM4-AP 还是 System-AP，避免跨核误读变量。</label></li>
+    <li><input type="checkbox" id="v4chk-p04-2"><label for="v4chk-p04-2">【避开读副作用】Watch 窗口禁止添加带“读即清零”特性的外设 FIFO/状态寄存器。</label></li>
+    <li><input type="checkbox" id="v4chk-p04-3"><label for="v4chk-p04-3">【验证真睡眠必须拔线】测 DeepSleep 电流与唤醒时间前彻底断开调试器，确认 DEBUG_SESSION=0。</label></li>
+    <li><input type="checkbox" id="v4chk-p04-4"><label for="v4chk-p04-4">【脱机复现非保持区】拔掉调试器冷跑 10 次睡眠唤醒，排查依赖未复位外设寄存器的隐藏 Bug。</label></li>
+    <li><input type="checkbox" id="v4chk-p04-5"><label for="v4chk-p04-5">【留存只读取证记录】每次取证登记时钟频率、ELF 版本、PC/寄存器快照与是否触发看门狗。</label></li>
+  </ul>
+  <div class="v4-check-bar"><span class="v4-check-stat">工位已核对：0 / 5</span><button type="button" class="v4-check-reset">清空本页勾选</button></div>
+</section>
+
+</main></div><script src="../shared/v3-stage.js" defer></script>
+<script src="wave5-prac-v3.js" defer></script>
+</body></html>

@@ -1,0 +1,37 @@
+@startuml
+!include _style.puml
+top to bottom direction
+skinparam nodesep 16
+skinparam ranksep 28
+title VZC-1 多核无锁 DTO 环形缓冲（Per-Core SPSC）与 MemMap 分区
+
+database "硬件共享时基 (STM0 / StbM)\n三核直读同一 64-bit 1us 计数，零漂移" as STM
+
+package "多核生产端：跨核 Xcp_Event() 采样（单核只写各自 Ring）" {
+  component "CPU0 控制核\nEV2(20ms)/EV3(50ms)\nEV5(1s) 采样写入\n__dsync(); head++" as C0
+  component "CPU1 通信主核\nEV0(5ms)/EV1(10ms)\n本核采样写入\n__dsync(); head++" as C1
+  component "CPU2 管理核\nEV4(100ms) 采样\n写入独立环\n__dsync(); head++" as C2
+}
+
+package "LMU 非缓存共享 RAM (0xB000xxxx · XCP_VAR_NO_INIT_LMU)" {
+  queue "Ring_C0 (CPU0->CPU1)\n32 槽×64B = 2 KB\n32B Cache 行对齐" as Q0
+  queue "Ring_C1 (CPU1->CPU1)\n64 槽×64B = 4 KB\n本核零竞争" as Q1
+  queue "Ring_C2 (CPU2->CPU1)\n16 槽×64B = 1 KB\n32B Cache 行对齐" as Q2
+}
+
+package "单核消费端：CPU1 Xcp_MainFunction (5ms) + TxConf" {
+  component "DTO 聚合调度器 (@CPU1 单消费端)\n1. 按优先级轮询 Q1 -> Q0 -> Q2\n2. __dsync() 读槽位 -> 更新 tail++\n3. 队列满置 EV_DAQ_OVERLOAD (0x06)\n4. 串行调用 CanIf_Transmit(0x7A1)" as CONS
+}
+
+STM ..> C0 : 1us 时基
+STM ..> C1 : 1us 时基
+STM ..> C2 : 1us 时基
+
+C0 --> Q0 : 无锁单写
+C1 --> Q1 : 本核直写
+C2 --> Q2 : 无锁单写
+
+Q0 --> CONS : 单核读出
+Q1 --> CONS : 单核读出
+Q2 --> CONS : 单核读出
+@enduml

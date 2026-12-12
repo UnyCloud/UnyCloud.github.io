@@ -1,0 +1,513 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="扇区、单/双 bank、映射、RWW 的意义"><title>c16 Flash 编程和 OTA 基础 | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="deep.css"><link rel="stylesheet" href="../ota/ota.css"><link rel="stylesheet" href="../shared/v3-stage.css"><script src="../shared/v3-stage.js" defer></script><script src="wave2c-v3.js" defer></script><script src="c16.js" defer></script><script src="../ota/o04.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script></head>
+<body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录"><header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ 芯片专题</a><a class="home" href="../index.html">⌂ 总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell"><aside id="sidebar" aria-label="芯片与模块原理"><div class="vol-h">芯片与模块原理 · 18 章</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li>
+<li><a href="c01.html"><span class="no">c01</span><span>芯片总览与框图</span></a></li>
+<li><a href="c02.html"><span class="no">c02</span><span>双核与核间通信</span></a></li>
+<li><a href="c03.html"><span class="no">c03</span><span>内存和地址空间</span></a></li>
+<li><a href="c04.html"><span class="no">c04</span><span>复位与启动</span></a></li>
+<li><a href="c05.html"><span class="no">c05</span><span>时钟树</span></a></li>
+<li><a href="c06.html"><span class="no">c06</span><span>GPIO 和 HSIOM</span></a></li>
+<li><a href="c07.html"><span class="no">c07</span><span>中断与异常</span></a></li>
+<li><a href="c08.html"><span class="no">c08</span><span>CAN FD</span></a></li>
+<li><a href="c09.html"><span class="no">c09</span><span>SCB：UART / SPI / I²C</span></a></li>
+<li><a href="c10.html"><span class="no">c10</span><span>LIN 与 CXPI</span></a></li>
+<li><a href="c11.html"><span class="no">c11</span><span>TCPWM</span></a></li>
+<li><a href="c12.html"><span class="no">c12</span><span>SAR ADC</span></a></li>
+<li><a href="c13.html"><span class="no">c13</span><span>DMA 与触发</span></a></li>
+<li><a href="c14.html"><span class="no">c14</span><span>电源和低功耗</span></a></li>
+<li><a href="c15.html"><span class="no">c15</span><span>看门狗与故障</span></a></li>
+<li><a href="c16.html" class="active" aria-current="page"><span class="no">c16</span><span>Flash 编程和 OTA 基础</span></a></li>
+<li><a href="c17.html"><span class="no">c17</span><span>安全与保护</span></a></li>
+<li><a href="c18.html"><span class="no">c18</span><span>RTC、Smart I/O、eFuse、其他资源</span></a></li>
+</ol><div class="vol-nav"><a href="../index.html">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">芯片与模块原理 · c16</div><h1>c16 · Flash 编程和 OTA 基础：<em>先读清几何，再谈更新</em></h1><p class="lede">把 Code Flash 与 Work Flash 的扇区、编程粒度、ECC、单/双 bank 映射和读写并行（RWW）逐项落到地址上；再估算擦写时间与寿命，最后看外部 SPI NOR 作为镜像暂存时会多出哪些风险。</p>
+<div class="notice"><strong>证据范围：</strong>扇区、地址、时间、寿命与寄存器来自公开的 Infineon 资料，标 <span class="ev ds">原厂手册</span>。课堂板 HB-1 根据一份真实原理图改写，标 <span class="ev board">假想板卡</span>。镜像大小、更新流程、槽位划分均为教学构造，标 <span class="ev hyp">假想示例</span>。本章只讲原理与风险，<strong>不提供任何擦除、改写保护区或切换 bank 的可执行步骤</strong>，也不描述任何真实产品的更新机制。</div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#v3-c16-microscope">🔬 00 V3 显微镜：双 Bank RWW、Work Flash BlankCheck 与安全翻面剧场</a></li>
+<li><a href="#why">本篇解决什么问题</a></li>
+<li><a href="#concept">一句话概念与资料</a></li>
+<li><a href="#geometry">两种 Flash 的几何</a></li>
+<li><a href="#map">地址映射：单 bank 与双 bank</a></li>
+<li><a href="#ops">怎样擦写：SROM API 与规则</a></li>
+<li><a href="#rww">读写并行 RWW 的边界</a></li>
+<li><a href="#ecc">ECC、空白检查与故障</a></li>
+<li><a href="#timing">时间、寿命与电源条件</a></li>
+<li><a href="#regs">寄存器入口</a></li>
+<li><a href="#board">课堂板 HB-1：外部 SPI NOR 暂存</a></li>
+<li><a href="#ota">OTA 需要的不只是双 bank</a></li>
+<li><a href="#review">布局评审十问</a></li>
+<li><a href="#calc">纸面算例</a></li>
+<li><a href="#lab">交互实验：扇区计算器</a></li>
+<li><a href="#dualbank-uml">进阶实战：双 Bank 烧写 UML、绕 16 B 封印槽与 Revert 后悔药</a></li>
+<li><a href="#lab-dualbank">交互动画：双 Bank 烧写、RWW BusFault 与切 Bank 撤回沙盒</a></li>
+<li><a href="#autosar">AUTOSAR 对照</a></li>
+<li><a href="#debug">排障</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#sources">来源与边界</a></li>
+</ol></nav>
+
+<h2 id="v3-c16-microscope">零、Flash 显微镜：双 Bank RWW 并行、Work Flash BlankCheck 与安全翻面剧场</h2>
+<div class="v3-hero-badges">
+  <span class="v3-pill">🔬 正面 0x10xx + SROM API + 背面 0x12xx 显微镜</span>
+  <span class="v3-pill">⚡ 3 套 RWW 安全刷写 / 同 Bank 偷读 BusFault / Work ECC 剧本</span>
+  <span class="v3-pill">📐 深色 PlantUML 双 Bank 图 (180%放大)</span>
+  <span class="v3-pill warn">🛡 Flash 扇区/锁/BlankCheck 审计器</span>
+</div>
+
+<div id="c16-flash-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ① · 双 Bank RWW 隔离、绕 16B Seal 与 Work Flash BlankCheck 显微镜</h3>
+    <span class="ev ds">Datasheet §3.2 · TRM §14 Flash</span>
+  </div>
+  <div class="v3-controls">
+    <label for="c16-sc" style="color:#9cb8d4;font-size:.88rem">Flash 剧本：</label>
+    <select id="c16-sc">
+      <option value="ok">✅ 安全双 Bank OTA：正面跑 v1.0 + SROM 刷背面(跳 16B Seal) → 验签不持锁 → 翻面</option>
+      <option value="rww_fault">💥 惨案 1：背面正在擦写时 CM4/DMA 偷读 0x12xx → 违反 RWW 铁律瞬炸 BusFault！</option>
+      <option value="work_ecc">💥 惨案 2：Work Flash 掉电半擦后没走 BlankCheck 直接读 → 触发 32+7 位 ECC 故障！</option>
+    </select>
+    <button type="button" id="c16-auto" class="v3-btn primary">▶ 自动慢放双 Bank</button>
+    <button type="button" id="c16-next" class="v3-btn">下一拍 →</button>
+    <button type="button" id="c16-reset" class="v3-btn">重置</button>
+  </div>
+  <div class="v3-svg-stage" aria-label="双 Bank Flash RWW 与安全翻面动画">
+    <svg viewBox="0 -8 680 180" width="680" height="180" role="img" aria-label="CYT2BL 双 Bank Flash RWW 与 Work Flash BlankCheck 显微镜">
+      <defs><marker id="c16m-cy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#3DDBD9"/></marker></defs>
+      <path id="w-c16-1" d="M 186 84 L 246 84" fill="none" stroke="#34D399" stroke-width="3" class="v3-wire idle" marker-end="url(#c16m-cy)"/>
+      <path id="w-c16-2" d="M 436 84 L 494 84" fill="none" stroke="#3DDBD9" stroke-width="3" class="v3-wire idle" marker-end="url(#c16m-cy)"/>
+      <path id="w-c16-3" d="M 580 130 L 580 154 L 340 154 L 340 130" fill="none" stroke="#A78BFA" stroke-width="2.4" class="v3-wire idle" marker-end="url(#c16m-cy)"/>
+      <rect x="14"  y="36" width="172" height="94" rx="10" fill="#132F26" stroke="#34D399" stroke-width="1.6"/>
+      <text x="100" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#6EE7B7">正面 0x1000_0000</text>
+      <text x="100" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">Bank A (v1.0 运行)</text>
+      <text x="100" y="110" text-anchor="middle" font-size="10" fill="#8FE3C5">取指/ISR 互不干扰</text>
+      <rect x="248" y="36" width="188" height="94" rx="10" fill="#13253A" stroke="#60A5FA" stroke-width="1.6"/>
+      <text x="342" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#93C5FD">CM0+ SROM API</text>
+      <text x="342" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">32KB+8KB 真实扇区</text>
+      <text x="342" y="110" text-anchor="middle" font-size="10" fill="#FF9F9F">同 Bank 读=BusFault!</text>
+      <g id="b-c16-bankb"><rect x="496" y="36" width="170" height="94" rx="10" fill="#251E15" stroke="#F2C18B" stroke-width="1.6"/>
+        <text x="581" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#F2C18B">背面 0x1200_0000</text>
+        <text x="581" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">跳 16B Seal · 清 Cache</text>
+        <text x="581" y="110" text-anchor="middle" font-size="10" fill="#8FE3C5">Work 先 BlankCheck!</text></g>
+      <g id="c16-orb" class="v3-orb" style="opacity:0">
+        <rect x="-54" y="-13" width="108" height="26" rx="13" fill="#156B70" stroke="#8FE3C5" stroke-width="2"/>
+        <text id="c16-orb-txt" x="0" y="4" text-anchor="middle" font-size="10.5" font-weight="700" font-family="Consolas,monospace" fill="#FFFFFF">待命</text>
+      </g>
+    </svg>
+    <small id="c16-svg-cap" class="v3-svg-caption">待命</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="c16-m-act"><small>正面运行 Bank</small><strong>—</strong></div>
+    <div class="v3-metric" id="c16-m-inact"><small>背面擦写状态</small><strong>—</strong></div>
+    <div class="v3-metric" id="c16-m-seal"><small>Seal / 约束</small><strong>—</strong></div>
+    <div class="v3-metric" id="c16-m-ver"><small>最终裁决</small><strong>—</strong></div>
+  </div>
+  <div id="c16-verdict" class="v3-verdict"></div>
+</div>
+
+<div id="c16-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ② · Flash 几何、互斥锁与 BlankCheck 逐行审计器</h3>
+    <div class="v3-chip-row" style="margin:0">
+      <button type="button" class="v3-chip danger active" data-audit-mode="broken">❌ 问题代码原稿（3 大变砖/ECC 坑）</button>
+      <button type="button" class="v3-chip" data-audit-mode="fixed">✅ 量产防砖版</button>
+    </div>
+  </div>
+  <div data-audit-list class="v3-audit-list"></div>
+  <div data-audit-detail class="v3-verdict"></div>
+</div>
+
+<div class="v3-diagram-grid">
+  <article class="v3-diagram-card">
+    <header><strong>PlantUML 架构图 · 双 Bank RWW 并行与安全切换全链路</strong><small>点击 180% 高清放大</small></header>
+    <button type="button" class="v3-diagram-preview" data-v3-zoom-src="diagrams/c16-dualbank-rww-arch.svg" data-v3-zoom-title="CYT2BL 双 Bank Flash RWW 并行规则与安全 OTA 切换流水线">
+      <img src="diagrams/c16-dualbank-rww-arch.svg" width="940" height="290" alt="CYT2BL 双 Bank RWW 架构图">
+      <span class="v3-zoom-hint">🔍 点击 180% 放大预览</span>
+    </button>
+    <div class="v3-diagram-foot">串联正面运行、背面 SROM 编程、16B Seal 与 Revert 回退。<a href="diagrams/c16-dualbank-rww-arch.puml">下载 .puml 源码</a></div>
+  </article>
+</div>
+
+<h2 id="why">本篇解决什么问题</h2>
+<div class="ota-analogy">
+  <span class="tag">大白话先秒懂双 Bank &amp; RWW</span>
+  <p>把 CYT2BL 的双 Bank 想象成一个<strong>旋转双面舞台</strong>：观众（CPU）永远只盯着正面 <strong><code>0x1000_0000</code></strong> 看演出，后台装修区永远在背面 <strong><code>0x1200_0000</code></strong>。当前正面 Bank A 正在演 <strong>v1.0</strong>，装修队跑去背面 Bank B 砸墙擦除、刷进 <strong>v2.0</strong>——<strong>只要后台擦写时谁都别往背面偷看（这就是 RWW 读写并行铁律！）</strong>，正面演出丝毫不受影响！等背面验收盖章完毕，重启时旋转舞台，Bank B 转到正面 <code>0x1000_0000</code> 无缝接班！</p>
+</div>
+<p>三个场景，答案都藏在 Flash 的硬件细节里：</p>
+<ol>
+<li>一次参数保存后断电，重启读出的数据有时是旧值，有时直接触发总线错误。</li>
+<li>更新程序在擦除新镜像区域时，系统偶尔 HardFault；把更新代码搬进 RAM 后问题消失，但没人说得清为什么。</li>
+<li>在双 bank 模式下切换映射后，校验程序读到的内容与刚写进去的不一样，于是怀疑写失败——其实读写走的是两套地址视图。</li>
+</ol>
+<p>本章的目标是让你能用手册回答：某个地址属于哪个扇区、擦它要多久、擦的时候谁不能读它、写坏或断电会留下什么状态、硬件能提供哪些更新能力而哪些必须由软件设计保证。</p>
+
+<h2 id="concept">一句话概念与资料</h2>
+<p><strong>Code Flash</strong> 放程序和常量，<strong>Work Flash</strong> 为频繁改写的数据优化。两者都要“先擦后写”：擦除以扇区为单位把整块恢复到擦除态，编程只能以规定粒度写入已擦除的位置；同一位置重新编程必须先擦除。<strong>双 bank</strong> 把同一块 Flash 的地址空间分成两半，并允许交换两半的读地址（映射 A/B）；<strong>RWW</strong> 允许在一个逻辑 bank 擦写时从另一个逻辑 bank 读取。<strong>OTA</strong>（空中升级）是一整套系统过程，双 bank 与 RWW 只是它可利用的两项硬件能力。</p>
+<p><strong>先修：</strong><a href="c03.html">c03 内存和地址空间</a>（地址图、SRAM 保留区）、<a href="c04.html">c04 复位与启动</a>（Flash boot 与向量表）、<a href="c15.html">c15 看门狗与故障</a>（故障结构、擦除阻塞服务）。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">资料</th><th scope="col">本章使用的章节</th><th scope="col">用途</th></tr></thead><tbody>
+<tr><td>CYT2BL Datasheet 002-28876 Rev. *J</td><td>§3.1.3（p12）；§4 地址图（p21）；§5 表 6–11（p22）；§22 表 24（p103–104）；§27.9 表 42、43（p176–177）；§3.2.1（p13）</td><td>容量、扇区数、基址、擦写时间、寿命、电压</td></tr>
+<tr><td>Body Entry Architecture TRM 002-19314 Rev. *J</td><td>§8 Code flash（p125–143）；§9 Work flash（p144–155）</td><td>几何、ECC、RWW、bank 映射、SROM API、读取限制</td></tr>
+<tr><td>TVII-B-E-4M Registers TRM 002-29852 Rev. *E</td><td>FLASHC 寄存器表与 FLASHC_FLASH_CTL 详述（p936–937）</td><td>地址、位域、默认值</td></tr>
+<tr><td>AUTOSAR CP R22-11</td><td>Fls、Fee、MemIf、NvM（已对照 R22-11 SWS 原文，逐条接口见 <a href="../autosar/a05.html">a05</a>；Fls 的擦除、写入、读取、比较、空白检查作业均为异步，由 Fls_MainFunction 推进）；Memory Mapping 规范已收录</td><td>标准分层对照</td></tr>
+</tbody></table></div>
+
+<h2 id="geometry">两种 Flash 的几何</h2>
+<p><span class="ev ds">原厂手册</span> CYT2BL 有 4160 KB Code Flash（4032 KB 为 32 KB 大扇区、128 KB 为 8 KB 小扇区）和最多 128 KB Work Flash（96 KB 为 2 KB 大扇区、32 KB 为 128 B 小扇区）。Work Flash 针对远多于 Code Flash 的重复编程做了优化；Code Flash 支持 RWW；两者都支持双 bank 以便 OTA（Datasheet §3.1.3，p12）。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">层级</th><th scope="col">Code Flash</th><th scope="col">Work Flash</th></tr></thead><tbody>
+<tr><td>最小编程单位</td><td>Program Word：64 位数据 + 8 位 ECC</td><td>Word：32 位数据 + 7 位 ECC</td></tr>
+<tr><td>可用编程尺寸</td><td>64 位、256 位、4096 位</td><td>32 位</td></tr>
+<tr><td>读取单位</td><td>Read Word = 4 个 Program Word（256 位）</td><td>Word</td></tr>
+<tr><td>页</td><td>16 个 Read Word = 512 B</td><td>16 个 Word = 64 B</td></tr>
+<tr><td>大扇区（擦除单位）</td><td>64 页 = 32 KB，本器件 126 个</td><td>32 页 = 2 KB，本器件 48 个</td></tr>
+<tr><td>小扇区（擦除单位）</td><td>16 页 = 8 KB，本器件 16 个</td><td>2 页 = 128 B，本器件 256 个</td></tr>
+<tr><td>标称寿命（TRM）</td><td>1 k 次擦写，保持 20 年</td><td>250 k 次擦写，保持 10 年</td></tr>
+</tbody></table></div>
+<p class="source">依据 Architecture TRM §8.1、§8.2.3.2 图 8-6（p125、135–136）与 §9.1、§9.2.3.2 图 9-3（p144、149）；扇区数据来自 Datasheet 表 6、7（p22）。</p>
+<p>要特别注意三个“不同的尺寸”不能混用：<strong>编程粒度</strong>决定一次最少写多少；<strong>擦除扇区</strong>决定一次最少擦多少；<strong>镜像或数据块长度</strong>是业务决定的。一个 100 B 的参数块放在 Code Flash 里，修改它要擦掉整整 8 KB 或 32 KB；放在 Work Flash 的小扇区里只需擦 128 B。这就是参数存储通常落在 Work Flash 的根本原因。</p>
+<p>Code Flash 的 4096 位（512 B）写入通过一个写缓冲完成；Datasheet 表 43 的脚注说明，应用多次写满这个缓冲时，总时间按“单次缓冲写入时间 × 次数”估算，例如一个 32 KB 扇区需要 64 次（p177）。写入时，前面的数据先进入写缓冲，最后一个数据到达时连同 ECC 一起写入（TRM §8.2.2.5，p131）。</p>
+<p>此外还有 <strong>Supervisory Flash（SFlash）</strong>：物理上是 Code Flash 顶部的扇区，逻辑地址位于 0x1700_0000 起，存放修调参数、保护设置、引导脚本等。用户可以读，但不能编程或擦除（TRM §8.2.3.1，p135；§9.2.3.1，p148）。正在写 SFlash 行时，访问任意 Code Flash bank 都可能产生总线错误（TRM p137 注）。本章不讨论任何对 SFlash 的操作。</p>
+
+<h2 id="map">地址映射：单 bank 与双 bank</h2>
+<p><span class="ev ds">原厂手册</span> bank 模式由 <code>FLASHC_FLASH_CTL</code> 的 <code>MAIN_BANK_MODE</code>（Code）与 <code>WORK_BANK_MODE</code>（Work）选择；双 bank 下再由 <code>MAIN_MAP</code> / <code>WORK_MAP</code> 选择映射 A 或 B（TRM §8.2.4.1，p137；§9.2.4.1，p150）。CYT2BL 的地址如下（Datasheet 表 6–11，p22）：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">区域与模式</th><th scope="col">前半：大扇区 / 小扇区基址</th><th scope="col">后半：大扇区 / 小扇区基址</th><th scope="col">每半容量</th></tr></thead><tbody>
+<tr><td>Code，单 bank</td><td colspan="2">大扇区 0x1000_0000（126 × 32 KB），小扇区 0x103F_0000（16 × 8 KB）</td><td>共 4160 KB</td></tr>
+<tr><td>Code，双 bank 映射 A</td><td>0x1000_0000 / 0x101F_8000</td><td>0x1200_0000 / 0x121F_8000</td><td>63 × 32 KB + 8 × 8 KB = 2080 KB</td></tr>
+<tr><td>Code，双 bank 映射 B</td><td>0x1200_0000 / 0x121F_8000</td><td>0x1000_0000 / 0x101F_8000</td><td>2080 KB</td></tr>
+<tr><td>Work，单 bank</td><td colspan="2">大扇区 0x1400_0000（48 × 2 KB），小扇区 0x1401_8000（256 × 128 B）</td><td>共 128 KB</td></tr>
+<tr><td>Work，双 bank 映射 A</td><td>0x1400_0000 / 0x1400_C000</td><td>0x1500_0000 / 0x1500_C000</td><td>24 × 2 KB + 128 × 128 B = 64 KB</td></tr>
+<tr><td>Work，双 bank 映射 B</td><td>0x1500_0000 / 0x1500_C000</td><td>0x1400_0000 / 0x1400_C000</td><td>64 KB</td></tr>
+</tbody></table></div>
+<p>这张表说明了几件事：</p>
+<ul>
+<li><strong>容量不增加</strong>：双 bank 只是把同一块 Flash 切成两半，每半 2080 KB。想用“A/B 两份完整镜像”就意味着单份镜像（含常量与预留）不能超过 2080 KB。</li>
+<li><strong>双 bank 下每一半都带自己的小扇区</strong>：单 bank 时 16 个 8 KB 小扇区集中在末尾；双 bank 时每半各有 8 个。依赖“小扇区存放某类数据”的布局在两种模式下地址不同。</li>
+<li><strong>映射只改变“读视图”</strong>：TRM 明确写道，硬件重映射只影响读访问路径，不影响编程路径；SROM 的 Flash 管理 API 会做必要的地址换算，用户不必处理读写地址的不一致（p137、150）。所以在映射 B 下“读 0x1000_0000”看到的是物理后半，但把这个地址交给编程 API 时，换算由 API 完成——自己写的校验代码若绕过 API 直接比较，必须先弄清当前映射。</li>
+<li>手册给出的典型用法是：CPU 在低地址运行当前镜像，同时把新镜像写入高地址；重启后由用户代码改变 <code>MAIN_MAP</code>，让 CPU 从低地址视图执行新镜像（TRM p137）。谁在启动的哪一刻、依据什么条件改映射，是更新方案必须定义并验证的核心，硬件不会替你决定。</li>
+</ul>
+
+<figure class="diagram inline-svg" role="img" aria-label="双 bank 映射示意：物理前半与后半，在映射 A 下分别出现在 0x1000_0000 与 0x1200_0000，映射 B 下互换">
+<svg viewBox="0 0 760 270" xmlns="http://www.w3.org/2000/svg">
+<rect width="760" height="270" fill="#0d1726"/>
+<text x="20" y="28" fill="#aabbd0" font-size="13">物理阵列</text>
+<rect x="20" y="40" width="170" height="80" rx="6" fill="rgba(112,213,208,.15)" stroke="#70d5d0"/><text x="38" y="70" fill="#e2eaf2" font-size="13">逻辑 bank 0（前半）</text><text x="38" y="92" fill="#aabbd0" font-size="12">63×32 KB + 8×8 KB</text>
+<rect x="20" y="140" width="170" height="80" rx="6" fill="rgba(242,193,139,.15)" stroke="#f2c18b"/><text x="38" y="170" fill="#e2eaf2" font-size="13">逻辑 bank 1（后半）</text><text x="38" y="192" fill="#aabbd0" font-size="12">63×32 KB + 8×8 KB</text>
+<text x="280" y="28" fill="#aabbd0" font-size="13">映射 A（读视图）</text>
+<rect x="280" y="40" width="190" height="80" rx="6" fill="rgba(112,213,208,.15)" stroke="#70d5d0"/><text x="292" y="70" fill="#e2eaf2" font-size="13">0x1000_0000 起</text><text x="292" y="92" fill="#aabbd0" font-size="12">= 前半</text>
+<rect x="280" y="140" width="190" height="80" rx="6" fill="rgba(242,193,139,.15)" stroke="#f2c18b"/><text x="292" y="170" fill="#e2eaf2" font-size="13">0x1200_0000 起</text><text x="292" y="192" fill="#aabbd0" font-size="12">= 后半</text>
+<text x="540" y="28" fill="#aabbd0" font-size="13">映射 B（读视图）</text>
+<rect x="540" y="40" width="190" height="80" rx="6" fill="rgba(242,193,139,.15)" stroke="#f2c18b"/><text x="552" y="70" fill="#e2eaf2" font-size="13">0x1000_0000 起</text><text x="552" y="92" fill="#aabbd0" font-size="12">= 后半</text>
+<rect x="540" y="140" width="190" height="80" rx="6" fill="rgba(112,213,208,.15)" stroke="#70d5d0"/><text x="552" y="170" fill="#e2eaf2" font-size="13">0x1200_0000 起</text><text x="552" y="192" fill="#aabbd0" font-size="12">= 前半</text>
+<text x="20" y="250" fill="#aabbd0" font-size="12">重映射只作用于读路径；编程/擦除由 SROM API 负责地址换算（TRM p137）。容量不变：每半 2080 KB。</text>
+</svg>
+<figcaption>图 1：Code Flash 双 bank 的两种读视图。简化图，地址依据 Datasheet 表 8、9（p22），机制依据 Architecture TRM §8.2.4.1（p137）。</figcaption></figure>
+
+<h2 id="ops">怎样擦写：SROM API 与三条硬规则</h2>
+<p><span class="ev ds">原厂手册</span> Flash 通常通过预装在 SROM 里的 API 操作，包括 Program Row（编程所寻址的页）、Erase All、Erase Sector、Erase Suspend、Erase Resume，Work Flash 另有 Blank Check。执行这些 API 需要经由<strong>核间通信（IPC）让 CM0+ 来完成</strong>：SROM API 在 CM0+ 的 IRQ0/1 异常中执行（TRM §8.3.1，p142；§9.2.1，p144；§9.3.2，p155）。这意味着即使发起请求的是 CM4，真正执行擦写的是 CM0+；CM0+ 的中断配置、IPC 通道占用都会影响擦写能否进行。参见 <a href="c02.html">c02 双核与核间通信</a>。</p>
+<p>三条硬规则（TRM p142、155–156）：</p>
+<ol>
+<li><strong>不擦不能重写</strong>：已编程的字不允许在未擦除的情况下重新编程；只有写入值与已有值完全相同时才被允许。</li>
+<li><strong>中途断电状态未知</strong>：擦写过程中发生复位或掉电，该区域状态未知，可能含有垃圾数据。手册的处理建议是：先做空白检查，不空就擦除该区域。</li>
+<li><strong>擦写期间同一逻辑 bank 不可读</strong>：见下一节。</li>
+</ol>
+<p>第二条直接决定了数据存储和更新方案的设计：任何“写一半”的状态都必须能在重启后被识别并丢弃，不能仅凭读到的内容“看起来合理”就接受它。</p>
+
+<h2 id="rww">读写并行 RWW 的边界</h2>
+<p><span class="ev ds">原厂手册</span> RWW 以<strong>逻辑 bank</strong> 为粒度：可以在一个逻辑 bank 擦写，同时从另一个逻辑 bank 读取；如果读的是正在擦写的同一个逻辑 bank，就会出错。手册还指出，无论容量大小，Flash 总是有两个逻辑 bank（TRM §8.2.3.3、§8.2.4，p136–137；§9.2.4，p150）。</p>
+<p>“出错”具体是什么：Flash 控制器对“读取正在擦写的逻辑 bank”返回 AHB 总线错误（TRM §8.2.2.1，p127），CPU 一侧就是 BusFault/HardFault；同时 <code>FLASHC_CM0_STATUS</code> / <code>FLASHC_CM4_STATUS</code> 的 <code>MAIN_INTERNAL_ERR</code>（Work 为 <code>WORK_INTERNAL_ERR</code>）被置位（p128、146）。<code>MAIN_ERR_SILENT</code> / <code>WORK_ERR_SILENT</code> 可以抑制这类总线错误，但那只是让总线不报错，读到的数据并不可信。</p>
+<p>因此，擦写期间“谁会读那个 bank”必须逐一列出：</p>
+<ul>
+<li>正在执行的代码本身（包括擦写调用者、它调用的库函数）；</li>
+<li><strong>中断向量表和所有可能在擦写期间触发的中断服务程序</strong>，包括它们读取的常量表；</li>
+<li>另一个核的取指与常量访问；</li>
+<li>DMA、Crypto 等其他总线主机（Flash 控制器给每个主机单独的接口与缓冲，TRM p126）。</li>
+</ul>
+<p>开头场景 2 的“搬进 RAM 就好了”正是这个道理：单 bank 模式下若程序、向量和要擦的扇区落在同一逻辑 bank，擦除时取指就会出错。搬进 RAM 是一种解法，但更新期间仍会触发的中断、另一核的代码都要同样处理。单 bank 模式下逻辑 bank 0/1 在线性地址中的分界位置，本器件手册图示以颜色区分，具体边界地址需要按 TRM 图 8-11 再确认，<span class="ev todo">待核实</span>。</p>
+<p>另外，CPU 缓存在擦写后可能仍持有旧数据。Flash 控制器为 CM0+、CM4 各有一个 8 KB 只读缓存（TRM §8.2.2.4，p128–129）；按 Infineon 官方文档与 SDL 规范，<strong>任意 Flash 擦写、编程或切 Bank 完成后、读回校验之前，软件必须向 <code>FLASHC_FLASH_CMD.INV</code>（bit0）写 1 触发全局 Flash 缓存与缓冲失效，并轮询等待硬件将该位自动清零</strong><span class="ev ds">原厂手册</span>（擦写 SROM API 本身不会替你刷新全部核的缓存）。同时需留意官方勘误 <strong>Errata [229]</strong>：若 SROM 系统调用的 RAM 缓冲靠近 SRAM 末尾边界，可能导致 Flash 写操作失败，因此链接脚本应避开 SRAM 末尾 6 KB<span class="ev ds">原厂勘误</span>。</p>
+
+<h2 id="ecc">ECC、空白检查与故障</h2>
+<p><span class="ev ds">原厂手册</span> Code Flash 与 Work Flash 都使用 SECDED（单错纠正、双错检测）ECC：Code 为 64 位数据配 8 位校验，Work 为 32 位配 7 位（TRM §8.2.2.5，p131；§9.2.2.2，p146）。单位错误在读通路上直接纠正，不增加延迟，并通过故障结构上报；多位错误无法纠正，Flash 不把数据返回 CPU，而是返回总线错误，同样上报故障，由故障处理程序负责恢复。<strong>硬件不会把纠正后的数据写回 Flash</strong>（p132）。</p>
+<p>对应的故障编号（Datasheet 表 24，p103–104）：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">编号</th><th scope="col">名称</th><th scope="col">含义</th></tr></thead><tbody>
+<tr><td>48 / 51</td><td>CPUSS_FLASHC_MAIN_BUS_ERROR / WORK_BUS_ERROR</td><td>Code / Work 接口总线错误</td></tr>
+<tr><td>49 / 52</td><td>…MAIN_C_ECC / WORK_C_ECC</td><td>可纠正 ECC</td></tr>
+<tr><td>50 / 53</td><td>…MAIN_NC_ECC / WORK_NC_ECC</td><td>不可纠正 ECC</td></tr>
+<tr><td>54–57</td><td>…CM0_CA / CM4_CA 的 C/NC_ECC</td><td>CPU 缓存 SRAM 的 ECC（缓存不对不可纠正错误报总线错误，TRM p133）</td></tr>
+</tbody></table></div>
+<p>Work Flash 有一条特别重要的读取限制（TRM §9.3.1，p155）：它采用差分结构，<strong>读取仍处于擦除态的字会得到随机数据并引发 ECC 错误</strong>。手册给出的对策是：读取之前先调用 Blank Check API，确认该区域处于已编程还是已擦除状态。同一节还提醒：Work Flash 的 ECC 错误只能经由故障结构通知<strong>一个</strong> CPU；多个核都读 Work Flash 时，可以改用 DMA 读取（不可纠正错误会体现在 DMA 的错误状态中），或指定一个核负责处理并转告，或把不可纠正错误的动作设为复位。Blank Check 的耗时为 10 + 0.3 × N µs（N 为字节数，100 MHz 下，不含系统开销，Datasheet SID258，p177）。</p>
+<p>这条限制对存储方案影响很大：一个“读到全 0xFF 就当空”的写法在这颗芯片的 Work Flash 上不成立。数据仿真层通常要先用空白检查判断，再决定是否读取。</p>
+<p>ECC 可通过 <code>MAIN_ECC_EN</code> / <code>WORK_ECC_EN</code> 关闭，也有错误注入功能（<code>…_ECC_INJ_EN</code> 与 <code>FLASHC_ECC_CTL</code>），用于测试错误处理路径。手册提醒应根据应用防止错误注入被未授权使用（p132、146）。本章不给出注入步骤。</p>
+
+<h2 id="timing">时间、寿命与电源条件</h2>
+<p><span class="ev ds">原厂手册</span> Datasheet §27.9，所有规格适用于 −40 °C ≤ T<sub>A</sub> ≤ 125 °C、2.7–5.5 V（p176–177）：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">Spec ID</th><th scope="col">参数</th><th scope="col">典型</th><th scope="col">最大</th><th scope="col">条件</th></tr></thead><tbody>
+<tr><td>SID260</td><td>擦写电压 V<sub>PE</sub></td><td colspan="2">2.7–5.5 V</td><td>—</td></tr>
+<tr><td>SID257</td><td>Flash 最高工作频率</td><td colspan="2">100 MHz</td><td>Code Flash 零等待至 100 MHz；缓存命中零等待至 160 MHz</td></tr>
+<tr><td>SID259</td><td>Code 32 KB 扇区擦除</td><td>45 ms</td><td>90 ms</td><td>含内部预编程</td></tr>
+<tr><td>SID259A</td><td>Code 8 KB 扇区擦除</td><td>15 ms</td><td>30 ms</td><td>含内部预编程</td></tr>
+<tr><td>SID261</td><td>Work 2 KB 扇区擦除</td><td>80 ms</td><td>160 ms</td><td>含内部预编程</td></tr>
+<tr><td>SID262</td><td>Work 128 B 扇区擦除</td><td>5 ms</td><td>15 ms</td><td>含内部预编程</td></tr>
+<tr><td>SID263</td><td>Code 64 位写入</td><td>30 µs</td><td>60 µs</td><td>不含系统开销</td></tr>
+<tr><td>SID264</td><td>Code 256 位写入</td><td>40 µs</td><td>70 µs</td><td>不含系统开销</td></tr>
+<tr><td>SID265</td><td>Code 4096 位写入</td><td>320 µs</td><td>1200 µs</td><td>不含系统开销</td></tr>
+<tr><td>SID266</td><td>Work 32 位写入</td><td>30 µs</td><td>60 µs</td><td>不含系统开销</td></tr>
+<tr><td>SID254 / 255</td><td>擦除挂起生效 / 恢复到再挂起</td><td colspan="2">≤ 37.5 µs / ≥ 250 µs</td><td>后者由设计保证</td></tr>
+<tr><td>SID267</td><td>Code 保持（1000 次擦写）</td><td colspan="2">≥ 20 年</td><td>T<sub>A</sub> 平均 ≤ 85 °C</td></tr>
+<tr><td>SID268 / 269</td><td>Work 保持（125 k / 250 k 次擦写）</td><td colspan="2">≥ 20 年 / ≥ 10 年</td><td>T<sub>A</sub> 平均 ≤ 85 °C</td></tr>
+<tr><td>SID612A / 613A</td><td>编程 / 擦除电流</td><td>15 mA</td><td>53 mA</td><td>V<sub>DDD</sub> = 5 V，设计保证</td></tr>
+</tbody></table></div>
+<p>几点读表提醒：</p>
+<ul>
+<li>擦除时间“含内部预编程”，写入时间“不含系统开销”——IPC、API 调用、校验都要另算。估算时至少用最大值做最坏情况。</li>
+<li>注意 Work Flash 2 KB 大扇区的擦除（典型 80 ms）比 Code Flash 32 KB 扇区（典型 45 ms）还慢。不要按容量线性推算。</li>
+<li>寿命与保持是一对：Work Flash 用到 250 k 次时保持只保证 10 年，125 k 次时保证 20 年。寿命按“每个扇区的物理擦除次数”计算，不是按“写了多少次数据”。</li>
+<li>Code Flash 的零等待上限是 100 MHz；寄存器 <code>MAIN_WS</code> 在 CLK_HF0 ≤ 100 MHz 时设 0，高于 100 MHz 时设 1（TRM §8.2.2.2，p128）。改时钟与改等待周期的先后顺序是 <a href="c05.html">c05 时钟树</a> 的内容。</li>
+<li>擦写的电流峰值典型 15 mA、最大 53 mA。HB-1 的 3.3 V 由 SBC 提供，擦写期间供电跌落会触发 BOD（V<sub>DDD</sub> BOD 可设 2.7 V 或 3.0 V，Datasheet §3.2.1，p13），复位后就是“中途断电、状态未知”的情况。</li>
+</ul>
+
+<h3>擦除挂起与恢复：能做什么，不能做什么</h3>
+<p>SROM 提供 Erase Suspend / Erase Resume（TRM 表 8-12，p142）。挂起命令发出后最长 37.5 µs 擦除才真正停下（SID254）；恢复之后至少要等 250 µs 才能再次挂起（SID255）。挂起的用意是让系统在长擦除中间穿插紧急的读取或服务；按 Infineon 官方说明与 <strong>Silicon Errata</strong> 警示：<strong>挂起仅允许读取同 Bank 内“非正在擦除的其它扇区”</strong>（严禁读被挂起的扇区），且 <strong>Code Flash 若发生 Suspend/Resume，可能导致该扇区残余未擦净位并在后续触发 ECC 错误</strong>——因此生产工程强烈建议优先利用双 Bank RWW 隔离读写，<strong>避免对 Code Flash 使用擦除挂起</strong><span class="ev ds">原厂勘误</span>。</p>
+<p>但它有明显的代价和边界：频繁挂起会拉长总擦除时间；两次挂起之间必须留够 250 µs；挂起期间该扇区的内容既不是旧数据也不是擦除完成态，绝不能读取或编程它；挂起状态下发生复位，扇区同样处于“状态未知”。真实驱动是否使用挂起/恢复、在什么条件下使用，以供应商资料为准，<span class="ev todo">待核实</span>。在设计上更稳妥的做法通常是把擦除放在不会与关键读取冲突的 bank，并让调度容纳最坏擦除时间，而不是依赖挂起来“救急”。</p>
+<h3>Work Flash 两种大小的扇区怎么分工</h3>
+<p>Work Flash 的 2 KB 大扇区与 128 B 小扇区各有取舍：小扇区擦除快（典型 5 ms）、粒度细，适合频繁更新的小记录；但同样容量下扇区数量多，管理开销大，而且每个扇区要承担的擦写次数取决于轮转策略。大扇区一次擦除 2 KB、耗时典型 80 ms，适合较少改写、按块追加的数据。把“每天改几十次的计数器”放进大扇区，既浪费寿命又占用擦除时间；把“几 KB 的标定表”切碎放进小扇区，则增加了一致性风险。数据仿真层的配置本质上就是在做这道分配题。</p>
+<h2 id="regs">寄存器入口（只读讲解）</h2>
+<p><span class="ev ds">原厂手册</span> Flash 控制器 FLASHC 基址 <code>0x40240000</code>（Registers TRM p936）。下表只用于读懂状态，<strong>本章不建议在应用中直接写这些寄存器</strong>：bank 模式与映射通常由启动阶段统一设定，擦写通过 SROM API 完成。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">寄存器</th><th scope="col">地址</th><th scope="col">要点</th></tr></thead><tbody>
+<tr><td>FLASHC_FLASH_CTL</td><td>0x40240000，默认 0x00110000</td><td>[3:0] MAIN_WS；bit8 MAIN_MAP；bit9 WORK_MAP；bit12 MAIN_BANK_MODE；bit13 WORK_BANK_MODE；bit16 MAIN_ECC_EN（默认 1）；bit17 MAIN_ECC_INJ_EN；bit18 MAIN_ERR_SILENT；bit20 WORK_ECC_EN（默认 1）；bit21 WORK_ECC_INJ_EN；bit22 WORK_ERR_SILENT。32 位访问，SW 可读写</td></tr>
+<tr><td>FLASHC_ECC_CTL</td><td>0x402402A0</td><td>错误注入的字地址与校验值</td></tr>
+<tr><td>FLASHC_CM0_CA_CTL0 / CM4_CA_CTL0</td><td>0x40240400 / 0x40240480</td><td>缓存使能、预取、缓存 ECC</td></tr>
+<tr><td>FLASHC_CM0_STATUS / CM4_STATUS</td><td>0x40240460 / 0x402404E0</td><td>MAIN/WORK_INTERNAL_ERR：读了正在擦写的 bank 等内部错误，软件清零</td></tr>
+<tr><td>FLASHC_MAIN_FLASH_SAFETY / WORK_FLASH_SAFETY</td><td>0x4024F400 / 0x4024F500</td><td>Flash 嵌入编程/擦写写使能安全门控（<code>MAINFLASHWRITEENABLE</code> / <code>WORKFLASHWRITEENABLE</code>，bit0=1 才允许 SROM API 对对应 Flash 发起擦写，默认 0 防止跑飞误擦；由 <code>FM_CTL_ECT</code> 安全状态锁控）<span class="ev ds">原厂手册</span></td></tr>
+</tbody></table></div>
+<p class="source">位定义依据 Registers TRM p937（表格经 PDF 文本抽取，位号与 TRM 表 8-1、8-6、8-10、8-11、9-1、9-3、9-5 交叉核对；bit17/bit21 的注入使能位名称依 TRM §8.2.2.5 与 §9.2.2.2）。</p>
+<div class="warnbox"><strong>风险提示：</strong>在程序运行时改变 bank 模式或映射，会让 CPU 正在取指的地址突然指向另一份内容；关闭 ECC 会让错误静默传播；错误注入会让每次读取都报错。这些操作只适合在受控测试环境、在完全理解启动链路的前提下进行，本章不提供步骤。</div>
+
+<h2 id="board">课堂板 HB-1：外部 SPI NOR 作为可选暂存</h2>
+<div class="board-card">
+<h3>相关连接 <span class="ev board">假想板卡</span></h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">64-LQFP 脚</th><th scope="col">功能</th><th scope="col">课堂板信号</th><th scope="col">与本章的关系</th></tr></thead><tbody>
+<tr><td>9–11</td><td>P6.0–P6.2 SCB4 MISO / MOSI / CLK</td><td>SPI4 总线</td><td>SBC、外部 SPI NOR、安全元件共用</td></tr>
+<tr><td>12 / 13 / 14</td><td>P6.3–P6.5 SCB4 SEL0 / SEL1 / SEL2</td><td>CS0=SBC，CS1=外部 SPI NOR，CS2=安全元件</td><td>一条总线三个片选</td></tr>
+<tr><td>43</td><td>P18.3</td><td>FLASH_WP_N</td><td>外部 Flash 写保护</td></tr>
+<tr><td>16/48/55、32、28</td><td>VDDD、VDDIO_2、VDDA</td><td>3.3 V 单电源，来自 SBC</td><td>擦写电压在 2.7–5.5 V 范围内；跌落触发 BOD</td></tr>
+<tr><td>54</td><td>XRES_L</td><td>SBC 复位输出</td><td>SBC 看门狗或欠压会在擦写中途复位 MCU</td></tr>
+</tbody></table></div>
+</div>
+<p>片上 Code Flash 双 bank 已经能容纳“当前版本 + 候选版本”，为什么板上还要一片外部 SPI NOR？常见原因有：候选镜像超过单个 bank 的 2080 KB；希望保留一份“出厂版本”作为最后的回退；或者希望在接收数据的漫长过程中不占用片上 Flash 的擦写寿命。外部 NOR 只是一个<strong>暂存区</strong>：CYT2BL 没有外部存储器的就地执行接口（Datasheet 中未列出 SMIF/QSPI 执行模块），镜像最终必须复制到片上 Code Flash 才能运行。</p>
+<p>它带来的额外风险，按“数据路径上的每一跳”梳理：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">环节</th><th scope="col">风险</th><th scope="col">设计上要回答的问题</th></tr></thead><tbody>
+<tr><td>接收 → 外部 NOR</td><td>传输中断、NOR 写一半掉电</td><td>如何标记“完整写入”；NOR 自身的扇区大小、寿命与掉电行为（查所选 NOR 手册，<span class="ev todo">待核实</span>）</td></tr>
+<tr><td>外部 NOR 静置</td><td>NOR 内容可被板级手段改写；WP 引脚只防误写不防篡改</td><td>复制前后都要重新验证完整性与真实性，不能因为“当时校验过”就信任</td></tr>
+<tr><td>NOR → 片上非活动 bank</td><td>SPI4 总线被长传输占用；同时 SBC 需要定时服务</td><td>复制分块、总线仲裁，保证 SBC 看门狗服务不被饿死（见 <a href="c15.html#board">c15</a>）</td></tr>
+<tr><td>片上擦写</td><td>擦除阻塞、读同 bank 出错、供电跌落</td><td>擦写代码与中断是否都在另一 bank 或 RAM；看门狗窗口是否容纳最坏擦除时间</td></tr>
+<tr><td>验证与切换</td><td>验证读的是哪个视图；切换条件被误判</td><td>验证走哪条地址；“已验证、已选择、已确认运行”三种状态如何持久记录</td></tr>
+</tbody></table></div>
+<p>真实项目在这条链路上最常见的坑之一，是在 SPI 读外部 NOR 的循环里同时发起片上擦除，结果 SPI 驱动的中断处理程序恰好放在正在被擦除的 bank 里。另一个是只在下载完成时校验一次，复制到片上之后不再校验。</p>
+
+<h2 id="ota">OTA 需要的不只是双 bank</h2>
+<p>把一次更新拆成状态，可以清楚地看出硬件负责哪些、软件和流程负责哪些：</p>
+<figure class="manual-figure"><div class="figure-scroll" tabindex="0" role="region" aria-label="用抽象状态区分候选存储、验证和受控切换"><img class="wide-diagram" src="diagrams/flash-update-model.svg" alt="用抽象状态区分候选存储、验证和受控切换"></div><figcaption>图 2：更新决策与芯片存储能力是两个层次。<a href="diagrams/flash-update-model.drawio">下载可编辑 draw.io 源图</a>。</figcaption></figure>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">需要的能力</th><th scope="col">芯片提供</th><th scope="col">必须由方案提供</th></tr></thead><tbody>
+<tr><td>运行时写入新镜像</td><td>双 bank + RWW（不同逻辑 bank 间）</td><td>让运行代码、中断和另一核都远离被写 bank</td></tr>
+<tr><td>同地址执行新镜像</td><td>MAIN_MAP 读视图交换</td><td>何时切换、谁来切换、切换后如何确认</td></tr>
+<tr><td>数据可信</td><td>ECC 检测存储位错误；Crypto 加速器（视料号）；安全启动可认证 Flash boot 之后的应用</td><td>完整性与真实性校验的密钥、算法和策略；版本防回退</td></tr>
+<tr><td>掉电可恢复</td><td>无（擦写中断后状态未知）</td><td>每个中间状态都能被识别；旧版本在新版本被确认之前保持可用</td></tr>
+<tr><td>失败回退</td><td>无</td><td>尝试计数、确认机制、回退条件</td></tr>
+</tbody></table></div>
+<p>换句话说：Datasheet 写“支持双 bank 用于 OTA”，意思是<strong>具备支撑 OTA 的存储能力</strong>，并不代表任何产品已经具备可靠的 OTA。安全相关的部分见 <a href="c17.html">c17 安全与保护</a> 与 <a href="../practice/p06.html">p06</a>。</p>
+<h3>“校验”到底校验了什么</h3>
+<p>同一个“校验通过”可能指三件完全不同的事：ECC 没有报错，说明存储位没有超出纠错能力的翻转，但对“写进去的就是错的内容”无能为力；CRC 或哈希一致，说明内容与某个参考值一致，但如果参考值与内容来自同一个不可信来源，它无法发现篡改；签名验证通过，才说明内容来自持有私钥的一方。CYT2BL 的加密加速器支持 CRC、SHA、AES 与非对称算法的硬件加速，具体可用程度随料号而定（Datasheet §3.1.6，p12）；安全启动还可以在 Flash boot 之后认证应用（Datasheet 表 30 SID81B 的条件给出了 RSA-2048 认证 64 KB 应用的耗时上限，p147）。更新方案的文档应当写清每一次“校验”属于哪一种。</p>
+<div class="worked-example">
+<h3>纸面推演：三个断点 <span class="ev hyp">假想示例</span></h3>
+<p>假设两个逻辑槽：槽 X 是当前运行版本，槽 Y 接收候选版本。只用状态标签推理，不对应任何真实地址或协议。</p>
+<ol>
+<li><strong>断点一：Y 擦除到一半掉电。</strong>Y 区域状态未知。重启后必须识别 Y “未完成”，继续从 X 启动；不能因为 Y 头部看起来像一个合法镜像就选择它。</li>
+<li><strong>断点二：Y 写完但尚未验证。</strong>写完不等于正确。恢复路径是重新验证或重新写入；验证结果必须持久记录，而这个记录本身的写入也可能被打断。</li>
+<li><strong>断点三：Y 已验证、已切换映射，首次运行未确认。</strong>需要定义“新版本自证正常”的条件与时限；条件不满足时如何回到 X。如果在这一步之前就擦掉了 X，回退就不再可能。</li>
+</ol>
+<p>验收：对每个断点写出“重启后可读到的证据”和“据此做出的决定”，并标明哪些证据来自硬件（例如复位原因、ECC 故障），哪些来自软件写入的状态记录。</p>
+</div>
+
+<h2 id="review">布局评审：在动手之前回答的十个问题</h2>
+<p>无论是参数存储还是镜像更新，评审一份 Flash 布局时都可以按下面的顺序逐项回答。每一项都能在本章前文找到对应的手册依据。</p>
+<ol>
+<li><strong>模式</strong>：Code、Work 各用单 bank 还是双 bank？这个选择由启动阶段的哪段代码在什么时刻设定，之后是否还会改变？</li>
+<li><strong>容量</strong>：单份镜像（含常量、预留和对齐）是否小于单 bank 的 2080 KB？Work Flash 的数据总量是否小于单 bank 时 128 KB 或双 bank 每半 64 KB？</li>
+<li><strong>扇区对齐</strong>：每个独立更新的对象是否独占整数个扇区？有没有两个生命周期不同的对象共用一个扇区？</li>
+<li><strong>读写隔离</strong>：擦写某区域时，执行代码、向量表、所有可能触发的中断、另一个核和 DMA 分别从哪里读取？是否全部落在另一逻辑 bank 或 RAM？</li>
+<li><strong>时间预算</strong>：最坏擦除时间是多少？期间看门狗（片内与片外）、通信超时、诊断会话超时是否都容纳得下？</li>
+<li><strong>掉电</strong>：每一个中间状态被打断后，重启时靠什么证据判断？证据本身的写入被打断又怎么办？</li>
+<li><strong>空白与 ECC</strong>：Work Flash 读取前是否做空白检查？不可纠正 ECC 由哪个核、哪个故障结构处理？可纠正 ECC 是否被记录并触发数据迁移？</li>
+<li><strong>寿命</strong>：每个扇区在产品寿命内的最坏擦除次数是多少？对应手册的哪一档保持时间？</li>
+<li><strong>时钟与等待</strong>：更新期间 CLK_HF0 是否会改变？改变时等待周期与时钟切换的先后顺序是否正确？</li>
+<li><strong>可信</strong>：镜像在暂存、复制、切换前后各被验证几次？验证读的是哪个地址视图？</li>
+</ol>
+<p>这十个问题没有一个能靠“芯片支持双 bank”自动回答。它们也是 <a href="../bringup/b07.html">b07 正常运行与故障诊断</a> 中存储链路排查的起点。</p>
+<h3>链接与启动的衔接</h3>
+<p>双 bank 方案下，候选镜像通常按“将来会在哪个读视图下运行”来链接，而不是按“现在被写到哪个物理位置”来链接。以 Datasheet 的启动顺序为例：Flash boot 把 CM0+ 向量表基址设为 0x1000_0000，CM0+ 应用再按链接文件把 CM4 向量表地址写入 CM4_VECTOR_TABLE_BASE（Datasheet §8，p26）。如果切换映射后 0x1000_0000 呈现的是候选镜像，那么候选镜像的 CM0+ 向量表必须位于它所在那一半的起始处，CM4 向量表的地址也要按切换后的视图计算。这类地址约定是链接脚本、启动代码与更新流程三方的共同契约，任何一方单独改动都会导致“新镜像校验通过却无法启动”。详见 <a href="c04.html">c04 复位与启动</a> 与 <a href="../minimum/s03.html">s03</a>。</p>
+<h2 id="calc">纸面算例</h2>
+<div class="worked-example">
+<h3>算例一：一段数据会擦掉哪些扇区 <span class="ev hyp">假想示例</span></h3>
+<p>单 bank 模式，假设要更新从 0x1000_7000 开始、长度 0x3000（12 KB）的内容。大扇区 32 KB = 0x8000。</p>
+<div class="calc">起始扇区 = floor(0x7000 / 0x8000) = 0      → 0x1000_0000–0x1000_7FFF
+结束地址 = 0x7000 + 0x3000 − 1 = 0x9FFF
+结束扇区 = floor(0x9FFF / 0x8000) = 1      → 0x1000_8000–0x1000_FFFF
+受影响扇区 2 个，实际擦除 64 KB，而内容只有 12 KB
+擦除时间：2 × 45 ms = 90 ms（典型），2 × 90 ms = 180 ms（最大）</div>
+<p>结论：同一扇区里位于 0x1000_0000–0x1000_6FFF 和 0x1000_A000–0x1000_FFFF 的其他内容也会被擦掉。布局评审时应当列三条范围——内容覆盖、实际擦除覆盖、允许更新的范围——前者必须被后者包含，后者必须完全落在批准范围内。</p>
+</div>
+<div class="worked-example">
+<h3>算例二：写入一个 1 MB 镜像要多久 <span class="ev hyp">假想示例</span></h3>
+<p>假设候选镜像 1 MB，写入一个已对齐的空 bank，全部使用 32 KB 大扇区，以 4096 位（512 B）为单位编程。</p>
+<div class="calc">扇区数   = 1024 KB / 32 KB = 32
+擦除     = 32 × 45 ms = 1.44 s（典型）；32 × 90 ms = 2.88 s（最大）
+编程次数 = 1024 KB / 512 B = 2048
+编程     = 2048 × 320 µs = 0.66 s（典型）；2048 × 1200 µs = 2.46 s（最大）
+合计     ≈ 2.1 s（典型）～ 5.3 s（最大），不含 IPC、API、验证与数据搬运开销</div>
+<p>这个量级说明两件事：更新必须是可被打断、可续传的后台作业；在 c15 算例一那种 26 ms 的看门狗窗口下，单次 90 ms 的擦除就必须在作业设计里被拆开或被异步化。</p>
+</div>
+<div class="worked-example">
+<h3>算例三：Work Flash 小扇区的寿命预算 <span class="ev hyp">假想示例</span></h3>
+<p>假设一个 64 B 的状态记录，每次点火周期保存一次，生命周期按每天 20 次、15 年计：20 × 365 × 15 = 109 500 次保存。</p>
+<ul>
+<li>若每次都擦除同一个 128 B 小扇区再写入，擦写次数 109 500，低于 125 k，可对应 20 年保持；但余量只有约 14%，再加上异常重试就可能越界。</li>
+<li>若在 16 个小扇区（2 KB）上轮转、每个扇区先追加写满两条记录再擦除，则每个扇区擦除次数约 109 500 ÷ 16 ÷ 2 ≈ 3 422，余量充足。代价是需要可靠的“哪条最新”判断，以及上面提到的空白检查。</li>
+</ul>
+<p>这正是数据仿真层（如 AUTOSAR Fee）要解决的问题。具体每个扇区能写几条、如何标记有效，取决于实现，<span class="ev todo">待核实</span>。</p>
+</div>
+
+<h2 id="lab">交互实验：扇区计算器</h2>
+<div class="lab" id="sector-lab">
+<p>选择区域，输入相对该区域起点的偏移和长度（十六进制），页面列出受影响的扇区，并用 Datasheet 表 43 的典型/最大值估算擦除时间。只做纸面推演。<span class="ev hyp">假想示例</span></p>
+<div class="lab-row"><label for="sl-region">区域</label><select id="sl-region">
+<option value="cl">Code 大扇区区（单 bank，0x1000_0000 起，126 × 32 KB）</option>
+<option value="cs">Code 小扇区区（单 bank，0x103F_0000 起，16 × 8 KB）</option>
+<option value="wl">Work 大扇区区（单 bank，0x1400_0000 起，48 × 2 KB）</option>
+<option value="ws">Work 小扇区区（单 bank，0x1401_8000 起，256 × 128 B）</option>
+</select></div>
+<div class="lab-row"><label for="sl-off">偏移 0x</label><input id="sl-off" value="7000" style="width:8em" spellcheck="false"><label for="sl-len">长度 0x</label><input id="sl-len" value="3000" style="width:8em" spellcheck="false"><button type="button" id="sl-run">计算</button></div>
+<output id="sl-out" aria-live="polite">点击“计算”。</output>
+</div>
+<noscript><p>脚本已关闭时按算例一手算：起始扇区 = floor(偏移 ÷ 扇区大小)，结束扇区 = floor((偏移 + 长度 − 1) ÷ 扇区大小)，擦除时间 = 扇区数 × 单扇区擦除时间。</p></noscript>
+
+<h2 id="dualbank-uml">进阶实战：双 Bank 烧写 UML、绕 16 B 封印槽与 Revert 后悔药</h2>
+<p>理解了扇区几何和 RWW 规则后，怎么把它们拼成一套<strong>掉电绝不变砖、验签绝不漏网</strong>的 CYT2BL 双 Bank 烧写引擎？下面用一套教学脱敏通用模型 <span class="ev hyp">假想示例</span>，拆解工程落地中最容易踩爆的四个专家级细节：</p>
+<div class="ota-analogy">
+  <span class="tag">大白话秒懂：为什么要绕开首页 16 字节“启动封印槽”？</span>
+  <p>把新镜像想象成一份 100 页的合同，第 1 页最上面 16 字节是<strong>“法人盖章栏（启动封印槽）”</strong>。如果你刚抄完第 1 页就把章印上去，抄到第 50 页突然停电，重启后安全引导芯片一看“有章！”，就会跑起半份烂程序把车搞瘫痪！</p>
+  <p>正确做法：在 512 B 页缓冲下刷首页时，<strong>刻意跳过首 16 B 让它保持真正的擦除态（不可填 0xFF 硬编程，否则破坏 ECC！）</strong>，只用 <strong><code>2×8 B + 15×32 B = 496 B</code></strong> 精准写完首页后半段！直到整包下完、HSM 整镜像 ECDSA 验签通过，才由 HSM 往这 16 B 空槽里盖下真正的启动封印！</p>
+</div>
+<figure class="diagram inline-svg" role="img" aria-label="主控双 Bank 烧写驱动 UML 状态机图：IDLE 经 E1 CommitBank、E2 真实扇区 32K+8K 擦除、P1 512B 绕封印槽页编程、C1 不持锁 HSM 验签、C2 重新持锁写封印、S1-S3 切 Bank（失败则查实时标记走 S4 SwitchBankRevert 撤回）、R1 延时硬复位；任意取消进入 D1 DRAINING 等硬件空闲释锁后回 IDLE">
+<svg viewBox="0 0 880 285" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="c16m4a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#70d5d0"/></marker>
+    <marker id="c16m4w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#f2c18b"/></marker>
+    <marker id="c16m4e" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#ff9f9f"/></marker>
+  </defs>
+  <rect width="880" height="285" fill="#0d1726" rx="8"/>
+  <g font-size="11" fill="#e6f0f8">
+    <rect x="18" y="34" width="76" height="44" rx="8" fill="#173a3c" stroke="#8fe3c5" stroke-width="1.8"/><text x="56" y="60" text-anchor="middle" font-weight="700">IDLE</text>
+    <rect x="118" y="34" width="128" height="44" rx="8" fill="#1b2c44" stroke="#b9c8ff"/><text x="182" y="53" text-anchor="middle" font-weight="700">E1: CommitBank</text><text x="182" y="69" text-anchor="middle" font-size="9.5" fill="#c3cef2">解锁非活动 Bank</text>
+    <rect x="270" y="34" width="136" height="44" rx="8" fill="#2c241b" stroke="#f2c18b"/><text x="338" y="53" text-anchor="middle" font-weight="700" fill="#ffe1bd">E2: 逐扇区擦除</text><text x="338" y="69" text-anchor="middle" font-size="9.5" fill="#e8cfa8">持 Flash 锁 · 32K+8K</text>
+    <rect x="430" y="34" width="150" height="44" rx="8" fill="#153b35" stroke="#70d5d0"/><text x="505" y="53" text-anchor="middle" font-weight="700">P1: 512B 页编程</text><text x="505" y="69" text-anchor="middle" font-size="9.5" fill="#b7e7df">持锁 · 首页绕 16B 槽</text>
+    <rect x="604" y="34" width="126" height="44" rx="8" fill="#183049" stroke="#72c8ff"/><text x="667" y="53" text-anchor="middle" font-weight="700">C1: HSM 验签</text><text x="667" y="69" text-anchor="middle" font-size="9.5" fill="#8fe3c5">★ 不持 Flash 锁!</text>
+    <rect x="752" y="34" width="112" height="44" rx="8" fill="#2f3b1e" stroke="#a6e36f"/><text x="808" y="53" text-anchor="middle" font-weight="700" fill="#dcffc4">C2: 写封印</text><text x="808" y="69" text-anchor="middle" font-size="9.5" fill="#c3e8a7">重新持锁落印</text>
+    <line x1="94" y1="56" x2="116" y2="56" stroke="#70d5d0" stroke-width="1.6" marker-end="url(#c16m4a)"/>
+    <line x1="246" y1="56" x2="268" y2="56" stroke="#70d5d0" stroke-width="1.6" marker-end="url(#c16m4a)"/>
+    <line x1="406" y1="56" x2="428" y2="56" stroke="#70d5d0" stroke-width="1.6" marker-end="url(#c16m4a)"/>
+    <line x1="580" y1="56" x2="602" y2="56" stroke="#70d5d0" stroke-width="1.6" marker-end="url(#c16m4a)"/>
+    <line x1="730" y1="56" x2="750" y2="56" stroke="#70d5d0" stroke-width="1.6" marker-end="url(#c16m4a)"/>
+    <rect x="654" y="132" width="210" height="48" rx="8" fill="#1d3c2b" stroke="#a6e36f" stroke-width="1.8"/><text x="759" y="153" text-anchor="middle" font-weight="700" fill="#dcffc4">S1~S3: SwitchBankVerify</text><text x="759" y="170" text-anchor="middle" font-size="9.5" fill="#bde3a8">防重复切 · 成功则置已切标记</text>
+    <rect x="406" y="132" width="194" height="48" rx="8" fill="#3b2616" stroke="#f2c18b" stroke-width="1.8"/><text x="503" y="153" text-anchor="middle" font-weight="700" fill="#ffe1bd">S4: 查实时 Bank 标记</text><text x="503" y="170" text-anchor="middle" font-size="9.5" fill="#e8cfa8">已翻转 → SwitchBankRevert!</text>
+    <rect x="654" y="216" width="210" height="46" rx="8" fill="#173a3c" stroke="#3ddbd9" stroke-width="1.8"/><text x="759" y="236" text-anchor="middle" font-weight="700" fill="#a8f5f0">R1: 延时触发硬复位</text><text x="759" y="253" text-anchor="middle" font-size="9.5" fill="#bce6e4">新 Bank 正式上位运行！</text>
+    <rect x="44" y="176" width="286" height="58" rx="8" fill="#3a1922" stroke="#ff9f9f" stroke-width="2"/><text x="187" y="199" text-anchor="middle" font-weight="700" fill="#ffd2d2">D1: DRAINING（异步排空态）</text><text x="187" y="218" text-anchor="middle" font-size="10" fill="#f3bdbd">等 CFls 与 HSM 彻底空闲 → 释锁 → 回 IDLE</text>
+    <path d="M808,78 V130" stroke="#70d5d0" stroke-width="1.6" marker-end="url(#c16m4a)"/>
+    <path d="M759,180 V214" stroke="#70d5d0" stroke-width="1.8" marker-end="url(#c16m4a)"/><text x="795" y="201" font-size="10" fill="#a6e36f">切 Bank OK</text>
+    <line x1="654" y1="156" x2="602" y2="156" stroke="#f2c18b" stroke-width="1.8" marker-end="url(#c16m4w)"/><text x="628" y="148" text-anchor="middle" font-size="9.5" fill="#ffe1bd">失败/超时</text>
+    <path d="M338,78 V120 H187 V174" stroke="#ff9f9f" stroke-width="1.4" stroke-dasharray="5 3" fill="none" marker-end="url(#c16m4e)"/>
+    <path d="M505,78 V120 H187" stroke="#ff9f9f" stroke-width="1.4" stroke-dasharray="5 3" fill="none"/>
+    <text x="330" y="114" text-anchor="middle" font-size="10" fill="#ff9f9f">Cancel / 超时：先排空硬件再释锁！</text>
+    <path d="M44,205 H28 V80" stroke="#ff9f9f" stroke-width="1.6" fill="none" marker-end="url(#c16m4e)"/>
+  </g>
+</svg>
+<figcaption>图 4：CYT2BL 主控双 Bank 烧写驱动 UML 状态机图 <span class="ev hyp">假想示例</span>。重点看三条专家防坑规则：① 按真实 32 KB + 8 KB 扇区边界擦除，绝不踩越末尾 8 KB 制造数据保护区；② HSM 验签期间只读不写，必须先释放 Flash 锁防阻塞 NvM/Fee；③ 切 Bank 属于翻转开关（单次上电仅限一次），失败/超时必查实时 Bank 标记并按需 <code>SwitchBankRevert</code>。</figcaption>
+</figure>
+
+<h2 id="lab-dualbank">交互动画：双 Bank 烧写、RWW BusFault 与切 Bank 撤回沙盒</h2>
+<section class="lab ota-lab" id="c16-lab-o04" aria-labelledby="c16-lab-o04-h">
+  <h3 id="c16-lab-o04-h">交互动画实验室：亲手操作双 Bank 16 格扇区、绕封印槽、触发 RWW 与吃 Revert 后悔药！</h3>
+  <p>按 <strong>①→②→③→④→⑤</strong> 跑通完整双 Bank 升级；随时可点红色 <strong>“⚡ 违规：擦写时读 Bank B”</strong> 触发 RWW 硬件 BusFault，或在落印后点橙色 <strong>“⚡ 故障：切 Bank 超时→Revert”</strong> 演练查实时标记并扳回原 Bank！</p>
+  <div class="ota-ctrl">
+    <button type="button" id="o4-s1" class="pri">① Commit + 擦除 Bank B</button>
+    <button type="button" id="o4-s2" class="pri">② 写首页（绕 16B 封印槽）</button>
+    <button type="button" id="o4-s3" class="pri">③ 写完其余页 + 64B 签名</button>
+    <button type="button" id="o4-s4" class="pri">④ HSM 验签（不持锁）+ 落印</button>
+    <button type="button" id="o4-s5" class="pri">⑤ 切 Bank + 复位上线!</button>
+    <button type="button" id="o4-rww" class="bad">⚡ 违规：擦写时读 Bank B</button>
+    <button type="button" id="o4-rev" class="warn">⚡ 故障：切 Bank 超时→Revert</button>
+    <button type="button" id="o4-reset">⟲ 恢复初始态</button>
+  </div>
+  <div class="bank-cols" style="margin-bottom:10px">
+    <div class="bank-box"><h4><span id="o4-a-title">物理 Bank A</span><span id="o4-a-tag" class="bank-tag run">运行 0x1000_0000</span></h4><div class="sec-grid" id="o4-grid-a"></div></div>
+    <div class="bank-box"><h4><span id="o4-b-title">物理 Bank B</span><span id="o4-b-tag" class="bank-tag idle">非活动 0x1200_0000</span></h4><div class="sec-grid" id="o4-grid-b"></div></div>
+  </div>
+  <div class="ota-badges" id="o4-kv"></div>
+  <div class="ota-explain" id="o4-note" aria-live="polite"></div>
+</section>
+
+<h2 id="autosar">AUTOSAR 对照</h2>
+<p>AUTOSAR Classic 的非易失存储栈自下而上为：</p>
+<ul>
+<li><strong>Fls（Flash Driver）</strong>：MCAL 层，提供擦除、写入、读取、比较、空白检查等作业接口。作业是异步的：调用只负责“受理”，由周期调用的 <code>Fls_MainFunction</code> 推进，完成后通过作业结果查询或回调得知。配置中的扇区列表（扇区大小、页大小、数量、起始地址）要与上面的几何表一致。在本芯片上，驱动最终通过 IPC 请求 CM0+ 执行 SROM API，所以 IPC 通道、超时与 CM0+ 的可用性是供应商扩展配置的一部分。</li>
+<li><strong>Fee（Flash EEPROM Emulation）</strong>：在 Flash 上仿真可按块改写的存储，处理轮转、垃圾回收、有效标记和掉电后的一致性。Work Flash 的空白检查与 ECC 限制在这一层体现最多。</li>
+<li><strong>MemIf</strong>：把 Fee、Ea（外部 EEPROM 仿真）等抽象成统一接口。</li>
+<li><strong>NvM</strong>：以“逻辑块”为单位管理 RAM 镜像与持久化、启动读取与关机写入、冗余块和校验。</li>
+</ul>
+<p>需要强调：程序镜像更新通常<strong>不走</strong> NvM 这条路径。Classic 平台标准没有定义完整的 OTA 流程；镜像的接收、暂存、验证、切换与回退一般由引导加载程序、诊断编程服务和供应商的更新组件实现，标准模块只提供其中的部分构件（例如 Fls 的底层操作、Csm 的密码服务、Dcm 的诊断传输）。不能因为工程中启用了 Fls/Fee/NvM 就认为具备 OTA 能力。</p>
+<p>真实驱动常见的芯片相关配置还包括：擦写期间是否及如何服务看门狗、ECC 不可纠正错误的通知方式与使用哪个故障结构、是否与安全固件共享 Flash 访问。这些都属于供应商扩展，名称与语义以所用 MCAL 手册为准。延伸阅读 <a href="../autosar/a05.html">a05 非易失存储与看门狗</a>、<a href="../autosar/a07.html">a07 密码与 HSM</a>、<a href="../minimum/s03.html">s03 内存映射与 MemMap</a>。</p>
+
+<h2 id="debug">排障：症状、证据、下一步</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">观察到的现象</th><th scope="col">优先读取的证据</th><th scope="col">解释与下一步</th></tr></thead><tbody>
+<tr><td>擦除期间偶发 HardFault</td><td>FLASHC_CM0/CM4_STATUS 的 INTERNAL_ERR；故障地址</td><td>读取了正在擦写的逻辑 bank：检查执行代码、向量表、中断程序、常量和另一核的位置</td></tr>
+<tr><td>读 Work Flash 触发 ECC 故障，但数据刚写过</td><td>故障 52/53 与 DATA 中的地址；该地址是否已编程</td><td>读到了仍处于擦除态的字；先做空白检查</td></tr>
+<tr><td>写请求返回成功，重启后仍是旧值</td><td>作业最终结果（不是受理结果）；读视图映射；缓存</td><td>请求被受理≠写入完成；双 bank 下读的可能是另一视图</td></tr>
+<tr><td>写一块参数，旁边的数据丢了</td><td>扇区边界计算</td><td>擦除范围以扇区为单位，比数据长度大</td></tr>
+<tr><td>更新时整板复位，RES_CAUSE 为 XRES</td><td>SBC 看门狗/欠压状态；擦除时长</td><td>擦除阻塞了 SBC 服务，或擦写电流导致供电跌落</td></tr>
+<tr><td>切换映射后启动失败</td><td>候选镜像向量表的地址假设</td><td>镜像链接地址与切换后的读视图不一致</td></tr>
+<tr><td>可纠正 ECC 故障持续出现在同一地址</td><td>故障 49/52 的频度与地址</td><td>硬件纠正但不回写；按策略迁移数据并评估该区域的擦写次数</td></tr>
+<tr><td>多核系统里只有一个核看到 Work Flash ECC 故障</td><td>故障结构的掩码与中断路由</td><td>Work Flash ECC 只能经故障结构通知一个 CPU；改用 DMA 读取或指定一个核统一处理并转告</td></tr>
+<tr><td>校验通过但新版本行为异常</td><td>该“校验”属于 ECC、CRC 还是签名；参考值来源</td><td>不同校验回答不同问题，CRC 一致不代表来源可信或内容正确</td></tr>
+<tr><td>CM4 发起擦写一直不返回</td><td>IPC 状态；CM0+ 是否在运行、是否屏蔽相关中断</td><td>SROM API 由 CM0+ 执行；CM0+ 不可用时请求会挂起</td></tr>
+</tbody></table></div>
+
+<h2 id="quiz">自测</h2>
+<div class="quiz">
+<details><summary>1. 双 bank 模式下 Code Flash 每半有多大？能放两份 3 MB 的镜像吗？</summary><p>每半 63 × 32 KB + 8 × 8 KB = 2080 KB。容量不因双 bank 增加，3 MB 镜像放不下一半。</p></details>
+<details><summary>2. 在映射 B 下读取 0x1000_0000，看到的是哪一半？编程时要自己换算地址吗？</summary><p>看到物理后半。重映射只影响读路径，SROM API 会完成编程地址换算；但自己写的校验代码要清楚当前读视图。</p></details>
+<details><summary>3. 为什么 Work Flash 不能用“读到全 0xFF 就是空”判断？</summary><p>差分结构下读擦除态的字得到随机数据并触发 ECC 错误，必须先调用空白检查。</p></details>
+<details><summary>4. 擦写期间哪些访问会出错？</summary><p>任何主机对正在擦写的同一逻辑 bank 的读取，包括取指、中断向量与服务程序、常量、另一核和 DMA。结果是总线错误并置位 INTERNAL_ERR。</p></details>
+<details><summary>5. 擦除一个 32 KB 扇区最坏要多久？对看门狗意味着什么？</summary><p>最大 90 ms（含内部预编程，不含系统开销）。若看门狗窗口上限小于此值，必须把擦除异步化、利用挂起/恢复或在受控阶段调整监督。</p></details>
+<details><summary>6. ECC 纠正了单位错误，Flash 里的数据会被修好吗？</summary><p>不会。硬件只在读通路上纠正并上报故障，不回写；恢复和迁移由软件负责。</p></details>
+<details><summary>7. 为什么参数存储通常放在 Work Flash 而不是 Code Flash？</summary><p>Work Flash 有 128 B 小扇区，擦除粒度细、耗时短，并且标称寿命为 125 k–250 k 次，远高于 Code Flash 的 1000 次；修改一个小参数块不必擦掉 8 KB 或 32 KB。</p></details>
+</div>
+
+<h2 id="sources">来源与边界</h2>
+<p class="source"><span class="ev ds">原厂手册</span> Infineon CYT2BL Datasheet 002-28876 Rev. *J（2026-03-10）：§3.1.3（p12）、§3.2.1（p13）、§4 图 2（p21）、§5 表 6–11（p22）、§22 表 24（p103–104）、§27.9 表 42、43（p176–177）。Body Entry Architecture TRM 002-19314 Rev. *J（2024-09-18）：§8（p125–143）、§9（p144–156）。TVII-B-E-4M Registers TRM 002-29852 Rev. *E（2026-08-11）：FLASHC（p936–937）。</p>
+<p class="source"><span class="ev board">假想板卡</span> HB-1 的 SPI4 片选分配、写保护引脚与供电据一份真实原理图改写；外部 NOR 的用途为教学假设。<span class="ev hyp">假想示例</span> 槽位 X/Y、1 MB 镜像、0x7000/0x3000 地址与寿命场景均为独立构造，不对应任何真实分区或更新机制。<span class="ev todo">待核实</span> 单 bank 下逻辑 bank 的分界地址、擦写后缓存失效要求、FLASH_SAFETY 寄存器语义、外部 NOR 的扇区与掉电特性、本器件勘误。本章未执行任何擦写、映射切换或板级实验。</p>
+<div class="tipbox" hidden><strong>延伸专题 · 交互动画版：</strong>想把双 Bank 扇区几何、RWW 红线、512 B 页缓冲绕 16 B 封印槽、以及 <code>SwitchBankRevert</code> 亲手跑一遍？直达第 7 卷 <a href="../ota/o04.html">o04 CYT2BL 双 Bank 烧写</a> 或 <a href="../ota/index.html">车载 OTA 互动专题（6 章）</a>。</div>
+<div class="pager"><a href="c15.html">← 看门狗与故障</a><a class="nx" href="c17.html">安全与保护 →</a></div>
+<section class="v4-reg-card" id="v4-reg-c16">
+  <h3><span class="v4-badge">工位速查卡</span> Flash 控制器与双 Bank OTA 高频寄存器 <span class="ev ds">原厂手册</span></h3>
+  <p class="v4-lead">上板排障时无需临时翻千页 Registers TRM：先按这张速查卡核对 4 个核心寄存器与第一取证动作。</p>
+  <div class="table-wrap"><table class="regtbl">
+    <thead><tr><th>寄存器</th><th>基址 / 偏移</th><th>关键位域</th><th>正常预期与含义</th><th>异常排障第一动作</th></tr></thead>
+    <tbody>
+<tr><td><code>FLASHC_FLASH_CTL</code></td><td><code>0x4024_0000</code></td><td>MAIN_MAP[8] / MAIN_BANK_MODE[12]</td><td>MAIN_BANK_MODE=1 开启双 Bank；MAIN_MAP 选映射 A/B</td><td>切 Bank 后必做软复位并核对 MAIN_MAP 已翻转</td></tr>
+<tr><td><code>FLASHC_FLASH_CMD</code></td><td><code>0x4024_0008</code></td><td>INV[0]</td><td>写 1 一键作废 CM0+/CM4 指令缓存与预取缓冲</td><td>SROM 烧写/擦除完成后必须清缓存防读脏数据</td></tr>
+<tr><td><code>IPC_STRUCT0 / 1 (SROM API)</code></td><td><code>0x4022_0000 / +0x20</code></td><td>DATA0（操作码如 ProgramRow / EraseSector）</td><td>所有 Flash 擦写须经 IPC 请求 CM0+ SROM API 执行</td><td>严禁在同逻辑 Bank 擦写期间取指或读常量（防 RWW 故障）</td></tr>
+<tr><td><code>FLASHC_WORK_FLASH_SAFETY</code></td><td><code>0x4024_F008</code></td><td>WORKFLASHWRITEENABLE[0]</td><td>Work Flash 擦写使能门控（32+7 bit ECC）</td><td>Work Flash 擦除后读未写区会触发 ECC 错，须先写或查擦除态</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+</main></div></body></html>

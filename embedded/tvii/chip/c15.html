@@ -1,0 +1,462 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="WDT、MCWDT、时钟监测、复位原因"><title>c15 看门狗与故障 | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="deep.css"><link rel="stylesheet" href="../shared/v3-stage.css"><script src="../shared/v3-stage.js" defer></script><script src="wave2b-v3.js" defer></script><script src="c15.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script></head>
+<body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录"><header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ 芯片专题</a><a class="home" href="../index.html">⌂ 总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell"><aside id="sidebar" aria-label="芯片与模块原理"><div class="vol-h">芯片与模块原理 · 18 章</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li>
+<li><a href="c01.html"><span class="no">c01</span><span>芯片总览与框图</span></a></li>
+<li><a href="c02.html"><span class="no">c02</span><span>双核与核间通信</span></a></li>
+<li><a href="c03.html"><span class="no">c03</span><span>内存和地址空间</span></a></li>
+<li><a href="c04.html"><span class="no">c04</span><span>复位与启动</span></a></li>
+<li><a href="c05.html"><span class="no">c05</span><span>时钟树</span></a></li>
+<li><a href="c06.html"><span class="no">c06</span><span>GPIO 和 HSIOM</span></a></li>
+<li><a href="c07.html"><span class="no">c07</span><span>中断与异常</span></a></li>
+<li><a href="c08.html"><span class="no">c08</span><span>CAN FD</span></a></li>
+<li><a href="c09.html"><span class="no">c09</span><span>SCB：UART / SPI / I²C</span></a></li>
+<li><a href="c10.html"><span class="no">c10</span><span>LIN 与 CXPI</span></a></li>
+<li><a href="c11.html"><span class="no">c11</span><span>TCPWM</span></a></li>
+<li><a href="c12.html"><span class="no">c12</span><span>SAR ADC</span></a></li>
+<li><a href="c13.html"><span class="no">c13</span><span>DMA 与触发</span></a></li>
+<li><a href="c14.html"><span class="no">c14</span><span>电源和低功耗</span></a></li>
+<li><a href="c15.html" class="active" aria-current="page"><span class="no">c15</span><span>看门狗与故障</span></a></li>
+<li><a href="c16.html"><span class="no">c16</span><span>Flash 编程和 OTA 基础</span></a></li>
+<li><a href="c17.html"><span class="no">c17</span><span>安全与保护</span></a></li>
+<li><a href="c18.html"><span class="no">c18</span><span>RTC、Smart I/O、eFuse、其他资源</span></a></li>
+</ol><div class="vol-nav"><a href="../index.html">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">芯片与模块原理 · c15</div><h1>c15 · 看门狗与故障：<em>谁在监督、按什么计时、出事后留下什么证据</em></h1><p class="lede">把 WDT、MCWDT、时钟监测 CSV、集中式故障结构和复位原因寄存器放到一条证据链上：先算清窗口，再决定动作，最后保证复位之后还能说清“刚才发生了什么”。</p>
+<div class="notice"><strong>证据范围：</strong>器件机制、地址、位域和电气参数来自公开的 Infineon 资料（文末列出文档号、版本和页码），标 <span class="ev ds">原厂手册</span>。课堂板 HB-1 根据一份真实原理图改写，标 <span class="ev board">假想板卡</span>。所有窗口、阈值、频率算例都是独立构造的教学数值，标 <span class="ev hyp">假想示例</span>，不能代入产品。本章不提供解锁、改写或关闭看门狗的可执行代码，也没有在实板上触发任何复位。</div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#v3-c15-microscope">🔬 00 V3 显微镜：窗口看门狗、CSV 与故障黑匣子证据链剧场</a></li>
+<li><a href="#why">本篇解决什么问题</a></li>
+<li><a href="#concept">一句话概念与资料</a></li>
+<li><a href="#wdt">基本看门狗 WDT</a></li>
+<li><a href="#mcwdt">多计数看门狗 MCWDT</a></li>
+<li><a href="#csv">时钟监测 CSV</a></li>
+<li><a href="#fault">集中式故障结构</a></li>
+<li><a href="#rescause">复位原因与复位等级</a></li>
+<li><a href="#regs">寄存器入口</a></li>
+<li><a href="#board">课堂板 HB-1：片内与片外看门狗</a></li>
+<li><a href="#calc">纸面算例：窗口、CSV 与擦除阻塞</a></li>
+<li><a href="#lab">交互实验：窗口落点</a></li>
+<li><a href="#autosar">AUTOSAR 对照</a></li>
+<li><a href="#debug">排障：症状与证据</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#sources">来源与边界</a></li>
+</ol></nav>
+
+<h2 id="v3-c15-microscope">零、监控显微镜：窗口看门狗 WDT、CSV、SBC 与故障黑匣子证据链剧场</h2>
+<div class="v3-hero-badges">
+  <span class="v3-pill">🔬 窗口 WDT + CSV + 片外 SBC → Fault → RES_CAUSE</span>
+  <span class="v3-pill">⚡ 3 套合法窗口 / 低温漂踩下限 / 粘滞旧案误判剧本</span>
+  <span class="v3-pill">📐 深色 PlantUML 黑匣子图 (180%放大)</span>
+  <span class="v3-pill warn">🛡 看门狗与复位原因逐行审计器</span>
+</div>
+
+<div id="c15-wdt-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ① · 窗口看门狗、低温 ILO 漂移与粘滞 RES_CAUSE 破案显微镜</h3>
+    <span class="ev ds">Datasheet §3.4 · TRM §15 Fault / §21 WDT</span>
+  </div>
+  <div class="v3-controls">
+    <label for="c15-sc" style="color:#9cb8d4;font-size:.88rem">监控剧本：</label>
+    <select id="c15-sc">
+      <option value="ok">✅ 合规监控：合法窗喂狗（含 ±5% ILO 裕量）+ 启动快照后写 1 清零 RES_CAUSE</option>
+      <option value="too_early">💥 惨案 1：常温没事、进低温箱偶发重启、接 JTAG 永不复现 → 低温 ILO 漂移踩穿下限！</option>
+      <option value="sticky_res">💥 惨案 2：上电读完 RES_CAUSE 忘了写 1 清零 → 拿上周旧 WDT 位给今天的 Fault 定罪！</option>
+    </select>
+    <button type="button" id="c15-auto" class="v3-btn primary">▶ 自动慢放 WDT</button>
+    <button type="button" id="c15-next" class="v3-btn">下一拍 →</button>
+    <button type="button" id="c15-reset" class="v3-btn">重置</button>
+  </div>
+  <div class="v3-svg-stage" aria-label="看门狗与集中式故障结构证据链动画">
+    <svg viewBox="0 -8 680 180" width="680" height="180" role="img" aria-label="CYT2BL 窗口看门狗、CSV、集中式故障与粘滞复位原因证据链显微镜">
+      <defs><marker id="c15m-cy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#3DDBD9"/></marker></defs>
+      <path id="w-c15-1" d="M 186 84 L 246 84" fill="none" stroke="#60A5FA" stroke-width="3" class="v3-wire idle" marker-end="url(#c15m-cy)"/>
+      <path id="w-c15-2" d="M 436 84 L 494 84" fill="none" stroke="#FF8585" stroke-width="3" class="v3-wire idle" marker-end="url(#c15m-cy)"/>
+      <path id="w-c15-3" d="M 580 130 L 580 154 L 340 154 L 340 130" fill="none" stroke="#34D399" stroke-width="2.4" class="v3-wire idle" marker-end="url(#c15m-cy)"/>
+      <rect x="14"  y="36" width="172" height="94" rx="10" fill="#13253A" stroke="#60A5FA" stroke-width="1.6"/>
+      <text x="100" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#93C5FD">窗口 WDT / SBC</text>
+      <text x="100" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">下限禁喂 · 合法窗喂</text>
+      <text x="100" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">ILO ±5% 温漂必算!</text>
+      <g id="b-c15-fault"><rect x="248" y="36" width="188" height="94" rx="10" fill="#321721" stroke="#FF8585" stroke-width="1.6"/>
+        <text x="342" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#FFB8B8">集中式 Fault 结构</text>
+        <text x="342" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">STATUS.IDX + DATA0..3</text>
+        <text x="342" y="110" text-anchor="middle" font-size="10" fill="#F5D0D0">抓 ECC/MPU/CSV 真凶</text></g>
+      <rect x="496" y="36" width="170" height="94" rx="10" fill="#132F26" stroke="#34D399" stroke-width="1.6"/>
+      <text x="581" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#6EE7B7">粘滞 RES_CAUSE</text>
+      <text x="581" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">跨软复位累加保持</text>
+      <text x="581" y="110" text-anchor="middle" font-size="10" fill="#FF9F9F">读完必写 1 清零!</text>
+      <g id="c15-orb" class="v3-orb" style="opacity:0">
+        <rect x="-54" y="-13" width="108" height="26" rx="13" fill="#156B70" stroke="#8FE3C5" stroke-width="2"/>
+        <text id="c15-orb-txt" x="0" y="4" text-anchor="middle" font-size="10.5" font-weight="700" font-family="Consolas,monospace" fill="#FFFFFF">待命</text>
+      </g>
+    </svg>
+    <small id="c15-svg-cap" class="v3-svg-caption">待命</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="c15-m-win"><small>喂狗落点</small><strong>—</strong></div>
+    <div class="v3-metric" id="c15-m-clk"><small>时钟 / 温漂</small><strong>—</strong></div>
+    <div class="v3-metric" id="c15-m-fault"><small>Fault 黑匣子</small><strong>—</strong></div>
+    <div class="v3-metric" id="c15-m-res"><small>复位证据链</small><strong>—</strong></div>
+  </div>
+  <div id="c15-verdict" class="v3-verdict"></div>
+</div>
+
+<div id="c15-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ② · 看门狗喂狗策略与 RES_CAUSE 证据链逐行审计器</h3>
+    <div class="v3-chip-row" style="margin:0">
+      <button type="button" class="v3-chip danger active" data-audit-mode="broken">❌ 问题代码原稿（3 大玄学重启坑）</button>
+      <button type="button" class="v3-chip" data-audit-mode="fixed">✅ 车规量产版</button>
+    </div>
+  </div>
+  <div data-audit-list class="v3-audit-list"></div>
+  <div data-audit-detail class="v3-verdict"></div>
+</div>
+
+<div class="v3-diagram-grid">
+  <article class="v3-diagram-card">
+    <header><strong>PlantUML 架构图 · 双层看门狗 + CSV + 集中式故障证据链</strong><small>点击 180% 高清放大</small></header>
+    <button type="button" class="v3-diagram-preview" data-v3-zoom-src="diagrams/c15-wdt-fault-chain.svg" data-v3-zoom-title="CYT2BL 双层看门狗、CSV、集中式故障结构与粘滞 RES_CAUSE 证据链">
+      <img src="diagrams/c15-wdt-fault-chain.svg" width="940" height="290" alt="CYT2BL 看门狗与故障黑匣子证据链图">
+      <span class="v3-zoom-hint">🔍 点击 180% 放大预览</span>
+    </button>
+    <div class="v3-diagram-foot">串联窗口看门狗、片外 SBC 独立时基与黑匣子清零铁律。<a href="diagrams/c15-wdt-fault-chain.puml">下载 .puml 源码</a></div>
+  </article>
+</div>
+
+<h2 id="why">本篇解决什么问题</h2>
+<p>设想课堂板 HB-1 在台架上“偶尔重启”：大约每隔几十分钟一次，没有规律，接上调试器之后就再也不出现。工程师打开复位原因寄存器，看到一个置位的 bit，于是写下结论“看门狗复位”，改大超时，问题看起来消失了。三周后，同一现象在低温箱里重新出现。</p>
+<p>这个故事里有三处典型的错误。第一，复位原因位是“粘滞”的，可能来自上一次甚至更早的复位，没有在读取后清除就不能当作这一次的证据。第二，调试器连上后，看门狗的上限和下限动作都会按配置被忽略或暂停，所以“接上就不复现”恰恰是线索而不是巧合。第三，看门狗由一个误差可达 ±5% 的低速振荡器计时，低温下实际频率偏移，把窗口改宽只是把问题推到更极端的工况。</p>
+<p>本章要让你在不碰板子的前提下回答四个问题：</p>
+<ol>
+<li>这颗芯片里有哪几种“监督者”，各自盯的对象是什么，在哪些电源模式下活着？</li>
+<li>窗口的上下限如何从计数值换算成墙钟时间，并把振荡器误差、调度抖动都算进去？</li>
+<li>出了问题之后，硬件会把哪些信息保留下来（复位原因、故障结构的数据寄存器），哪些会被复位清掉？</li>
+<li>当板上还有一个外部 SBC 看门狗时，片内和片外两层监督如何分工，复位原因该从哪里读？</li>
+</ol>
+
+<h2 id="concept">一句话概念与资料</h2>
+<p><strong>看门狗（Watchdog）</strong>是一个必须被软件按时“服务”（service，俗称喂狗）的硬件计数器；服务得太晚或（窗口模式下）太早，它就按配置产生中断、故障或复位。<strong>CSV（Clock Supervisor，时钟监测器）</strong>用一个参考时钟去数另一个时钟，发现停振或频率越界。<strong>故障结构（Fault report structure）</strong>是芯片里集中收集各类硬件故障（ECC、保护违例、CSV、MCWDT 等）的寄存器组，可以转成中断、触发 DMA、驱动引脚或请求复位。<strong>复位原因寄存器</strong> RES_CAUSE / RES_CAUSE2 记录最近发生过哪些复位，直到软件清除或上电复位。</p>
+<p>四者的关系可以用一句话串起来：<em>看门狗和 CSV 负责发现问题，故障结构负责把问题“定格”成数据，复位原因寄存器负责在重启后告诉你走的是哪条路</em>。它们都不知道业务是否正确——那是上层监督策略（如 AUTOSAR WdgM 的检查点）的职责。</p>
+<p><strong>先修：</strong><a href="c05.html">c05 时钟树</a>（ILO0、CLK_LF、CLK_HF0 是谁）、<a href="c07.html">c07 中断与异常</a>（系统中断号如何映射到 NVIC）、<a href="c14.html">c14 电源和低功耗</a>（DeepSleep 与 Hibernate 的区别）。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">资料</th><th scope="col">本章使用的章节</th><th scope="col">用途</th></tr></thead><tbody>
+<tr><td>CYT2BL Datasheet 002-28876 Rev. *J</td><td>§3.2.3–§3.2.5（p13–15）；§22 Faults 表 24（p101–106）；系统中断表（p70）；§25 表 27（p134）；§27 表 30、31、51（p145–148、194）</td><td>本器件的实例数量、故障编号、复位时间、ILO 精度</td></tr>
+<tr><td>Body Entry Architecture TRM 002-19314 Rev. *J</td><td>§15 Fault subsystem（p199–202）；§18.8 CSV（p244–247）；§19 Reset system（p253–258）；§20 Watchdog timer（p259–271）</td><td>机制、配置流程、注意事项</td></tr>
+<tr><td>TVII-B-E-4M Registers TRM 002-29852 Rev. *E</td><td>FAULT 寄存器表（p916）；SRSS 寄存器表与 WDT/RES_CAUSE 详述（p1642–1645、1698、1738–1747）</td><td>地址、默认值、访问属性</td></tr>
+<tr><td>AUTOSAR CP R22-11</td><td>Wdg、WdgIf、WdgM（已对照 R22-11 SWS 原文：三种模式 OFF/SLOW/FAST，WdgM 的存活、期限、逻辑三种监督，经 WdgIf_SetTriggerCondition 控制硬件服务；逐条接口见 <a href="../autosar/a05.html">a05</a>）</td><td>标准分层对照</td></tr>
+</tbody></table></div>
+
+<h2 id="wdt">基本看门狗 WDT：一个开机就在跑的 32 位计数器</h2>
+<h3>它由谁计时，在哪些模式下工作</h3>
+<p><span class="ev ds">原厂手册</span> CYT2BL 有 <strong>1 个 WDT</strong> 和 <strong>2 个 MCWDT</strong>（Datasheet §3.2.5，p15）。WDT 是一个 32 位自由运行的向上计数器，<strong>只能由 ILO0 计时</strong>。正因为 ILO0 和 WDT 的逻辑由外部高压电源 VDDD 供电，WDT 能在 Active、Sleep、DeepSleep 甚至 Hibernate 下工作，还能作为 Hibernate 的唤醒源（Architecture TRM §20.3.1，p260）。这一点是它与 MCWDT 的本质区别：MCWDT 只在 Active、Sleep、DeepSleep 下可用。</p>
+<p>ILO0 的标称频率是 32.768 kHz，但 Datasheet 表 51 SID320 给出的工作频率范围是 <strong>31.1296–34.4064 kHz</strong>（p194），也就是 ±5%。这个范围决定了后面所有窗口换算的上下界。ILO 驱动的计数器可以用 IMO、WCO 或 ECO 做校准来提高精度（Datasheet §3.2.3.2，p14），但校准是软件动作，校准前和校准失效时仍要按 ±5% 设计。</p>
+
+<h3>三个阈值：LOWER、WARN、UPPER</h3>
+<p>WDT 每个 ILO0 上升沿加一。软件向 <code>WDT_SERVICE.SERVICE</code> 写 1 就把计数清零重新开始。围绕计数值有三个阈值（Architecture TRM §20.3.1，p260–262）：</p>
+<ul>
+<li><strong>WARN_LIMIT</strong>：计数等于它时，若 <code>WDT_CONFIG.WARN_ACTION</code>=1，置位 <code>WDT_INTR.WDT</code> 并请求中断。告警不清零计数器。</li>
+<li><strong>UPPER_LIMIT</strong>：计数到达它时，若 <code>UPPER_ACTION</code>=1 就复位芯片。无论是否设置动作，计数到达上限后都会停止。</li>
+<li><strong>LOWER_LIMIT</strong>：窗口模式下，若 <code>LOWER_ACTION</code>=1，在计数小于 LOWER_LIMIT 时服务会触发复位——“喂得太早”同样被视为失控。</li>
+</ul>
+<p>于是一次服务落在哪里，就有四种结果（TRM 图 20-3，p263）：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">服务时刻（以计数值表示）</th><th scope="col">硬件结果</th><th scope="col">该怎么理解</th></tr></thead><tbody>
+<tr><td>LOWER ≤ 计数 &lt; WARN</td><td>正常清零，无中断、无复位</td><td>设计期望的落点</td></tr>
+<tr><td>WARN ≤ 计数 &lt; UPPER</td><td>先产生 WARN 中断，服务后不复位</td><td>已经“偏晚”，应记录为时序余量告急</td></tr>
+<tr><td>一直未服务</td><td>WARN 中断，随后到 UPPER 复位</td><td>主循环卡死或被长时间阻塞</td></tr>
+<tr><td>计数 &lt; LOWER</td><td>立即复位</td><td>服务点跑得太快：死循环里反复喂狗、调度时基错误</td></tr>
+</tbody></table></div>
+
+<figure class="diagram inline-svg" role="img" aria-label="WDT 计数值随时间上升，LOWER、WARN、UPPER 三条水平线把纵轴分成太早、正常、偏晚、超时四个区">
+<svg viewBox="0 0 760 300" xmlns="http://www.w3.org/2000/svg">
+<rect x="0" y="0" width="760" height="300" fill="#0d1726"/>
+<line x1="70" y1="260" x2="730" y2="260" stroke="#aabbd0" stroke-width="1.5"/>
+<line x1="70" y1="260" x2="70" y2="30" stroke="#aabbd0" stroke-width="1.5"/>
+<text x="20" y="40" fill="#aabbd0" font-size="13">计数</text>
+<text x="690" y="285" fill="#aabbd0" font-size="13">时间</text>
+<rect x="70" y="200" width="660" height="60" fill="rgba(255,159,159,.10)"/>
+<rect x="70" y="120" width="660" height="80" fill="rgba(143,227,197,.10)"/>
+<rect x="70" y="70" width="660" height="50" fill="rgba(242,193,139,.12)"/>
+<line x1="70" y1="200" x2="730" y2="200" stroke="#ff9f9f" stroke-dasharray="6 4"/>
+<line x1="70" y1="120" x2="730" y2="120" stroke="#f2c18b" stroke-dasharray="6 4"/>
+<line x1="70" y1="70" x2="730" y2="70" stroke="#ff9f9f" stroke-dasharray="6 4"/>
+<text x="76" y="196" fill="#ff9f9f" font-size="12">LOWER_LIMIT</text>
+<text x="76" y="116" fill="#f2c18b" font-size="12">WARN_LIMIT</text>
+<text x="76" y="66" fill="#ff9f9f" font-size="12">UPPER_LIMIT</text>
+<polyline points="90,260 200,160 200,260" fill="none" stroke="#70d5d0" stroke-width="2"/>
+<text x="150" y="150" fill="#8fe3c5" font-size="12">① 正常服务</text>
+<polyline points="200,260 330,100 330,260" fill="none" stroke="#70d5d0" stroke-width="2"/>
+<circle cx="314" cy="120" r="4" fill="#f2c18b"/>
+<text x="262" y="92" fill="#f2c18b" font-size="12">② WARN 中断后服务</text>
+<polyline points="330,260 380,215 380,260" fill="none" stroke="#70d5d0" stroke-width="2"/>
+<text x="345" y="236" fill="#ff9f9f" font-size="12">③ 过早</text>
+<text x="388" y="250" fill="#ff9f9f" font-size="12">→ 复位</text>
+<polyline points="460,260 640,70" fill="none" stroke="#70d5d0" stroke-width="2"/>
+<circle cx="640" cy="70" r="5" fill="#ff9f9f"/>
+<text x="560" y="58" fill="#ff9f9f" font-size="12">④ 未服务，到 UPPER → 复位</text>
+</svg>
+<figcaption>图 1：WDT 窗口模式的四种落点。简化图，依据 Architecture TRM 图 20-3（p263）重画；比例非真实。</figcaption></figure>
+
+<h3>开机默认就在跑：别忽视复位后的第一秒</h3>
+<p><span class="ev ds">原厂手册</span> 寄存器手册给出的默认值值得逐个记住（Registers TRM p1738–1747）：<code>WDT_CTL</code> 默认 <code>0x80000001</code>（ENABLE=1，已使能）；<code>WDT_LOCK</code> 默认 3（已锁）；<code>WDT_CONFIG</code> 默认 <code>0x10</code>（只有 UPPER_ACTION=1，即超时复位）；<code>WDT_UPPER_LIMIT</code> 默认 <code>0x8000</code>，即 32768 个 ILO0 周期。Architecture TRM 也写明“WDT will lock and enable on any reset”（p261）。</p>
+<p>换算一下：32768 ÷ 32.768 kHz = 1.000 s；按 ILO0 的 ±5% 范围，实际是 <strong>0.952–1.053 s</strong>。这意味着从复位释放开始，ROM boot、Flash boot、启动代码、RAM 初始化和你自己的初始化，加起来必须在最坏约 0.95 s 内完成第一次服务，或者在这段时间内按手册流程重新配置 WDT。启动链路里谁负责这第一次服务，是 <a href="c04.html">c04 复位与启动</a> 和 <a href="../minimum/s01.html">s01</a> 必须交代清楚的一项。安全启动下 ROM 引导本身就可能耗时数毫秒（Datasheet 表 30 SID80B 给出 SECURE 状态 ROM boot 最长 2740 µs，SID81B 带应用认证的 Flash boot 最长 5000 µs，p146–147），大镜像的 RAM 清零和复制也要算进去。</p>
+
+<h3>锁、写入时机和调试行为</h3>
+<ul>
+<li><strong>锁</strong>：<code>WDT_LOCK</code> 不为 0 时，CTL、LOWER/WARN/UPPER_LIMIT、CNT、SERVICE 的写入全部被忽略。上锁一次写 3 即可；解锁需要两次不同的写（先 1 再 2）。这是为了让跑飞的代码很难“恰好”解锁（TRM p261）。锁还同时保护 clk_ilo0 设置（Registers TRM p1746）。</li>
+<li><strong>使能时不能改配置</strong>：<code>WDT_CONFIG</code> 与三个 LIMIT 在 ENABLE=1 且 ENABLED=1 时写入被忽略（p1740–1742）。重新配置必须先停用，再改，再使能。ENABLE 改变后最多要 3 个 clk_ilo0 周期才反映到 ENABLED；手册要求在二者一致之前不要进入 DeepSleep 或 Hibernate（p1738）。</li>
+<li><strong>服务也要时间</strong>：写 SERVICE 后最多 3 个 clk_ilo0 周期才真正清零，硬件随后清掉 SERVICE 位；手册要求再次写 1 之前先等它读回 0（p1747）。3 个周期约 91 µs，在高频服务或紧邻改 LIMIT 时不可忽略。</li>
+<li><strong>调试器</strong>：<code>WDT_CONFIG.DEBUG_RUN</code>=0 时，调试器连接会按 <code>DEBUG_TRIGGER_EN</code> 暂停计数；另外 LOWER_ACTION 在调试器连接或 DeepSleep/Hibernate 时被当作“不动作”，UPPER_ACTION 在调试器连接时也被忽略（p1742）。这就是开头故事“接上调试器就不复现”的硬件原因之一。</li>
+<li><strong>低功耗</strong>：<code>DPSLP_PAUSE</code>、<code>HIB_PAUSE</code> 分别决定 DeepSleep、Hibernate 期间是否暂停计数（TRM 表 20-1，p262）。不暂停就意味着睡眠时间本身也算在窗口里。</li>
+</ul>
+
+<h3>不要在 WDT 中断里喂狗</h3>
+<p><span class="ev ds">原厂手册</span> TRM §20.3.2（p262–263）专门提醒：如果把服务写在 WARN 中断服务程序里，主程序即使已经卡死，中断向量仍然完好，看门狗会被一直“喂饱”。推荐做法是在主体代码中服务，WARN 中断只置一个标志，让局部循环看到标志后主动退出，回到服务点。手册给出的使用步骤是：先写 UPPER_LIMIT 并置 UPPER_ACTION；需要时写 WARN_LIMIT 并置 WARN_ACTION，告警点要“足够接近上限，但留出处理中断并回到主体的时间”；窗口模式再写 LOWER_LIMIT，保证最短执行路径也不会早于它；清除挂起中断；使能 ILO0 与 WDT；在主体中服务；最后上锁（p263）。</p>
+
+<h2 id="mcwdt">多计数看门狗 MCWDT：每个核一套，能先报故障再复位</h2>
+<p><span class="ev ds">原厂手册</span> 每个 MCWDT 有三个子计数器：两个 16 位的子计数器 0、1，与 WDT 一样支持 LOWER/WARN/UPPER 窗口；一个 32 位的子计数器 2，只能在指定位翻转时产生中断，不支持窗口（TRM §20.4，p265–271）。经交叉核对 Infineon TRAVEO™ T2G 架构说明（含 MCWDT 级联模式 <code>CTR0/CTR1/CTR2</code>）：与早期 T1G 不同，T2G 家族的 MCWDT 在 TRM 概述与 SDL 中存在“纯看门狗窗口模式独立运行”与“硬件级联配置”的口径差异——<strong>作为窗口看门狗（LOWER/WARN/UPPER）使用时三者独立工作</strong>，具体到 CYT2BL 若需扩展长定时周期请直接用 32 位子计数器 2 或核对 SDL 寄存器头文件的 <code>CASCADE</code> 位定义。时钟来自 CLK_LF，可选 ILO0 或 WCO（Datasheet p15；TRM 列出的 ILO1、LPECO、ECO 等选项是家族能力，是否适用 CYT2BL 需对照器件手册）。</p>
+<p>与 WDT 最大的区别在动作：子计数器 0/1 的 <code>LOWER_ACTION</code>、<code>UPPER_ACTION</code> 取值为 0（无动作）、1（FAULT）、2（FAULT_THEN_RESET）（TRM 表 20-2，p269）。选择 FAULT 时，违规被送进故障结构，可以转成高优先级中断（例如 NMI），软件有机会先把系统带到安全状态——停止写存储器、释放外设——再自己发起复位；选择 FAULT_THEN_RESET 时，如果故障在固定数目的 CLK_LF 周期内没有被清除，MCWDT 会兜底发起系统复位（p266–267）。</p>
+<p>TRM 列出几条容易踩的注意事项：</p>
+<ul>
+<li>同一个 MCWDT 正在向故障管理器传送一个故障时，再发生的故障会<strong>丢失</strong>。上限违规可以事后用“CNT ≥ UPPER_LIMIT”补判，下限违规丢失后没有已知的检测方法（p265、267）。</li>
+<li>服务后紧接着改 LIMIT，新的 LIMIT 可能先于清零生效，与旧计数比较而误触发；应等 SERVICE 位读回 0 再改，最多需要 3 个 LFCLK 周期（p267）。</li>
+<li>MCWDT 在任何复位后都是<strong>停用且解锁</strong>的（p265、267），与 WDT 相反：需要软件主动配置和上锁。</li>
+<li><code>SLEEPDEEP_PAUSE</code> 按<em>对应处理器</em>是否处于 SLEEPDEEP 暂停（表 20-2，p270）。这里的“对应处理器”由 <code>MCWDTx_CPU_SELECT</code> 决定（Registers TRM p1643）。手册建议一个 MCWDT 在运行期只关联一个 CPU（p265）。</li>
+</ul>
+<p>Datasheet 表 1（p9）写明 MCWDT#0 对应 CM0+、MCWDT#1 对应 CM4；中断表中它们分别是系统中断 13 <code>srss_interrupt_mcwdt_0_IRQn</code> 和 14 <code>srss_interrupt_mcwdt_1_IRQn</code>，WDT 是 15 <code>srss_interrupt_wdt_IRQn</code>，均为 DeepSleep 可唤醒源（p70）。16 位子计数器在 32.768 kHz 下最长约 2.0 s（65535 ÷ 32768），按 ILO0 ±5% 是 1.905–2.105 s，这就是单个子计数器窗口的上限量级。</p>
+
+<h2 id="csv">时钟监测 CSV：用一个钟数另一个钟</h2>
+<p><span class="ev ds">原厂手册</span> Datasheet §3.2.3 写 CYT2BL 的时钟系统有“5 个 CSV”（p13）；器件有 3 个 CLK_HF 根（表 27，p134），寄存器手册则列出 CSV_HF_CSV0..2、CSV_REF、CSV_LF、CSV_ILO 共 6 组寄存器（Registers TRM p1643）。两处计数口径不同（可能是否把 CSV_REF 单独计入），以寄存器手册为查阅入口，<span class="ev todo">待核实</span>。它们的分工见 Architecture TRM §18.8.1（p244）：</p>
+<ul>
+<li>每个 CLK_HF 都有一个 CSV，共用参考时钟 CLK_REF_HF，由 <code>CSV_REF_SEL</code> 从 Active 域时钟源中选择，默认通常是 IMO。</li>
+<li>CSV_REF 用 ILO0 反过来监测 CLK_REF_HF——参考钟自己也被监督。</li>
+<li>DeepSleep 域有 CSV_LF（用 ILO0 监测选中的 CLK_LF）和 CSV_ILO（用 CLK_LF 监测 ILO0）。ILO1 的存在就是为了在不使用 WCO 时，DeepSleep 下仍能监测 ILO0。</li>
+</ul>
+<p>工作原理（§18.8.2，p246）：被监测时钟数满 Period 个周期产生一个“监测事件”，参考时钟在同一时间段内计数，必须落在 (Lower, Upper] 之间；事件早于 Lower 或晚于 Upper 都报错，停振会表现为频率过低。</p>
+<p>动作规则（p247）需要逐条记牢：</p>
+<ul>
+<li>Active 域 CSV 可以选复位或故障报告。<strong>CLK_HF0 的 CSV 必须用复位</strong>，因为故障结构本身运行在 CLK_HF0 上；其余建议用故障报告，让软件有机会优雅停机。§19.1.9 也建议 HFCLK0 CSV 配置为复位或“先故障后复位”（p256）。</li>
+<li>DeepSleep 域 CSV 只能报告故障，没有复位选项；检测到错误会先唤醒系统再报告。</li>
+<li>Active 域 CSV 在 DeepSleep 期间自动停止，唤醒后自动恢复。</li>
+<li>CSV 的使能独立于被监测时钟：<strong>停止或重配被监测时钟之前，必须先关掉对应 CSV</strong>，否则会误报；时钟重启后要重新配置再启用。这是换 PLL 参数时最常见的“莫名复位”来源。</li>
+</ul>
+<p>CSV 违规会进入故障表第 90 号 <code>SRSS_FAULT_CSV</code>，DATA0[15:0] 是各 CLK_HF 根的违规标志，bit24 是 CLK_REF、bit25 是 CLK_LF、bit26 是 CLK_HVILO（Datasheet 表 24，p105）。若配置为复位，原因记录在 <code>RES_CAUSE2</code>：bit[15:0] RESET_CSV_HF 每位对应一个 HFCLK，bit16 RESET_CSV_REF（TRM 表 19-2，p258）。</p>
+
+<figure class="diagram inline-svg" role="img" aria-label="CSV 布局：IMO 作为 CLK_REF_HF 监测三个 CLK_HF 根；ILO0 监测 CLK_REF_HF；DeepSleep 域里 ILO0 与 CLK_LF 互相监测">
+<svg viewBox="0 0 760 270" xmlns="http://www.w3.org/2000/svg">
+<rect width="760" height="270" fill="#0d1726"/>
+<rect x="10" y="10" width="480" height="160" rx="10" fill="none" stroke="#70d5d0" stroke-dasharray="5 4"/>
+<text x="20" y="30" fill="#70d5d0" font-size="13">Active 域（DeepSleep 时自动停止）</text>
+<rect x="30" y="60" width="120" height="36" rx="6" fill="#13263b" stroke="#aabbd0"/><text x="44" y="83" fill="#e2eaf2" font-size="13">CLK_REF_HF</text>
+<text x="38" y="115" fill="#aabbd0" font-size="12">由 CSV_REF_SEL 选，常用 IMO</text>
+<rect x="250" y="44" width="200" height="30" rx="6" fill="#13263b" stroke="#ff9f9f"/><text x="262" y="64" fill="#e2eaf2" font-size="12">CSV_HF0 → CLK_HF0（必须用复位）</text>
+<rect x="250" y="82" width="200" height="30" rx="6" fill="#13263b" stroke="#aabbd0"/><text x="262" y="102" fill="#e2eaf2" font-size="12">CSV_HF1 → CLK_HF1（建议故障）</text>
+<rect x="250" y="120" width="200" height="30" rx="6" fill="#13263b" stroke="#aabbd0"/><text x="262" y="140" fill="#e2eaf2" font-size="12">CSV_HF2 → CLK_HF2（建议故障）</text>
+<line x1="150" y1="78" x2="250" y2="59" stroke="#70d5d0"/><line x1="150" y1="78" x2="250" y2="97" stroke="#70d5d0"/><line x1="150" y1="78" x2="250" y2="135" stroke="#70d5d0"/>
+<rect x="510" y="10" width="240" height="250" rx="10" fill="none" stroke="#b9c8ff" stroke-dasharray="5 4"/>
+<text x="520" y="30" fill="#b9c8ff" font-size="13">DeepSleep 域（只能报故障）</text>
+<rect x="540" y="60" width="90" height="34" rx="6" fill="#13263b" stroke="#aabbd0"/><text x="560" y="82" fill="#e2eaf2" font-size="13">ILO0</text>
+<rect x="540" y="160" width="90" height="34" rx="6" fill="#13263b" stroke="#aabbd0"/><text x="556" y="182" fill="#e2eaf2" font-size="13">CLK_LF</text>
+<line x1="585" y1="94" x2="585" y2="160" stroke="#b9c8ff"/>
+<text x="596" y="122" fill="#b9c8ff" font-size="12">CSV_LF：ILO0 数 CLK_LF</text>
+<text x="596" y="140" fill="#b9c8ff" font-size="12">CSV_ILO：CLK_LF 数 ILO0</text>
+<line x1="540" y1="77" x2="150" y2="96" stroke="#f2c18b" stroke-dasharray="4 3"/>
+<text x="250" y="200" fill="#f2c18b" font-size="12">CSV_REF：ILO0 反向监测 CLK_REF_HF</text>
+<text x="20" y="245" fill="#aabbd0" font-size="12">违规 → 故障 90 SRSS_FAULT_CSV；配置为复位时 → RES_CAUSE2</text>
+</svg>
+<figcaption>图 2：CYT2BL 的 CSV 分工。简化图，依据 Architecture TRM 图 18-11 与 §18.8.1（p244–245）、Datasheet §3.2.3（p13）、表 27（p134）。CLK_HF 根数按本器件为 3。</figcaption></figure>
+
+<h2 id="fault">集中式故障结构：把“瞬间”定格成数据</h2>
+<p><span class="ev ds">原厂手册</span> CYT2BL 有 <strong>4 个故障结构</strong>（<code>CPUSS_FAULT_FAULT_NR</code>=4，Datasheet 表 27，p134），寄存器基址 <code>0x40210000</code>，每个结构间隔 0x100（Registers TRM p916）。系统中断 8–11 分别对应 fault structure #0–#3（Datasheet p70）。</p>
+<p>工作方式（Architecture TRM §15，p199–202）：</p>
+<ol>
+<li>全芯片最多 96 个故障源共用一组挂起位 <code>FAULT_STRUCTx_PENDING0..2</code>，在每个结构里镜像可见。</li>
+<li>每个结构用自己的 <code>MASK0..2</code> 选择“要捕获哪些源”。只有在本结构 <code>STATUS.VALID</code>=0 时才捕获；捕获后硬件置 VALID、写入源编号 <code>STATUS.IDX</code> 与最多 4 个数据字 <code>DATA0..3</code>，并清除该源的挂起位。</li>
+<li>捕获后可以同时走四条通知路径，各自有使能：故障中断（<code>INTR</code>/<code>INTR_MASK</code>）、触发输出 <code>FAULT_TR_OUT</code>（例如让 DMA 把数据搬到保留 RAM）、芯片输出 <code>FAULT_OUT_x</code>（通知片外器件）、复位请求 <code>fault_reset_req</code>（<code>CTL.RESET_REQ_EN</code>，各结构的请求做逻辑或后送 SRSS）。</li>
+<li>处理完由软件或 DMA 把 VALID 清 0，结构才能捕获下一个故障；中断位要另外清除。</li>
+</ol>
+<p>两个设计要点：</p>
+<ul>
+<li><strong>分结构分级</strong>：手册建议一个结构捕获可恢复故障（产生中断），另一个捕获不可恢复故障（驱动引脚或请求复位）；也可以两个结构捕获同一组故障，第一个由低编号结构接住，第二个由高编号结构接住（p200–201）。</li>
+<li><strong>跨复位保留</strong>：<code>STATUS</code> 与 <code>DATA</code> 寄存器只被冷复位清除，热复位/软复位后仍可读（§15.2，p201），这就是“复位之后还能看到上次故障”的硬件保证。但故障结构只在 Active/Sleep 工作，DeepSleep 下挂起位不保留（§15.3）。另外，若某结构配置为触发复位，就无法对它做调试（p201）。</li>
+</ul>
+<p>举几个与本卷相关的故障编号（Datasheet 表 24，p101–106）：48–50 是 Code Flash 主接口的总线错误、可纠正 ECC、不可纠正 ECC；51–53 是 Work Flash 对应项；58–61 是 SRAM0/1 的 ECC；80–83 是 CAN 报文 RAM 的 ECC；90 CSV；91 电源监测 SSV（VDDA 的 BOD/OVD、LVD/HVD）；92、93 是 MCWDT0、MCWDT1，DATA0 的低 4 位分别标出子计数器 0/1 的 LOWER/UPPER 违规。</p>
+
+<h2 id="rescause">复位原因与复位等级：哪些东西会被清掉</h2>
+<p><span class="ev ds">原厂手册</span> 复位原因记录在 <code>RES_CAUSE</code>（<code>0x40261800</code>）和 <code>RES_CAUSE2</code>（<code>0x40261804</code>），位在对应复位发生时置 1，直到软件清除或上电复位（Architecture TRM §19.2，p257）。手册明确要求：<strong>识别并评估之后要清除这两个寄存器，才能捕获下一次复位原因</strong>。RES_CAUSE 的默认值是 <code>0x40000000</code>，即上电后只有 bit30 RESET_PORVDDD 置位（Registers TRM p1698）。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">位</th><th scope="col">名称</th><th scope="col">含义</th><th scope="col">等级</th></tr></thead><tbody>
+<tr><td>0</td><td>RESET_WDT</td><td>基本 WDT 复位</td><td>HV</td></tr>
+<tr><td>1 / 2</td><td>RESET_ACT_FAULT / RESET_DPSLP_FAULT</td><td>故障系统在 Active / DeepSleep 逻辑请求复位（本系列不使用 DeepSleep 故障复位，§19.1.8）</td><td>LV</td></tr>
+<tr><td>3</td><td>RESET_TC_DBGRESET</td><td>测试控制器或调试器复位，只复位调试域</td><td>LV</td></tr>
+<tr><td>4</td><td>RESET_SOFT</td><td>CPU 通过 AIRCR.SYSRESETREQ 请求复位</td><td>LV</td></tr>
+<tr><td>5 / 6</td><td>RESET_MCWDT0 / 1</td><td>MCWDT 复位（7、8 为 MCWDT2/3，本器件只有 2 个）</td><td>LV</td></tr>
+<tr><td>16</td><td>RESET_XRES</td><td>外部 XRES_L 引脚被拉低</td><td>HV</td></tr>
+<tr><td>17–19</td><td>RESET_BODVDDD / VDDA / VCCD</td><td>欠压</td><td>HV</td></tr>
+<tr><td>20–22</td><td>RESET_OVD…</td><td>过压</td><td>HV</td></tr>
+<tr><td>23–24</td><td>RESET_OCD_…_LINREG</td><td>内部稳压器过流</td><td>HV</td></tr>
+<tr><td>30</td><td>RESET_PORVDDD</td><td>发生过上电复位；置位时硬件清除其他位</td><td>HV</td></tr>
+<tr><td>RES_CAUSE2[15:0] / [16]</td><td>RESET_CSV_HF / RESET_CSV_REF</td><td>CSV 因 HF 时钟或参考钟异常请求复位</td><td>LV</td></tr>
+</tbody></table></div>
+<p>复位分为高压（HV）和低压（LV）两类，影响范围不同（TRM 表 19-1，p254）：HV 类（POR、XRES、BOD、OVD、OCD、Hibernate 唤醒、WDT）会清除其他复位原因标志、FAULT 结构的数据寄存器等，并走较长的复位释放路径；LV 类（MCWDT、软件复位、调试复位、FAULT、CSV）只复位内核与应用，释放快。Datasheet 表 30 给出了量化值：HV 复位释放到 CM0+ 开始执行 ROM boot 最长 265 µs（SID68），Active/Sleep 下的 LV 复位最长 10 µs（SID68A），DeepSleep 下的 LV 复位最长 15 µs（SID68B），均不含引导运行时间（p146）。</p>
+<p>由此得到两条重要推论：</p>
+<ul>
+<li><strong>WDT 是 HV 复位</strong>，会让故障结构的数据被清掉；<strong>MCWDT 是 LV 复位</strong>，故障数据保留。想在超时后还能看到“最后一次故障是什么”，MCWDT + 故障结构更合适。</li>
+<li>寄存器描述提到低压类原因位在低压电源初始化时会被清除，包括 XRES、POR、BOD 和 Hibernate 唤醒（Registers TRM p1698）。也就是说，<strong>一次外部复位之后，之前积累的 MCWDT、FAULT 等原因位就看不到了</strong>。这在下一节的课堂板上非常关键。</li>
+</ul>
+
+<h2 id="regs">寄存器入口（只读讲解）</h2>
+<p><span class="ev ds">原厂手册</span> 以下地址来自 Registers TRM 002-29852 Rev. *E，访问宽度均为 32 位，权限列为 FULL；写保护条件见各行说明。本节只用于读懂调试器里看到的值，<strong>不构成初始化序列</strong>。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">寄存器</th><th scope="col">地址</th><th scope="col">默认值</th><th scope="col">要点与风险</th></tr></thead><tbody>
+<tr><td>WDT_CTL</td><td>0x4026C000</td><td>0x80000001</td><td>bit31 ENABLE（RW），bit0 ENABLED（R，最多滞后 3 个 ILO0 周期）；锁定时写入忽略</td></tr>
+<tr><td>WDT_LOWER_LIMIT / UPPER / WARN</td><td>0x4026C004 / 008 / 00C</td><td>UPPER=0x8000</td><td>32 位；锁定或已使能时写入忽略；位于 VDDD 域，Hibernate 保留</td></tr>
+<tr><td>WDT_CONFIG</td><td>0x4026C010</td><td>0x10</td><td>bit0 LOWER_ACTION、bit4 UPPER_ACTION、bit8 WARN_ACTION、bit12 AUTO_SERVICE、bit28 DEBUG_TRIGGER_EN、bit29 DPSLP_PAUSE、bit30 HIB_PAUSE、bit31 DEBUG_RUN</td></tr>
+<tr><td>WDT_CNT</td><td>0x4026C014</td><td>—</td><td>当前计数；只有停用且解锁时写入才生效，用于验证</td></tr>
+<tr><td>WDT_LOCK</td><td>0x4026C040</td><td>0x3</td><td>[1:0]；写 3 上锁，写 1、2 两步解锁；也锁 clk_ilo0 设置</td></tr>
+<tr><td>WDT_SERVICE</td><td>0x4026C044</td><td>0x0</td><td>bit0 写 1 服务，硬件同步后清 0；再写前须读回 0</td></tr>
+<tr><td>WDT_INTR</td><td>0x4026C050</td><td>—</td><td>bit0 写 1 清除（RW1C）；清中断不清计数</td></tr>
+<tr><td>MCWDT0 / MCWDT1 基址</td><td>0x40268000 / 0x40268100</td><td>停用、解锁</td><td>CTR0 在 +0x00，CTR1 在 +0x20（CTL、LOWER、UPPER、WARN、CONFIG、CNT 依次 4 字节）；CPU_SELECT +0x40；CTR2 +0x80；LOCK +0x90；SERVICE +0x94；INTR +0xA0</td></tr>
+<tr><td>RES_CAUSE / RES_CAUSE2</td><td>0x40261800 / 0x40261804</td><td>0x40000000 / —</td><td>写 1 清除对应位；先保存再清</td></tr>
+<tr><td>CSV_HF_CSV0..2 / CSV_REF / CSV_LF / CSV_ILO</td><td>0x40261400 / 410 / 420；0x40261710；0x40261720；0x40261730</td><td>关闭</td><td>每组 REF_CTL、REF_LIMIT、MON_CTL；CSV_REF_SEL 在 0x40261700</td></tr>
+<tr><td>FAULT_STRUCT0..3</td><td>0x40210000 + 0x100·x</td><td>—</td><td>CTL +0x0、STATUS +0xC、DATA0..3 +0x10..0x1C、PENDING0..2 +0x40、MASK0..2 +0x50、INTR +0xC0、INTR_MASK +0xC8</td></tr>
+</tbody></table></div>
+<div class="warnbox"><strong>风险提示：</strong>WDT 寄存器与服务寄存器位于不同的 PPU 保护区（TRM 表 20-1 注，p262），实际系统里常由一个特权上下文持有配置权，其他上下文只能服务。在调试器里直接改这些寄存器会改变系统的监督行为，量产态还可能被保护单元拒绝并产生故障。CSV 的 LIMIT/PERIOD 字段编码、FAULT_STRUCT 各位的具体位置本章未逐位展开，使用前查 Registers TRM 对应详述页，<span class="ev todo">待核实</span>。</div>
+<pre class="calc">/* 概念伪代码 —— 不可直接执行，只说明“先取证后清除”的顺序 */
+cause  = 读 RES_CAUSE;   cause2 = 读 RES_CAUSE2;
+for x in 0..3:
+    if 读 FAULT_STRUCTx.STATUS 的 VALID 位:
+        保存 IDX 与 DATA0..3 到保留区
+保存 cause / cause2 与本次启动计数
+按手册语义清除 RES_CAUSE / RES_CAUSE2 与已处理的故障结构
+</pre>
+
+<h2 id="board">课堂板 HB-1：片内看门狗与 SBC 看门狗怎样分工</h2>
+<div class="board-card">
+<h3>板上与本章相关的连接 <span class="ev board">假想板卡</span></h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">64-LQFP 脚</th><th scope="col">功能</th><th scope="col">课堂板信号</th><th scope="col">与监督的关系</th></tr></thead><tbody>
+<tr><td>54</td><td>XRES_L</td><td>来自 SBC 复位输出；47 kΩ 上拉到 3.3 V，1 nF 到地；调试口经 1 kΩ 也可拉低</td><td>SBC 看门狗、SBC 欠压和调试器复位都从这里进来，MCU 一律记为 RESET_XRES</td></tr>
+<tr><td>6</td><td>P2.1</td><td>SBC_INT_N，47 kΩ 上拉</td><td>SBC 的事件/告警通知</td></tr>
+<tr><td>9–12</td><td>P6.0–P6.3 SCB4 SPI，CS0</td><td>SPI4 到 SBC</td><td>SBC 看门狗通过 SPI 服务、SBC 状态通过 SPI 读回</td></tr>
+<tr><td>52/53</td><td>ECO_IN / ECO_OUT</td><td>16 MHz 晶体</td><td>可作为 ILO 校准参考，也可成为 CSV 的监测对象（经 PLL 后进入 CLK_HF）</td></tr>
+<tr><td>50/51</td><td>WCO_IN / WCO_OUT</td><td>未接</td><td>CLK_LF 只能选 ILO0/ILO1，MCWDT 只能由 ILO 计时</td></tr>
+<tr><td>61–64、5</td><td>JTAG/SWD</td><td>8 针调试连接器</td><td>调试连接会改变看门狗动作（见 WDT 节）</td></tr>
+</tbody></table></div>
+<p>本章额外假设：板上 SBC 带有一个窗口看门狗，通过 SPI 服务，失效时拉低其复位输出。<span class="ev hyp">假想示例</span> 真实 SBC 是否具备、窗口大小与服务协议，以所选 SBC 手册为准。</p>
+</div>
+<h3>XRES_L 这一路的电气账</h3>
+<p><span class="ev ds">原厂手册</span> XRES_L 低电平阈值 V<sub>IL</sub> ≤ 0.3 × V<sub>DDD</sub>，高电平阈值 V<sub>IH</sub> ≥ 0.7 × V<sub>DDD</sub>，内部上拉 7–20 kΩ，脉宽至少 5 µs 才保证被识别，100 ns 以下的毛刺被滤除；释放后到 Active 最长 265 µs，不含引导时间（Datasheet 表 31 SID70–SID78，p148）。</p>
+<p><span class="ev board">假想板卡</span> HB-1 在 XRES_L 上外接 47 kΩ 上拉并联芯片内部 7–20 kΩ 上拉，等效约 6.0–14.0 kΩ；1 nF 电容使释放沿的时间常数 τ ≈ 6–14 µs。从 0 V 充到 0.7 × 3.3 V = 2.31 V 约需 1.2τ，即 7–17 µs。这段时间加在 265 µs 的释放时间之前，量级很小，但它说明了两件事：SBC 输出的复位脉冲若短于 5 µs，MCU 不保证复位；1 kΩ 串联的调试口拉低时，与上拉形成分压，调试器必须能把引脚拉到 0.3 × V<sub>DDD</sub>（约 0.99 V）以下。这些都是纸面推算，实际以示波器在引脚处测量为准。</p>
+<h3>用板上晶体给 ILO 记账</h3>
+<p>HB-1 没有 32.768 kHz 晶体，WDT 和 MCWDT 都只能由 ILO 计时，±5% 的误差会直接吃掉窗口余量。手册允许用 IMO、WCO 或 ECO 校准 ILO 驱动的计数器（Datasheet §3.2.3.2，p14）。板上有 16 MHz ECO，可以用时钟校准计数器测出 ILO0 的实际频率，再据此判断窗口是否仍在安全区。测量方法与算例见 <a href="c05.html">c05 时钟树</a>。要注意校准结果只在测量时的温度与电压下成立，看门狗的设计余量仍应按手册范围保留。</p>
+<h3>为什么要两层</h3>
+<p>片内 WDT 与 MCU 共享电源、共享 ILO0、共享复位逻辑。如果 MCU 的 VCCD 稳压、ILO 或复位电路本身异常，片内看门狗未必能把系统拉回来。SBC 有自己的振荡器和电源路径，属于独立失效域；它看不到 MCU 内部细节，但能在 MCU 整体失能时强制复位。两层的典型分工是：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">层级</th><th scope="col">发现什么</th><th scope="col">动作</th><th scope="col">复位后去哪读证据</th></tr></thead><tbody>
+<tr><td>MCWDT（每核一个）</td><td>某个核的周期任务停滞、过快</td><td>FAULT → 中断，软件收尾；超时兜底复位（LV）</td><td>RES_CAUSE bit5/6 + 故障结构 IDX 92/93</td></tr>
+<tr><td>片内 WDT</td><td>整个 MCU 主循环停滞；DeepSleep/Hibernate 期间也在跑</td><td>直接复位（HV）</td><td>RES_CAUSE bit0；故障数据已被清</td></tr>
+<tr><td>SBC 看门狗</td><td>MCU 整体失能、SPI 服务中断</td><td>拉低 XRES_L</td><td>MCU 只看到 bit16 RESET_XRES；具体原因要通过 SPI 读 SBC 自己的状态寄存器</td></tr>
+</tbody></table></div>
+<p>这张表引出课堂板上最常见的误判：<strong>XRES 复位会清掉 MCU 上低压类的原因位</strong>。如果 MCWDT 先报故障、软件还没来得及记录，SBC 看门狗紧接着拉了复位，那么重启后 MCU 只剩 RESET_XRES 一位，真正的源头只能从 SBC 状态、以及软件在故障中断里提前写入保留 RAM 的记录中找回。所以 HB-1 的启动代码应当在初始化早期就通过 SPI4 读取 SBC 的复位/看门狗状态，与 RES_CAUSE 一起保存。</p>
+<h3>两个看门狗共用一条 SPI 总线时的时序冲突</h3>
+<p>SPI4 上挂着 SBC（CS0）、外部 SPI NOR（CS1）和安全元件（CS2）。如果软件正在向外部 Flash 搬运一个大块数据并独占总线，而 SBC 看门狗的服务恰好在这段时间到期，SBC 会认为 MCU 失能而复位整板。真实项目里常见的处理是给 SPI 访问分配优先级或分块，确保 SBC 服务不会被长传输“饿死”，并把这个约束写进 SBC 窗口预算。参见 <a href="c09.html">c09 SCB</a> 和 <a href="c16.html">c16 Flash 编程</a>。</p>
+
+<h3>HB-1 启动早期的取证顺序 <span class="ev hyp">假想示例</span></h3>
+<ol>
+<li>在任何可能再次触发复位的初始化之前，读取 RES_CAUSE、RES_CAUSE2 与四个故障结构的 STATUS/DATA，放进不会被启动代码清零的保留 RAM 区（保留区如何划分见 <a href="c03.html">c03</a>；Architecture TRM p255 提醒 SRAM 末尾 6 KB 可能被引导固件覆盖，不宜用作跨复位保留）。</li>
+<li>初始化 SPI4 后读取 SBC 的复位与看门狗状态，与第 1 步的结果合并成一条“本次启动记录”，附启动计数。</li>
+<li>按手册语义清除 RES_CAUSE/RES_CAUSE2 与已处理的故障结构，为下一次复位腾出位置。</li>
+<li>在应用运行期间，把 MCWDT 故障中断、WDT 告警中断里观察到的信息追加到保留区，作为下一次重启时的“临终记录”。</li>
+</ol>
+<p>这个顺序的关键是“先保存再清除”和“片内片外合并”。若顺序颠倒，或者只看 MCU 自己的寄存器，开头故事里的误判几乎不可避免。</p>
+<h2 id="calc">纸面算例</h2>
+<div class="worked-example">
+<h3>算例一：给 WDT 选三个阈值 <span class="ev hyp">假想示例</span></h3>
+<p>已知：WDT 由 ILO0 计时，频率范围 31.1296–34.4064 kHz（Datasheet SID320）。假设系统分析给出主循环服务间隔的最坏范围为 <strong>15–25 ms</strong>（已包含调度抖动与中断延迟）。</p>
+<p><strong>第 1 步，下限：</strong>“太早”的判据是计数 &lt; LOWER。要让最短间隔 15 ms 也不触发，最危险的情况是 ILO0 最慢——同样时间内计数最少，但时间换算到计数是“需要多久才数到 LOWER”：t = LOWER ÷ f，f 最小时 t 最大。所以要求 LOWER ÷ 31129.6 Hz &lt; 15 ms，即 LOWER &lt; 466.9。取 <strong>LOWER = 400</strong>，对应 11.63 ms（最快）～12.85 ms（最慢），距 15 ms 至少留 2.15 ms。</p>
+<p><strong>第 2 步，上限：</strong>“太晚”的判据是到达 UPPER。最危险的是 ILO0 最快，t = UPPER ÷ 34406.4 Hz 必须大于 25 ms，即 UPPER &gt; 860.2。还要留出 WARN 中断处理、服务同步（最多 3 个 ILO0 周期）的余量，取 <strong>UPPER = 1100</strong>，对应 31.97–35.34 ms。</p>
+<p><strong>第 3 步，告警：</strong>WARN 应晚于正常最晚服务（25 ms），早于 UPPER。取 <strong>WARN = 900</strong>，对应 26.16–28.91 ms：最快时距 25 ms 仍有 1.16 ms，距 UPPER 最快值还有约 5.8 ms 让中断置标志、主循环回到服务点。</p>
+<div class="calc">计数       ILO0 最快 34.4064 kHz   标称 32.768 kHz   最慢 31.1296 kHz
+LOWER 400        11.63 ms              12.21 ms          12.85 ms
+WARN  900        26.16 ms              27.47 ms          28.91 ms
+UPPER 1100       31.97 ms              33.57 ms          35.34 ms
+服务间隔要求：12.85 ms &lt; 间隔 &lt; 26.16 ms（不告警），&lt; 31.97 ms（不复位）</div>
+<p><strong>验收：</strong>写出每个阈值在最快、最慢 ILO0 下的时间；说明为什么下限用最慢频率、上限用最快频率；指出若校准后把 ILO0 误差收紧到 ±1%，哪一侧余量增加最多。结论只对假设的 15–25 ms 成立，真实间隔必须由调度分析和测量给出。</p>
+</div>
+<div class="worked-example">
+<h3>算例二：用 TRM 公式配置一个 CSV <span class="ev hyp">假想示例</span></h3>
+<p>假设 CLK_HF1 为 80 MHz，参考钟为 IMO。IMO 的范围是 7.68–8.32 MHz（Datasheet SID310A，p194），即 ±4%。TRM §18.8.2 的步骤（p247）：</p>
+<ol>
+<li>被监测钟容差必须 ≥ 参考钟容差，取 5%。</li>
+<li>最小 Target = 200 ÷ 参考钟容差（%）= 200 ÷ 4 = 50。Target 越大越准、但检测延迟越长；取 100。</li>
+<li>Period = Target ÷ (f<sub>ref</sub> ÷ f<sub>mon</sub>) = 100 ÷ (8 ÷ 80) = 1000 个被监测时钟周期。</li>
+<li>Lower = Period × f<sub>ref</sub>(1−5%) ÷ (f<sub>mon</sub>(1+5%)) = 1000 × 7.6 ÷ 84 ≈ 90.5；Upper = 1000 × 8.4 ÷ 76 ≈ 110.5。</li>
+<li>两个时钟异步，监测事件会有一个周期的抖动，窗口各放宽 1：Lower 取 89，Upper 取 112；并满足 Lower 至少比 Upper 小 1。</li>
+</ol>
+<p>检测延迟约为 Period ÷ f<sub>mon</sub> = 1000 ÷ 80 MHz = 12.5 µs 一个评估周期。这些数值如何编码进 REF_LIMIT/MON_CTL 的字段，需对照 Registers TRM 逐位核对，<span class="ev todo">待核实</span>。若这个 CSV 监测的是 CLK_HF0，则按手册只能选复位动作。</p>
+</div>
+<div class="worked-example">
+<h3>算例三：一次 Flash 擦除会不会撑破窗口 <span class="ev hyp">假想示例</span></h3>
+<p>沿用算例一的窗口：要求两次服务间隔 &lt; 26.16 ms。Datasheet 表 43 给出 32 KB Code Flash 扇区擦除典型 45 ms、最大 90 ms（SID259，p177）。如果服务点在主循环里，而擦除期间主循环被同步等待阻塞，一次擦除就会超出 UPPER 的最快值 31.97 ms，必然复位。</p>
+<p>可选的思路有三类，各有代价：把擦除改成异步作业，由周期任务轮询状态，主循环照常服务；在擦除过程中利用擦除挂起/恢复插入服务——手册规定挂起命令到真正挂起最长 37.5 µs（SID254），恢复到再次挂起至少间隔 250 µs（SID255）；或者在受控阶段切换到一套更宽的看门狗模式。真实驱动常提供“擦写期间回调服务看门狗”的配置项，开启前要确认回调里服务的仍是“业务检查点通过之后的服务”，而不是无条件喂狗。详见 <a href="c16.html">c16</a>。</p>
+</div>
+
+<h2 id="lab">交互实验：服务落在窗口哪里</h2>
+<div class="lab" id="wdt-lab">
+<p>输入三个阈值（ILO0 计数）和一次服务间隔，页面按 ILO0 最快、标称、最慢三种频率判断结果。数值与器件状态无关，只做纸面推演。<span class="ev hyp">假想示例</span></p>
+<div class="lab-row"><label for="wl-lower">LOWER</label><input id="wl-lower" type="number" min="0" value="400" style="width:7em"><label for="wl-warn">WARN</label><input id="wl-warn" type="number" min="0" value="900" style="width:7em"><label for="wl-upper">UPPER</label><input id="wl-upper" type="number" min="1" value="1100" style="width:7em"></div>
+<div class="lab-row"><label for="wl-ms">服务间隔（ms）</label><input id="wl-ms" type="number" min="0" step="0.1" value="20" style="width:7em"><label for="wl-tol">ILO 容差（±%）</label><select id="wl-tol"><option value="5" selected>5（手册范围）</option><option value="1">1（假设已校准）</option></select><button type="button" id="wl-run">计算</button></div>
+<output id="wl-out" aria-live="polite">点击“计算”查看三种频率下的结果。</output>
+</div>
+<noscript><p>脚本已关闭时可按算例一的表格手算：服务间隔 20 ms 在三种频率下都落在 LOWER 与 WARN 之间；12 ms 在最慢频率下早于 LOWER（12.85 ms）而复位；30 ms 在最快频率下超过 WARN（26.16 ms）但未到 UPPER（31.97 ms）。</p></noscript>
+
+<h2 id="autosar">AUTOSAR 对照</h2>
+<p>在 AUTOSAR Classic 中，看门狗相关的标准模块分三层：</p>
+<ul>
+<li><strong>Wdg（Watchdog Driver）</strong>：MCAL 层，直接操作片内看门狗或外部看门狗器件，提供初始化、模式切换（常见为 OFF/SLOW/FAST 三种模式）和触发条件设置等接口。外部 SBC 的看门狗通常由另一个 Wdg 实例通过 SPI 驱动。</li>
+<li><strong>WdgIf（Watchdog Interface）</strong>：抽象层，用设备索引把上层请求分发到一个或多个 Wdg 驱动——这正是 HB-1 “片内 + SBC 两个看门狗”在软件上的落点。</li>
+<li><strong>WdgM（Watchdog Manager）</strong>：服务层，基于检查点做活性（alive）、期限（deadline）和逻辑（logical）监督，只有监督结果为正常时才通过 WdgIf 允许硬件继续被服务；失败时按配置上报、等待或复位。</li>
+</ul>
+<p>芯片相关的配置项通常包括：使用哪个计数器（WDT 或某个 MCWDT 子计数器）、各模式下的超时与窗口下限（真实驱动常以“超时值 + 下限百分比 + 告警百分比”的形式给出，再由生成器换算成计数）、计时时钟引用、调试与低功耗时的暂停行为，以及服务动作放在哪里执行。这些属于供应商扩展，名称与取值以所用 MCAL 手册为准。</p>
+<p>与故障结构的衔接通常不在标准 Wdg 模块里，而在供应商的硬件错误处理模块或复杂驱动中：配置哪个故障结构捕获哪些源、ECC 错误如何通知 Fls/RamTst、何时调用 <code>Dem</code> 上报事件。复位原因一般在启动早期由 EcuM 或 Mcu 读取，标准接口 <code>Mcu_GetResetReason</code> / <code>Mcu_GetResetRawValue</code> 属于 Mcu 驱动（见 R22-11 Mcu 规范），原始值到枚举的映射由供应商定义。完整链路见 <a href="../autosar/a05.html">a05 存储与看门狗</a>、<a href="../autosar/a13.html">a13 诊断与运行监测</a>、<a href="../autosar/a14.html">a14 电源模式与看门狗</a> 和 <a href="../bringup/b07.html">b07 正常运行与故障诊断</a>。</p>
+<div class="tipbox"><strong>一个常见坑：</strong>WdgM 的监督周期由 OS 任务驱动，而服务硬件的动作可能在另一个周期任务或中断里。若服务任务优先级高于被监督任务，被监督任务饿死时硬件仍被服务——除非 WdgM 的结果真的“门控”了服务。核对时要从配置里确认：服务动作之前是否检查了 WdgM 的全局状态。</div>
+
+<h2 id="debug">排障：症状、证据、下一步</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">观察到的现象</th><th scope="col">优先读取的证据</th><th scope="col">解释与下一步</th></tr></thead><tbody>
+<tr><td>上电后约 1 s 反复重启，进不了应用</td><td>RES_CAUSE bit0；启动各阶段时间戳</td><td>WDT 开机默认使能、上限约 0.95–1.05 s。查启动链路是否在第一秒内服务或重配 WDT</td></tr>
+<tr><td>接上调试器后问题消失</td><td>WDT_CONFIG.DEBUG_RUN、DEBUG_TRIGGER_EN；MCWDT 对应位</td><td>调试连接会暂停计数并忽略上下限动作；改用无探针的记录方式复现</td></tr>
+<tr><td>RES_CAUSE 同时有好几位</td><td>上次启动是否清除过；POR 位</td><td>原因位是粘滞的。没有“读后清”的启动代码，就不能判断哪一位属于这一次</td></tr>
+<tr><td>重启后只看到 RESET_XRES</td><td>SBC 状态寄存器；保留 RAM 中的故障记录</td><td>HB-1 上 SBC 看门狗、SBC 欠压和调试复位都表现为 XRES；且 XRES 会清掉低压类原因位</td></tr>
+<tr><td>改 PLL 参数时偶发复位，RES_CAUSE2 有位</td><td>RES_CAUSE2[15:0]；改时钟前 CSV 是否关闭</td><td>CSV 不随被监测时钟自动停止，重配前须先关 CSV，重启后再配置启用</td></tr>
+<tr><td>进入 DeepSleep 后被 WDT 复位</td><td>DPSLP_PAUSE；睡眠时长；唤醒源</td><td>未暂停时睡眠时间计入窗口；WDT 在 DeepSleep 下照常计数</td></tr>
+<tr><td>主循环卡死但从不复位</td><td>服务代码位置；WARN 中断里的操作</td><td>服务写在中断或高优先级定时器里，任何业务卡死都无法被发现</td></tr>
+<tr><td>低温下偶发“太早”复位</td><td>服务间隔分布；ILO0 实际频率</td><td>低温下 ILO0 偏慢时下限对应的时间变长；按 ±5% 重算下限余量，或用 ECO 校准 ILO</td></tr>
+<tr><td>MCWDT 故障中断里看不到下限违规</td><td>FAULT DATA0；MCWDT 计数</td><td>同一 MCWDT 传送故障期间的后续故障会丢失，下限违规无法补判</td></tr>
+<tr><td>长时间擦写 Flash 后复位</td><td>擦除耗时；服务间隔</td><td>32 KB 扇区擦除最长 90 ms，超出常见窗口；改异步或在擦写期间按策略服务</td></tr>
+</tbody></table></div>
+
+<h2 id="quiz">自测</h2>
+<div class="quiz">
+<details><summary>1. 为什么计算 WDT 下限时用 ILO0 最慢的频率，上限时用最快的频率？</summary><p>阈值是计数，换成时间是 计数 ÷ f。下限要保证“最短服务间隔也晚于它”，下限对应的最长时间出现在 f 最小时；上限要保证“最长服务间隔也早于它”，上限对应的最短时间出现在 f 最大时。两侧都按最坏情况取。</p></details>
+<details><summary>2. WDT 复位和 MCWDT 复位在证据保留上有何不同？</summary><p>WDT 属于 HV 复位，会清除故障结构数据寄存器和其他原因位；MCWDT 属于 LV 复位，故障结构的 STATUS/DATA 保留，并且 MCWDT 可以先报 FAULT 让软件收尾。</p></details>
+<details><summary>3. 课堂板上 SBC 看门狗复位了 MCU，RES_CAUSE 会显示什么？还丢了什么？</summary><p>只显示 bit16 RESET_XRES。XRES 是 HV 复位，会清除之前的低压类原因位（如 MCWDT、FAULT），所以要从 SBC 状态和软件提前保存的记录里还原原因。</p></details>
+<details><summary>4. CLK_HF0 的 CSV 为什么只能配置为复位？</summary><p>故障结构运行在 CLK_HF0 上。CLK_HF0 坏了，故障报告本身就不可靠，只能直接复位。</p></details>
+<details><summary>5. 为什么不建议在 WARN 中断里服务 WDT？</summary><p>中断向量在主程序卡死时通常仍然完好，中断里服务会让看门狗永远看不到主程序的失效。手册建议中断只置标志，由主体代码服务。</p></details>
+<details><summary>6. 复位后多久必须第一次服务 WDT？依据是什么？</summary><p>默认 UPPER_LIMIT=0x8000、UPPER_ACTION=1、已使能，ILO0 最快时约 0.952 s。启动全过程（ROM/Flash boot、RAM 初始化、应用初始化）必须在此前服务或按流程重配。</p></details>
+</div>
+
+<h2 id="sources">来源与边界</h2>
+<p class="source"><span class="ev ds">原厂手册</span> Infineon CYT2BL Datasheet 002-28876 Rev. *J（2026-03-10）：§3.2.3–§3.2.5（p13–15）、系统中断表（p70）、§22 表 24（p101–106）、§25 表 27（p134）、表 30 SID68/68A/68B/80B/81B（p146–147）、表 31 XRES_L（p148）、表 50/51（p194）、表 43（p177）。Body Entry Architecture TRM 002-19314 Rev. *J（2024-09-18）：§15（p199–202）、§18.8（p244–247）、§19（p253–258）、§20（p259–271）。TVII-B-E-4M Registers TRM 002-29852 Rev. *E（2026-08-11）：FAULT（p916）、SRSS/MCWDT/WDT 寄存器表（p1642–1645）、RES_CAUSE（p1698）、WDT 寄存器详述（p1738–1747）。</p>
+<p class="source"><span class="ev board">假想板卡</span> HB-1 的 XRES、SBC、SPI4、晶体连接据一份真实原理图改写，不对应任何公开产品；SBC 是否带窗口看门狗及其参数为假设。<span class="ev hyp">假想示例</span> 15–25 ms 服务间隔、阈值 400/900/1100、80 MHz CLK_HF1 与 5% 容差均为教学构造。<span class="ev todo">待核实</span> MCWDT 是否可级联（Datasheet 与 TRM 表述不一）、CLK_LF 在本器件上的全部可选源、CSV 与故障结构字段的逐位编码、本器件的勘误。未进行任何实板复位或看门狗实验。</p>
+<div class="pager"><a href="c14.html">← 电源和低功耗</a><a class="nx" href="c16.html">Flash 编程和 OTA 基础 →</a></div>
+<section class="v4-reg-card" id="v4-reg-c15">
+  <h3><span class="v4-badge">工位速查卡</span> 看门狗（WDT / MCWDT）与故障子系统高频寄存器 <span class="ev ds">原厂手册</span></h3>
+  <p class="v4-lead">上板排障时无需临时翻千页 Registers TRM：先按这张速查卡核对 4 个核心寄存器与第一取证动作。</p>
+  <div class="table-wrap"><table class="regtbl">
+    <thead><tr><th>寄存器</th><th>基址 / 偏移</th><th>关键位域</th><th>正常预期与含义</th><th>异常排障第一动作</th></tr></thead>
+    <tbody>
+<tr><td><code>SRSS_WDT_CTL</code></td><td><code>0x4026_C000</code></td><td>ENABLED[0] / LOWER_ACTION / UPPER_ACTION / DEBUG_RUN[31]</td><td>基础窗口狗（ILO0 驱动）；写前须解 WDT_LOCK</td><td>喂狗无效先查 WDT_LOCK 是否仍为锁定态</td></tr>
+<tr><td><code>SRSS_WDT_CONFIG / MCWDTx_CONFIG</code></td><td><code>WDT 基址+0x04</code></td><td>DEBUG_RUN[31] / DEBUG_TRIGGER_EN[28]</td><td>AN219842：设 0/1 并接 CTI→TriggerMux 才在断点冻表</td><td>单步调试总重启核对片内 WDT 与外部 SBC SW 脚</td></tr>
+<tr><td><code>SRSS_WDT_SERVICE</code></td><td><code>0x4026_C018</code></td><td>SERVICE[0]</td><td>在窗口期内写 1 清零计数器（提前或超时都触发动作）</td><td>开窗过早喂狗与超时不喂狗同样会触发复位</td></tr>
+<tr><td><code>FAULT_STRUCT0_STATUS / DATA0..3</code></td><td><code>0x4021_000C / +0x10</code></td><td>VALID[31] / IDX[6:0] / DATA0..3</td><td>全片硬件故障黑匣子（ECC、保护违例、CSV、WDT）</td><td>把 FAULT_STRUCT0_INTR 设为高优中断现场拍快照</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+</main></div></body></html>

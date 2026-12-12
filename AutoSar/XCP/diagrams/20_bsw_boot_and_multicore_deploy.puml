@@ -1,0 +1,36 @@
+@startuml
+!include _style.puml
+skinparam participantPadding 10
+skinparam maxMessageSize 220
+title VZC-1 上电启动链、安全门控与多核周期调度时序
+
+participant "EcuM / BswM\n+ Dcm (CPU0)" as ECUM
+participant "CanIf / SoAd" as LOIF
+participant "Xcp 模块\n(CPU1 5ms)" as XCP
+participant "CalAdapter\n(CPU2 10ms)" as CAL
+
+== 阶段 1：严格有序初始化 ==
+ECUM -> LOIF : Can_Init -> CanIf_Init\nEthIf_Init -> SoAd_Init
+ECUM -> XCP : Xcp_Init(&Xcp_PBcfg_VarB)
+note over XCP
+  默认 XCP_DISABLE
+  (ISO/SAE 21434 红线)
+end note
+ECUM -> CAL : CalAdapter_Init()
+activate CAL
+CAL -> CAL : 1. EMEM 时钟与清 ECC\n2. Flash->EMEM 拷贝\n3. 三核 OVC 寄存器配置\n4. 停留 Page 0 (Flash)
+deactivate CAL
+
+== 阶段 2：运行期 UDS 27 安全门控解锁 ==
+ECUM -> CAL : UDS 0x27 解锁成功\n工程标志==1 & 车速==0
+CAL -> XCP : Xcp_Control(ENABLE)\nSetTransmissionMode(TX_ON)
+
+== 阶段 3：三核并发采集与标定闭环 ==
+loop 周期调度
+  LOIF -> XCP : CanIfRxIndication(0x7A0)\nCTO 入缓冲
+  XCP -> XCP : CPU1 5ms: MainFunction()\n解析 CTO + 排空 DTO 队列
+  XCP -> LOIF : CanIf_Transmit(0x7A1)
+  LOIF -> XCP : CanIfTxConfirmation(E_OK)\n释放 TX_BUSY 状态机
+  CAL -> CAL : CPU2 10ms: 监控车速\n车速>0 切回 Page0\n并禁用 XCP
+end
+@enduml

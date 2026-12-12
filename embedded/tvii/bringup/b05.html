@@ -1,0 +1,415 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="从物理引脚到 Port、Dio、GPIO 和 HSIOM"><title>b05 配置端口并驱动 GPIO | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="../chip/deep.css"><script src="b05.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script>  <link rel="stylesheet" href="../shared/v3-stage.css"/>
+</head>
+<body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录"><header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ 本卷目录</a><a class="home" href="../index.html">⌂ 总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell"><aside id="sidebar" aria-label="从上电到正常运行 · 8 篇"><div class="vol-h">从上电到正常运行 · 8 篇</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li><li><a href="b00.html"><span class="no">b00</span><span>上电准备</span></a></li><li><a href="b01.html"><span class="no">b01</span><span>CM0+ 启动</span></a></li><li><a href="b02.html"><span class="no">b02</span><span>CM4 与 IPC</span></a></li><li><a href="b03.html"><span class="no">b03</span><span>AUTOSAR 调度</span></a></li><li><a href="b04.html"><span class="no">b04</span><span>时钟配置</span></a></li><li><a href="b05.html" class="active" aria-current="page"><span class="no">b05</span><span>GPIO 配置</span></a></li><li><a href="b06.html"><span class="no">b06</span><span>CAN 收发</span></a></li><li><a href="b07.html"><span class="no">b07</span><span>运行与诊断</span></a></li></ol><div class="vol-nav"><a href="../minimum/index.html">最小系统原理</a><a href="../index.html">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">配置实操 · b05</div><h1>配置 Port 并驱动 GPIO<br><em>把课堂板 HB-1 的每一根线，从原理图走到 Port 配置、Dio 调用和验收</em></h1>
+<p class="lede">这一篇把 HB-1 用到的全部 MCU 引脚逐根做成配置卡：网络 → 脚号 → 端口 → 复用 → 方向与初始电平 → 驱动方式 → 可变更性 → Dio 通道。做完以后，你会得到一张能和原理图逐行对照的 Port/Dio 配置表，以及一套上电即可执行的只读验收步骤。</p>
+<div class="notice"><strong>证据范围：</strong>引脚复用、HSIOM 编码、驱动模式与寄存器地址来自 <span class="ev ds">原厂手册</span>（D1 Datasheet 002-28876 Rev.*J 表 5/14/16/32，D2 Registers TRM 002-29852 Rev.*E 第 980–1037 页，D3 Architecture TRM 002-19314 Rev.*J 第 22 章）；接口与标准参数来自 AUTOSAR CP R22-11 SWS Port Driver、SWS DIO Driver；网络与连接来自 <span class="ev board">假想板卡</span> HB-1；初始电平、驱动方式、通道划分等取值是 <span class="ev hyp">假想示例</span>，按手册推导，不代表任何实际产品配置。本篇属于“可手工推导的示意”，未用实际工具生成，也未上板。</div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#goal">本篇目标与完成标志</a></li>
+<li><a href="#pre">先决条件</a></li>
+<li><a href="#theory">硬件速览：一个引脚的四个开关</a></li>
+<li><a href="#s1">步骤 1：从原理图抄出引脚账本</a></li>
+<li><a href="#s2">步骤 2：Port 通用参数与容器划分</a></li>
+<li><a href="#s3">步骤 3：外设引脚配置卡</a></li>
+<li><a href="#s4">步骤 4：GPIO 引脚配置卡</a></li>
+<li><a href="#s5">步骤 5：SCB3 装配选项两套配置</a></li>
+<li><a href="#s6">步骤 6：调试、晶体与未用引脚</a></li>
+<li><a href="#s7">步骤 7：Dio 端口、通道与通道组</a></li>
+<li><a href="#init">生成与初始化：顺序和第一行代码</a></li>
+<li><a href="#verify">可观察现象与验收</a></li>
+<li><a href="#review">改版与评审</a></li>
+<li><a href="#lab">交互：Port 配置表与冲突检查</a></li>
+<li><a href="#debug">失败排查</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#refs">来源与边界</a></li>
+</ol></nav>
+
+
+
+
+
+<div class="v3-intro-banner" id="b05-gpio-microscope-sec">
+  <span class="v3-badge">V3 显微镜标杆 · 大白话 → 芯片/工程级实战</span>
+  <h2>🔬 互动实验室：Port 与 GPIO 实配显微镜</h2>
+  <p>透视“先定初始安全电平 → Port_Init 锁定 HSIOM/方向/IN_EN → Dio 翻转与万用表实测”全链路，避开杀 SWD 和哑输入坑！</p>
+</div>
+
+<div id="b05-gpio-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🧪 实验 ① · b05 Port 统一配置、HSIOM 门禁与 Dio 点灯实测链</h3>
+    <div class="v3-controls">
+      <select class="v3-select" id="v3b05-sc" aria-label="选择实战剧本">
+          <option value="ok">✅ 正常路径：先定安全初始态 → Port_Init → Dio 点灯与按键回读全绿</option>
+          <option value="no_in_en">💥 惨案 1：输入脚错选模拟高阻关了 IN_EN，万用表 3.3V 但读回永远 0</option>
+          <option value="kill_swd">💥 惨案 2：批量配置误改 P23.5/P23.6(SWD)，一跑 Port_Init 变砖失联</option>
+          <option value="wrong_hsiom">⚠ 惨案 3：HSIOM 仍连在 TCPWM 外设上，写 Dio 物理脚纹丝不动</option>
+      </select>
+      <button type="button" class="v3-btn primary" id="v3b05-auto">▶ 自动慢放点灯与读输入</button>
+      <button type="button" class="v3-btn" id="v3b05-next">⏭ 下一步</button>
+      <button type="button" class="v3-btn" id="v3b05-reset">↺ 重置</button>
+    </div>
+  </div>
+  <div class="v3-microscope-stage">
+    <svg class="v3-stage-svg" viewBox="0 0 680 185" role="img" aria-label="b05 Port 统一配置、HSIOM 门禁与 Dio 点灯实测链">
+      <rect width="680" height="185" rx="10" fill="#0B131E"/>
+          <path id="w-b5-1" class="v3-wire" d="M 166 86 L 270 86" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="218" y="76" fill="#8FB0D0" font-size="10.5" text-anchor="middle">无毛刺切换</text>
+          <path id="w-b5-2" class="v3-wire" d="M 410 86 L 514 86" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="462" y="76" fill="#8FB0D0" font-size="10.5" text-anchor="middle">HSIOM=0(GPIO)</text>
+          <path id="w-b5-3" class="v3-wire" d="M 584 124 L 584 156 L 96 156 L 96 124" fill="none" stroke="#2D4A6D" stroke-width="2.5"/><text x="340" y="148" fill="#8FB0D0" font-size="10.5" text-anchor="middle">万用表/示波器逐脚核对</text>
+          <g id="b-b5-init" class="v3-box"><rect x="26" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#2EC4B6" stroke-width="1.8"/><text x="96" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">安全初值锁存</text><text x="96" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">先写 OUT 防毛刺</text></g>
+          <g id="b-b5-port" class="v3-box"><rect x="270" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#4CC9F0" stroke-width="1.8"/><text x="340" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">Port_Init 落盘</text><text x="340" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">HSIOM+驱动+IN_EN</text></g>
+          <g id="b-b5-pad" class="v3-box"><rect x="514" y="48" width="140" height="76" rx="10" fill="#132238" stroke="#F7B801" stroke-width="1.8"/><text x="584" y="78" fill="#E6F1FF" font-size="13" font-weight="700" text-anchor="middle">物理焊盘实测</text><text x="584" y="100" fill="#9FB6D4" font-size="11" text-anchor="middle">Dio 读写+保 SWD</text></g>
+      <g id="v3b05-orb" class="v3-orb" style="opacity:0">
+        <rect x="-76" y="-14" width="152" height="28" rx="14" fill="#1B3B5A" stroke="#7DE8F8" stroke-width="1.6"/>
+        <text id="v3b05-orb-txt" x="0" y="4" fill="#E6F1FF" font-size="11" font-weight="700" text-anchor="middle">准备就绪</text>
+      </g>
+    </svg>
+    <small id="v3b05-svg-cap" class="v3-svg-caption">点击“自动慢放”或切换实战剧本，用显微镜透视关键信号与工程边界。</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="v3b05-m-hsiom"><small>HSIOM 复用</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3b05-m-mode"><small>驱动/缓冲</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3b05-m-init"><small>初始电平</small><strong>—</strong></div>
+    <div class="v3-metric" id="v3b05-m-meas"><small>实测结果</small><strong>—</strong></div>
+  </div>
+  <div id="v3b05-verdict" class="v3-verdict">提示：切换不同惨案剧本，直观对比合规做法与量产高频踩坑。</div>
+</div>
+
+<div id="b05-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🛡 实验 ② · 逐行工程审计器（合规做法 vs 血泪反例）</h3>
+    <div style="display:flex;gap:.4rem;flex-wrap:wrap">
+      <button type="button" class="v3-btn primary" data-audit-mode="good">✅ 合规标杆配置</button>
+      <button type="button" class="v3-btn danger" data-audit-mode="bad">💥 高危排雷反例</button>
+    </div>
+  </div>
+  <div class="v3-audit-grid">
+    <div class="v3-audit-list" data-audit-list></div>
+    <div class="v3-verdict" data-audit-detail>点击左侧任一行配置/代码，查看逐行工程裁决。</div>
+  </div>
+</div>
+
+<div class="v3-diagram-grid">
+  <figure class="v3-diagram-card">
+    <img src="diagrams/v3-b05-portgpio.svg" alt="b05 Port 统一配置、HSIOM 门禁与 Dio 点灯实测链" loading="lazy">
+    <figcaption>
+      <span><strong>高清 PlantUML 图解：</strong>b05 Port 统一配置、HSIOM 门禁与 Dio 点灯实测链</span>
+      <span class="v3-diagram-actions">
+        <button type="button" class="v3-btn primary" data-v3-zoom-src="diagrams/v3-b05-portgpio.svg" data-v3-zoom-title="b05 Port 统一配置、HSIOM 门禁与 Dio 点灯实测链">🔍 180% 放大查看</button>
+        <a class="v3-btn" href="diagrams/v3-b05-portgpio.puml" download style="text-decoration:none">⬇ .puml 源码</a>
+      </span>
+    </figcaption>
+  </figure>
+</div>
+
+
+<h2 id="goal">一、本篇目标与完成标志</h2>
+<p>上一篇（<a href="b04.html">b04</a>）让外设拿到了正确的时钟，但外设信号还没有走到引脚上。这一篇完成后，应当能同时证明：</p>
+<ol>
+<li><strong>上电那一刻没有误动作：</strong>示波器同时观察 COPA_RST_N、COPB_RST_N、SE_RST_N、PWR5V_EN，在 Port_Init 前后都没有出现非预期的脉冲。</li>
+<li><strong>复用全部正确：</strong>只读检查每个用到的端口的 HSIOM_PRTx_PORT_SELy，与配置表计算出的期望值逐字段一致。</li>
+<li><strong>电气方式正确：</strong>GPIO_PRTx_CFG 读回值与期望一致；开漏线写 1 后能读回外部上拉的高电平，写 0 后读回低电平。</li>
+<li><strong>Dio 只碰该碰的脚：</strong>每个 Dio 通道都对应一根 GPIO；不存在指向外设脚或模拟脚的通道。</li>
+<li><strong>装配选项与配置一致：</strong>SCB3 那四根线的 HSIOM 值与板上实际贴装的那组 0 Ω 电阻一致，并留下书面依据。</li>
+</ol>
+
+<h2 id="pre">二、先决条件</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>前提</th><th>原因</th><th>出处</th></tr></thead><tbody>
+<tr><td>Mcu_Init 已执行（<a href="b04.html">b04</a>）</td><td>Port 寄存器所在的外设组需要时钟；多数集成把 Port_Init 放在 Mcu 之后</td><td><a href="../autosar/a02.html#hb1">a02 启动调用序列</a></td></tr>
+<tr><td>拿到原理图与 BOM / 装配图</td><td>引脚用途、外部上下拉、装配选项都只能从板级资料确认</td><td>没有时一律标“待核实”</td></tr>
+<tr><td>对端器件手册（SBC、收发器、协处理器、外部 Flash、安全元件）</td><td>复位极性、待机电平、上电默认状态由对端决定</td><td>本篇以通用名代替，具体值待核实</td></tr>
+<tr><td>理解八种驱动模式与 HSIOM</td><td>配置卡直接引用这些概念</td><td><a href="../chip/c06.html#drive">c06 驱动模式</a>、<a href="../chip/c06.html#hsiom">c06 HSIOM</a></td></tr>
+<tr><td>理解 Port/Dio 的标准接口</td><td>“可变更性”“先写电平后设输出”来自标准</td><td><a href="../autosar/a02.html#port-api">a02 Port 接口</a>、<a href="../autosar/a02.html#dio-api">a02 Dio 接口</a></td></tr>
+</tbody></table></div>
+
+<h2 id="theory">三、硬件速览：一个引脚的四个开关</h2>
+<p>CYT2BL 的每个引脚由四组设置共同决定（<a href="../chip/c06.html#cell">c06 I/O 单元</a>）：<strong>HSIOM</strong> 选谁来驱动它（GPIO 还是某个外设）；<strong>DRIVE_MODE</strong> 决定输出级是推挽、开漏、上拉、下拉还是高阻；<strong>IN_EN</strong> 决定输入缓冲开不开；<strong>OUT</strong> 是 GPIO 控制时的输出值。外设控制时，OUT 不起作用，输出使能由外设自己决定，驱动模式主要决定“外设不驱动时引脚呈现什么”。</p>
+<figure class="diagram inline-svg" role="img" aria-label="从原理图到寄存器的配置路径：原理图网络名经 D1 表 14 查到 64-LQFP 脚号和端口，经 D1 表 16 查到复用列，换算成 HSIOM 编码写入 HSIOM_PRTx_PORT_SELy；对端器件手册决定方向、初始电平和驱动模式，写入 GPIO_PRTx_OUT 和 GPIO_PRTx_CFG；AUTOSAR Port 的标准参数覆盖方向、电平、模式类别和可变更性，驱动方式等由供应商扩展参数承担；Dio 通道只建给 GPIO。">
+<svg viewBox="0 0 860 300" width="100%" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="b5a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#aabbd0"/></marker></defs>
+<rect width="860" height="300" fill="#0d1726"/>
+<g font-size="12.5" fill="#e2eaf2">
+<rect x="15" y="30" width="150" height="56" rx="8" fill="none" stroke="#b9c8ff"/><text x="27" y="52">原理图网络名</text><text x="27" y="72" fill="#aabbd0" font-size="11">如 COPB_RST_N</text>
+<rect x="200" y="30" width="160" height="56" rx="8" fill="none" stroke="#8fe3c5"/><text x="212" y="52">D1 表 14：脚号/端口</text><text x="212" y="72" fill="#aabbd0" font-size="11">24 脚 → P11.1</text>
+<rect x="395" y="30" width="170" height="56" rx="8" fill="none" stroke="#8fe3c5"/><text x="407" y="52">D1 表 16：复用列</text><text x="407" y="72" fill="#aabbd0" font-size="11">GPIO → 编码 0</text>
+<rect x="600" y="30" width="245" height="56" rx="8" fill="none" stroke="#f2c18b"/><text x="612" y="52">HSIOM_PRT11_PORT_SEL0</text><text x="612" y="72" fill="#aabbd0" font-size="11">IO1_SEL[12:8] = 0</text>
+<rect x="15" y="140" width="150" height="56" rx="8" fill="none" stroke="#b9c8ff"/><text x="27" y="162">对端器件手册</text><text x="27" y="182" fill="#aabbd0" font-size="11">复位低有效、开漏</text>
+<rect x="200" y="140" width="365" height="56" rx="8" fill="none" stroke="#8fe3c5"/><text x="212" y="162">方向 / 初始电平 / 驱动模式 / IN_EN</text><text x="212" y="182" fill="#aabbd0" font-size="11">输出、初始 1（释放）、OD_DRIVESLOW(4)、IN_EN=1 以便回读</text>
+<rect x="600" y="140" width="245" height="56" rx="8" fill="none" stroke="#f2c18b"/><text x="612" y="162">GPIO_PRT11_OUT 先写 1</text><text x="612" y="182" fill="#aabbd0" font-size="11">再写 GPIO_PRT11_CFG 脚 1 字段</text>
+<rect x="15" y="235" width="415" height="50" rx="8" fill="none" stroke="#70d5d0"/><text x="27" y="256">AUTOSAR Port：方向、电平、模式类别、可变更性（标准）</text><text x="27" y="275" fill="#aabbd0" font-size="11">驱动方式、阈值、强度、斜率：供应商扩展参数</text>
+<rect x="455" y="235" width="390" height="50" rx="8" fill="none" stroke="#70d5d0"/><text x="467" y="256">AUTOSAR Dio：只给 GPIO 建通道</text><text x="467" y="275" fill="#aabbd0" font-size="11">Dio_WriteChannel → OUT_SET/OUT_CLR；Dio_ReadChannel → IN</text>
+</g>
+<g stroke="#aabbd0" stroke-width="1.5" fill="none">
+<path d="M165,58 H198" marker-end="url(#b5a)"/><path d="M360,58 H393" marker-end="url(#b5a)"/><path d="M565,58 H598" marker-end="url(#b5a)"/>
+<path d="M165,168 H198" marker-end="url(#b5a)"/><path d="M565,168 H598" marker-end="url(#b5a)"/>
+<path d="M380,198 V233" marker-end="url(#b5a)"/><path d="M720,198 V233" marker-end="url(#b5a)"/>
+</g></svg>
+<figcaption>图 1　一根引脚从原理图到寄存器和标准参数的路径（简化图；编码与地址见步骤 3、4）。</figcaption></figure>
+<p>HSIOM 编码要换算：D1 表 16 的列名是 ACT#n 或 DS#n，而寄存器里写的是编码值。D2 第 1037 页给出对应关系：0 = GPIO，8–11 = ACT_0–ACT_3，12–15 = DS_0–DS_3，16 起 = ACT_4 及以后（ACT#n 在 n ≥ 4 时写 12 + n）。因此 ACT#2 写 10、ACT#5 写 17、ACT#7 写 19、ACT#9 写 21。只记“列号加 12”是不够的，ACT#0–#3 是例外。DeepSleep 列另有一坑：<strong>DS#n 列名不是 DS_n 编码，要看表头 HCon# 值</strong>：D1 表 14 的三列 DeepSleep 映射表头依次是 HCon#14、HCon#29、HCon#30（对应 DS_2、DS_5、DS_6，见表 13），脚注 5 写明 DS#0/1/2 只是排序、不影响取值。因此 DS#0 写 14、DS#1 写 29、DS#2 写 30。</p>
+<p>地址公式（D2 第 980、1031 页）：HSIOM_PRTx_PORT_SEL0 = 0x4030_0000 + 0x10·x，脚 0–3 的 IOy_SEL 在 [8y+4 : 8y]；SEL1 在 +0x4，管脚 4–7。GPIO_PRTx 基址 = 0x4031_0000 + 0x80·x：OUT +0x00、OUT_CLR +0x04、OUT_SET +0x08、OUT_INV +0x0C、IN +0x10、CFG +0x44（每脚 4 位：DRIVE_MODE[4y+2:4y]、IN_EN 在 4y+3）。</p>
+
+<h2 id="s1">四、步骤 1：从原理图抄出引脚账本</h2>
+<p>配置之前，先把原理图上所有接到 MCU 的网络抄成一张账本。HB-1 的 64-LQFP 上，42 根引脚有实际连接（<a href="../chip/c01.html">c01</a> 的引脚账本）。按用途分成五类，每类后面的步骤各自处理：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>类别</th><th>引脚</th><th>处理步骤</th></tr></thead><tbody>
+<tr><td>外设功能脚</td><td>SCB0 SPI（P0.0–0.3）、SCB4 SPI（P6.0–6.5）、SCB5 串口（P7.0/7.1）、CAN0 通道 0（P8.0/8.1）、CAN1 通道 0（P14.0/14.1）、CAN1 通道 2（P18.6/18.7）、ADC（P18.1）、心跳捕获（P14.2）</td><td>步骤 3</td></tr>
+<tr><td>GPIO 输出</td><td>CANB_STB、SE_RST_N、COPB_RST_N、COPA_RST_N、COPB_HS_OUT、PWR5V_EN、FLASH_WP_N、COPA_HS_OUT</td><td>步骤 4</td></tr>
+<tr><td>GPIO 输入</td><td>SBC_INT_N、COPB_HS_IN、COPA_HS_IN</td><td>步骤 4</td></tr>
+<tr><td>装配选项脚</td><td>SCB3（P13.0–13.3）</td><td>步骤 5</td></tr>
+<tr><td>调试、晶体、未接</td><td>P2.0、P23.4–23.7、P21.0–21.3</td><td>步骤 6</td></tr>
+</tbody></table></div>
+<p>抄账本时有一条纪律：<strong>以网络连接为准，不以符号上的文字为准</strong>。原理图符号上印着引脚的所有复用名（例如 P5.0 旁的“SCB5_SEL2”），那只是封装符号自带的说明；这根线在 HB-1 上只接测试点，并不是片选（<a href="../chip/c06.html#board">c06</a>）。</p>
+
+<h2 id="s2">五、步骤 2：Port 通用参数与容器划分</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>标准参数</th><th>本例取值</th><th>理由与出处</th></tr></thead><tbody>
+<tr><td><code>PortDevErrorDetect</code></td><td>开发阶段 TRUE</td><td>可捕获 PORT_E_PARAM_PIN（0x0A）、PORT_E_MODE_UNCHANGEABLE（0x0E）、PORT_E_UNINIT（0x0F）等（SWS_Port_00051，第 22 页）</td></tr>
+<tr><td><code>PortSetPinDirectionApi</code></td><td>FALSE</td><td>HB-1 没有需要运行期改方向的引脚；开漏线用驱动模式实现，不用“切方向”模拟（两种做法见 <a href="../autosar/a02.html#port-api">a02</a>）</td></tr>
+<tr><td><code>PortSetPinModeApi</code></td><td>FALSE</td><td>SCB3 的用途由装配决定，不在运行期切换（步骤 5）</td></tr>
+<tr><td><code>PortVersionInfoApi</code></td><td>按项目</td><td>—</td></tr>
+<tr><td><code>PortContainer</code> / <code>PortNumberOfPortPins</code></td><td>每个用到的物理端口一个容器：P0、P2、P5、P6、P7、P8、P11、P12、P13、P14、P18、P23</td><td>标准不强制按物理端口分组，但这样与 HSIOM/GPIO 寄存器一一对应，评审最直观</td></tr>
+<tr><td><code>PortPinId</code></td><td>只用生成的符号名</td><td>数值编码由实现决定，代码里不要写死数字</td></tr>
+</tbody></table></div>
+<p>两个 API 开关都设 FALSE，意味着这两个接口不会被编译进来；若将来某个引脚确实需要运行期修改，再单独打开开关，并为那个引脚单独设置可变更性。这比“接口全开、引脚全关”更能防止误用，但代价是改动时要重新生成。两种取舍都常见，关键是在评审记录里写明理由。</p>
+
+<h2 id="s3">六、步骤 3：外设引脚配置卡</h2>
+<p>外设引脚的模式类别用标准枚举（PORT_PIN_MODE_SPI、_CAN、_ADC、_ICU 等）描述，但标准枚举不区分“SCB4 的片选 1”和“SCB0 的时钟”，实际工具几乎都用供应商定义的模式字面量。下表“复用”一列写芯片功能和 HSIOM 编码，配置时找对应的供应商字面量 <span class="ev hyp">假想示例</span>：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>信号（脚）</th><th>复用（表 16 列 → 编码）</th><th>方向 / 初始电平</th><th>驱动模式 / IN_EN</th><th>依据</th></tr></thead><tbody>
+<tr><td>COPA_SPI_MISO（P0.0，1）</td><td>SCB0_MISO（DS#2 列，HCon#30 → 30）</td><td>IN / —</td><td>HIGHZ(0) / 1</td><td>对端驱动；片选无效时的电平见下文</td></tr>
+<tr><td>COPA_SPI_MOSI、CLK（P0.1、P0.2）</td><td>SCB0_MOSI、SCB0_CLK（DS#2 列，HCon#30 → 30）</td><td>OUT / LOW</td><td>STRONG(6) / 0</td><td>主机输出</td></tr>
+<tr><td>COPA_SPI_CS（P0.3，4）</td><td>SCB0_SEL0（DS#2 列，HCon#30 → 30）</td><td>OUT / HIGH</td><td>STRONG(6) / 0</td><td>低有效片选，初始“未选中”</td></tr>
+<tr><td>SPI4_MISO（P6.0，9）</td><td>SCB4_MISO（ACT#7 → 19）</td><td>IN / —</td><td>HIGHZ(0) / 1</td><td>板上留有 100 kΩ 上拉位置（<a href="../chip/c09.html#board">c09</a>）</td></tr>
+<tr><td>SPI4_MOSI、CLK（P6.1、P6.2）</td><td>SCB4_MOSI、SCB4_CLK（ACT#7 → 19）</td><td>OUT / LOW</td><td>STRONG(6) / 0</td><td>—</td></tr>
+<tr><td>SPI4_CS0..2（P6.3–6.5）</td><td>SCB4_SEL0..2（ACT#7 → 19）</td><td>OUT / HIGH</td><td>STRONG(6) / 0</td><td>三片外设上电都未被选中（<a href="../autosar/a10.html">a10</a>）</td></tr>
+<tr><td>DBG_UART_RX / TX（P7.0、P7.1）</td><td>SCB5_RX / SCB5_TX（ACT#5 → 17）</td><td>IN / —；OUT / HIGH</td><td>HIGHZ(0)/1；STRONG(6)/0</td><td>串口空闲为高</td></tr>
+<tr><td>CANA_TXD / RXD（P8.0、P8.1）</td><td>CAN0_0_TX / RX（ACT#9 → 21）</td><td>OUT / HIGH；IN / —</td><td>STRONG(6)/0；HIGHZ(0)/1</td><td>TX 初始取隐性（高）</td></tr>
+<tr><td>CANB_TXD / RXD（P14.0、P14.1）</td><td>CAN1_0_TX / RX（ACT#9 → 21）</td><td>同上</td><td>同上</td><td><a href="../chip/c06.html#walk">c06 九步走查</a></td></tr>
+<tr><td>ICAN_TXD / RXD（P18.6、P18.7）</td><td>CAN1_2_TX / RX（ACT#9 → 21）</td><td>同上</td><td>同上</td><td>无收发器，TX 串 33 Ω 直连协处理器 A（<a href="../chip/c08.html#hb1">c08</a>）</td></tr>
+<tr><td>AI_VBAT（P18.1，42）</td><td>模拟：ADC[2]_1，HSIOM 0</td><td>IN / —</td><td>HIGHZ(0) / <strong>0</strong></td><td>模拟脚必须关输入缓冲、不开上下拉（D3 §22.11.2）</td></tr>
+<tr><td>COPA_ALIVE（P14.2，40）</td><td>TC0_50_TR0（ACT#2 → 10）</td><td>IN / —</td><td>HIGHZ(0) / 1</td><td>用 TCPWM 捕获测心跳（<a href="../chip/c11.html#board">c11</a>、<a href="../autosar/a04.html">a04</a>）</td></tr>
+</tbody></table></div>
+<p>这张表里有四个值得停下来想的地方。</p>
+<p><strong>外设脚的“初始电平”有什么用？</strong>外设控制时 OUT 不起作用，但标准仍要求填 PortPinLevelValue。它在两种情况下有意义：一是 Port_Init 与外设初始化之间的那段时间，如果某个实现先把引脚当 GPIO 输出再切换复用，初始电平就是这段时间的引脚电平；二是将来有人把这根脚改回 GPIO 时，残留的 OUT 值会立刻出现在引脚上。所以外设脚的初始电平也按“这根线空闲时应该是什么”来填：片选高、串口 TX 高、CAN TX 隐性高。</p>
+<p><strong>CAN TX 在控制器启用前是什么状态？</strong>按 D3 表 22-1，外设控制且 OUT_EN = 0 时，STRONG 模式的引脚是高阻。CAN 控制器在初始化完成前不驱动 TX，所以这段时间 TX 线浮空，收发器一侧通常有内部上拉把它维持在隐性——以公开车规 CAN-FD 收发器/SBC 为例，TI TCAN2451-Q1 的 <code>CTXD</code> 内置 <strong>60 kΩ 上拉到 VCC1</strong>、TCAN1145-Q1 的 <code>TXD</code> 亦内置弱上拉 <span class="ev ds">原厂手册</span>（SLLSFO8C / SLLSF80B）；ICAN 那一路没有收发器，浮空的 TX 直接接到协处理器 A 的 RX，这一侧有没有上拉要看对端引脚的配置 <span class="ev todo">待核实</span>。</p>
+<p><strong>三路 CAN 的引脚配置为什么完全相同？</strong>从 Port 的角度看，CANA、CANB、ICAN 都只是“控制器 TX 推挽输出、RX 高阻输入”，差别全在板上：CANA 接 SBC 内置收发器，CANB 接独立收发器并多一根待机控制线，ICAN 没有收发器、两颗芯片的 TX/RX 交叉直连。Port 配置相同，不代表三路的上电行为相同，后者要分别对照收发器手册与对端芯片的引脚默认状态。</p>
+<p><strong>MISO 为什么不开内部下拉？</strong>对单从机的 SCB0，内部下拉可以给空闲的 MISO 一个确定电平；但 SCB4 上已经有外部 100 kΩ 上拉位置，如果同时打开 25–100 kΩ 的内部下拉，两者会分压出一个中间电平。HB-1 的取法是两个 MISO 都用高阻：SCB4 依赖外部上拉，SCB0 片选无效时的 MISO 值本来就不被采样。</p>
+<p><strong>P14.2 为什么不配成 GPIO？</strong><a href="../chip/c11.html">c11</a> 的结论是：要用硬件捕获测心跳脉宽，P14.2 必须选 ACT#2（TC0_50_TR0），这时引脚由 TCPWM 输入使用，GPIO 输入寄存器是否仍能读到电平 <span class="ev todo">待核实</span>。若只需轮询电平，配成 GPIO 输入更简单，两种方案在 <a href="../autosar/a04.html">a04</a> 中有比较。</p>
+
+<h3>电气扩展参数：阈值、强度与斜率</h3>
+<p>标准 Port 参数里没有输入阈值、驱动强度和斜率，它们都是供应商扩展参数，对应 GPIO_PRTx_CFG_IN、CFG_OUT（<a href="../chip/c06.html#elec">c06</a>）。HB-1 全部是 3.3 V 单电源，各信号的取法如下 <span class="ev hyp">假想示例</span>：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>信号类别</th><th>输入阈值</th><th>驱动强度 / 斜率</th><th>理由</th></tr></thead><tbody>
+<tr><td>SPI 时钟与 MOSI</td><td>—</td><td>全强度；GPIO_ENH 端口（P0）可选快斜率</td><td>边沿要满足对端的建立保持时间；SCB0 所在的 P0 是增强型端口</td></tr>
+<tr><td>SPI 片选</td><td>—</td><td>全强度</td><td>片选边沿决定帧的起止，不宜过慢</td></tr>
+<tr><td>CAN TX（到收发器）</td><td>—</td><td>全强度</td><td>收发器 TXD 输入阈值按 3.3 V 驱动核对</td></tr>
+<tr><td>复位线、使能线、握手输出</td><td>—</td><td>可降为 1/2 强度</td><td>速度要求低，减小 EMI 与串扰；需确认上升时间仍满足对端</td></tr>
+<tr><td>所有数字输入</td><td>CMOS（默认）</td><td>—</td><td>对端为 3.3 V 推挽或开漏加上拉，CMOS 高阈值 0.7 × 3.3 = 2.31 V 足够；若对端输出高电平只有 2.9 V，AUTO 阈值（2.64 V）只剩 0.26 V 余量</td></tr>
+</tbody></table></div>
+<p>这一组参数在工具里最容易“复制粘贴出错”：十几个“输出、推挽、初始低”的引脚长得几乎一样，改了一个忘了另一个。把配置导出成表格，与原理图网络表逐行对照，是比在界面上逐个点开更可靠的检查方式。GPIO_STD 端口的斜率控制无效，只有 GPIO_ENH 端口的 SLOW 位起作用，而且慢斜率时驱动强度必须是全强度（D3 表 22-2、22-3）。</p>
+<h2 id="s4">七、步骤 4：GPIO 引脚配置卡</h2>
+<p>GPIO 引脚的每一项都要回答“上电后、软件接管前，它应该是什么电平；对端看到这个电平会做什么”。下表的“驱动模式”是供应商扩展参数，按 D3 表 22-1 推导 <span class="ev hyp">假想示例</span>：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>信号（脚）</th><th>方向 / 初始电平</th><th>驱动模式 / IN_EN</th><th>可改（方向/模式）</th><th>Dio 通道</th><th>理由</th></tr></thead><tbody>
+<tr><td>SBC_INT_N（P2.1，6）</td><td>IN / —</td><td>HIGHZ(0) / 1</td><td>否 / 否</td><td>有</td><td>板上已有 47 kΩ 外部上拉；边沿由 Icu 或供应商中断模块检测，Dio 只读电平（<a href="../minimum/s04.html">s04</a>）</td></tr>
+<tr><td>CANB_STB（P5.1，8）</td><td>OUT / 收发器“待机”电平</td><td>STRONG(6) / 0</td><td>否 / 否</td><td>有，仅 CanTrcv 使用</td><td>上电先待机，由 CanTrcv 唤醒；极性 <span class="ev todo">待核实</span>（<a href="../autosar/a11.html">a11</a>）</td></tr>
+<tr><td>SE_RST_N（P11.0，23）</td><td>OUT / LOW</td><td>STRONG(6) / 1</td><td>否 / 否</td><td>有</td><td>先保持安全元件在复位，供电稳定后由软件释放（假想策略）</td></tr>
+<tr><td>COPB_RST_N（P11.1，24）</td><td>OUT / HIGH（释放）</td><td><strong>OD_DRIVESLOW(4)</strong> / 1</td><td>否 / 否</td><td>有</td><td>原理图标开漏；写 0 拉低，写 1 放手，IN_EN=1 以便回读</td></tr>
+<tr><td>COPB_HS_IN（P11.2，25）</td><td>IN / —</td><td>HIGHZ(0) / 1</td><td>否 / 否</td><td>有</td><td>对端推挽驱动 <span class="ev todo">待核实</span>；若对端复位期间高阻，需外部或内部上下拉定义电平</td></tr>
+<tr><td>COPB_HS_OUT（P12.0，30）</td><td>OUT / LOW</td><td>STRONG(6) / 0</td><td>否 / 否</td><td>有</td><td>握手默认“无请求”</td></tr>
+<tr><td>COPA_RST_N（P12.1，31）</td><td>OUT / HIGH（释放）</td><td><strong>OD_DRIVESLOW(4)</strong> / 1</td><td>否 / 否</td><td>有</td><td>同 COPB_RST_N</td></tr>
+<tr><td>PWR5V_EN（P18.0，41）</td><td>OUT / LOW</td><td>STRONG(6) / 0</td><td>否 / 否</td><td>有</td><td>上电默认关 5 V；复位期间引脚高阻，靠外部下拉保持关断 <span class="ev todo">待核实</span></td></tr>
+<tr><td>FLASH_WP_N（P18.3，43）</td><td>OUT / LOW</td><td>STRONG(6) / 0</td><td>否 / 否</td><td>有</td><td>写保护默认有效，只在写外部 Flash 前短暂释放</td></tr>
+<tr><td>COPA_HS_OUT（P18.4，44）</td><td>OUT / LOW</td><td>STRONG(6) / 0</td><td>否 / 否</td><td>有</td><td>—</td></tr>
+<tr><td>COPA_HS_IN（P18.5，45）</td><td>IN / —</td><td>HIGHZ(0) / 1</td><td>否 / 否</td><td>有</td><td>—</td></tr>
+</tbody></table></div>
+<h3>从复位释放到 Port_Init：几十毫秒的“无人管”窗口</h3>
+<p>复位期间以及复位释放后、Port_Init 执行前，所有引脚都保持复位默认的高阻、输入缓冲关闭。这段时间有多长？按前几篇的假想时间线：原厂引导约 8–28 ms（取决于监听窗口，<a href="../minimum/s01.html">s01</a>），启动代码拷贝和清零 RAM 在 8 MHz 下约 10 ms（<a href="../minimum/s05.html">s05</a>），时钟初始化最多约 10 ms（<a href="b04.html">b04</a>）——如果 Port_Init 排在时钟之后，引脚会有 30 ms 量级处在无人驱动的状态 <span class="ev hyp">假想示例</span>。</p>
+<p>这段时间里，每根控制线的电平完全由外部电阻决定。以 PWR5V_EN 为例：如果板上有 100 kΩ 下拉，引脚输入漏电流按 D1 SID670 最大 ±250 nA 计，下拉电阻上最多 25 mV，远低于使能门限，5 V 电源保持关断；如果没有外部下拉，这根线浮空，5 V 电源可能在上电后的 30 ms 内被随机打开又关闭。复位线同理：COPA_RST_N 的外部上拉让协处理器在这段时间保持“释放”，若设计意图是“MCU 就绪前对端保持复位”，就需要下拉而不是上拉。所以，评审 Port 配置之前，先在原理图上把每根控制线的外部电阻抄下来；Port 的初始电平应与外部电阻定义的默认电平一致，这样 Port_Init 前后不会发生电平跳变。若两者不一致，要么改硬件，要么把 Port_Init 尽量提前（例如放在时钟初始化之前，因为 Port 配置不依赖 PLL）。</p>
+<h3>握手输入：对端复位期间是什么电平</h3>
+<p>COPB_HS_IN、COPA_HS_IN 由协处理器驱动。问题在于：协处理器处于复位或尚未启动时，它的输出脚通常也是高阻，这时 MCU 的高阻输入就是浮空的，读到的值随机，还可能因为电平停在中间而产生直通电流。有三种处理办法：板上加外部上下拉；MCU 侧改用 PULLUP(2) 或 PULLDOWN(3) 模式，用内部 25–100 kΩ 电阻定义空闲电平；或者软件约定“在对端复位释放并完成握手前不读这根线”。HB-1 原理图上这两根线是否有外部电阻 <span class="ev todo">待核实</span>；若没有，推荐第二种，并按握手协议规定的“无请求”电平选择上拉或下拉。注意内部上下拉在 GPIO 控制下是“弱 1/强 0”或“强 1/弱 0”，对输入脚而言只用到它的弱电阻部分。</p>
+<h3>开漏复位线：为什么不能选推挽</h3>
+<p>COPA_RST_N、COPB_RST_N 在原理图上标为开漏，说明设计意图是 MCU 只负责拉低，释放时由外部（或对端内部）上拉拉高。若误配成推挽：平时看不出问题；一旦另一个源（调试器、对端看门狗或对端自身）也去拉这根线，推挽的高电平与外部拉低就会互相较劲，线上出现中间电平甚至过流。OD_DRIVESLOW 在 GPIO 控制下写 1 时是高阻、写 0 时强拉低（D3 表 22-1）。IN_EN 打开后，Dio_ReadChannel 读到的是真实引脚电平：写 1 后若读回 0，说明对端仍在拉低，或有第三方在拉这根线。</p>
+<p>上升时间也要算一下 <span class="ev hyp">假想示例</span>：外部上拉 47 kΩ、线上总电容按 20 pF 估，τ = 0.94 µs，从 0 升到 0.7 × VDD 约 1.1 µs（<a href="../chip/c06.html#elec">c06 算例二</a>）。软件写 1 后立即回读可能还读到 0，回读前应等待几个 τ；如果线上还有 1 nF 的去抖电容，τ 会变成 47 µs 量级。</p>
+<h3>“先写电平，再设输出”</h3>
+<p>SWS_Port_00055 要求 Port_Init 在把引脚设为输出之前，先把输出锁存设为配置的默认电平。在 CYT2BL 上，这意味着先写 GPIO_PRTx_OUT，再写 GPIO_PRTx_CFG 的 DRIVE_MODE。顺序反了，两次写之间引脚会以 OUT 的复位值 0 驱动一小段时间——对 COPA_RST_N 而言，这就是一次几十纳秒到几微秒的复位脉冲，足以让某些对端器件重新启动。验收第一条“上电无误动作”，就是在检查这一点。</p>
+
+<h3>SBC_INT_N：Port 之外还要配什么</h3>
+<p>SBC_INT_N 在 Port 里只是一个“GPIO 输入、高阻、开输入缓冲”的引脚，但它真正的用途是产生中断。中断边沿的配置不属于 Port，而属于 Icu 或供应商的外部中断模块，最终落到 GPIO_PRT2_INTR_CFG（0x4031_0140）：脚 1 的 EDGE1_SEL 位于 [3:2]，下降沿编码为 10b，字段值 0x8；GPIO_PRT2_INTR_MASK 的 bit1 置 1 才会把边沿转发到中断控制器（<a href="../chip/c06.html#regs">c06</a>）。整条链路——端口中断号、CPUSS 路由到哪个核、NVIC 优先级、OS 的二类中断——见 <a href="../minimum/s04.html">s04</a>。这里只强调一个配置一致性：Port 中这根脚必须是 GPIO（HSIOM 为 0）且 IN_EN = 1，否则边沿检测电路看不到引脚电平，中断永远不会来，而 Port 和 Icu 各自的配置单独看都“没有错”。</p>
+<h2 id="s5">八、步骤 5：SCB3 装配选项两套配置</h2>
+<p>P13.0–P13.3 经过两组可选的 0 Ω 电阻连接到协处理器 B：一组按“串口 + 硬件流控”连接，另一组按 SPI 连接（<a href="../chip/c06.html#scb3">c06</a>）。两套 Port 配置如下 <span class="ev hyp">假想示例</span>：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>脚</th><th>变体 U：串口（ACT#5 → 17）</th><th>变体 S：SPI（ACT#7 → 19）</th></tr></thead><tbody>
+<tr><td>P13.0（34）</td><td>SCB3_RX：IN，HIGHZ / IN_EN=1</td><td>SCB3_MISO：IN，HIGHZ / IN_EN=1</td></tr>
+<tr><td>P13.1（35）</td><td>SCB3_TX：OUT / HIGH，STRONG</td><td>SCB3_MOSI：OUT / LOW，STRONG</td></tr>
+<tr><td>P13.2（36）</td><td>SCB3_RTS：OUT / HIGH（未就绪），STRONG <span class="ev todo">RTS 有效极性待核实</span></td><td>SCB3_CLK：OUT / LOW，STRONG</td></tr>
+<tr><td>P13.3（37）</td><td>SCB3_CTS：IN，HIGHZ / IN_EN=1</td><td>SCB3_SEL0：OUT / HIGH，STRONG</td></tr>
+</tbody></table></div>
+<p>P13.3 在两种变体里方向相反，P13.2 一个是流控输出、一个是时钟输出。所以这四个脚不能只改 HSIOM，方向、初始电平、驱动模式都要跟着换。两套配置怎么落到软件里？AUTOSAR 允许为 Port 准备多个配置集，Port_Init(ConfigPtr) 在启动时选其一（后构建变体）；也可以在预编译阶段按硬件变体各生成一份。无论哪种，<strong>选哪套的依据必须是硬件事实</strong>——BOM、装配图或下线写入的变体信息——而不是“先试 SPI，不通再试串口”。后者会让 P13.3 在一段时间内与对端的 RTS 输出对顶。</p>
+<p>四个脚的 PortPinModeChangeable 和 PortPinDirectionChangeable 都设为 FALSE，并且步骤 2 已经关掉了运行期修改接口。这样即使有人在代码里调用 Port_SetPinMode，也会在编译阶段失败，而不是在现场把引脚切成错误的方向。</p>
+
+<h2 id="s6">九、步骤 6：调试、晶体与未用引脚</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>引脚</th><th>处理</th><th>理由与风险</th></tr></thead><tbody>
+<tr><td>P2.0 TRSTN（5）、P23.4–23.7（61–64）</td><td>保持调试功能（DS#1 列，HCon#29 → 29），不建 Dio 通道</td><td>若被配成 GPIO，Port_Init 一执行调试器就断开，此后只能靠复位后、Port_Init 前的短暂窗口连上。P23.7 同时是唯一的 Hibernate 唤醒脚（<a href="../chip/c14.html">c14</a>）</td></tr>
+<tr><td>P21.2/P21.3 ECO（52/53）</td><td>不在 Port 中作为 GPIO 配置，由 Mcu 的 ECO 设置接管</td><td>两脚的模拟连接由时钟模块管理 <span class="ev todo">是否需要在 Port 中显式声明，以供应商实现为准</span></td></tr>
+<tr><td>P21.0/P21.1 WCO（50/51，未接）</td><td>保持复位默认：HIGHZ、IN_EN = 0</td><td>悬空数字输入若打开输入缓冲，可能产生直通电流（D3 §22.6.1）</td></tr>
+<tr><td>其余未连接引脚</td><td>保持复位默认，或统一配置为 HIGHZ、IN_EN = 0</td><td>只连测试点的引脚（如 P5.0）同样处理；不要因为符号上印着外设名就配成外设功能</td></tr>
+</tbody></table></div>
+<p>有的项目习惯把未用引脚配成“输出低”以改善 EMC，这需要确认这些引脚在板上确实没有连接任何东西，并在评审记录里写明。HB-1 的原理图上有几根“只接测试点”的线，把它们驱动为低，会让测试时外接的设备看到一个意外的驱动。</p>
+
+<h2 id="s7">十、步骤 7：Dio 端口、通道与通道组</h2>
+<p>Dio 的配置结构是 DioConfig → DioPort（<code>DioPortId</code>）→ DioChannel（<code>DioChannelId</code>）与 DioChannelGroup（<code>DioChannelGroupIdentification</code>、<code>DioPortMask</code>、<code>DioPortOffset</code>）。DioGeneral 里有 <code>DioDevErrorDetect</code>、<code>DioFlipChannelApi</code>、<code>DioMaskedWritePortApi</code>、<code>DioVersionInfoApi</code> 等开关。DET 错误码有 DIO_E_PARAM_INVALID_CHANNEL_ID 0x0A、DIO_E_PARAM_INVALID_PORT_ID 0x14、DIO_E_PARAM_INVALID_GROUP 0x1F、DIO_E_PARAM_POINTER 0x20（SWS DIO Driver）。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>DioPort</th><th>DioChannel（示意名）</th><th>引脚</th><th>谁会调用</th></tr></thead><tbody>
+<tr><td>P2</td><td>ChSbcInt</td><td>P2.1</td><td>SBC 驱动（轮询复查电平）</td></tr>
+<tr><td>P5</td><td>ChCanbStb</td><td>P5.1</td><td>只给 CanTrcv</td></tr>
+<tr><td>P11</td><td>ChSeRst、ChCopbRst、ChCopbHsIn</td><td>P11.0、P11.1、P11.2</td><td>安全元件驱动 / 协处理器 B 管理</td></tr>
+<tr><td>P12</td><td>ChCopbHsOut、ChCopaRst</td><td>P12.0、P12.1</td><td>协处理器 B / A 管理</td></tr>
+<tr><td>P18</td><td>ChPwr5vEn、ChFlashWp、ChCopaHsOut、ChCopaHsIn</td><td>P18.0、P18.3、P18.4、P18.5</td><td>电源管理（经 IoHwAb）、外部 Flash 驱动、协处理器 A 管理</td></tr>
+</tbody></table></div>
+<p>没有为 P14.2、P18.1 以及任何外设脚建通道。原因是 SWS_Dio_00127 规定 Dio 通道的方向由 Port 决定，Dio 只应操作 Port 已配置为 GPIO 的引脚；给外设脚建通道，轻则浪费，重则让某段代码写了外设脚的 OUT 位——HSIOM 不是 GPIO 时这次写入没有效果，可一旦某天 HSIOM 被改回 GPIO，残留的 OUT 值就会立刻出现在引脚上。</p>
+<h3>通道组：能建不等于该建</h3>
+<p>通道组要求同一端口内相邻的通道（SWS_Dio_00056），读写时做掩码与移位。HB-1 上符合条件的例子：P18.3（FLASH_WP_N）与 P18.4（COPA_HS_OUT）都是输出且相邻，可以建一个组 <span class="ev hyp">假想示例</span>：</p>
+<div class="calc">DioPortMask   = (1&lt;&lt;3) | (1&lt;&lt;4) = 0x18
+DioPortOffset = 3
+Dio_WriteChannelGroup(&amp;Grp, 0x2)  → 位 4 置 1、位 3 清 0：WP 有效（低）、HS_OUT 高
+在 CYT2BL 上可以拆成一次 OUT_SET（0x10）加一次 OUT_CLR（0x08），两次写之间有一个总线周期的间隔
+Dio_ReadChannelGroup(&amp;Grp)        → (GPIO_PRT18_IN &amp; 0x18) &gt;&gt; 3</div>
+<p>但这两根线语义毫无关系，一个属于外部 Flash 驱动，一个属于协处理器握手，把它们放进一个组，只会让两个模块共享一次写操作。通道组适合的是语义上本来就是一个整体、且需要同时变化的信号（例如一组并行的地址线或编码开关），HB-1 上没有这样的信号，所以正式配置里不建通道组；同理，P11.0 与 P11.1 虽然都是复位输出且相邻，但一个推挽、一个开漏，释放时机也不同，同样不应成组。这一段作为练习保留，交互里可以试算掩码。</p>
+
+<h3>两个核都要碰 GPIO 时</h3>
+<p>Port_Init 只应由一个核、在一个时刻执行一次；但运行期两个核都可能调用 Dio。例如 CM0+ 上的某个服务需要拉一根握手线，而 CM4 的应用同时在写同一端口的另一根线。Dio 的读写服务要求数据一致、不允许可被打断的读-改-写（SWS_Dio_00005，见 <a href="../autosar/a02.html#dio-api">a02</a>），CYT2BL 的 OUT_SET、OUT_CLR、OUT_INV 让单通道写变成一次独立的总线写，天然不需要加锁，这正是两核共用一个端口时不会互相覆盖的硬件基础。真正需要协调的是“谁拥有哪根线”：标准提供 <code>PortEcucPartitionRef</code>、<code>PortPinEcucPartitionRef</code> 和 <code>DioEcucPartitionRef</code> 把模块或引脚映射到 ECUC 分区，在多核或多分区系统中据此约束调用者（<a href="../autosar/a09.html">a09</a>）。HB-1 的假想设计是：Port_Init 与全部 Dio 通道都归 CM4 所在的分区，CM0+ 不直接操作 GPIO，需要时经核间通信请求 CM4 代办（<a href="../chip/c02.html">c02</a>）。</p>
+<h3>要不要周期性刷新方向</h3>
+<p>Port_RefreshPortDirection（ID 0x02）把所有端口的方向刷回配置值，但排除被配置为“方向可改”的引脚（SWS_Port_00060/00061）。它的用途是对付 EMC 干扰或软件越界写改掉了方向寄存器的情况。在 CYT2BL 上没有独立的方向寄存器，方向体现在 GPIO_PRTx_CFG 的驱动模式与 IN_EN 中，所以“刷新方向”等于重写这些字段。是否周期调用它，要权衡两点：一是刷新本身会不会在敏感引脚上造成毛刺（若实现先清字段再写入，就会）；二是它只能修复方向，修不了 HSIOM 与 OUT 被改写的情况。功能安全要求较高的项目，常改为周期性地只读比对关键引脚的寄存器，发现不一致时报故障，而不是悄悄改回去。HB-1 的假想设计采用后者。</p>
+<h3>四个常见误区</h3>
+<ul>
+<li><strong>“Dio 写了没反应，一定是硬件坏了。”</strong>先看 HSIOM：引脚不是 GPIO 时，写 OUT 对引脚没有任何影响。</li>
+<li><strong>“输入脚配成高阻就够了。”</strong>复位后 IN_EN 默认为 0，高阻加 IN_EN = 0 是“模拟/未用”，读不到任何数字电平。</li>
+<li><strong>“开漏就是不需要上拉。”</strong>开漏释放后线上没有任何驱动，必须有外部或对端的上拉，否则读回的是浮空值。</li>
+<li><strong>“装配选项可以靠软件自动识别。”</strong>靠试错识别会让方向相反的引脚短时对顶；变体必须来自硬件事实。</li>
+</ul>
+<h2 id="init">十一、生成与初始化：顺序和第一行代码</h2>
+<p>Port_Init 的标准定义：<code>void Port_Init(const Port_ConfigType* ConfigPtr)</code>，ID 0x00，同步，不可重入；必须最先调用（SWS_Port_00213）；避免引脚毛刺（00043）；先写输出锁存再设方向（00055）。Dio 的读写服务都是同步、可重入的，且不缓冲数据（SWS_Dio_00060、00051）。一种启动顺序（条件示例，不可直接执行）：</p>
+<div class="calc">/* EcuM 驱动初始化列表一（示意） */
+Mcu_Init(...);  时钟按 b04 处理
+Port_Init(&amp;PortConfigSet_Variant);   /* 变体 U 或 S，依据装配信息选择 */
+    对每个端口：写 OUT → 写 HSIOM → 写 CFG（驱动模式与 IN_EN）   /* 实现内部顺序待核实 */
+Dio 无初始化函数，可在 Port_Init 之后直接使用
+Spi_Init / Can_Init / Icu_Init / Adc_Init …（外设驱动启用后才真正驱动各自的引脚）
+/* 运行期：释放安全元件复位（假想策略） */
+等待供电稳定;  Dio_WriteChannel(ChSeRst, STD_HIGH);
+/* 运行期：复位协处理器 B 并确认释放 */
+Dio_WriteChannel(ChCopbRst, STD_LOW);  等待 ≥ 对端规定的最短复位脉宽;
+Dio_WriteChannel(ChCopbRst, STD_HIGH); 等待 ≥ 5τ（约 5 µs，见步骤 4）;
+if (Dio_ReadChannel(ChCopbRst) != STD_HIGH) 记录：对端仍在复位或线路被他人拉低;</div>
+<p>“写 OUT → 写 HSIOM → 写 CFG”这一顺序是对标准要求和 D2 第 1007、1037 页提示的一种落实：D2 建议接在正在工作的总线上的引脚，先配好外设和 HSIOM，再打开驱动模式，避免毛刺。供应商 Port_Init 内部实际怎么排，需要看实现说明或单步观察 <span class="ev todo">待核实</span>。如果顺序不同，复位线、CAN TX 等敏感引脚就要在示波器上专门确认。</p>
+<p>最后一行的回读依赖 SWS_Dio_00083：输出通道在 MCU 支持回读时返回真实引脚电平。CYT2BL 的 GPIO_PRTx_IN 反映实际电平，前提是 IN_EN = 1，这正是步骤 4 给开漏线打开输入缓冲的原因。供应商 Dio 实现读的是 IN 还是 OUT，需要核实 <span class="ev todo">待核实</span>；如果读的是 OUT，这个“释放后确认”就失效了，只能改为直接读寄存器或换别的证据。</p>
+
+<h2 id="verify">十二、可观察现象与验收</h2>
+<h3>第一层：期望寄存器值</h3>
+<p>把配置表换算成寄存器期望值，上电后用调试器只读比对。以 P11 为例 <span class="ev hyp">假想示例</span>：</p>
+<div class="calc">P11：脚 0 SE_RST_N（GPIO，STRONG，IN_EN=1，初始 0）
+     脚 1 COPB_RST_N（GPIO，OD_DRIVESLOW=4，IN_EN=1，初始 1）
+     脚 2 COPB_HS_IN（GPIO，HIGHZ，IN_EN=1）
+HSIOM_PRT11_PORT_SEL0（0x4030_00B0）= 0x0000_0000（三脚都是 GPIO）
+GPIO_PRT11_OUT       （0x4031_0580）期望 bit1 = 1，bit0 = 0
+GPIO_PRT11_CFG       （0x4031_05C4）= 脚0：1110b(0xE) | 脚1：1100b(0xC)&lt;&lt;4 | 脚2：1000b(0x8)&lt;&lt;8
+                                   = 0x0000_08CE
+P14：脚 0/1 CAN1_0（21 = 0x15），脚 2 TC0_50_TR0（10 = 0x0A）
+HSIOM_PRT14_PORT_SEL0（0x4030_00E0）= 0x15 | 0x15&lt;&lt;8 | 0x0A&lt;&lt;16 = 0x000A_1515
+GPIO_PRT14_CFG       （0x4031_0744）= 脚0：0x6 | 脚1：0x8&lt;&lt;4 | 脚2：0x8&lt;&lt;8 = 0x0000_0886</div>
+<p>脚 y 的 4 位字段是 IN_EN（最高位）加 DRIVE_MODE（低三位）：STRONG 加输入缓冲是 0xE，开漏拉低加输入缓冲是 0xC，高阻输入是 0x8，推挽输出不开输入缓冲是 0x6。交互工具会对 HB-1 的每个端口给出同样的期望值。</p>
+<p>比对时不要只看“整字相等”。如果整字不等，按 4 位一组逐脚拆开：哪一脚的 IN_EN 不同、哪一脚的驱动模式不同，往往直接指向配置表里的某一行。HSIOM 也一样，按 8 位一组拆，每组低 5 位是编码。把期望值与读回值一起记入验收记录，并注明硬件版本、配置版本与 SCB3 变体，这样下次改版时可以直接对比差异，而不必重新推导整张表。</p>
+<h3>第二层：示波器观察上电</h3>
+<p>四通道同时触发在 VDDD 上升沿，观察 COPA_RST_N、COPB_RST_N、SE_RST_N、PWR5V_EN：复位期间所有 MCU 引脚高阻，电平由外部上下拉决定；Port_Init 执行后进入配置的初始电平；两段之间不应出现脉冲。若某根线在 Port_Init 时刻出现几十纳秒的低脉冲，多半是“先设方向、后写电平”。</p>
+<h3>第三层：功能确认</h3>
+<ul>
+<li>开漏线：写 0 读回 0；写 1、等待 5τ 后读回 1；用镊子把线短接到地（确认安全后），写 1 读回 0。</li>
+<li>输入线：改变对端状态（例如让 SBC 产生一次中断），Dio_ReadChannel 读到的电平随之变化。</li>
+<li>外设线：外设功能由后续篇验收（SPI 见 <a href="../chip/c09.html">c09</a>，CAN 见 <a href="b06.html">b06</a>），这里只确认 HSIOM 与驱动模式。</li>
+</ul>
+
+<h2 id="review">十二、改版与评审</h2>
+<h3>练习：下一版板子增加一根“LED_STATUS”输出</h3>
+<p>假设下一版 HB-1 在 P5.0（第 7 脚，原来只接测试点）上增加一个状态指示灯，低电平点亮 <span class="ev hyp">假想示例</span>。按本篇流程走一遍：</p>
+<ol>
+<li>原理图：网络 LED_STATUS 经限流电阻接 LED 到 3.3 V，低电平点亮。</li>
+<li>D1 表 14：P5.0 是 GPIO_STD，属 VDDD 域；表 16：要用作 GPIO，HSIOM 写 0。</li>
+<li>方向与初始电平：OUT / HIGH（上电不亮，避免误以为系统已就绪）。</li>
+<li>驱动模式：STRONG(6)；或者 OD_DRIVESLOW(4)——LED 接在 3.3 V 上，开漏拉低同样能点亮，且释放时不驱动高电平。两种都可，选推挽更直观。</li>
+<li>Dio：在 DioPort P5 下新增通道，交给负责指示的模块；不要和同端口的 CANB_STB 组成通道组。</li>
+<li>验收：HSIOM_PRT5_PORT_SEL0 脚 0 字段为 0；GPIO_PRT5_CFG 脚 0 字段为 0x6；写 0 点亮、写 1 熄灭。</li>
+</ol>
+<p>这个练习的意义在于：哪怕只加一根最简单的输出，也要走完“网络 → 脚号 → 复用 → 电平 → 驱动 → 通道 → 验收”七步；跳过任何一步，都可能在别处留下隐患（比如原来按“只接测试点”配置的未用引脚策略还没有更新）。</p>
+<h3>评审清单：每一根引脚问七个问题</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>问题</th><th>证据来源</th></tr></thead><tbody>
+<tr><td>这根线在原理图上接到哪里？（以网络为准）</td><td>原理图网络表</td></tr>
+<tr><td>复用列与编码是否与 D1 表 16、D2 编码表一致？</td><td>本篇步骤 3、交互工具</td></tr>
+<tr><td>上电后、软件接管前，对端看到什么电平？</td><td>外部上下拉、对端手册</td></tr>
+<tr><td>初始电平写入是否早于方向设置？</td><td>示波器上电波形</td></tr>
+<tr><td>驱动模式与线路类型（推挽、开漏、模拟）是否一致？</td><td>原理图标注、D3 表 22-1</td></tr>
+<tr><td>是否需要运行期修改？若需要，谁改、何时改？</td><td>评审记录</td></tr>
+<tr><td>是否建了 Dio 通道？谁会调用？</td><td>步骤 7 的通道表</td></tr>
+</tbody></table></div>
+<h2 id="lab">十四、交互：Port 配置表与冲突检查</h2>
+<div class="lab" id="b5-lab" aria-labelledby="b5-lab-h"><h3 id="b5-lab-h">HB-1 Port 配置表生成与冲突检查（假想数值）</h3>
+<p>表中每一行可以修改复用、驱动模式、输入缓冲、初始电平和是否建 Dio 通道。点击“检查”后，工具按手册与本篇规则找出冲突，并为每个端口算出 HSIOM 与 CFG 的期望值。</p>
+<div class="lab-row"><label>SCB3 贴装<select id="b5-var"><option value="U">变体 U：串口</option><option value="S">变体 S：SPI</option></select></label><label>配置里选用<select id="b5-cfg"><option value="U">变体 U 配置</option><option value="S">变体 S 配置</option></select></label><button type="button" id="b5-run">检查</button><button type="button" id="b5-bad">载入一个有错的配置</button><button type="button" id="b5-reset">恢复推荐配置</button></div>
+<div class="table-wrap"><table class="regtbl" id="b5-table"><thead><tr><th>信号</th><th>脚</th><th>复用（编码）</th><th>驱动模式</th><th>IN_EN</th><th>初始</th><th>Dio</th></tr></thead><tbody><tr><td colspan="7">（需要 JavaScript；纸面版见下）</td></tr></tbody></table></div>
+<output id="b5-out" class="lab-out" aria-live="polite">点击“检查”。</output>
+<noscript><div class="calc">纸面版：推荐配置的检查结论
+· 开漏线 P11.1、P12.1 = OD_DRIVESLOW(4)，IN_EN=1，初始 1 ✓
+· 模拟脚 P18.1 = HIGHZ，IN_EN=0，无 Dio ✓
+· 调试脚 P2.0、P23.4–7 保持 DS#1 列 HCon#29（29）✓
+· SCB3 贴装 U、配置 U：P13.0–3 = 17，P13.3 为输入 ✓
+期望值示例：HSIOM_PRT11_PORT_SEL0 = 0x00000000，GPIO_PRT11_CFG = 0x000008CE；
+HSIOM_PRT14_PORT_SEL0 = 0x000A1515，GPIO_PRT14_CFG = 0x00000886</div></noscript>
+</div>
+<p>建议练习：①把 SCB3 贴装选成 U、配置选成 S，看工具报告哪根线会对顶，再反过来试一次，比较两种错配的后果有何不同；②把 COPA_RST_N 改成 STRONG；③给 AI_VBAT 打开输入缓冲或改成下拉；④把 P23.6 改成 GPIO。</p>
+
+<h2 id="debug">十五、失败排查</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>症状</th><th>先看的证据</th><th>下一步</th></tr></thead><tbody>
+<tr><td>上电后协处理器偶发重启</td><td>示波器看复位线在 Port_Init 时刻的波形</td><td>有短脉冲：检查“先写电平后设输出”；看供应商 Port_Init 的写入顺序</td></tr>
+<tr><td>开漏复位线释放后读回一直为低</td><td>线上电压、GPIO_PRTx_CFG 字段</td><td>电压低：对端仍在复位或第三方在拉；电压高但读回低：IN_EN 没开或 Dio 读的是 OUT</td></tr>
+<tr><td>复位线上出现约 1.6 V 的中间电平</td><td>驱动模式</td><td>误配成推挽且有另一个源在拉低；改 OD_DRIVESLOW</td></tr>
+<tr><td>电池电压读数比预期低 13%–37%</td><td>P18.1 的驱动模式与 IN_EN</td><td>误开了内部下拉或数字输入；改 HIGHZ、IN_EN = 0（<a href="../chip/c06.html#elec">c06 算例三</a>）</td></tr>
+<tr><td>SCB3 示波器上有时钟，对端毫无响应</td><td>HSIOM_PRT13_PORT_SEL0 与实际贴装</td><td>配置变体与贴装不一致（<a href="../chip/c06.html#scb3">c06</a>）</td></tr>
+<tr><td>Port_Init 之后调试器断开</td><td>HSIOM_PRT23 与 PRT2</td><td>调试脚被配成了 GPIO；恢复为 DS#1</td></tr>
+<tr><td>SPI4 读到的总是 0xFF 或随机值</td><td>MISO 的 HSIOM、IN_EN、外部上拉是否贴装</td><td>IN_EN = 0 时外设读不到引脚；全 0xFF 也可能是对端没驱动、上拉把线拉高</td></tr>
+<tr><td>CAN 控制器启用瞬间总线出现一个错误帧</td><td>TX 引脚在启用前后的电平</td><td>TX 浮空或初始为低；确认收发器 TXD 内部上拉与 Port 初始电平</td></tr>
+<tr><td>Dio_WriteChannel 报 DET 0x0A</td><td>通道 ID 来源</td><td>代码里写了数字而不是生成的符号名，或配置删掉了该通道</td></tr>
+<tr><td>读输入脚时第一次读数错误</td><td>IN_EN 复位值</td><td>复位后输入缓冲默认关闭；IN_EN 必须由 Port 配置打开</td></tr>
+<tr><td>5 V 电源在上电后短暂打开又关闭</td><td>PWR5V_EN 的外部电阻、Port_Init 时刻</td><td>复位到 Port_Init 之间引脚浮空；补外部下拉或提前 Port_Init</td></tr>
+<tr><td>握手输入偶尔读到“请求”</td><td>对端是否处于复位、线上是否有上下拉</td><td>对端复位期间输出高阻；按握手空闲电平加上拉或下拉</td></tr>
+</tbody></table></div>
+
+<h2 id="quiz">十六、自测</h2>
+<div class="quiz">
+<details><summary>1. ACT#2 的 HSIOM 编码是多少？为什么不是 14？</summary><p>是 10。D2 第 1037 页：8–11 对应 ACT_0–ACT_3，12–15 对应 DS_0–DS_3，16 起才是 ACT_4 及以后；“列号加 12”只对 ACT#4 及以后成立。14 是 HSIOM_SEL_DS_2，对应表 14 中表头为 HCon#14 的 DS#0 列（例如 P0.2/P0.3 的 SCB0 I²C）；SCB0 的 SPI 在 DS#2 列，表头 HCon#30，写 30。</p></details>
+<details><summary>2. 外设引脚为什么也要填初始电平？</summary><p>标准要求填写 PortPinLevelValue；它决定 Port_Init 与外设启用之间、以及将来改回 GPIO 时引脚的电平。按“空闲时应为何值”填：片选高、串口 TX 高、CAN TX 隐性高。</p></details>
+<details><summary>3. 开漏复位线为什么要打开 IN_EN？</summary><p>为了用 Dio_ReadChannel 回读真实引脚电平（SWS_Dio_00083，前提是实现支持回读）。写 1 后读回 0，说明对端仍在复位或线路被第三方拉低。</p></details>
+<details><summary>4. 两种 SCB3 变体，能不能在运行期“试一试”再决定？</summary><p>不能。P13.3 在串口变体中是 CTS 输入、在 SPI 变体中是片选输出，试错期间可能与对端输出对顶。变体应来自 BOM、装配图或变体编码，并通过不同的 Port 配置集在 Port_Init 时选定。</p></details>
+<details><summary>5. P18.3 与 P18.4 能组成通道组，为什么正式配置不建？</summary><p>通道组适合语义上是一个整体、需要同时变化的信号。这两根线分属外部 Flash 驱动与协处理器握手，成组只会让两个模块共享一次写操作，增加耦合。</p></details>
+<details><summary>6. GPIO_PRT14_CFG 期望值 0x00000886 是怎么来的？</summary><p>脚 0（CAN TX）STRONG、IN_EN = 0 → 0x6；脚 1（CAN RX）HIGHZ、IN_EN = 1 → 0x8，左移 4 位；脚 2（TCPWM 输入）HIGHZ、IN_EN = 1 → 0x8，左移 8 位。合计 0x886。</p></details>
+<details><summary>7. Port_Init 前约 30 ms 内，PWR5V_EN 的电平由什么决定？</summary><p>由外部电阻决定：复位后引脚为高阻、输入缓冲关闭。有外部下拉时，漏电流最大 250 nA 在 100 kΩ 上只产生 25 mV，5 V 电源保持关断；没有下拉则浮空，可能误开。Port 的初始电平应与外部电阻定义的默认电平一致。</p></details>
+<details><summary>8. 为什么 SBC_INT_N 的 Port 与 Icu 配置单独看都没错，中断却永远不来？</summary><p>常见原因是 Port 里这根脚的 IN_EN 为 0 或 HSIOM 不是 GPIO，边沿检测电路看不到引脚电平；或者 GPIO_PRT2_INTR_MASK 没有打开。要把两个模块的配置放在一起核对。</p></details>
+</div>
+
+<h2 id="refs">十七、来源与边界</h2>
+<p class="source">原厂资料：D1 Datasheet 002-28876 Rev.*J——表 5（电源域）、表 14（64-LQFP 引脚）、表 16（复用列，第 53–67 页）、表 32（GPIO 电气参数，第 149–153 页）。D2 Registers TRM 002-29852 Rev.*E——GPIO 与 HSIOM 基址（第 980、1031 页）、HSIOM 编码表（第 1037 页）、毛刺提示（第 1007、1037 页）。D3 Architecture TRM 002-19314 Rev.*J——表 22-1 驱动模式（第 291–292 页）、§22.6.1 未用引脚、§22.11.2 模拟引脚。<br>
+AUTOSAR：<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_PortDriver.pdf">SWS Port Driver（R22-11）</a>——SWS_Port_00041/00043/00055/00213、错误码 00051（第 22 页）、接口（第 26–30 页）、配置（§10.2，第 34–42 页）；<a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_DIODriver.pdf">SWS DIO Driver（R22-11）</a>——SWS_Dio_00051/00056/00060/00083/00127 与配置容器 DioPort、DioChannel、DioChannelGroup。<br>
+本卷其他篇：原理见 <a href="../chip/c06.html">c06</a>，标准见 <a href="../autosar/a02.html">a02</a>，时钟前提见 <a href="b04.html">b04</a>。<br>
+边界：网络与连接来自一份真实原理图改写的 <span class="ev board">假想板卡</span>；全部初始电平、驱动模式、通道划分为 <span class="ev hyp">假想示例</span>，属于“可手工推导的示意”，未用实际工具生成、编译或上板。待核实：对端器件的复位极性与上电行为、CANB_STB 待机极性、RTS 有效极性、收发器 TXD 内部上拉、PWR5V_EN 外部下拉、供应商 Port_Init 内部写入顺序、Dio 回读读 IN 还是 OUT、ECO 引脚是否需在 Port 中声明、TCPWM 复用后 GPIO 输入是否可读。</p>
+<div class="pager"><a href="b04.html">← 配置系统与外设时钟</a><a class="nx" href="b06.html">配置 CAN 并完成收发 →</a></div>
+<section class="v4-bench-check" id="v4-bench-b05" data-check-key="b05">
+  <h3><span class="v4-badge">工位核对清单</span> b05 Port / Dio 与引脚复用工位清单</h3>
+  <p class="v4-lead">边点板边打勾（进度自动保存在当前浏览器，支持离线工位复核）：</p>
+  <ul class="v4-check-list">
+    <li><input type="checkbox" id="v4chk-b05-1"><label for="v4chk-b05-1">【HSIOM 逐脚对账】核对 CAN/SPI/UART/PWM 引脚的 HSIOM_PRTx_PORT_SEL 与 D1 表 14 64-LQFP 一致。</label></li>
+    <li><input type="checkbox" id="v4chk-b05-2"><label for="v4chk-b05-2">【避免毛刺顺序】确认端口初始化按“先写 OUT 初始电平 → 切 HSIOM → 配驱动模式”执行。</label></li>
+    <li><input type="checkbox" id="v4chk-b05-3"><label for="v4chk-b05-3">【输入缓冲开启】所有需读回电平的输入脚与开漏双向脚均已置位 GPIO_PRTx_CFG.IN_EN=1。</label></li>
+    <li><input type="checkbox" id="v4chk-b05-4"><label for="v4chk-b05-4">【保留 SWJ 调试脚】严禁在未规划逃生通道前把 P23.5/P23.6 改配为普通 GPIO 导致锁死调试口。</label></li>
+    <li><input type="checkbox" id="v4chk-b05-5"><label for="v4chk-b05-5">【空载安全态检查】确认 CANB_STB、PWR5V_EN、片选 CS 在复位高阻期间均被外部上下拉固定在安全态。</label></li>
+  </ul>
+  <div class="v4-check-bar"><span class="v4-check-stat">工位已核对：0 / 5</span><button type="button" class="v4-check-reset">清空本页勾选</button></div>
+</section>
+
+</main>
+</div><script src="../shared/v3-stage.js" defer></script>
+<script src="wave5b-v3.js" defer></script>
+</body></html>

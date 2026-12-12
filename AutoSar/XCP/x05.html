@@ -1,0 +1,1303 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta name="robots" content="noindex, nofollow">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>x05 · 在线标定与页切换 CAL / PAG | XCP 从零到大神</title>
+  <link rel="stylesheet" href="assets/xcp.css">
+  <script src="assets/xcp-stage.js"></script>
+  <script src="assets/xcp-labs.js"></script>
+  <script src="assets/xcp-nav.js" defer></script>
+</head>
+<body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+  <div class="brand"><span class="dot"></span>XCP 从零到大神</div>
+  <div class="spacer"></div>
+  <button type="button" class="top-btn" data-open-search>🔍 搜索 (/)</button>
+  <label for="navChk" class="nav-btn">☰ 目录</label>
+  <a class="top-btn" href="index.html">⌂ 总目录</a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+  <aside id="sidebar" aria-label="XCP 教程目录">
+    <div class="vol-h">XCP 从零到大神 · 15 章</div>
+    <ol>
+      <li><a href="index.html"><span class="no">目录</span><span>全书总目录与学习路线</span></a></li>
+      <li><a href="x00.html"><span class="no">x00</span><span>XCP 是什么：3 分钟直觉入门</span></a></li>
+      <li><a href="x01.html"><span class="no">x01</span><span>汽车标定与测量全景</span></a></li>
+      <li><a href="x02.html"><span class="no">x02</span><span>XCP 协议基石与报文帧解剖</span></a></li>
+      <li><a href="x03.html"><span class="no">x03</span><span>主从握手、连接与保护解锁</span></a></li>
+      <li><a href="x04.html"><span class="no">x04</span><span>在线测量：Polling vs DAQ vs STIM</span></a></li>
+      <li><a href="x05.html" class="active" aria-current="page"><span class="no">x05</span><span>在线标定与页切换 CAL / PAG</span></a></li>
+      <li><a href="x06.html"><span class="no">x06</span><span>硬件 Overlay 原理与实战</span></a></li>
+      <li><a href="x07.html"><span class="no">x07</span><span>ECU 刷写 PGM 与内存布局</span></a></li>
+      <li><a href="x08.html"><span class="no">x08</span><span>A2L 描述文件深度解析</span></a></li>
+      <li><a href="x09.html"><span class="no">x09</span><span>传输层详解：CAN/CAN-FD 与以太网</span></a></li>
+      <li><a href="x10.html"><span class="no">x10</span><span>AUTOSAR BSW 中的 XCP 栈</span></a></li>
+      <li><a href="x11.html"><span class="no">x11</span><span>上位机实战：CANape 与自建客户端</span></a></li>
+      <li><a href="x12.html"><span class="no">x12</span><span>高频踩坑、故障诊断与量产边界</span></a></li>
+      <li><a href="x13.html"><span class="no">x13</span><span>参考资料与官网索引</span></a></li>
+      <li><a href="x14.html"><span class="no">x14</span><span>XCP 命令大字典（全 62 条）</span></a></li>
+    </ol>
+  </aside>
+  <main class="doc">
+    <div class="doc-kicker">x05 · 标定与分页控制（CAL / PAG）</div>
+    <h1>在线标定与页切换 <em>CAL / PAG</em></h1>
+    <div class="doc-meta">
+      <span class="meta-pill">先修：x01, x03</span>
+      <span class="meta-pill">依据：ASAM MCD-1 XCP §7.5.2 &amp; §7.5.3 [R1] + [R4]</span>
+      <span class="meta-pill">精通级：全命令逐位 · Block 耗时 · 持久化 · C 骨架 · 3 组 Trace · L06-A/B/C 三个实验</span>
+    </div>
+    <p class="lede">
+      如果说上一章的 DAQ 是工程师观察 ECU 内部波形的“高清示波器”，那么本章的 <strong>CAL（在线标定）</strong> 与 <strong>PAG（页切换）</strong> 就是不停机实时改写控制参数的“微创手术刀”。从单点改写 <code>float32</code>、整块刷写 16×16 二维 Map，到原子位改写 <code>MODIFY_BITS</code>、后台无扰动切页与掉电固化，本章把标定链路每一个字节都掰开讲透。全章统一使用教学对象 <strong>VZC-1</strong>：请求 CAN ID <code>0x7A0</code>、响应 CAN ID <code>0x7A1</code>，标定段基址 <code>0x80080000</code>（64 KB），扭矩限值 <code>VzcTorqueLim</code> 位于 <code>0x80081020</code>（<code>float32</code>），踏板扭矩二维表 <code>M_PedalTrq</code> 为 16×16 <code>float32</code>。
+    </p>
+
+    <div class="callout ref">
+      <div class="callout-title">1 分钟生活类比：演播室的“AB 双画板”</div>
+      <div>
+        直播间正在向观众播出一张天气图（<strong>Page 0 参考页</strong>）。设计师想改掉 20 个城市的温度，如果直接在直播画板上一个字一个字擦了重写，观众会看到半张新图配半张旧图的灾难画面！聪明做法是：把原图复印一份到后台草稿板（<a href="x14.html#cmd-COPY_CAL_PAGE"><code>COPY_CAL_PAGE</code></a> → <strong>Page 1 工作页</strong>），让设计师先在后台把 20 个数字全改齐（<code>XCP=Page 1, ECU=Page 0</code>），改完瞬间一键把镜头切到新画板（<a href="x14.html#cmd-SET_CAL_PAGE"><code>SET_CAL_PAGE</code></a> <code>ECU=Page 1</code>）——观众看到的是一帧之内丝滑切换的完整新参数！
+      </div>
+    </div>
+
+    <div class="callout ref">
+      <div class="callout-title">本章阅读地图</div>
+      <div>
+        一、CAL 全命令（<code>SET_MTA / DOWNLOAD / DOWNLOAD_NEXT / DOWNLOAD_MAX / SHORT_DOWNLOAD / MODIFY_BITS / BUILD_CHECKSUM</code>）→ 二、PAG 全命令（8 条）→ 三、持久化双路线 → 四、ECU 侧四种页切换实现 → 五、Slave 完整 C 处理 → 六、<code>pyXCP</code> 脚本 → 七、三组十六进制 Trace → 八、实验室 L06-A/B/C → 九、故障排障全矩阵 → 十二道自测。已经熟悉基础的读者可直接跳到第二节“Block Mode 规则与耗时表”和第七节 Trace。
+      </div>
+    </div>
+
+    <h2 id="cal-cmds">一、CAL 全命令深度解剖</h2>
+    <p>
+      标定（Calibration）在 XCP 里的本质非常朴素：<strong>“先指一个地址，再往那里写字节”</strong>。“指地址”由 <a href="x14.html#cmd-SET_MTA"><code>SET_MTA (0xF6)</code></a> 完成，“写字节”由 <code>DOWNLOAD</code> 家族完成；需要保护位域用 <code>MODIFY_BITS</code>；写完用 <code>BUILD_CHECKSUM</code> 回读校验。所有写命令都要满足两个前提：① <code>CAL_PAG</code> 资源已解锁（<a href="x14.html#cmd-GET_SEED"><code>GET_SEED</code></a> + <a href="x14.html#cmd-UNLOCK"><code>UNLOCK</code></a>，见 x03），否则回 <code>0xFE 0x25 (ERR_ACCESS_LOCKED)</code>；② 目标地址当前可写（XCP 访问页必须是 RAM 工作页），否则回 <code>0xFE 0x23 (ERR_WRITE_PROTECTED)</code>。
+    </p>
+
+    <div class="table-wrap">
+      <table class="regtbl">
+        <caption>表 5-1 · CAL 命令全景（VZC-1 变体 A：经典 CAN，MAX_CTO=8，AG=1，Intel 字节序）</caption>
+        <thead><tr><th>命令（链接字典）</th><th>PID</th><th>请求格式</th><th>单帧载荷 / 应答</th><th>MTA 副作用</th></tr></thead>
+        <tbody>
+          <tr><td><a href="x14.html#cmd-SET_MTA"><code>SET_MTA</code></a></td><td><code>0xF6</code></td><td><code>F6 rsv rsv ext a0 a1 a2 a3</code></td><td>无数据；应答 <code>FF</code></td><td>设置 MTA=地址（Block 进行中被打断）</td></tr>
+          <tr><td><a href="x14.html#cmd-DOWNLOAD"><code>DOWNLOAD</code></a></td><td><code>0xF0</code></td><td><code>F0 n d0..d(MAX_CTO-3)</code></td><td>单帧 <code>MAX_CTO-2</code>=6 B；n≤6 回 <code>FF</code></td><td>MTA += 实际写入字节数</td></tr>
+          <tr><td><a href="x14.html#cmd-DOWNLOAD_NEXT"><code>DOWNLOAD_NEXT</code></a></td><td><code>0xEF</code></td><td><code>EF remain d0..</code></td><td>6 B/帧；仅末帧回 <code>FF</code></td><td>同上</td></tr>
+          <tr><td><a href="x14.html#cmd-DOWNLOAD_MAX"><code>DOWNLOAD_MAX</code></a></td><td><code>0xEE</code></td><td><code>EE d0..d(MAX_CTO-2)</code></td><td>固定 <code>MAX_CTO-1</code>=7 B，无长度域；每帧回 <code>FF</code></td><td>MTA += 7</td></tr>
+          <tr><td><a href="x14.html#cmd-SHORT_DOWNLOAD"><code>SHORT_DOWNLOAD</code></a></td><td><code>0xED</code></td><td><code>ED n rsv ext a0..a3 d..</code></td><td><code>MAX_CTO-8</code> B；CAN 8B 时恒为 0</td><td>MTA = 地址 + n</td></tr>
+          <tr><td><a href="x14.html#cmd-MODIFY_BITS"><code>MODIFY_BITS</code></a></td><td><code>0xEC</code></td><td><code>EC S MA_lo MA_hi MX_lo MX_hi</code></td><td>32 位原子位改写；应答 <code>FF</code></td><td>本章参考实现中 MTA 不变</td></tr>
+          <tr><td><a href="x14.html#cmd-BUILD_CHECKSUM"><code>BUILD_CHECKSUM</code></a></td><td><code>0xF3</code></td><td><code>F3 rsv rsv rsv size(4)</code></td><td>应答 <code>FF type rsv rsv chk(4)</code></td><td>MTA += size（校验区之后）</td></tr>
+          <tr><td><a href="x14.html#cmd-UPLOAD"><code>UPLOAD</code></a> / <a href="x14.html#cmd-SHORT_UPLOAD"><code>SHORT_UPLOAD</code></a></td><td><code>0xF5/0xF4</code></td><td>读回，用于写后核对</td><td>回读 n 字节</td><td>MTA += n</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 id="set-mta">1.1 SET_MTA (0xF6)：一切写操作的“光标”</h3>
+    <p>
+      MTA（Memory Transfer Address）是主站无法直接读到的从站内部寄存器，由 <code>SET_MTA</code> 写入，后续 <code>DOWNLOAD / UPLOAD / BUILD_CHECKSUM / PROGRAM</code> 全都以它为起点。以 <code>VzcTorqueLim @ 0x80081020</code> 为例，请求帧 <code>F6 00 00 00 20 10 08 80</code>：Byte1~2 为保留，Byte3 为地址扩展 <code>ext=0</code>，Byte4~7 为 Intel 小端地址 <code>0x80081020</code>（<code>20 10 08 80</code>）。三条务必牢记的规则：
+    </p>
+    <ul>
+      <li><strong>每个写操作的前一步都要确认 MTA</strong>：<code>DOWNLOAD</code> 自动后移，所以连续写相邻变量可以省略中间的 <code>SET_MTA</code>；但读校验、跨变量跳写必须重设；</li>
+      <li><strong>MTA 是全局唯一的</strong>：UPLOAD、DOWNLOAD、PROGRAM、BUILD_CHECKSUM 共享同一个游标，多线程上位机（例如一个线程在读、一个线程在写）会互相踩 MTA，务必加互斥，或改用自带地址的 <code>SHORT_UPLOAD / SHORT_DOWNLOAD</code>；</li>
+      <li><strong>SET_MTA 会终止进行中的 Block 传输</strong>（参考实现 <code>CmdSetMta</code> 里 <code>blk.on=false</code>），此后再来的 <code>DOWNLOAD_NEXT</code> 一律 <code>ERR_SEQUENCE (0x29)</code>。</li>
+    </ul>
+
+    <h3 id="download-family">1.2 DOWNLOAD 家族逐字节</h3>
+    <p>四条写命令各有取舍，下表以 <code>VzcTorqueLim = 65.0f = 00 00 82 42</code> 与 16×16 Map 为例对比：</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <caption>表 5-2 · DOWNLOAD 家族对比与字节示例</caption>
+        <thead><tr><th>命令</th><th>帧示例</th><th>什么时候用</th><th>坑</th></tr></thead>
+        <tbody>
+          <tr><td><code>DOWNLOAD</code> 单帧</td><td><code>F0 04 00 00 82 42</code>（写 65.0f）</td><td>改一个 <code>float32 / uint16</code> 标定量</td><td>n 必须 ≤ 6，否则进入 Block 首帧语义</td></tr>
+          <tr><td><code>DOWNLOAD</code> Block 首帧</td><td><code>F0 FC d0 d1 d2 d3 d4 d5</code>（共 252 B）</td><td>整张 Map、整条曲线</td><td>首帧不回包！n=0 或 &gt; 单块上限回 <code>0x22</code></td></tr>
+          <tr><td><code>DOWNLOAD_NEXT</code></td><td><code>EF F6 d6 .. d11</code></td><td>Block 续传</td><td>Byte1=<strong>含本帧在内</strong>剩余字节，不是已发字节</td></tr>
+          <tr><td><code>DOWNLOAD_MAX</code></td><td><code>EE d0 d1 d2 d3 d4 d5 d6</code></td><td>定长连续写，例如写 7 字节配置块</td><td><strong>不</strong>能在 Block 中途使用；每帧回包，速度慢于 Block</td></tr>
+          <tr><td><code>SHORT_DOWNLOAD</code></td><td><code>ED 04 00 00 20 10 08 80 00 00 8C 42</code>（64B 帧写 70.0f）</td><td>CAN-FD / 以太网“设址+写”一步完成，省一个往返</td><td>经典 CAN <code>MAX_CTO=8</code> 时头部 8 B 已占满，n 只能是 0</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      <strong>为什么 <code>DOWNLOAD</code> 要把 Block 与单帧用同一个 PID？</strong>规范的设计是“让协议向上兼容”：n ≤ <code>MAX_CTO-2</code> 时就是普通请求-应答；n 超过它则意味着“后面还有 <code>DOWNLOAD_NEXT</code> 的续传帧”，从站据此切换到块接收状态机。这个状态机只需要保存两个量——<strong>剩余字节数 <code>rem</code></strong> 和 <strong>MTA</strong>，实现成本极低（见第五节 <code>CmdDownloadNext</code>）。另外还有一条所有从站都应实现的“整包预检”规则：<strong>要么整包全写，要么一个字节都不写</strong>。<code>CalCheck()</code> 在写第一个字节之前就把地址范围、解锁、页写保护全部查完，防止出现“半张 Map 写进去、半张没写”的中间态。
+    </p>
+
+    <h3 id="block-mode">1.3 Master Block Mode 规则与耗时（本章最重要的一张表）</h3>
+    <p>
+      主站是否被允许使用 Block 传输，由 <a href="x14.html#cmd-CONNECT"><code>CONNECT</code></a> 应答里的 <code>COMM_MODE_BASIC</code> 与 <a href="x14.html#cmd-GET_COMM_MODE_INFO"><code>GET_COMM_MODE_INFO</code></a> 决定：后者给出 <code>MASTER_BLOCK_MODE</code> 能力位、<code>MAX_BS</code>（块内最大命令包数）与 <code>MIN_ST</code>（块内帧间最小间隔，单位 100 μs）。VZC-1 变体 A 取 <code>MAX_BS=43，MIN_ST=1（100 μs），Xcp_MainFunction=5 ms</code>。
+    </p>
+    <p>
+      <strong>一个块最多能装多少字节？</strong>两个上限取小：① 帧数上限 <code>MAX_BS × (MAX_CTO-2) = 43 × 6 = 258 B</code>；② <code>DOWNLOAD</code> 里长度域 <code>n</code> 只有 1 字节，最大 255。于是单块上限 <code>min(43×6, 255) = 255 B</code>。但 255 并不是 6 的整数倍，最后一帧会产生“半帧”，主站实际按整帧取整：<code>floor(255/6)×6 = 252 B</code>（正好 42 帧）。因此：
+    </p>
+    <div class="formula-box">
+      单块字节 = ⌊min(MAX_BS×PL, 255) / PL⌋ × PL　(PL = MAX_CTO − 2)　→ 8B CAN：252 B；64B CAN-FD：⌊255/62⌋×62 = 248 B
+    </div>
+    <div class="callout pitfall">
+      <div class="callout-title">1 KB 的 Map 是 5 块，不是 4 块</div>
+      <div>
+        很多资料（包括旧版本的本章）把单块当作 258 B，得出“1024 B 只需 4 个 Block”。实际上 <code>n</code> 为 1 字节，258 超出 255 上限。正确算法是 <code>ceil(1024 / 252) = 5</code> 块：4 个 252 B（共 1008 B）+ 1 个 16 B（3 帧）。总帧数 <code>4×42 + 3 = 171</code>，与 Standard 模式的 <code>ceil(1024/6)=171</code> 帧完全一致——Block 不减少总线帧数，它减少的是<strong>应答等待次数</strong>。
+      </div>
+    </div>
+    <p>
+      耗时模型：Standard 每帧都要等从站在下一个 5 ms 周期里应答，所以单帧代价≈ <code>5 ms + 往返总线开销</code>；Block 每块只等一次应答，帧间只有 <code>MIN_ST</code> 与总线传输时间。核算数据如下（总线开销：经典 CAN 取 Standard 每帧附加 0.37 ms、Block 每帧 0.256 ms；CAN-FD 取 0.48 ms / 0.46 ms）：
+    </p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <caption>表 5-3 · 已核对耗时表（Xcp_MainFunction = 5 ms）</caption>
+        <thead><tr><th>数据量 / 总线</th><th>Standard 帧数 · 耗时</th><th>Block 块数 · 耗时</th><th>加速比</th><th>主因</th></tr></thead>
+        <tbody>
+          <tr><td>1 KB · 8 B CAN</td><td>171 帧 · <strong>918 ms</strong></td><td>5 块 · <strong>69 ms</strong></td><td>≈13×</td><td>171 次 5 ms 等待 → 5 次</td></tr>
+          <tr><td>1 KB · 64 B CAN-FD</td><td>17 帧 · <strong>93 ms</strong></td><td>5 块 · <strong>32.9 ms</strong></td><td>≈2.8×</td><td>帧本来就少，等待占比低</td></tr>
+          <tr><td>16 KB · 8 B CAN</td><td>2731 帧 · <strong>14.7 s</strong></td><td>66 块 · <strong>1029 ms</strong></td><td>≈14×</td><td>Standard 几乎全在空等</td></tr>
+          <tr><td>16 KB · 64 B CAN-FD</td><td>265 帧 · <strong>1452 ms</strong></td><td>67 块 · <strong>455 ms</strong></td><td>≈3.2×</td><td>块数 = ⌈16384/248⌉ = 67</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      手算样例（1 KB · 8 B）：Standard = <code>171 × (5 + 0.37) ≈ 918 ms</code>；Block = <code>5 × 5 + 171 × 0.256 ≈ 25 + 43.8 ≈ 69 ms</code>。16 KB 时 Block 块数 <code>⌈16384/252⌉ = 66</code>，总帧 <code>⌈16384/6⌉ = 2731</code>，故 <code>66×5 + 2731×0.256 ≈ 1029 ms</code>。想自己试其他数据量与周期，请直接去第八节的 <strong>L06-C 计算器</strong>。
+    </p>
+
+    <figure class="puml-fig">
+      <div class="fig-head">
+        <span>图 5-2 · Master Block Mode 下载时序（含丢帧续传）</span>
+        <span>diagrams/x05_block_download_seq.svg</span>
+      </div>
+      <div class="fig-scroll">
+        <img src="diagrams/x05_block_download_seq.svg" alt="Block Mode 下载时序图">
+      </div>
+      <figcaption>首帧 DOWNLOAD 与中间 DOWNLOAD_NEXT 均不回包，只有最后一帧（remain 递减至 0）才回 0xFF；中途丢帧时从站回 FE 29 并带上期望的 remain。</figcaption>
+    </figure>
+
+    <h4 id="block-recovery">丢帧时的断点续传：FE 29 &lt;remain&gt;</h4>
+    <p>
+      CAN 总线可能因为从站 Rx 缓冲溢出（<code>MIN_ST</code> 太小）或总线错误而丢帧。从站在每个 <code>DOWNLOAD_NEXT</code> 到来时核对 <code>Byte1</code> 是否等于自己期望的剩余字节数 <code>rem</code>；不等则<strong>只报告一次</strong>错误 <code>FE 29 &lt;rem&gt;</code>，其后同块内的帧全部静默丢弃，避免错误风暴。主站收到后，无需重发整个块，只要从“剩余字节 = rem”的那一帧起接着发即可。例：252 B 块中第 20 帧丢失。第 20 帧本应是 <code>252 − 6×19 = 138 = 0x8A</code>；第 21 帧到达时 Byte1=<code>0x84</code>（132）≠ 0x8A，于是从站回 <code>FE 29 8A</code>。主站重发 <code>EF 8A d.. d..</code>（第 20 帧）及以后全部帧，块照常结束并回 <code>FF</code>。注意<strong>最后一帧丢失</strong>时，从站不会报错（它永远等不到那一帧），只能靠主站 <code>T1</code> 超时重发 —— 这是故障矩阵里最隐蔽的一条。
+    </p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <caption>表 5-4 · Block 状态机：事件与从站动作</caption>
+        <thead><tr><th>事件</th><th>从站动作</th><th>应答</th></tr></thead>
+        <tbody>
+          <tr><td>收到 <code>DOWNLOAD n≤6</code></td><td>写入，MTA 后移</td><td><code>FF</code></td></tr>
+          <tr><td>收到 <code>DOWNLOAD n&gt;6</code></td><td>预检整块 → 写首帧 6 B，<code>rem=n−6</code>，进入 Block</td><td>静默</td></tr>
+          <tr><td>收到 <code>DOWNLOAD_NEXT</code>，<code>Byte1==rem</code></td><td>写入 <code>min(6,rem)</code> B，<code>rem</code> 递减</td><td><code>rem==0</code> 才 <code>FF</code></td></tr>
+          <tr><td>收到 <code>DOWNLOAD_NEXT</code>，<code>Byte1≠rem</code></td><td>丢弃；首次报告</td><td><code>FE 29 &lt;rem&gt;</code>（一次）</td></tr>
+          <tr><td>未处于 Block 却收到 <code>DOWNLOAD_NEXT</code></td><td>忽略</td><td><code>FE 29</code></td></tr>
+          <tr><td>Block 中收到 <code>SET_MTA / DOWNLOAD_MAX / SHORT_DOWNLOAD</code></td><td>终止或拒绝</td><td><code>SET_MTA</code> 回 <code>FF</code>；后两者回 <code>FE 29</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 id="modify-bits-math">1.4 MODIFY_BITS (0xEC)：三道手算彻底掌握</h3>
+    <p>
+      请求帧带三个参数——左移位数 <code>S</code>（1 B）、与掩码 <code>MA</code>（2 B）、异或掩码 <code>MX</code>（2 B）。从站对当前 MTA 指向的 32 位值 <code>A</code> 执行原子运算：
+    </p>
+    <div class="formula-box">
+      A_new = (A &amp; ~((~MA) &lt;&lt; S)) ^ (MX &lt;&lt; S)　　其中 ~MA 取 16 位反码
+    </div>
+    <p>
+      <strong>人话翻译</strong>：以 <code>S</code> 为起点，在 A 里打开一个 16 位的“窗口”。窗口内：<code>MA</code> 为 <strong>1</strong> 的位保持原值，为 <strong>0</strong> 的位被清零；窗口外的 16 位原样保留。随后 <code>MX</code> 异或进窗口——对已清零的位就等价于“置 1”，对保留的位就等价于“翻转”。三个手算例子如下，请逐步核对：
+    </p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <caption>表 5-5 · MODIFY_BITS 三道手算</caption>
+        <thead><tr><th>#</th><th>输入 A / S / MA / MX</th><th>步骤</th><th>结果与请求帧</th></tr></thead>
+        <tbody>
+          <tr><td>①</td><td><code>0xFFF0FFFF</code>，S=16，MA=<code>0xBFFE</code>，MX=<code>0x0001</code>（规范例）</td><td><code>~MA=0x4001</code>→&lt;&lt;16=<code>0x40010000</code>→取反<code>0xBFFEFFFF</code>；A&amp;=<code>0xBFF0FFFF</code>；MX&lt;&lt;16=<code>0x00010000</code>；异或</td><td><strong><code>0xBFF1FFFF</code></strong>；帧 <code>EC 10 FE BF 01 00</code></td></tr>
+          <tr><td>②</td><td><code>0x000000F5</code>，S=2，MA=<code>0xFFFC</code>，MX=<code>0x0002</code></td><td><code>~MA=0x0003</code>→&lt;&lt;2=<code>0x0C</code>；A&amp;~0x0C=<code>0xF1</code>；MX&lt;&lt;2=<code>0x08</code>；<code>0xF1^0x08</code></td><td><strong><code>0x000000F9</code></strong>（bit[3:2] 由 01→10）；帧 <code>EC 02 FC FF 02 00</code></td></tr>
+          <tr><td>③</td><td><code>0xA5A5A5A5</code>，S=4，MA=<code>0xFF0F</code>，MX=<code>0x00C0</code></td><td><code>~MA=0x00F0</code>→&lt;&lt;4=<code>0x0F00</code>；A&amp;<code>0xFFFFF0FF</code>=<code>0xA5A5A0A5</code>；MX&lt;&lt;4=<code>0x0C00</code>；异或</td><td><strong><code>0xA5A5ACA5</code></strong>；帧 <code>EC 04 0F FF C0 00</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      例 ③ 的意义：窗口为 bit[19:4]（共 16 位），其中 <code>MA=0xFF0F</code> 清零了窗口内中间 4 位（对应 A 的 bit[11:8]），再用 <code>MX=0x00C0</code> 把窗口里的 bit[7:6]（即 A 的 bit[11:10]）置 1，结果恰好是 <code>0xA→0xC</code> 的字段更新，而其它 28 位纹丝不动。
+    </p>
+    <p>
+      <strong>为什么要“原子”？</strong>如果上位机用 <code>UPLOAD → 改位 → DOWNLOAD</code> 三步走，在几十毫秒的总线往返里 ECU 另一个任务或另一个核可能恰好修改了同一个字里的别的位（例如故障标志），上位机的旧值回写就会把它覆盖，这是经典的<strong>读-改-写竞态</strong>。<code>MODIFY_BITS</code> 把整个读改写下放到从站内部，一次性在关中断（单核）或加自旋锁（多核）的临界区内完成。注意它仅适合 <strong>32 位对齐</strong>的 RAM 变量（本章参考实现要求 MTA 4 字节对齐，否则 <code>0x22</code>）；对 Flash 页或硬件寄存器块不要使用。
+    </p>
+
+    <h3 id="build-checksum">1.5 BUILD_CHECKSUM (0xF3)：写完之后怎样确认“真的写对了”</h3>
+    <p>
+      <a href="x14.html#cmd-BUILD_CHECKSUM"><code>BUILD_CHECKSUM</code></a> 让从站对 <code>MTA</code> 起始的 <code>size</code> 字节计算校验，只回传一个 4 字节结果，避免把几 KB 数据整个 <code>UPLOAD</code> 回来。应答 <code>FF type rsv rsv chk(4)</code>，<code>type</code> 告诉主站从站选用了哪种算法（从站可以不按主站期望的算法，由 A2L 的 <code>CHECKSUM</code> 块声明）：
+    </p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <caption>表 5-6 · 校验算法类型码</caption>
+        <thead><tr><th>type</th><th>名称</th><th>含义</th><th>结果宽度</th></tr></thead>
+        <tbody>
+          <tr><td><code>0x01</code></td><td>XCP_ADD_11</td><td>按字节累加，结果 1 字节</td><td>1 B</td></tr>
+          <tr><td><code>0x02</code></td><td>XCP_ADD_12</td><td>按字节累加，结果 2 字节</td><td>2 B</td></tr>
+          <tr><td><code>0x03</code></td><td>XCP_ADD_14</td><td>按字节累加，结果 4 字节</td><td>4 B</td></tr>
+          <tr><td><code>0x04</code></td><td>XCP_ADD_22</td><td>按字（16 位）累加，结果 2 字节</td><td>2 B</td></tr>
+          <tr><td><code>0x05</code></td><td>XCP_ADD_24</td><td>按字累加，结果 4 字节</td><td>4 B</td></tr>
+          <tr><td><code>0x06</code></td><td>XCP_ADD_44</td><td>按双字累加，结果 4 字节</td><td>4 B</td></tr>
+          <tr><td><code>0x07</code></td><td>XCP_CRC_16</td><td>CRC-16（多项式 0x8005，反射）</td><td>2 B</td></tr>
+          <tr><td><code>0x08</code></td><td>XCP_CRC_16_CITT</td><td>CRC-16-CCITT（0x1021，init 0xFFFF，不反射）</td><td>2 B</td></tr>
+          <tr><td><code>0x09</code></td><td>XCP_CRC_32</td><td>CRC-32（0x04C11DB7，init 0xFFFFFFFF，反射，终值异或 0xFFFFFFFF）</td><td>4 B</td></tr>
+          <tr><td><code>0xFF</code></td><td>XCP_USER_DEFINED</td><td>厂家自定义，由 A2L / 外部 DLL 约定</td><td>由 A2L 声明</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      <strong>规范表 75 测试向量复核</strong>：同一份规范测试数据，从站应得到 <code>CRC-16 = 0xC76A</code>、<code>CRC-16-CITT = 0x9D50</code>、<code>CRC-32 = 0x89CD97CE</code>、<code>ADD_11 = 0x10</code>、<code>ADD_22 = 0x1800</code>、<code>ADD_44 = 0x140C03F8</code>。把本地算法实现喂入规范测试数据，六个数全部命中才算“算法与规范一致”，这是上位机集成与从站移植时最有效的单元测试。
+    </p>
+    <p>
+      <strong>逐位手算 <code>01 02</code> 的 CRC-16-CITT = 0x0E7C</strong>（多项式 <code>0x1021</code>，init <code>0xFFFF</code>，MSB 先行）。处理字节 <code>0x01</code>：先 <code>crc ^= 0x01&lt;&lt;8</code> 得 <code>0xFEFF</code>，然后 8 次“左移 1 位，若移出位为 1 则异或 0x1021”：<code>FEFF→EDDF→CB9F→871F→1E1F→3C3E→787C→F0F8→F1D1</code>。处理字节 <code>0x02</code>：<code>crc ^= 0x02&lt;&lt;8</code> 得 <code>0xF3D1</code>，再 8 次：<code>F3D1→F783→FF27→EE6F→CCFF→89DF→039F→073E→0E7C</code>。最终 <code>0x0E7C</code> ✓。
+    </p>
+    <h4 id="checksum-limit">两个“上限”别混淆：A2L 块上限 vs 实现分片</h4>
+    <ul>
+      <li><strong>A2L 的 <code>MAX_BLOCK_SIZE</code>（<code>CHECKSUM</code> 块）</strong>：协议层承诺——单次 <code>BUILD_CHECKSUM</code> 的 <code>size</code> 不会超过的值。主站请求超出时，从站回 <code>FE 22 (ERR_OUT_OF_RANGE)</code> 并在 Byte2~7 返回“对齐要求 + 最大允许块大小”（参考实现回 <code>FE 22 01 00 &lt;room(4)&gt;</code>），主站据此拆分请求；</li>
+      <li><strong>实现侧 <code>XCP_MAX_CHECKSUM_SIZE</code>（本章取 1024）</strong>：每个 <code>Xcp_MainFunction</code> 周期最多计算的字节数。<code>size=64 KB</code> 的请求被拆成 64 个 5 ms 分片（约 320 ms），期间从站每约 80 ms 发一次 <code>FD 05 (EV_CMD_PENDING)</code> 续命，防止主站 <code>T1</code> 超时。分片期间新的写命令回 <code>FE 10 (ERR_CMD_BUSY)</code>，因为数据正在被校验，不能一边算一边改。</li>
+    </ul>
+    <div class="callout ref">
+      <div class="callout-title">校验位置的选择</div>
+      <div>校验的对象是 <code>XCP 访问页</code>（从站在受理时记录 <code>chk.page=xcpPage</code>），与 ECU 实际在跑哪一页无关。因此“后台改完 P1 → 校验 P1 → 一帧切 ECU”是可行的，校验期间切换 XCP 页也不会让校验对象漂移。</div>
+    </div>
+
+    <h2 id="pag-concept">二、PAG 页切换：Segment、Page 与“无扰动原子切表”</h2>
+    <p>
+      ECU 里的标定区按两级逻辑组织：<strong>Segment（逻辑段）</strong>包含若干 <strong>Page（页）</strong>。VZC-1 的配置是 <code>Seg 0</code>（<code>0x80080000</code>，64 KB）下设两页：
+    </p>
+    <ul>
+      <li><strong>Page 0（Reference Page, RP）</strong>：位于 PFlash，代表出厂标定基线，XCP 只读、不可写；</li>
+      <li><strong>Page 1（Working Page, WP）</strong>：位于 RAM（可以是纯 RAM 副本、指针表指向的副本，或硬件 Overlay 的 EMEM/LMU），XCP 可读可写，用于在线调参。</li>
+    </ul>
+    <p>
+      PAG 的设计目标可以浓缩成一句话：<strong>让“ECU 正在用哪页”与“工具正在改哪页”两件事彼此独立，并且切换必须是一个原子动作</strong>。围绕这个目标，规范定义了 8 条命令，可以分成“查询能力（4 条）、控制模式（2 条）、切换与拷贝（3 条，其中 <code>GET_CAL_PAGE</code> 属查询）”。
+    </p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <caption>表 5-7 · PAG 命令一览</caption>
+        <thead><tr><th>命令</th><th>PID</th><th>请求</th><th>应答</th><th>作用</th></tr></thead>
+        <tbody>
+          <tr><td><a href="x14.html#cmd-GET_PAG_PROCESSOR_INFO"><code>GET_PAG_PROCESSOR_INFO</code></a></td><td><code>0xE9</code></td><td><code>E9</code></td><td><code>FF MAX_SEGMENT PAG_PROPERTIES</code></td><td>有几个 Segment、是否支持 FREEZE</td></tr>
+          <tr><td><a href="x14.html#cmd-GET_SEGMENT_INFO"><code>GET_SEGMENT_INFO</code></a></td><td><code>0xE8</code></td><td><code>E8 mode seg info map</code></td><td>随 mode 而异</td><td>段地址/长度、页数、映射信息</td></tr>
+          <tr><td><a href="x14.html#cmd-GET_PAGE_INFO"><code>GET_PAGE_INFO</code></a></td><td><code>0xE7</code></td><td><code>E7 rsv seg page</code></td><td><code>FF PAGE_PROPERTIES INIT_SEGMENT</code></td><td>页的访问权限与初始化来源</td></tr>
+          <tr><td><a href="x14.html#cmd-SET_SEGMENT_MODE"><code>SET_SEGMENT_MODE</code></a></td><td><code>0xE6</code></td><td><code>E6 mode seg</code></td><td><code>FF</code></td><td>设置 FREEZE 位</td></tr>
+          <tr><td><a href="x14.html#cmd-GET_SEGMENT_MODE"><code>GET_SEGMENT_MODE</code></a></td><td><code>0xE5</code></td><td><code>E5 rsv seg</code></td><td><code>FF rsv mode</code></td><td>读取 FREEZE 位</td></tr>
+          <tr><td><a href="x14.html#cmd-COPY_CAL_PAGE"><code>COPY_CAL_PAGE</code></a></td><td><code>0xE4</code></td><td><code>E4 sSeg sPg dSeg dPg</code></td><td><code>FF</code></td><td>页间整页拷贝</td></tr>
+          <tr><td><a href="x14.html#cmd-SET_CAL_PAGE"><code>SET_CAL_PAGE</code></a></td><td><code>0xEB</code></td><td><code>EB mode seg page</code></td><td><code>FF</code></td><td>切 ECU/XCP 访问页</td></tr>
+          <tr><td><a href="x14.html#cmd-GET_CAL_PAGE"><code>GET_CAL_PAGE</code></a></td><td><code>0xEA</code></td><td><code>EA mode seg</code></td><td><code>FF rsv rsv page</code></td><td>读当前页号（mode 只能是 1 或 2）</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 id="pag-info">2.1 查询三兄弟：PROCESSOR / SEGMENT / PAGE</h3>
+    <p>
+      主站（CANape）在连接后会依次发这三类查询，自动构建“段-页”视图，这些信息也可以由 A2L 的 <code>MEMORY_SEGMENT</code> 与 <code>PAGE_SWITCH</code> 事先给出。以 VZC-1 为例逐位解读：
+    </p>
+<pre>
+GET_PAG_PROCESSOR_INFO
+  TX 7A0: E9
+  RX 7A1: FF 01 01
+             |  +-- PAG_PROPERTIES = 0x01 : bit0 FREEZE_SUPPORTED = 1（支持 FREEZE）
+             +----- MAX_SEGMENT = 1 （只有 Seg 0）
+
+GET_SEGMENT_INFO  mode 0 = 基本地址信息（segInfo 0=地址, 1=长度）
+  TX: E8 00 00 00 00   RX: FF 00 00 00 00 00 08 80     -> 0x80080000（地址 rsv×3 + addr(4)）
+  TX: E8 00 00 01 00   RX: FF 00 00 00 00 00 01 00     -> 0x00010000（64 KB）
+
+GET_SEGMENT_INFO  mode 1 = 标准信息
+  TX: E8 01 00 00 00   RX: FF 02 00 00 00 00
+                          |  |  |  |  +-- ENCRYPTION_METHOD = 0（无加密）
+                          |  |  |  +----- COMPRESSION_METHOD = 0（无压缩）
+                          |  |  +-------- MAX_MAPPING = 0（指针表方案无需映射）
+                          |  +----------- ADDRESS_EXTENSION = 0
+                          +-------------- MAX_PAGES = 2
+
+GET_SEGMENT_INFO  mode 2 = 映射信息（仅 MAX_MAPPING &gt; 0 的硬件 Overlay 方案使用）
+  TX: E8 02 00 00 00   -&gt; 返回 mapping 0 的源地址（segInfo=0）/ 目的地址（1）/ 长度（2）
+
+GET_PAGE_INFO
+  TX: E7 00 00 00   RX: FF 0A 00      -&gt; Page 0 : PAGE_PROPERTIES = 0x0A, INIT_SEGMENT = 0
+  TX: E7 00 00 01   RX: FF 2A 00      -&gt; Page 1 : PAGE_PROPERTIES = 0x2A, INIT_SEGMENT = 0
+</pre>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <caption>表 5-8 · PAGE_PROPERTIES 位域逐位解读（VZC-1）</caption>
+        <thead><tr><th>位</th><th>字段</th><th>取值含义（0 / 1 / 2 / 3）</th><th>Page0 = 0x0A</th><th>Page1 = 0x2A</th></tr></thead>
+        <tbody>
+          <tr><td>bit1:0</td><td><code>ECU_ACCESS</code></td><td>0 不允许 · 1 仅无 XCP 时 · 2 仅与 XCP 同页时 · 3 不限制</td><td><code>10b</code>=2</td><td><code>10b</code>=2</td></tr>
+          <tr><td>bit3:2</td><td><code>XCP_READ_ACCESS</code></td><td>0 不允许 · 1 仅 ECU 不访问该页时 · 2 仅与 ECU 同页时 · 3 不限制</td><td><code>10b</code>=2（可读）</td><td><code>10b</code>=2（可读）</td></tr>
+          <tr><td>bit5:4</td><td><code>XCP_WRITE_ACCESS</code></td><td>同上</td><td><code>00b</code>=0（<strong>不可写</strong>）</td><td><code>10b</code>=2（可写）</td></tr>
+          <tr><td>bit7:6</td><td>保留</td><td>必须 0</td><td>0</td><td>0</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      验证：Page 0 = <code>0b0000_1010 = 0x0A</code>（write=00, read=10, ecu=10）；Page 1 = <code>0b0010_1010 = 0x2A</code>（write=10, read=10, ecu=10）。两页只差 <code>bit5:4</code>，这正是“Page 0 → <code>DOWNLOAD</code> 返回 <code>FE 23</code>、Page 1 → 成功”的协议层依据。<code>INIT_SEGMENT</code> 指明该页可被哪个段的页初始化（<code>COPY_CAL_PAGE</code> 的合法来源），VZC-1 取 0（用同段 Page 0 初始化）。
+    </p>
+    <div class="callout pitfall">
+      <div class="callout-title">教学值 vs 实机：ECU_ACCESS 的枚举要与 A2L 对齐</div>
+      <div>表 5-8 的 0x0A/0x2A 用于说明位域布局。若产品需要“ECU 在 P0、XCP 在 P1”这种分离组合（本章所有后台改写手法的前提），应保证 <code>ECU_ACCESS</code> 对两页的声明不会在协议层把它禁掉（例如声明为 3 = 不限制），并让 A2L 的 <code>PAGE</code> 描述与 ECU 实际返回完全一致，否则 CANape 会按它自己的理解拒绝发送某些组合。</div>
+    </div>
+
+    <h3 id="segment-mode">2.2 SET_SEGMENT_MODE / GET_SEGMENT_MODE：FREEZE 的真实含义</h3>
+    <p>
+      <code>SET_SEGMENT_MODE</code> 请求 <code>E6 mode seg</code>，当前规范里 <code>mode</code> 只有 <code>bit0 = FREEZE</code>（其余保留）。被 FREEZE 的 Segment 意味着：<strong>当前标定数据被标记为“要持久保存”的版本</strong>，下次 ECU 上电时应用它而不是 Page 0 基线。它本身不写 NvM，写 NvM 是后面 <code>SET_REQUEST(STORE_CAL_REQ)</code> 的事——可以把 FREEZE 理解为“盖上保存印章”，<code>STORE_CAL_REQ</code> 才是“送去存档室”。
+    </p>
+    <pre>
+TX 7A0: E6 01 00            SET_SEGMENT_MODE  mode=0x01(FREEZE)  seg=0
+RX 7A1: FF
+TX 7A0: E5 00 00            GET_SEGMENT_MODE  seg=0
+RX 7A1: FF 00 01            rsv=0  mode=0x01 → FREEZE 已生效
+</pre>
+    <p>
+      参考实现里 <code>SET_REQUEST</code> 在未 FREEZE 时返回 <code>FE 29</code>（VZC-1 策略：必须先 FREEZE）；这属于实现策略而非规范强制，但推荐保持，以避免误触发 NvM 写入。
+    </p>
+
+    <h3 id="set-cal-page">2.3 SET_CAL_PAGE (0xEB) 的 mode 组合真值表</h3>
+    <p>
+      请求 <code>EB mode seg page</code>。<code>mode</code>：<code>bit0 = ECU</code>、<code>bit1 = XCP</code>、<code>bit7 = ALL</code>（忽略 <code>seg</code>，对所有段生效）；<code>bit6:2</code> 保留必须为 0。下表给出所有合法/非法组合（以 <code>page=1</code> 为例）：
+    </p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <caption>表 5-9 · SET_CAL_PAGE mode 组合真值表</caption>
+        <thead><tr><th>mode</th><th>bit7 ALL</th><th>bit1 XCP</th><th>bit0 ECU</th><th>seg 字段</th><th>效果</th></tr></thead>
+        <tbody>
+          <tr><td><code>0x00</code></td><td>0</td><td>0</td><td>0</td><td>—</td><td><strong>非法</strong> <code>FE 27 ERR_MODE_NOT_VALID</code>：既没选 ECU 也没选 XCP</td></tr>
+          <tr><td><code>0x01</code></td><td>0</td><td>0</td><td>1</td><td>有效</td><td>只切 ECU 页（原子生效，后台改完后一键启用）</td></tr>
+          <tr><td><code>0x02</code></td><td>0</td><td>1</td><td>0</td><td>有效</td><td>只切 XCP 读写页（ECU 不受影响，后台暗改）</td></tr>
+          <tr><td><code>0x03</code></td><td>0</td><td>1</td><td>1</td><td>有效</td><td>单段同时切 ECU+XCP</td></tr>
+          <tr><td><code>0x80</code></td><td>1</td><td>0</td><td>0</td><td>忽略</td><td><strong>非法</strong>（ALL 必须搭配 ECU 或 XCP）</td></tr>
+          <tr><td><code>0x81</code></td><td>1</td><td>0</td><td>1</td><td>忽略</td><td>所有段 ECU 页切到 page</td></tr>
+          <tr><td><code>0x82</code></td><td>1</td><td>1</td><td>0</td><td>忽略</td><td>所有段 XCP 页切到 page</td></tr>
+          <tr><td><code>0x83</code></td><td>1</td><td>1</td><td>1</td><td>忽略</td><td>CANape 工具栏“RP ↔ WP”按钮发送的模式</td></tr>
+          <tr><td><code>0x04..0x7C</code> 任一位</td><td>—</td><td>—</td><td>—</td><td>—</td><td>保留位置位 → <code>FE 27</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      <strong>“原子切页”究竟原子在哪里？</strong>ECU 算法每个控制周期都要读标定参数。如果切页过程持续了半个周期（例如指针表一边改一边被任务读取），读到的会是半新半旧的混合数据。规范要求从站保证：<strong>一条 <code>SET_CAL_PAGE</code> 的 ECU 位生效，是对所有被切换 Segment 的瞬时一致切换</strong>——算法任务看到的要么全是旧页、要么全是新页。实现手段包括：切页放在控制任务调度的间隙（例如 5 ms 任务边界）、关中断改一个 base 指针、或硬件 Overlay 的单寄存器翻转。这也是为什么“改 20 个耦合参数”最优方案永远是：<code>EB 02 00 01</code>（只切 XCP）→ 写 20 个参数 → <code>EB 01 00 01</code>（再切 ECU）。
+    </p>
+
+    <figure class="puml-fig">
+      <div class="fig-head">
+        <span>图 5-1 · 校准页初始化、在线调参与 Freeze 落盘完整时序</span>
+        <span>diagrams/05_page_switch_sequence.svg</span>
+      </div>
+      <div class="fig-scroll">
+        <img src="diagrams/05_page_switch_sequence.svg" alt="校准页切换与落盘时序图">
+      </div>
+      <figcaption>铁律：首次切到 WP 前必须先执行 COPY_CAL_PAGE (0xE4) 把 Flash 默认值拷到 RAM；切页底层怎样零拷贝生效见 x06 Overlay。</figcaption>
+    </figure>
+
+    <h3 id="get-cal-page">2.4 GET_CAL_PAGE 与 COPY_CAL_PAGE</h3>
+    <p>
+      <code>GET_CAL_PAGE</code> 请求 <code>EA mode seg</code>：<code>mode</code> <strong>只能是 1（查 ECU 页）或 2（查 XCP 页）</strong>，不能是 3、也不能带 ALL，因为一次只能回答一个页号。应答 <code>FF rsv rsv page</code>：
+    </p>
+    <pre>
+TX: EA 01 00   RX: FF 00 00 00    ECU 当前在 Page 0
+TX: EA 02 00   RX: FF 00 00 01    XCP 当前在 Page 1
+TX: EA 03 00   RX: FE 27          mode=3 非法（只能 1 或 2）
+</pre>
+    <p>
+      <code>COPY_CAL_PAGE</code> 请求 <code>E4 srcSeg srcPg dstSeg dstPg</code>，把一页整体拷到另一页（典型用途：<code>P0→P1</code> 初始化 WP，或“把 WP 的成果回灌到 RP 视图”仅在可写 RP 的实现里成立）。典型错误：源/目标 Segment 不存在 → <code>FE 28</code>；页号越界 → <code>FE 26</code>；目标为只读页，或目标正是 ECU 正在使用的页（拷贝过程会让 ECU 读到半拷贝数据）→ <code>FE 23</code>。这条命令是<strong>切页前的必修课</strong>：不 COPY 就把 ECU 切到刚上电的 RAM 页，等于让控制算法读到全 0 或 <code>0xFF</code> 的“空页”，电机限扭可能瞬间归零或跑飞。参考实现用 <code>p1Ready</code> 标志位拦住这种操作（<code>SET_CAL_PAGE</code> 在未 COPY 时拒绝切入，回 <code>FE 26</code>）。
+    </p>
+
+    <h2 id="nvm-persist">三、断电后参数怎么留住？两种主流工程路径</h2>
+    <p>
+      RAM 工作页断电即失。要让标定成果“活下来”，业界有两条主流路线，工程上常常并用：
+    </p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <caption>表 5-10 · 持久化两条路线对比</caption>
+        <thead><tr><th>维度</th><th>路线 1：<code>.dcm/.hex</code> 导出合入基线</th><th>路线 2：<code>FREEZE + STORE_CAL_REQ</code></th></tr></thead>
+        <tbody>
+          <tr><td>流程</td><td>CANape 导出 <code>.dcm/.par/.cdf</code> → Hex 合并工具合入量产 <code>.hex/.s19</code> → 重刷 ECU</td><td><code>E6 01 00</code> → <code>F9 01 00 00</code> → 等 <code>FD 03</code></td></tr>
+          <tr><td>参数落在</td><td>PFlash（Page 0 本身被更新）</td><td>DFlash / EEPROM / NvM Block</td></tr>
+          <tr><td>占用 ECU 资源</td><td>无</td><td>NvM Block + 写入时间 + 掉电保持能量</td></tr>
+          <tr><td>可追溯</td><td>强：参数文件进 Git/PLM，每版可 diff</td><td>弱：参数散落在各台样车</td></tr>
+          <tr><td>适用</td><td>整车开发、量产版本、批量样车</td><td>无人值守台架、远程标定、长循环试验</td></tr>
+          <tr><td>风险</td><td>需要刷写工序与签名校验</td><td>写入未完成就掉电 → 数据损坏；NvM 擦写次数有限</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <h4 id="store-cal">路线 2 的三步法与事件</h4>
+    <ol>
+      <li><a href="x14.html#cmd-SET_SEGMENT_MODE"><code>SET_SEGMENT_MODE (0xE6, FREEZE=1, Seg=0)</code></a>：标记待固化段；</li>
+      <li><a href="x14.html#cmd-SET_REQUEST"><code>SET_REQUEST (0xF9, Mode=0x01 STORE_CAL_REQ)</code></a>：请求 ECU 把标定数据写进非易失存储。应答 <code>FF</code> 只代表“<strong>已受理</strong>”，不是“已写完”；</li>
+      <li>异步等待事件包 <code>FD 03 (EV_STORE_CAL)</code>：这才是“写完”的信号，<strong>此前不得断电</strong>。若规范配置中还约定了 <code>EV_CMD_PENDING (FD 05)</code>，主站要继续等待并刷新超时计时，不能误判为超时。</li>
+    </ol>
+    <h4 id="holdup">为什么必须等 EV_STORE_CAL？——掉电保持能量手算</h4>
+    <p>
+      有人会想：“反正 ECU 的电源电容还能撑一阵，请求受理后立刻断电应该来得及吧？”用一次能量核算戳破这个想法。设 ECU 在 13.5 V 断电后，储能电容 470 μF 放电，直到稳压电路掉到 6 V 时 MCU 复位，负载功率 3 W：
+    </p>
+    <div class="formula-box">
+      E = ½·C·(V₁² − V₂²) = 0.5 × 470 μF × (13.5² − 6²) = 0.5 × 470×10⁻⁶ × 146.25 ≈ 34.4 mJ<br>
+      t = E / P = 34.4 mJ / 3 W ≈ 11.5 ms
+    </div>
+    <p>
+      而 1 KB 标定数据的 DFlash 写入（含页编程与校验）典型耗时 <strong>12.9 ms</strong>。<code>11.5 ms &lt; 12.9 ms</code>：保持时间连一块 1 KB 都写不完，更不用说 NvM 的双块冗余与 CRC 更新。所以 <code>STORE_CAL_REQ</code> 的正确姿势是<strong>先写完再确认</strong>——从站在 <code>NvM_JobEndNotification</code> 回调里才发 <code>FD 03</code>；上位机必须等到事件再下电或允许自动化脚本继续。如果设计中真的需要依赖掉电保持，应由硬件掉电检测中断触发“紧急落盘”，而不是依靠 XCP 命令时序。
+    </p>
+
+    <h2 id="four-impl">四、ECU 页切换的四种实现与 C 骨架对比</h2>
+    <p>
+      协议只规定“切页要原子且一致”，如何做由 ECU 决定。四种常见实现按复杂度排序：<strong>指针表间接寻址、双缓冲 memcpy、硬件 Overlay、影子 RAM</strong>。下面逐个给出骨架，再统一比较。硬件 Overlay 的寄存器级细节请阅读 <a href="x06.html#four-schemes">x06 · 四种方案总览</a>。
+    </p>
+    <h3 id="impl-ptr">4.1 指针表间接寻址</h3>
+    <p>
+      标定量全部通过一个指针（或 base 地址）访问，切页就是把指针从 Flash 副本改指 RAM 副本。优点：切换瞬间完成（单次 32 位写，天然原子），无拷贝；缺点：要求应用代码按“间接访问”编写，A2L 地址也必须是指针指向的 RAM 地址，不适合已有大量直接引用常量的遗留代码。
+    </p>
+<pre>
+/* 方案 A：指针表间接寻址 */
+typedef struct { float VzcTorqueLim; float M_PedalTrq[16][16]; } CalSet_t;
+extern const CalSet_t  CalFlash;           /* Page 0：PFlash（const，链接到 0x80080000 之前） */
+static CalSet_t        CalRam;             /* Page 1：RAM 副本 */
+volatile const CalSet_t *g_pCal = &amp;CalFlash;   /* 应用统一通过 g_pCal-&gt;xxx 访问 */
+
+void Cal_EcuSwitch(uint8_t page)
+{
+    /* 32 位对齐指针写在单核上天然原子；多核再配合内存屏障 */
+    g_pCal = (page == 0u) ? &amp;CalFlash : &amp;CalRam;
+    __DSB();                               /* 数据同步屏障，保证后续任务看到新指针 */
+}
+/* 应用：float lim = g_pCal-&gt;VzcTorqueLim;  —— 每次读取都取一次指针，不要缓存整个 *g_pCal */
+</pre>
+    <h3 id="impl-dbuf">4.2 双缓冲 memcpy</h3>
+    <p>
+      应用始终读同一块“工作缓冲”，切页就是把另一份数据整体拷进来。逻辑最直观，代码侵入最小；代价是 <code>memcpy</code> 的耗时（64 KB@200 MHz 约 0.3 ms 量级）与一致性——必须在<strong>没有任务正在读该缓冲</strong>时拷，常见做法是放在周期任务的边界或关调度。
+    </p>
+<pre>
+/* 方案 B：双缓冲 memcpy */
+static CalSet_t g_active;                  /* 应用只读 g_active（A2L 地址 = 它） */
+static CalSet_t g_pageRam;                 /* Page 1 的后台副本，XCP 写这里 */
+extern const CalSet_t CalFlash;
+
+void Cal_EcuSwitch(uint8_t page)
+{
+    const CalSet_t *src = (page == 0u) ? &amp;CalFlash : &amp;g_pageRam;
+    SchM_Enter_Cal();                      /* 关抢占/关中断，保证无任务正在读 */
+    memcpy(&amp;g_active, src, sizeof g_active);
+    SchM_Exit_Cal();
+}
+/* 注意：XCP 的“在线调参”若要实时生效，需让 XCP 写 g_active（Page 1 即 g_active 本身） */
+</pre>
+    <h3 id="impl-overlay">4.3 硬件 Overlay 链（零拷贝）</h3>
+    <p>
+      芯片的 Overlay 单元（如 EMEM / LMU 重定向窗口）把 Flash 地址范围在<strong>总线层</strong>映射到 RAM。应用代码依旧读原 Flash 地址，切页只是翻转硬件使能位。优点：零拷贝、对应用透明、切换原子；缺点：依赖芯片能力，窗口大小/对齐有限制，需要正确设置 <code>MAX_MAPPING</code> 并配合 <code>GET_SEGMENT_INFO mode 2</code> 描述映射。
+    </p>
+<pre>
+/* 方案 C：硬件 Overlay（伪寄存器名，真实名称依芯片手册） */
+#define OVC_ENABLE   (*(volatile uint32_t*)0xF0000100u)   /* 重定向使能位 */
+#define OVC_BASE     (*(volatile uint32_t*)0xF0000104u)   /* 目标 RAM 基址 */
+#define OVC_SIZE     (*(volatile uint32_t*)0xF0000108u)
+
+void Cal_OverlayInit(void)
+{
+    OVC_BASE = (uint32_t)&amp;CalRamWindow[0];             /* Page 1 的 RAM 窗口 */
+    OVC_SIZE = 0x10000u;                                /* 64 KB */
+}
+void Cal_EcuSwitch(uint8_t page)
+{
+    OVC_ENABLE = (page != 0u) ? 1u : 0u;                /* 单寄存器翻转 = 原子切页 */
+    __DSB(); __ISB();                                   /* 清流水线，保证取数立即看到新映射 */
+}
+</pre>
+    <h3 id="impl-shadow">4.4 影子 RAM（Shadow）</h3>
+    <p>
+      介于双缓冲与指针表之间：始终维护一份 RAM 影子，XCP 写影子，<strong>周期性/事件性地</strong>由应用在安全点把影子“提交”到活动区。适合标定量在控制回路中需要同步更新的场景，例如若干耦合参数在同一个 10 ms 任务头一并生效。
+    </p>
+<pre>
+/* 方案 D：影子 RAM + 安全点提交 */
+static CalSet_t g_shadow;                  /* XCP 读写的 Page 1（A2L 地址） */
+static CalSet_t g_live;                    /* 应用读的活动区 */
+static volatile uint8_t g_commit;          /* 提交请求标志 */
+
+void Cal_EcuSwitch(uint8_t page)
+{
+    g_commit = page ? 1u : 2u;             /* 1=提交影子 2=恢复 Flash 基线；在下个安全点执行 */
+}
+void Task10ms_Head(void)                   /* 控制任务头：唯一的“提交点” */
+{
+    if (g_commit == 1u)      { memcpy(&amp;g_live, &amp;g_shadow, sizeof g_live);  g_commit = 0u; }
+    else if (g_commit == 2u) { memcpy(&amp;g_live, &amp;CalFlash, sizeof g_live); g_commit = 0u; }
+    /* 之后 10 ms 内所有函数只读 g_live，保证一周期内一致 */
+}
+</pre>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <caption>表 5-11 · 四种页切换实现横向对比</caption>
+        <thead><tr><th>维度</th><th>指针表</th><th>双缓冲 memcpy</th><th>硬件 Overlay</th><th>影子 RAM</th></tr></thead>
+        <tbody>
+          <tr><td>切换耗时</td><td>1 次指针写（&lt; 1 μs）</td><td>整页 memcpy（≈0.1–1 ms）</td><td>1 次寄存器写</td><td>推迟到下个安全点（≤ 1 个任务周期）</td></tr>
+          <tr><td>原子性来源</td><td>指针单字写</td><td>关调度窗口</td><td>硬件单位翻转</td><td>安全点统一提交</td></tr>
+          <tr><td>应用侵入</td><td>高（间接访问）</td><td>低</td><td>无</td><td>中</td></tr>
+          <tr><td>RAM 额外开销</td><td>1 份</td><td>2 份</td><td>1 份（EMEM）</td><td>2 份</td></tr>
+          <tr><td>依赖芯片</td><td>否</td><td>否</td><td><strong>是</strong></td><td>否</td></tr>
+          <tr><td>是否支持后台改 + 一键切</td><td>是</td><td>是</td><td>是</td><td>是（天然）</td></tr>
+          <tr><td>典型问题</td><td>缓存了指针内容导致读到旧页</td><td>拷贝中被抢占读到半页</td><td>窗口对齐、与 Cache 一致性</td><td>忘记走提交点，参数迟迟不生效</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <figure class="puml-fig">
+      <div class="fig-head">
+        <span>图 5-3 · 双页访问路径：ECU 路径与 XCP 路径如何各自指向 Page 0 / Page 1</span>
+        <span>diagrams/x05_dual_page_paths.svg</span>
+      </div>
+      <div class="fig-scroll">
+        <img src="diagrams/x05_dual_page_paths.svg" alt="双页访问路径示意图">
+      </div>
+      <figcaption>ECU 路径（算法读取）与 XCP 路径（工具读写）是两条独立的“指针”。SET_CAL_PAGE 的 bit0 改前者，bit1 改后者。</figcaption>
+    </figure>
+
+    <h2 id="slave-c">五、Slave 侧完整 C 处理（已编译验证的参考实现）</h2>
+    <p>
+      下面三段代码是本章配套的 VZC-1 CAL/PAG 从站参考实现，已经在主机上用 <code>gcc</code> 编译并对本章三组 Trace 做过逐字节回归。它与具体 CAN 驱动解耦：<code>Xcp_RxIndication()</code> 在 <code>0x7A0</code> 接收中断中调用，<code>Xcp_Send()</code> 负责把应答发到 <code>0x7A1</code>。阅读顺序建议：先看<strong>状态结构 + 预检</strong>，再看<strong>Block 接收</strong>，然后<strong>MODIFY_BITS / 分片校验</strong>，最后看<strong>PAG 与持久化</strong>。
+    </p>
+    <h3 id="c-core">5.1 核心：上下文、预检、MTA 与 DOWNLOAD 家族（含 Block 丢帧恢复）</h3>
+<pre>
+/* VZC-1 CAL Slave: Intel, AG=1, 变体A MAX_CTO=8（变体B 改 64u） */
+#define MAX_CTO 8u
+#define MAX_BS  43u
+#define PL      (MAX_CTO - 2u)                    /* DOWNLOAD/NEXT 单帧载荷 */
+#define SEG_BASE 0x80080000u
+#define SEG_LEN  0x00010000u
+enum { RES = 0xFF, ERR = 0xFE, EV = 0xFD };
+enum { E_BUSY=0x10, E_SYN=0x21, E_RNG=0x22, E_WPROT=0x23, E_DENY=0x24, E_LOCK=0x25,
+       E_PAGE=0x26, E_MODE=0x27, E_SEG=0x28, E_SEQ=0x29, E_OVF=0x30 };
+
+typedef struct {
+    uint32_t mta;
+    struct { bool on, bad; uint8_t rem; } blk;     /* Master Block: 期望的剩余字节数 */
+    uint8_t  ecuPage, xcpPage, freeze;
+    bool     p1Ready, unlocked, storeReq;
+    struct { bool on; uint8_t page; uint32_t addr, left, crc; uint16_t tick; } chk;
+} XcpCtx;
+static XcpCtx  X;
+static uint8_t g_page[2][SEG_LEN];                 /* [0]=参考页镜像 [1]=工作页 RAM */
+
+extern void Xcp_Send(const uint8_t *d, uint8_t n); /* 发 CAN 0x7A1 */
+static void Res(void)  { const uint8_t r[1] = { RES }; Xcp_Send(r, 1); }
+static void Err(uint8_t c) { const uint8_t r[2] = { ERR, c }; Xcp_Send(r, 2); }
+static uint32_t Ld32(const uint8_t *p)
+{ return p[0] | (uint32_t)p[1]&lt;&lt;8 | (uint32_t)p[2]&lt;&lt;16 | (uint32_t)p[3]&lt;&lt;24; }
+
+/* 整包预检：要么全写要么一个字节不写 */
+static uint8_t CalCheck(uint32_t a, uint32_t n, bool wr)
+{
+    if (a &lt; SEG_BASE || a - SEG_BASE &gt;= SEG_LEN) return E_DENY;
+    if (n &gt; SEG_LEN - (a - SEG_BASE))            return E_OVF;
+    if (wr &amp;&amp; !X.unlocked)                       return E_LOCK;
+    if (wr &amp;&amp; X.chk.on)                          return E_BUSY;   /* 校验中禁写 */
+    if (wr &amp;&amp; X.xcpPage == 0u)                   return E_WPROT;  /* 参考页只读 */
+    return 0u;
+}
+static uint8_t *CalPtr(uint32_t a) { return &amp;g_page[X.xcpPage][a - SEG_BASE]; }
+
+static void CmdSetMta(const uint8_t *p)            /* F6 rsv rsv ext a0 a1 a2 a3 */
+{
+    if (p[3] != 0u) { Err(E_RNG); return; }
+    X.blk.on = false;  X.mta = Ld32(p + 4);  Res();
+}
+static void CmdDownload(const uint8_t *p)          /* F0 n data... : 单帧 或 Block 首帧 */
+{
+    uint8_t n = p[1], got = (n &gt; PL) ? (uint8_t)PL : n, e;
+    uint16_t nmax = MAX_BS * PL;  if (nmax &gt; 255u) nmax = 255u;
+    X.blk.on = false;                              /* 新 DOWNLOAD 终止旧 Block */
+    if (n == 0u || n &gt; nmax)                  { Err(E_RNG); return; }
+    if ((e = CalCheck(X.mta, n, true)) != 0u) { Err(e);     return; }
+    memcpy(CalPtr(X.mta), p + 2, got);  X.mta += got;
+    if (n &lt;= PL) { Res(); return; }
+    X.blk.on = true;  X.blk.bad = false;  X.blk.rem = (uint8_t)(n - got);   /* 静默 */
+}
+static void CmdDownloadNext(const uint8_t *p)      /* EF remain data... */
+{
+    uint8_t n = p[1], got;
+    if (!X.blk.on) { Err(E_SEQ); return; }
+    if (n != X.blk.rem) {                          /* 丢帧：只报一次，Byte2=期望剩余 */
+        if (!X.blk.bad) { X.blk.bad = true; const uint8_t r[3] = { ERR, E_SEQ, X.blk.rem }; Xcp_Send(r, 3); }
+        return;
+    }
+    got = (n &gt; PL) ? (uint8_t)PL : n;
+    memcpy(CalPtr(X.mta), p + 2, got);  X.mta += got;  X.blk.rem -= got;
+    if (X.blk.rem == 0u) { X.blk.on = false; Res(); }   /* 仅末帧应答 */
+}
+static void CmdDownloadMax(const uint8_t *p)       /* EE data[MAX_CTO-1]，无长度域 */
+{
+    uint8_t e;
+    if (X.blk.on) { Err(E_SEQ); return; }
+    if ((e = CalCheck(X.mta, MAX_CTO - 1u, true)) != 0u) { Err(e); return; }
+    memcpy(CalPtr(X.mta), p + 1, MAX_CTO - 1u);  X.mta += MAX_CTO - 1u;  Res();
+}
+static void CmdShortDownload(const uint8_t *p)     /* ED n rsv ext addr[4] data[n&lt;=MAX_CTO-8] */
+{
+    uint8_t n = p[1], e;  uint32_t a = Ld32(p + 4);
+    if (X.blk.on) { Err(E_SEQ); return; }
+    if (n &gt; MAX_CTO - 8u) { Err(E_RNG); return; }  /* MAX_CTO=8 时 n 只能是 0 */
+    if (n != 0u) {
+        if ((e = CalCheck(a, n, true)) != 0u) { Err(e); return; }
+        memcpy(&amp;g_page[X.xcpPage][a - SEG_BASE], p + 8, n);
+    }
+    X.mta = a + n;  Res();
+}
+</pre>
+    <p>
+      要点逐条回顾：<strong>① 预检先于写入</strong>——任何 Err 返回都发生在 <code>memcpy</code> 之前；<strong>② 新 <code>DOWNLOAD</code> 会终止旧 Block</strong>，所以主站重发块首帧是安全的；<strong>③ <code>bad</code> 标志保证丢帧后只回一次 <code>FE 29</code></strong>，后续同块内的所有帧被静默丢弃；<strong>④ <code>CalPtr()</code> 按 <code>xcpPage</code> 选页</strong>，这就是“XCP 路径”与“ECU 路径”解耦的最小实现。
+    </p>
+    <h3 id="c-modchk">5.2 MODIFY_BITS 临界区与分片 CRC-32 校验</h3>
+<pre>
+static void St32(uint8_t *p, uint32_t v)
+{ p[0]=(uint8_t)v; p[1]=(uint8_t)(v&gt;&gt;8); p[2]=(uint8_t)(v&gt;&gt;16); p[3]=(uint8_t)(v&gt;&gt;24); }
+
+static void CmdModifyBits(const uint8_t *p)        /* EC S MA(2) MX(2): A=(A&amp;~((u16)~MA&lt;&lt;S))^(MX&lt;&lt;S) */
+{
+    uint8_t  s = p[1], e;
+    uint16_t ma = (uint16_t)(p[2] | p[3]&lt;&lt;8), mx = (uint16_t)(p[4] | p[5]&lt;&lt;8);
+    uint32_t a;
+    if (s &gt; 31u || (X.mta &amp; 3u)) { Err(E_RNG); return; }   /* VZC-1 要求 4 字节对齐 */
+    if ((e = CalCheck(X.mta, 4u, true)) != 0u) { Err(e); return; }
+    /* 真机：此处关本核中断（__disable_irq）；跨核共享位另需自旋锁 / 硬件原子 */
+    a = Ld32(CalPtr(X.mta));
+    a = (a &amp; ~((uint32_t)(uint16_t)~ma &lt;&lt; s)) ^ ((uint32_t)mx &lt;&lt; s);
+    St32(CalPtr(X.mta), a);                        /* MTA 不变 */
+    Res();
+}
+
+static uint32_t Crc32Upd(uint32_t crc, const uint8_t *d, uint32_t n)   /* XCP_CRC_32，反射算法 */
+{
+    while (n--) { crc ^= *d++; for (int i = 0; i &lt; 8; i++) crc = (crc &gt;&gt; 1) ^ (0xEDB88320u &amp; (0u - (crc &amp; 1u))); }
+    return crc;
+}
+#define XCP_MAX_CHECKSUM_SIZE 1024u                /* 每个 5 ms 周期最多校验字节数（实现侧宏） */
+
+static void CmdBuildChecksum(const uint8_t *p)     /* F3 rsv rsv rsv size(4) */
+{
+    uint32_t n = Ld32(p + 4), room;
+    if (X.mta &lt; SEG_BASE || X.mta - SEG_BASE &gt;= SEG_LEN) { Err(E_DENY); return; }
+    room = SEG_LEN - (X.mta - SEG_BASE);
+    if (n == 0u || n &gt; room) {                     /* FE 22 + ALIGN(WORD) + 最大块(DWORD) */
+        uint8_t r[8] = { ERR, E_RNG, 1, 0 };  St32(r + 4, room);  Xcp_Send(r, 8);  return;
+    }
+    if (X.chk.on) { Err(E_BUSY); return; }
+    X.chk.on = true;  X.chk.page = X.xcpPage;  X.chk.addr = X.mta;  X.chk.left = n;
+    X.chk.crc = 0xFFFFFFFFu;  X.chk.tick = 0;  X.mta += n;      /* MTA 后移 n；应答推迟 */
+}
+void Xcp_MainFunction(void)                        /* 5 ms @CPU1 */
+{
+    if (!X.chk.on) return;
+    uint32_t k = (X.chk.left &lt; XCP_MAX_CHECKSUM_SIZE) ? X.chk.left : XCP_MAX_CHECKSUM_SIZE;
+    X.chk.crc = Crc32Upd(X.chk.crc, &amp;g_page[X.chk.page][X.chk.addr - SEG_BASE], k);
+    X.chk.addr += k;  X.chk.left -= k;
+    if (X.chk.left == 0u) {
+        uint8_t r[8] = { RES, 0x09, 0, 0 };  St32(r + 4, X.chk.crc ^ 0xFFFFFFFFu);
+        X.chk.on = false;  Xcp_Send(r, 8);
+    } else if (++X.chk.tick % 16u == 0u) {         /* 约每 80 ms 续命 */
+        const uint8_t ev[2] = { EV, 0x05 };  Xcp_Send(ev, 2);   /* EV_CMD_PENDING */
+    }
+}
+</pre>
+    <p>
+      注意三点：<code>MODIFY_BITS</code> 的“原子”来自临界区而非指令本身——参考实现在主机上没有中断，真机必须补上关中断/自旋锁；<code>BUILD_CHECKSUM</code> 是<strong>“受理立即返回、结果推迟应答”</strong>的典型异步命令，应答由 <code>Xcp_MainFunction</code> 在若干个 5 ms 周期后发出；校验期间 <code>CalCheck</code> 对写命令返回 <code>E_BUSY</code>，保证被校验的数据不会被同时改动。
+    </p>
+    <h3 id="c-pag">5.3 PAG 命令、STORE_CAL_REQ 与命令分发</h3>
+<pre>
+extern void Cal_EcuSwitch(uint8_t page);           /* 第四节四种实现之一 */
+extern bool Nvm_StartStore(void);                  /* 异步写 NvM，完成后回调 Xcp_NvmDone */
+
+static void CmdSetCalPage(const uint8_t *p)        /* EB mode seg page */
+{
+    uint8_t mode = p[1], seg = p[2], page = p[3];
+    if (!X.unlocked)                       { Err(E_LOCK); return; }
+    if ((mode &amp; 0x7Cu) || !(mode &amp; 0x03u)) { Err(E_MODE); return; }   /* 保留位 / ECU,XCP 都没选 */
+    if (!(mode &amp; 0x80u) &amp;&amp; seg != 0u)      { Err(E_SEG);  return; }   /* VZC-1 只有 Seg 0 */
+    if (page &gt; 1u)                         { Err(E_PAGE); return; }
+    if ((mode &amp; 1u) &amp;&amp; page == 1u &amp;&amp; !X.p1Ready) { Err(E_PAGE); return; }   /* 防“空页切入” */
+    if (mode &amp; 0x02u) X.xcpPage = page;            /* XCP 位：只改 XCP 读写指向 */
+    if (mode &amp; 0x01u) { Cal_EcuSwitch(page); X.ecuPage = page; }   /* ECU 位：一次原子切换 */
+    X.blk.on = false;  Res();
+}
+static void CmdGetCalPage(const uint8_t *p)        /* EA mode seg：mode 只能是 1 或 2 */
+{
+    uint8_t r[4] = { RES, 0, 0, 0 };
+    if (p[1] != 1u &amp;&amp; p[1] != 2u) { Err(E_MODE); return; }
+    if (p[2] != 0u)               { Err(E_SEG);  return; }
+    r[3] = (p[1] == 1u) ? X.ecuPage : X.xcpPage;  Xcp_Send(r, 4);
+}
+static void CmdCopyCalPage(const uint8_t *p)       /* E4 srcSeg srcPg dstSeg dstPg */
+{
+    if (p[1] != 0u || p[3] != 0u) { Err(E_SEG);  return; }
+    if (p[2] &gt; 1u || p[4] &gt; 1u)   { Err(E_PAGE); return; }
+    if (p[4] == 0u || X.ecuPage == p[4]) { Err(E_WPROT); return; }  /* 目标是 Flash 页或 ECU 在用页 */
+    if (p[2] != p[4]) memcpy(g_page[p[4]], g_page[p[2]], SEG_LEN);
+    X.p1Ready = true;  Res();
+}
+static void CmdSegMode(const uint8_t *p, bool set) /* E6 mode seg / E5 rsv seg */
+{
+    uint8_t r[3] = { RES, 0, 0 };
+    if (p[2] != 0u) { Err(E_RNG); return; }
+    if (set) { X.freeze = p[1] &amp; 1u; Res(); } else { r[2] = X.freeze; Xcp_Send(r, 3); }
+}
+static void CmdSetRequest(const uint8_t *p)        /* F9 mode cfgId(2)：只支持 STORE_CAL_REQ */
+{
+    if (p[1] != 0x01u) { Err(E_RNG);  return; }
+    if (!X.freeze)     { Err(E_SEQ);  return; }    /* VZC-1 策略：必须先 FREEZE */
+    if (X.storeReq)    { Err(E_BUSY); return; }
+    X.storeReq = Nvm_StartStore();  Res();         /* FF 只代表“已受理” */
+}
+void Xcp_NvmDone(bool ok)                          /* NvM 作业完成回调 */
+{
+    const uint8_t ev[2] = { EV, 0x03 };            /* EV_STORE_CAL */
+    X.storeReq = false;  if (ok) Xcp_Send(ev, 2);
+}
+void Xcp_RxIndication(const uint8_t *p, uint8_t len)
+{
+    static const struct { uint8_t pid, min; } T[] = { {0xF6,8},{0xF0,3},{0xEF,3},{0xEE,2},{0xED,8},
+        {0xEC,6},{0xF3,8},{0xEB,4},{0xEA,3},{0xE4,5},{0xE6,3},{0xE5,3},{0xF9,2} };
+    for (unsigned i = 0; i &lt; sizeof T / sizeof T[0]; i++) {
+        if (T[i].pid != p[0]) continue;
+        if (len &lt; T[i].min) { Err(E_SYN); return; }
+        switch (p[0]) {
+        case 0xF6: CmdSetMta(p); break;        case 0xF0: CmdDownload(p); break;
+        case 0xEF: CmdDownloadNext(p); break;  case 0xEE: CmdDownloadMax(p); break;
+        case 0xED: CmdShortDownload(p); break; case 0xEC: CmdModifyBits(p); break;
+        case 0xF3: CmdBuildChecksum(p); break; case 0xEB: CmdSetCalPage(p); break;
+        case 0xEA: CmdGetCalPage(p); break;    case 0xE4: CmdCopyCalPage(p); break;
+        case 0xE6: CmdSegMode(p, true); break; case 0xE5: CmdSegMode(p, false); break;
+        default:   CmdSetRequest(p); break;
+        }
+        return;
+    }
+    Err(0x20);                                     /* ERR_CMD_UNKNOWN */
+}
+</pre>
+    <p>
+      这套代码里隐藏着几个值得单独强调的设计决策：<strong>（1）所有页相关命令先查 <code>unlocked</code></strong>——CAL_PAG 保护开启时，未解锁的 <code>SET_CAL_PAGE</code> 与写命令同样被拒绝；<strong>（2）<code>SET_CAL_PAGE</code> 在同一条命令里先改 XCP 后改 ECU</strong>，这样 <code>mode=0x03</code> 时 XCP 路径先就位、ECU 路径再原子翻转；<strong>（3）<code>X.blk.on = false</code></strong>——任何页切换都会打断进行中的块传输，因为块里的 MTA 已经指向另一页的数据；<strong>（4）<code>Xcp_NvmDone</code> 只有 <code>ok==true</code> 才发 <code>FD 03</code></strong>，写失败时上位机应通过超时或 <code>FD 04</code> 之类自定义事件感知，绝不能让工具误以为已保存。
+    </p>
+
+    <h2 id="pyxcp">六、上位机：用 pyXCP 写一个“后台改写 + 校验 + 一键切页”脚本</h2>
+    <p>
+      <code>pyXCP</code> 是开源的 Python XCP 主站库，把本章所有命令封装成同名方法。下面脚本实现完整的“无扰动更新”流程：COPY → 只切 XCP → 写 <code>VzcTorqueLim</code> 与 16×16 Map（块传输）→ <code>BUILD_CHECKSUM</code> 校验 → 一帧切 ECU。方法名以所装版本为准，若与你的版本不同请对照 <code>pyxcp.master.Master</code> 的 API。
+    </p>
+<pre>
+# vzc1_cal.py —— 后台改写 + 校验 + 一键切页（教学示例）
+import struct, zlib
+from pyxcp.cmdline import ArgumentParser
+
+SEG0      = 0x80080000
+ADDR_LIM  = 0x80081020           # VzcTorqueLim  float32
+ADDR_MAP  = 0x80081100           # M_PedalTrq    16x16 float32（教学布局）
+
+def build_map():                  # 教学数据：行优先，示例线性斜坡
+    return b"".join(struct.pack("&lt;f", 10.0 + r * 1.0 + c * 0.25)
+                    for r in range(16) for c in range(16))
+
+ap = ArgumentParser(description="VZC-1 online cal demo")
+with ap.run() as x:
+    x.connect()
+    # ① 解锁 CAL_PAG（Seed&amp;Key 由 pyXCP 的 --seed-n-key-dll 或自定义回调完成）
+    # x.cond_unlock("CAL")
+
+    # ② 初始化工作页并只切 XCP
+    x.copyCalPage(0, 0, 0, 1)                 # E4 00 00 00 01
+    x.setCalPage(0x02, 0, 1)                  # EB 02 00 01：只切 XCP→P1（ECU 仍在 P0）
+
+    # ③ 单点改写：65.0f = 00 00 82 42
+    x.setMta(ADDR_LIM)                        # F6 ... 20 10 08 80
+    x.download(struct.pack("&lt;f", 65.0))        # F0 04 00 00 82 42
+    got = x.shortUpload(4, ADDR_LIM)          # F4 04 ... 回读核对
+    assert struct.unpack("&lt;f", bytes(got))[0] == 65.0
+
+    # ④ 16x16 Map 整块下载（库内部按 Master Block Mode 切块）
+    blob = build_map()
+    x.setMta(ADDR_MAP)
+    x.download(blob)                          # F0 FC ... / EF F6 ... 至每块末帧回 FF
+
+    # ⑤ BUILD_CHECKSUM 与本地 CRC-32 对比
+    x.setMta(ADDR_MAP)
+    r = x.buildChecksum(len(blob))            # F3 00 00 00 00 04 00 00
+    local = zlib.crc32(blob) &amp; 0xFFFFFFFF
+    assert r.checksum == local, "写入后校验不一致，禁止切 ECU！"
+
+    # ⑥ 一帧原子切页：ECU→P1
+    x.setCalPage(0x01, 0, 1)                  # EB 01 00 01
+    assert x.getCalPage(0x01, 0) == 1         # EA 01 00 → page=1
+    x.disconnect()
+</pre>
+    <p>
+      脚本里 <code>zlib.crc32</code> 的结果与 XCP 的 <code>XCP_CRC_32</code> 完全一致（均为 IEEE 802.3 反射 CRC-32，init/xor-out 均为 <code>0xFFFFFFFF</code>）。<strong>校验不通过绝不能切 ECU 页</strong>——这是“后台改、校验、再切”三段式的价值所在：切页前还有机会放弃。
+    </p>
+
+    <h2 id="traces">七、三组字节级 Trace（VZC-1 变体 A，Intel，CAN <code>0x7A0</code> → <code>0x7A1</code>）</h2>
+    <p>
+      以下 Trace 均已与参考实现逐帧对拍，前提：已 <code>CONNECT</code>、已 <code>GET_SEED/UNLOCK</code> 解锁 CAL_PAG，Page 0 中 <code>VzcTorqueLim = 50.0f = 00 00 48 42</code>。每行格式为 <code>方向 ID: 数据（含义）</code>。
+    </p>
+    <h3 id="trace1">Trace ①：拷页 → 单点改写 → 回读 → 切回对比</h3>
+<pre>
+TX 7A0: E4 00 00 00 01                 COPY_CAL_PAGE  Seg0.P0 -&gt; Seg0.P1
+RX 7A1: FF
+TX 7A0: EB 02 00 01                    SET_CAL_PAGE   mode=XCP  seg=0 page=1    （只让 XCP 指向 P1）
+RX 7A1: FF
+TX 7A0: EA 02 00                       GET_CAL_PAGE   mode=2(XCP)
+RX 7A1: FF 00 00 01                    XCP 页 = 1
+TX 7A0: F6 00 00 00 20 10 08 80        SET_MTA = 0x80081020
+RX 7A1: FF
+TX 7A0: F0 04 00 00 82 42              DOWNLOAD 4 B = 65.0f（00 00 82 42）
+RX 7A1: FF
+TX 7A0: F4 04 00 00 20 10 08 80        SHORT_UPLOAD 4 B @0x80081020（P1）
+RX 7A1: FF 00 00 82 42                 回读 = 65.0f ✓
+TX 7A0: EB 01 00 01                    SET_CAL_PAGE   mode=ECU  page=1         （ECU 原子启用 65.0）
+RX 7A1: FF
+TX 7A0: EA 01 00                       GET_CAL_PAGE   mode=1(ECU)
+RX 7A1: FF 00 00 01                    ECU 页 = 1 ✓
+TX 7A0: EB 83 00 00                    SET_CAL_PAGE   ALL|XCP|ECU page=0       （整体切回 RP，A/B 对比）
+RX 7A1: FF
+TX 7A0: F4 04 00 00 20 10 08 80        SHORT_UPLOAD  @0x80081020（现在读 P0）
+RX 7A1: FF 00 00 48 42                 = 50.0f ✓  出厂基线完好
+TX 7A0: F0 04 00 00 8C 42              尝试在 P0 直接 DOWNLOAD 70.0f
+RX 7A1: FE 23                          ERR_WRITE_PROTECTED ✓（参考页只读）
+</pre>
+    <p>
+      解读：第 1–2 步完成“拷页并让 XCP 暗中指向 WP”；第 7–8 步用 <code>SHORT_UPLOAD</code> 避免重设 MTA（<code>DOWNLOAD</code> 完成后 MTA 已后移到 <code>0x80081024</code>）；第 9–10 步 ECU 才吃到新值；第 11–15 步展示切回 P0 的 A/B 对比与参考页的只读保护。
+    </p>
+
+    <h3 id="trace2">Trace ②：16×16 Map Block Mode 写入 + CRC-32 + 后台原子切页</h3>
+    <p>
+      设 <code>M_PedalTrq</code> 位于 <code>0x80081100</code>（教学布局假设），共 1024 B。ECU 仍在 P0，XCP 已在 P1（接 Trace ① 的第 2 步状态）。单块 252 B（42 帧）× 4 + 末块 16 B（3 帧）= <strong>5 块 / 171 帧</strong>。
+    </p>
+<pre>
+TX 7A0: F6 00 00 00 00 11 08 80        SET_MTA = 0x80081100
+RX 7A1: FF
+---- Block 1 : 252 B = 0xFC ----
+TX 7A0: F0 FC d0 d1 d2 d3 d4 d5        DOWNLOAD n=252，首帧带 6 B（静默，无应答）
+TX 7A0: EF F6 d6 d7 d8 d9 d10 d11      DOWNLOAD_NEXT remain=246
+TX 7A0: EF F0 ...                      remain=240
+   ...（remain 每帧 −6：234, 228, ... , 12）
+TX 7A0: EF 06 d246 .. d251             remain=6 —— 末帧
+RX 7A1: FF                             块 1 完成（仅此一次应答）
+---- Block 2,3,4 : 各 252 B，MTA 自动后移，不需要重发 SET_MTA ----
+   ...（每块 F0 FC + 41 个 EF，末帧 EF 06，应答 FF）
+---- Block 5 : 16 B = 0x10 ----
+TX 7A0: F0 10 d1008 .. d1013           首帧 6 B
+TX 7A0: EF 0A d1014 .. d1019           remain=10
+TX 7A0: EF 04 d1020 .. d1023 xx xx     remain=4，数据仅 4 B，余 2 B 为填充
+RX 7A1: FF                             全部写入完成
+---- 校验 ----
+TX 7A0: F6 00 00 00 00 11 08 80        SET_MTA 回到 Map 起点
+RX 7A1: FF
+TX 7A0: F3 00 00 00 00 04 00 00        BUILD_CHECKSUM size=0x00000400
+RX 7A1: FF 09 00 00 BC 2D 5E 56        type=0x09(CRC-32)  checksum=0x565E2DBC（小端 BC 2D 5E 56）
+                                       与上位机对同一 1024 B 本地算出的 CRC-32 一致 ✓
+---- 后台原子切页 ----
+TX 7A0: EB 01 00 01                    SET_CAL_PAGE  mode=ECU  page=1
+RX 7A1: FF                             整张 Map 在下个控制周期一次性生效
+</pre>
+    <p>
+      细节：<strong>数据长度不是 6 的倍数时</strong>，末帧只携带 <code>remain</code> 个有效字节，其余填充字节从站忽略；<strong>块之间的 MTA 不需要重设</strong>，因为 <code>DOWNLOAD</code> 家族都会自动后移 MTA；校验值 <code>0x565E2DBC</code> 在 1024 B ≤ <code>XCP_MAX_CHECKSUM_SIZE</code> 时一个 5 ms 周期内就能返回，若数据更大则中间会出现 <code>FD 05</code> 事件包。
+    </p>
+    <h4 id="trace2b">Trace ②′：同一过程中第 20 帧丢失的恢复</h4>
+<pre>
+TX 7A0: F0 FC ...                      Block 1 首帧（rem=246）
+   ... EF F6 .. EF 8A(帧19: remain=0x90→...)
+TX 7A0: EF 84 ...                      帧 21（remain=132）；帧 20（remain=138=0x8A）在总线上丢失
+RX 7A1: FE 29 8A                       从站：期望 remain=0x8A，报告一次；其后帧全部丢弃
+TX 7A0: EF 8A ...                      主站从“remain=0x8A”这一帧起续传
+TX 7A0: EF 84 ... EF 06 ...            继续直到末帧
+RX 7A1: FF                             块完成，无需重发整块
+</pre>
+
+    <h3 id="trace3">Trace ③：FREEZE + STORE 持久化与断电重连校验</h3>
+<pre>
+---- 保存前：P1 中 VzcTorqueLim = 70.0f（00 00 8C 42），ECU 已在 P1 ----
+TX 7A0: F9 01 00 00                    SET_REQUEST STORE_CAL_REQ（未 FREEZE）
+RX 7A1: FE 29                          VZC-1 策略：必须先 FREEZE ✓
+TX 7A0: E6 01 00                       SET_SEGMENT_MODE  FREEZE=1  seg=0
+RX 7A1: FF
+TX 7A0: E5 00 00                       GET_SEGMENT_MODE  seg=0
+RX 7A1: FF 00 01                       mode=0x01  FREEZE 已生效 ✓
+TX 7A0: F9 01 00 00                    SET_REQUEST  mode=0x01(STORE_CAL_REQ)  cfgId=0
+RX 7A1: FF                             已受理（≠ 已写完！）
+ ... Fee/NvM 异步写 DFlash，约十几 ms ...
+RX 7A1: FD 03                          EV_STORE_CAL —— 此刻才允许断电 ✓
+---- 下电再上电 ----
+TX 7A0: FF 00                          CONNECT normal
+RX 7A1: FF 05 00 08 08 00 01 01        RESOURCE=CAL_PAG|DAQ  MAX_CTO=8  MAX_DTO=8
+TX 7A0: FB                             GET_COMM_MODE_INFO
+RX 7A1: FF 00 01 00 2B 01 00 10        MASTER_BLOCK_MODE=1  MAX_BS=43  MIN_ST=1  driver=1.0
+   ...（GET_SEED / UNLOCK 略）
+TX 7A0: EA 01 00                       GET_CAL_PAGE ECU
+RX 7A1: FF 00 00 00                    ECU 上电默认 Page 0（出厂基线）
+TX 7A0: EB 02 00 01                    SET_CAL_PAGE XCP→P1（P1 已由 NvM 恢复，p1Ready=1）
+RX 7A1: FF
+TX 7A0: F4 04 00 00 20 10 08 80        SHORT_UPLOAD @VzcTorqueLim（P1）
+RX 7A1: FF 00 00 8C 42                 = 70.0f ✓ 持久化成功
+TX 7A0: EB 82 00 00                    SET_CAL_PAGE  ALL|XCP  page=0
+RX 7A1: FF
+TX 7A0: F4 04 00 00 20 10 08 80        SHORT_UPLOAD @VzcTorqueLim（P0）
+RX 7A1: FF 00 00 48 42                 = 50.0f ✓ 基线未被污染
+</pre>
+    <p>
+      这组 Trace 展示的核心事实：<strong>持久化的是“工作页”而非“参考页”</strong>——重新上电后 P0 依然是出厂 50.0，P1 才是保存的 70.0，ECU 默认仍从 P0 起跑，需要工具重连后再把 ECU 页切到 P1（或 ECU 的启动策略自己决定恢复到 P1）。批量台架场景应把“重连后校验 + 切页”写成固定脚本，而不是假设 ECU 自己会用 P1。
+    </p>
+
+    <h2 id="lab-l06">八、交互实验室 L06：双页状态机 + MODIFY_BITS 沙盒 + Block 耗时计算器</h2>
+    <section class="v3-stage" aria-label="L06-A 双页切换与一致性状态机">
+      <div class="v3-stage-head">
+        <h3 class="v3-stage-title">L06-A · 演练直接写 Flash、未 Copy 切页、以及“后台改好再切 ECU”的无扰动更新</h3>
+        <span class="v3-stage-badge">双页状态机</span>
+      </div>
+      <div class="v3-controls">
+        <button type="button" class="v3-btn primary" id="l06Copy">1. COPY_CAL_PAGE (P0 → P1)</button>
+        <button type="button" class="v3-btn" id="l06XcpOnly">2a. 仅切 XCP→P1 (后台暗改)</button>
+        <button type="button" class="v3-btn" id="l06SetWP">2b. ECU+XCP 同步→P1</button>
+        <button type="button" class="v3-btn" id="l06SetRP">切回 RP (Page 0)</button>
+        <button type="button" class="v3-btn" id="l06Download">DOWNLOAD (TorqueLimit = 65.0)</button>
+        <button type="button" class="v3-btn" id="l06Freeze">FREEZE + STORE_CAL_REQ</button>
+        <button type="button" class="v3-btn danger" id="l06Reset">下电复位</button>
+      </div>
+      <div class="v3-metrics">
+        <div class="v3-metric"><small>Page 0 (Flash RP)</small><strong id="l06P0Val">50.0 Nm</strong></div>
+        <div class="v3-metric"><small>Page 1 (RAM WP)</small><strong id="l06P1Val">0xFFFF (未初始化)</strong></div>
+        <div class="v3-metric"><small>ECU 生效页 / XCP 读写页</small><strong id="l06Mode">ECU=P0 · XCP=P0</strong></div>
+        <div class="v3-metric"><small>ECU 当前控制扭矩</small><strong id="l06Active">50.0 Nm</strong></div>
+        <div class="v3-metric"><small>NvM 持久化槽</small><strong id="l06Nvm">空（未保存）</strong></div>
+      </div>
+      <div id="l06Verdict" class="v3-verdict">试试标准“无扰动更新”：先点 1 → 2a（仅 XCP 去 P1）→ DOWNLOAD（此时控制环仍稳跑 50.0）→ 再点 2b 一键切到 65.0！</div>
+      <div id="l06Log" class="v3-log" aria-live="polite"></div>
+    </section>
+
+    <section class="v3-stage" aria-label="L06-B MODIFY_BITS 原子位改写计算器">
+      <div class="v3-stage-head">
+        <h3 class="v3-stage-title">L06-B · MODIFY_BITS (0xEC) 原子位运算仿真与请求帧生成</h3>
+        <span class="v3-stage-badge">位运算计算器</span>
+      </div>
+      <div class="v3-controls">
+        <label>原 32-bit 值 A: <input id="mbA" type="text" value="0x000000F5" style="width:115px;"></label>
+        <label>移位 S (0..31): <input id="mbS" type="number" value="2" min="0" max="31" style="width:65px;"></label>
+        <label>与掩码 MA (16b): <input id="mbMa" type="text" value="0xFFFC" style="width:90px;"></label>
+        <label>异或掩码 MX (16b): <input id="mbMx" type="text" value="0x0002" style="width:90px;"></label>
+      </div>
+      <div class="v3-metrics">
+        <div class="v3-metric"><small>改写后新值 A_new</small><strong id="mbNew">-</strong></div>
+        <div class="v3-metric"><small>XCP 请求帧 (Intel LE)</small><strong id="mbFrame">-</strong></div>
+      </div>
+      <div id="mbVerdict" class="v3-verdict">改写输入值实时观察 <code>(A &amp; ~((~MA)&lt;&lt;S)) ^ (MX&lt;&lt;S)</code> 结果。试试表 5-5 的三组数据：规范例 <code>0xFFF0FFFF / 16 / 0xBFFE / 0x0001</code> 与 <code>0xA5A5A5A5 / 4 / 0xFF0F / 0x00C0</code>。</div>
+    </section>
+
+    <section class="v3-stage" aria-label="L06-C Block 传输帧数与耗时计算器">
+      <div class="v3-stage-head">
+        <h3 class="v3-stage-title">L06-C · Block 传输帧数与耗时计算器（Standard vs Master Block）</h3>
+        <span class="v3-stage-badge">耗时计算器</span>
+      </div>
+      <div class="v3-controls">
+        <label>总线预设:
+          <select id="l06cPreset">
+            <option value="can">经典 CAN 8 B（MAX_CTO=8）</option>
+            <option value="fd">CAN-FD 64 B（MAX_CTO=64）</option>
+            <option value="custom">自定义</option>
+          </select>
+        </label>
+        <label>数据量 N (字节): <input id="l06cN" type="number" value="1024" min="1" style="width:90px;"></label>
+        <label>MAX_CTO: <input id="l06cCto" type="number" value="8" min="8" max="255" style="width:70px;"></label>
+        <label>MAX_BS: <input id="l06cBs" type="number" value="43" min="1" max="255" style="width:70px;"></label>
+        <label>主函数周期 T (ms): <input id="l06cT" type="number" value="5" min="0.1" step="0.1" style="width:70px;"></label>
+        <label>Standard 帧开销 (ms): <input id="l06cBusStd" type="number" value="0.37" step="0.01" style="width:70px;"></label>
+        <label>Block 帧开销 (ms): <input id="l06cBusBlk" type="number" value="0.256" step="0.001" style="width:70px;"></label>
+      </div>
+      <div class="v3-metrics">
+        <div class="v3-metric"><small>单帧载荷 PL = MAX_CTO − 2</small><strong id="l06cPl">-</strong></div>
+        <div class="v3-metric"><small>总帧数 ⌈N / PL⌉</small><strong id="l06cFrames">-</strong></div>
+        <div class="v3-metric"><small>单块字节（取整到整帧，≤255）</small><strong id="l06cBlk">-</strong></div>
+        <div class="v3-metric"><small>块数 ⌈N / 单块⌉</small><strong id="l06cBlocks">-</strong></div>
+        <div class="v3-metric"><small>Standard 耗时</small><strong id="l06cStd">-</strong></div>
+        <div class="v3-metric"><small>Block 耗时</small><strong id="l06cBlkT">-</strong></div>
+        <div class="v3-metric"><small>加速比</small><strong id="l06cX">-</strong></div>
+      </div>
+      <div id="l06cVerdict" class="v3-verdict">公式：Standard = 帧数 × (T + 帧开销)；Block = 块数 × T + 帧数 × Block 帧开销。默认值对应表 5-3 第一行（≈918 ms vs ≈69 ms）。</div>
+    </section>
+
+    <h2 id="cal-troubleshoot">九、在线标定故障排障全矩阵</h2>
+    <p>
+      下表汇总现场最常出现的 17 类故障。排障思路统一为：<strong>看 Trace 的错误码 → 判断是“页/权限”“序列/块”“范围/格式”“异步/时序”还是“并发”问题 → 按右栏处理</strong>。
+    </p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <caption>表 5-12 · 故障排障矩阵</caption>
+        <thead><tr><th>#</th><th>现场症状</th><th>Trace 证据</th><th>原因</th><th>处理</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td>改数弹报错，参数退回原值</td><td><code>FE 23</code></td><td>XCP 页是 Page 0（<code>XCP_WRITE_ACCESS=0</code>）</td><td><code>COPY_CAL_PAGE</code> → <code>SET_CAL_PAGE</code> 切 XCP 到 Page 1</td></tr>
+          <tr><td>2</td><td>改单个参数成功，整张 Map 失败</td><td><code>FE 29 &lt;remain&gt;</code></td><td>块内丢帧（Rx FIFO 溢出/总线错误）或 <code>MIN_ST</code> 过小</td><td>按 remain 断点续传；调小 Block 帧数、增大 <code>MIN_ST</code></td></tr>
+          <tr><td>3</td><td>每块都报 <code>FE 29</code></td><td><code>EF</code> 的 Byte1 与期望不符</td><td>主站把 Byte1 当“已发字节”而非“含本帧的剩余字节”</td><td>按 <code>remain = 总长 − 已发（含本帧前）</code> 重写主站</td></tr>
+          <tr><td>4</td><td>块传输后期末帧超时</td><td>末帧发出后无 <code>FF</code></td><td>末帧丢失，从站永远等不到，不会报错</td><td>主站 <code>T1</code> 超时后重发末帧或整块；日志标注“末帧”</td></tr>
+          <tr><td>5</td><td>切页瞬间电机抖动/故障</td><td>刚发完 <code>EB 83 00 01</code> 就故障</td><td>未 COPY，Page 1 全 0/0xFF</td><td>先 <code>E4</code> 再切；从站拦截 <code>FE 26</code></td></tr>
+          <tr><td>6</td><td>STORE 后立刻断电，参数丢失</td><td>只看到 <code>FF</code>，无 <code>FD 03</code></td><td><code>FF</code> 仅代表“受理”，且保持时间 11.5 ms &lt; 写时间 12.9 ms</td><td>必须等 <code>EV_STORE_CAL</code>；脚本里加事件超时</td></tr>
+          <tr><td>7</td><td>所有写命令被拒</td><td><code>FE 25</code></td><td>CAL_PAG 资源未解锁</td><td><code>GET_SEED</code> + <code>UNLOCK</code>，见 x03</td></tr>
+          <tr><td>8</td><td><code>MODIFY_BITS</code> 返回范围错</td><td><code>FE 22</code></td><td>MTA 未 4 字节对齐或 <code>S &gt; 31</code></td><td>先 <code>SET_MTA</code> 到对齐地址；检查移位</td></tr>
+          <tr><td>9</td><td>校验时写命令全部“忙”</td><td><code>FE 10</code></td><td>分片 <code>BUILD_CHECKSUM</code> 进行中，禁写</td><td>等 <code>FF 09</code>；或收到 <code>FD 05</code> 后继续等</td></tr>
+          <tr><td>10</td><td>校验结果与本地不一致</td><td><code>FF 09 ... chk</code> 与 <code>zlib.crc32</code> 不同</td><td>校验了 P0 而写的是 P1；或字节序/算法类型理解错</td><td>确认 <code>chk.page = xcpPage</code>；按 <code>type</code> 选对算法；用表 75 测试向量回归</td></tr>
+          <tr><td>11</td><td><code>BUILD_CHECKSUM</code> 大块被拒</td><td><code>FE 22 01 00 xx xx xx xx</code></td><td><code>size</code> 超出 A2L <code>MAX_BLOCK_SIZE</code> / 段剩余</td><td>按 Byte4~7 的最大值拆分请求</td></tr>
+          <tr><td>12</td><td>CAN 上用 <code>SHORT_DOWNLOAD</code> 失败</td><td><code>FE 22</code></td><td><code>MAX_CTO=8</code> 时头部占满，数据区为 0</td><td>改用 <code>SET_MTA + DOWNLOAD</code>，或升级 CAN-FD</td></tr>
+          <tr><td>13</td><td><code>SET_CAL_PAGE</code> 被拒</td><td><code>FE 27</code></td><td>mode 保留位置位，或 ECU/XCP 都没选</td><td>只用 <code>0x01/0x02/0x03/0x81/0x82/0x83</code></td></tr>
+          <tr><td>14</td><td><code>GET_CAL_PAGE</code> 被拒</td><td><code>EA 03 00</code> → <code>FE 27</code></td><td>mode 只能 1 或 2</td><td>分两次分别查询 ECU 与 XCP</td></tr>
+          <tr><td>15</td><td>Segment 不存在</td><td><code>FE 28</code></td><td>seg ≠ 0（VZC-1 只有 Seg 0），且未用 ALL</td><td>以 <code>GET_PAG_PROCESSOR_INFO</code> 为准</td></tr>
+          <tr><td>16</td><td><code>STORE_CAL_REQ</code> 被拒</td><td><code>F9 01 00 00</code> → <code>FE 29</code></td><td>未先 <code>SET_SEGMENT_MODE(FREEZE)</code></td><td>先 <code>E6 01 00</code>，再 <code>F9</code></td></tr>
+          <tr><td>17</td><td>并发读写互相踩地址</td><td>写入内容落在错误地址</td><td>两个线程共享同一 MTA</td><td>加主站互斥；或改用 <code>SHORT_UPLOAD / SHORT_DOWNLOAD</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="summary">十、本章速记</h2>
+    <ul>
+      <li><strong>写</strong>：<code>SET_MTA</code> → <code>DOWNLOAD</code>（≤6 B）/ <code>DOWNLOAD_NEXT</code>（Block，单块 252 B）/ <code>DOWNLOAD_MAX</code>（7 B 定长）/ <code>SHORT_DOWNLOAD</code>（CAN 不可用）/ <code>MODIFY_BITS</code>（原子位）；</li>
+      <li><strong>验</strong>：<code>BUILD_CHECKSUM</code>（CRC-32 = <code>0x09</code>），大块自动分片并发 <code>FD 05</code>；</li>
+      <li><strong>切</strong>：<code>COPY</code> → <code>SET_CAL_PAGE 0x02</code> 暗改 → 校验 → <code>SET_CAL_PAGE 0x01</code> 原子生效；</li>
+      <li><strong>存</strong>：<code>FREEZE</code> → <code>STORE_CAL_REQ</code> → 等 <code>FD 03</code>；或导出合入基线；</li>
+      <li><strong>数</strong>：1 KB 在 8 B CAN 上是 5 块 / 171 帧，约 69 ms（Standard 918 ms）。</li>
+    </ul>
+
+    <section class="quiz-box" aria-label="第 5 章自测">
+      <h3>第 5 章自测（12 题）</h3>
+      <div class="quiz-q" data-answer="A">
+        <p><strong>1.</strong> VZC-1 变体 A（<code>MAX_CTO=8, MAX_BS=43</code>）写 1024 B 的 <code>M_PedalTrq</code>，Master Block 需要几个块？</p>
+        <label class="quiz-opt"><input type="radio" name="q5_1" value="A"> A. 5 块（4×252 B + 1×16 B）</label>
+        <label class="quiz-opt"><input type="radio" name="q5_1" value="B"> B. 4 块</label>
+        <label class="quiz-opt"><input type="radio" name="q5_1" value="C"> C. 3 块</label>
+        <label class="quiz-opt"><input type="radio" name="q5_1" value="D"> D. 171 块</label>
+        <div class="quiz-exp">单块上限 min(43×6, 255) = 255，按 6 B 取整为 252 B；⌈1024/252⌉ = 5。</div>
+      </div>
+      <div class="quiz-q" data-answer="B">
+        <p><strong>2.</strong> 为什么 <code>MAX_BS=43</code> 却不能一块写 258 B？</p>
+        <label class="quiz-opt"><input type="radio" name="q5_2" value="A"> A. 因为 <code>DOWNLOAD</code> 的 Byte0 只有 7 位</label>
+        <label class="quiz-opt"><input type="radio" name="q5_2" value="B"> B. 因为 <code>DOWNLOAD</code> 的长度域 <code>n</code> 只有 1 字节（≤255）</label>
+        <label class="quiz-opt"><input type="radio" name="q5_2" value="C"> C. 因为 CAN 一帧只能 6 字节</label>
+        <label class="quiz-opt"><input type="radio" name="q5_2" value="D"> D. 因为 <code>MIN_ST</code> 限制</label>
+        <div class="quiz-exp">n 为 uint8，上限 255；再按整帧取整得 252。</div>
+      </div>
+      <div class="quiz-q" data-answer="C">
+        <p><strong>3.</strong> <code>A=0xA5A5A5A5, S=4, MA=0xFF0F, MX=0x00C0</code> 经 <code>MODIFY_BITS</code> 后是？</p>
+        <label class="quiz-opt"><input type="radio" name="q5_3" value="A"> A. <code>0xA5A5A0A5</code></label>
+        <label class="quiz-opt"><input type="radio" name="q5_3" value="B"> B. <code>0xA5A5AEA5</code></label>
+        <label class="quiz-opt"><input type="radio" name="q5_3" value="C"> C. <code>0xA5A5ACA5</code></label>
+        <label class="quiz-opt"><input type="radio" name="q5_3" value="D"> D. <code>0xA5A5A5A5</code>（不变）</label>
+        <div class="quiz-exp">清零掩码 0x0F00，A 变为 0xA5A5A0A5，再异或 MX&lt;&lt;4 = 0x0C00 → 0xA5A5ACA5。</div>
+      </div>
+      <div class="quiz-q" data-answer="D">
+        <p><strong>4.</strong> 关于 <code>GET_CAL_PAGE</code> 的 <code>mode</code> 字节，正确的是？</p>
+        <label class="quiz-opt"><input type="radio" name="q5_4" value="A"> A. 可以是 0x03，一次同时返回 ECU 与 XCP 页</label>
+        <label class="quiz-opt"><input type="radio" name="q5_4" value="B"> B. 可以带 ALL 位 0x80</label>
+        <label class="quiz-opt"><input type="radio" name="q5_4" value="C"> C. 只能是 0</label>
+        <label class="quiz-opt"><input type="radio" name="q5_4" value="D"> D. 只能是 1（ECU）或 2（XCP），其他返回 <code>FE 27</code></label>
+        <div class="quiz-exp">应答只带一个页号，所以一次只能问一个访问对象。</div>
+      </div>
+      <div class="quiz-q" data-answer="A">
+        <p><strong>5.</strong> VZC-1 的 Page 1 <code>PAGE_PROPERTIES = 0x2A</code>，其 <code>bit5:4</code> 为 <code>10b</code>，意思是？</p>
+        <label class="quiz-opt"><input type="radio" name="q5_5" value="A"> A. XCP 可写（与 ECU 同页等条件下），Page 0 的 0x0A 则是不可写</label>
+        <label class="quiz-opt"><input type="radio" name="q5_5" value="B"> B. XCP 禁止读取</label>
+        <label class="quiz-opt"><input type="radio" name="q5_5" value="C"> C. ECU 禁止访问</label>
+        <label class="quiz-opt"><input type="radio" name="q5_5" value="D"> D. 该页被加密</label>
+        <div class="quiz-exp">bit5:4 = XCP_WRITE_ACCESS；0x0A 的该字段为 00，故 Page 0 写保护。</div>
+      </div>
+      <div class="quiz-q" data-answer="B">
+        <p><strong>6.</strong> 从站回复 <code>FE 29 8A</code>，主站应当？</p>
+        <label class="quiz-opt"><input type="radio" name="q5_6" value="A"> A. 重新 <code>CONNECT</code></label>
+        <label class="quiz-opt"><input type="radio" name="q5_6" value="B"> B. 从 <code>remain=0x8A</code> 那一帧起继续发送 <code>DOWNLOAD_NEXT</code></label>
+        <label class="quiz-opt"><input type="radio" name="q5_6" value="C"> C. 重发整个 Map 的第一块</label>
+        <label class="quiz-opt"><input type="radio" name="q5_6" value="D"> D. 切换到 Page 0</label>
+        <div class="quiz-exp">Byte2 给出的是从站期望的剩余字节数，可断点续传。</div>
+      </div>
+      <div class="quiz-q" data-answer="C">
+        <p><strong>7.</strong> 470 μF、13.5 V → 6 V、3 W 负载，保持时间约 11.5 ms，而 1 KB 写入需 12.9 ms。这说明？</p>
+        <label class="quiz-opt"><input type="radio" name="q5_7" value="A"> A. 收到 <code>FF</code> 就可以放心断电</label>
+        <label class="quiz-opt"><input type="radio" name="q5_7" value="B"> B. 应当把电容改小</label>
+        <label class="quiz-opt"><input type="radio" name="q5_7" value="C"> C. 必须等到 <code>EV_STORE_CAL (FD 03)</code> 才可断电</label>
+        <label class="quiz-opt"><input type="radio" name="q5_7" value="D"> D. NvM 写入可以不完成</label>
+        <div class="quiz-exp">保持时间不足以写完，<code>FF</code> 仅表示请求已受理。</div>
+      </div>
+      <div class="quiz-q" data-answer="D">
+        <p><strong>8.</strong> 发送 <code>EB 02 00 01</code> 后，ECU 算法与上位机分别读哪页？</p>
+        <label class="quiz-opt"><input type="radio" name="q5_8" value="A"> A. 都读 Page 1</label>
+        <label class="quiz-opt"><input type="radio" name="q5_8" value="B"> B. 都读 Page 0</label>
+        <label class="quiz-opt"><input type="radio" name="q5_8" value="C"> C. ECU 读 Page 1，XCP 读 Page 0</label>
+        <label class="quiz-opt"><input type="radio" name="q5_8" value="D"> D. ECU 保持原页，只有 XCP 读写指向 Page 1</label>
+        <div class="quiz-exp">mode=0x02 只含 XCP 位，ECU 访问页不变。</div>
+      </div>
+      <div class="quiz-q" data-answer="A">
+        <p><strong>9.</strong> 经典 CAN（<code>MAX_CTO=8</code>）无法使用 <code>SHORT_DOWNLOAD</code> 的原因是？</p>
+        <label class="quiz-opt"><input type="radio" name="q5_9" value="A"> A. 头部（PID+n+rsv+ext+4B 地址）占满 8 B，数据区长度为 0</label>
+        <label class="quiz-opt"><input type="radio" name="q5_9" value="B"> B. 经典 CAN 不支持 32 位地址</label>
+        <label class="quiz-opt"><input type="radio" name="q5_9" value="C"> C. 仅以太网支持该命令</label>
+        <label class="quiz-opt"><input type="radio" name="q5_9" value="D"> D. 需要 Block Mode</label>
+        <div class="quiz-exp">有效载荷上限为 MAX_CTO − 8，等于 0。</div>
+      </div>
+      <div class="quiz-q" data-answer="B">
+        <p><strong>10.</strong> 字节序列 <code>01 02</code> 的 CRC-16-CITT（0x1021，init 0xFFFF）是？</p>
+        <label class="quiz-opt"><input type="radio" name="q5_10" value="A"> A. <code>0x9D50</code></label>
+        <label class="quiz-opt"><input type="radio" name="q5_10" value="B"> B. <code>0x0E7C</code></label>
+        <label class="quiz-opt"><input type="radio" name="q5_10" value="C"> C. <code>0xC76A</code></label>
+        <label class="quiz-opt"><input type="radio" name="q5_10" value="D"> D. <code>0x1800</code></label>
+        <div class="quiz-exp">逐位手算：处理 01 后为 0xF1D1，处理 02 后为 0x0E7C。</div>
+      </div>
+      <div class="quiz-q" data-answer="C">
+        <p><strong>11.</strong> 请求 <code>BUILD_CHECKSUM</code> 的 <code>size</code> 超过段剩余/A2L 块上限，从站应？</p>
+        <label class="quiz-opt"><input type="radio" name="q5_11" value="A"> A. 静默忽略</label>
+        <label class="quiz-opt"><input type="radio" name="q5_11" value="B"> B. 回 <code>FE 29</code></label>
+        <label class="quiz-opt"><input type="radio" name="q5_11" value="C"> C. 回 <code>FE 22</code> 并在 Byte4~7 返回允许的最大块大小</label>
+        <label class="quiz-opt"><input type="radio" name="q5_11" value="D"> D. 直接截断并返回 <code>FF</code></label>
+        <div class="quiz-exp">主站据此把请求拆成多个合法大小的块。</div>
+      </div>
+      <div class="quiz-q" data-answer="D">
+        <p><strong>12.</strong> 在 <code>XCP=Page 0</code> 时 <code>DOWNLOAD</code> 返回 <code>FE 23</code>，最合理的处理是？</p>
+        <label class="quiz-opt"><input type="radio" name="q5_12" value="A"> A. 调大波特率</label>
+        <label class="quiz-opt"><input type="radio" name="q5_12" value="B"> B. 重发 <code>CONNECT</code></label>
+        <label class="quiz-opt"><input type="radio" name="q5_12" value="C"> C. 调用 <code>FREE_DAQ</code></label>
+        <label class="quiz-opt"><input type="radio" name="q5_12" value="D"> D. <code>COPY_CAL_PAGE</code> 后把 XCP 页切到 Page 1 再写</label>
+        <div class="quiz-exp">参考页写保护，需切到 RAM 工作页。</div>
+      </div>
+      <button type="button" class="v3-btn primary" data-quiz-submit>提交批改</button>
+      <div class="v3-verdict" data-quiz-result style="margin-top:10px;">选好 12 题答案后点击提交批改。</div>
+    </section>
+
+    <div class="callout ref" style="margin-top:24px;">
+      <div class="callout-title">本章权威参考来源与边界</div>
+      <div>
+        • <strong>[R1]</strong> <a href="https://www.asam.net/standards/detail/mcd-1-xcp/" target="_blank" rel="noopener">ASAM MCD-1 XCP V1.5.0</a>（§7.5.2 Online Calibration / §7.5.3 Page Switching）<br>
+        • <strong>[R4]</strong> <a href="https://cdn.vector.com/cms/content/application-areas/ecu-calibration/xcp/XCP_Book_V1.5_EN.pdf" target="_blank" rel="noopener">Vector XCP Book V1.5 EN</a>（Calibration &amp; Paging 章节）<br>
+        • 关联命令字典：<a href="x14.html#cmd-SET_MTA">SET_MTA (0xF6)</a> · <a href="x14.html#cmd-DOWNLOAD">DOWNLOAD (0xF0)</a> · <a href="x14.html#cmd-DOWNLOAD_NEXT">DOWNLOAD_NEXT (0xEF)</a> · <a href="x14.html#cmd-DOWNLOAD_MAX">DOWNLOAD_MAX (0xEE)</a> · <a href="x14.html#cmd-SHORT_DOWNLOAD">SHORT_DOWNLOAD (0xED)</a> · <a href="x14.html#cmd-MODIFY_BITS">MODIFY_BITS (0xEC)</a> · <a href="x14.html#cmd-BUILD_CHECKSUM">BUILD_CHECKSUM (0xF3)</a> · <a href="x14.html#cmd-SET_CAL_PAGE">SET_CAL_PAGE (0xEB)</a> · <a href="x14.html#cmd-GET_CAL_PAGE">GET_CAL_PAGE (0xEA)</a> · <a href="x14.html#cmd-COPY_CAL_PAGE">COPY_CAL_PAGE (0xE4)</a> · <a href="x14.html#cmd-SET_SEGMENT_MODE">SET_SEGMENT_MODE (0xE6)</a> · <a href="x14.html#cmd-GET_SEGMENT_MODE">GET_SEGMENT_MODE (0xE5)</a> · <a href="x14.html#cmd-GET_PAGE_INFO">GET_PAGE_INFO (0xE7)</a> · <a href="x14.html#cmd-GET_SEGMENT_INFO">GET_SEGMENT_INFO (0xE8)</a> · <a href="x14.html#cmd-SET_REQUEST">SET_REQUEST (0xF9)</a><br>
+        • 边界声明：本章所有地址、CAN ID、教学数值（<code>0x7A0/0x7A1</code>、<code>0x80080000</code>、<code>VzcTorqueLim</code>、<code>M_PedalTrq</code>）均为 VZC-1 教学对象，不对应任何真实量产工程。
+      </div>
+    </div>
+
+    <div class="pager">
+      <a href="x04.html"><small>← 上一章</small><strong>x04 · 在线测量：Polling vs DAQ vs STIM</strong></a>
+      <a href="x06.html"><small>下一章 →</small><strong>x06 · 硬件 Overlay 原理与实战</strong></a>
+    </div>
+  </main>
+</div>
+
+<script>
+(function () {
+  var st = { p0: 50.0, p1: null, ecu: 0, xcp: 0, freeze: false, nvm: null };
+  var p0El = document.getElementById('l06P0Val');
+  var p1El = document.getElementById('l06P1Val');
+  var modeEl = document.getElementById('l06Mode');
+  var actEl = document.getElementById('l06Active');
+  var nvmEl = document.getElementById('l06Nvm');
+  var vEl = document.getElementById('l06Verdict');
+  var logEl = document.getElementById('l06Log');
+
+  function log(msg) {
+    var d = document.createElement('div');
+    d.textContent = msg;
+    logEl.prepend(d);
+    if (logEl.children.length > 10) logEl.removeChild(logEl.lastChild);
+  }
+  function render() {
+    p0El.textContent = st.p0.toFixed(1) + ' Nm';
+    p1El.textContent = st.p1 === null ? '0xFFFF (未初始化!)' : st.p1.toFixed(1) + ' Nm';
+    modeEl.textContent = 'ECU=P' + st.ecu + ' · XCP=P' + st.xcp;
+    actEl.textContent = st.ecu === 0 ? st.p0.toFixed(1) + ' Nm (RP)' : (st.p1 === null ? '0xFFFF 跑飞!' : st.p1.toFixed(1) + ' Nm (WP)');
+    nvmEl.textContent = st.nvm === null ? '空（未保存）' : st.nvm.toFixed(1) + ' Nm';
+  }
+  document.getElementById('l06Copy').addEventListener('click', function () {
+    st.p1 = st.p0; render();
+    vEl.className = 'v3-verdict';
+    vEl.textContent = '0xFF RES：已把 Page 0 (' + st.p0.toFixed(1) + ' Nm) 完整拷贝到 Page 1 RAM 工作页，现在切页安全！';
+    log('TX: E4 00 00 00 01 (COPY_CAL_PAGE) -> RX: FF');
+  });
+  document.getElementById('l06XcpOnly').addEventListener('click', function () {
+    st.xcp = 1; render();
+    vEl.className = 'v3-verdict';
+    vEl.textContent = '0xFF RES：仅切换 XCP→Page 1（ECU 仍在稳跑 Page 0 = 50.0 Nm）！现在可在后台安全修改多组耦合参数，改完再一键切 ECU！';
+    log('TX: EB 02 00 01 (SET_CAL_PAGE XCP_ONLY -> P1) -> RX: FF');
+  });
+  document.getElementById('l06SetWP').addEventListener('click', function () {
+    if (st.p1 === null) {
+      vEl.className = 'v3-verdict danger';
+      vEl.textContent = '危险警告！未先 COPY_CAL_PAGE 就把 ECU 切到未初始化的 Page 1，控制环读到 0xFFFF 脏数据导致电机飞车！（真实从站会回 FE 26 拒绝）';
+      st.ecu = 1; st.xcp = 1; render();
+    } else {
+      st.ecu = 1; st.xcp = 1; render();
+      vEl.className = 'v3-verdict';
+      vEl.textContent = '0xFF RES：ECU 与 XCP 已同时生效 Working Page (Page 1)，当前控制环输出扭矩限值 = ' + st.p1.toFixed(1) + ' Nm。';
+    }
+    log('TX: EB 03 00 01 (SET_CAL_PAGE ECU|XCP -> P1) -> RX: ' + (st.p1 === null ? 'FF (教学演示：未拦截)' : 'FF'));
+  });
+  document.getElementById('l06SetRP').addEventListener('click', function () {
+    st.ecu = 0; st.xcp = 0; render();
+    vEl.className = 'v3-verdict';
+    vEl.textContent = '0xFF RES：已切回 Reference Page (Page 0)，ECU 瞬间恢复出厂基准 ' + st.p0.toFixed(1) + ' Nm。';
+    log('TX: EB 83 00 00 (SET_CAL_PAGE ALL|ECU|XCP -> P0) -> RX: FF');
+  });
+  document.getElementById('l06Download').addEventListener('click', function () {
+    if (st.xcp === 0) {
+      vEl.className = 'v3-verdict danger';
+      vEl.textContent = 'RX: FE 23 (ERR_WRITE_PROTECTED)！当前 XCP 访问页是 Page 0 (Flash 只读参考页)，禁止 DOWNLOAD！请先切到 Page 1。';
+      log('TX: F0 04 00 00 82 42 (DOWNLOAD 65.0) -> RX: FE 23 ERR_WRITE_PROTECTED');
+      return;
+    }
+    st.p1 = 65.0; render();
+    vEl.className = 'v3-verdict';
+    vEl.textContent = '0xFF RES：已在线将 Page 1 RAM 中的 TorqueLimit 改为 65.0 Nm' + (st.ecu === 1 ? '（ECU 本周期即刻生效！）' : '（写入后台页成功，ECU 仍在运行 50.0 Nm，点 2b 可原子生效）。');
+    log('TX: F0 04 00 00 82 42 (DOWNLOAD 65.0) -> RX: FF');
+  });
+  document.getElementById('l06Freeze').addEventListener('click', function () {
+    if (st.p1 === null) { vEl.className = 'v3-verdict warn'; vEl.textContent = 'Page 1 尚未初始化，无需保存。'; return; }
+    st.freeze = true; st.nvm = st.p1; render();
+    vEl.className = 'v3-verdict';
+    vEl.textContent = '已执行 SET_SEGMENT_MODE(FREEZE=1) + SET_REQUEST(STORE_CAL_REQ)，收到 0xFD 0x03 (EV_STORE_CAL)：' + st.nvm.toFixed(1) + ' Nm 已持久化到 NvM！';
+    log('TX: E6 01 00 -> F9 01 00 00 -> RX: FF -> EV_STORE_CAL (FD 03)');
+  });
+  document.getElementById('l06Reset').addEventListener('click', function () {
+    st.ecu = 0; st.xcp = 0; st.freeze = false; st.p1 = st.nvm; render();
+    vEl.className = st.nvm === null ? 'v3-verdict warn' : 'v3-verdict';
+    vEl.textContent = st.nvm === null
+      ? 'ECU 重新上电！未保存的 Page 1 RAM 修改已丢失；上电默认恢复 Page 0 (50.0 Nm)。'
+      : 'ECU 重新上电！开机从 NvM 恢复出上次固化保存的 ' + st.nvm.toFixed(1) + ' Nm（Page 0 Flash 仍保持出厂 50.0 Nm）。';
+    log('--- POWER CYCLE (ECU RESET) ---');
+  });
+  render();
+
+  function runMb() {
+    var a = (parseInt(document.getElementById('mbA').value, 16) || 0) >>> 0;
+    var s = Math.max(0, Math.min(31, parseInt(document.getElementById('mbS').value, 10) || 0));
+    var ma = (parseInt(document.getElementById('mbMa').value, 16) || 0) & 0xFFFF;
+    var mx = (parseInt(document.getElementById('mbMx').value, 16) || 0) & 0xFFFF;
+    var clrMask = (((~ma) & 0xFFFF) << s) >>> 0;
+    var res = ((a & (~clrMask >>> 0)) ^ ((mx << s) >>> 0)) >>> 0;
+    document.getElementById('mbNew').textContent = '0x' + res.toString(16).toUpperCase().padStart(8, '0');
+    var frame = ['EC', s.toString(16).toUpperCase().padStart(2, '0')]
+      .concat(XcpLabs.toLEBytes(ma, 2)).concat(XcpLabs.toLEBytes(mx, 2));
+    document.getElementById('mbFrame').textContent = frame.join(' ');
+    document.getElementById('mbVerdict').textContent = '清零掩码 (~MA)<<S = 0x' + clrMask.toString(16).toUpperCase().padStart(8, '0') +
+      '，置位/异或掩码 MX<<S = 0x' + ((mx << s) >>> 0).toString(16).toUpperCase().padStart(8, '0') + '。';
+  }
+  ['mbA', 'mbS', 'mbMa', 'mbMx'].forEach(function (id) { document.getElementById(id).addEventListener('input', runMb); });
+  runMb();
+
+  /* L06-C：Block 传输帧数与耗时 */
+  function $(id) { return document.getElementById(id); }
+  function runC() {
+    var n = Math.max(1, parseInt($('l06cN').value, 10) || 1);
+    var cto = Math.max(8, parseInt($('l06cCto').value, 10) || 8);
+    var bs = Math.max(1, parseInt($('l06cBs').value, 10) || 1);
+    var t = Math.max(0.1, parseFloat($('l06cT').value) || 5);
+    var bStd = Math.max(0, parseFloat($('l06cBusStd').value) || 0);
+    var bBlk = Math.max(0, parseFloat($('l06cBusBlk').value) || 0);
+    var pl = cto - 2;
+    var frames = Math.ceil(n / pl);
+    var cap = Math.min(bs * pl, 255);
+    var blkB = Math.floor(cap / pl) * pl;
+    if (blkB < pl) blkB = pl;
+    var blocks = Math.ceil(n / blkB);
+    var tStd = frames * (t + bStd);
+    var tBlk = blocks * t + frames * bBlk;
+    function fmt(ms) { return ms >= 1000 ? (ms / 1000).toFixed(2) + ' s' : ms.toFixed(1) + ' ms'; }
+    $('l06cPl').textContent = pl + ' B';
+    $('l06cFrames').textContent = frames + ' 帧';
+    $('l06cBlk').textContent = blkB + ' B（min(' + bs + '×' + pl + ', 255) = ' + cap + '）';
+    $('l06cBlocks').textContent = blocks + ' 块';
+    $('l06cStd').textContent = fmt(tStd);
+    $('l06cBlkT').textContent = fmt(tBlk);
+    $('l06cX').textContent = '≈ ' + (tStd / tBlk).toFixed(1) + '×';
+    $('l06cVerdict').textContent = 'Standard = ' + frames + ' × (' + t + ' + ' + bStd + ') ≈ ' + fmt(tStd) +
+      '；Block = ' + blocks + ' × ' + t + ' + ' + frames + ' × ' + bBlk + ' ≈ ' + fmt(tBlk) +
+      '。注意：Block 并不减少帧数，只减少“等待应答”的次数。';
+  }
+  $('l06cPreset').addEventListener('change', function () {
+    var v = this.value;
+    if (v === 'can') { $('l06cCto').value = 8; $('l06cBs').value = 43; $('l06cBusStd').value = 0.37; $('l06cBusBlk').value = 0.256; }
+    else if (v === 'fd') { $('l06cCto').value = 64; $('l06cBs').value = 43; $('l06cBusStd').value = 0.48; $('l06cBusBlk').value = 0.46; }
+    runC();
+  });
+  ['l06cN', 'l06cCto', 'l06cBs', 'l06cT', 'l06cBusStd', 'l06cBusBlk'].forEach(function (id) { $(id).addEventListener('input', runC); });
+  runC();
+})();
+</script>
+</body>
+</html>

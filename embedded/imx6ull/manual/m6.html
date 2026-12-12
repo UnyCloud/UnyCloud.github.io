@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>第 06 章 · 从板子上的一个脚，查到 dts 一行 | i.MX6ULL 学习手册</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/doc-compat.css">
+<link rel="stylesheet" href="../assets/mobile.css">
+<link rel="stylesheet" href="../assets/asm.css">
+</head><body style="--acc:#8b7bff">
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+    <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+    <div class="spacer"></div>
+    <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home hide-sm" href="index.html">☰ 手册目录</a>
+  <a class="home" href="../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+  <aside id="sidebar">
+    <div class="vol-h">看懂一份芯片手册 · 8 篇</div>
+    <ol>
+      <li><a href="index.html"><span class="no">⌂</span><span>路口目录<span class="sub">篇目总览与读法</span></span></a></li>
+      <li><a href="m0.html"><span class="no">00</span><span>六份文档，别拿错<span class="sub">Datasheet / RM / AN / 勘误 / 原理图 / dts 各管什么</span></span></a></li>
+      <li><a href="m1.html"><span class="no">01</span><span>拿到手册，先做四件事<span class="sub">建索引、画内存图、找时钟树、贴引脚表</span></span></a></li>
+      <li><a href="m2.html"><span class="no">02</span><span>Datasheet 怎么读：只读五处<span class="sub">订货型号、绝对最大额定、电气特性、引脚定义、封装</span></span></a></li>
+      <li><a href="m3.html"><span class="no">03</span><span>Reference Manual 一章的固定骨架<span class="sub">概述 → 功能 → 外部信号 → 时钟 → 寄存器 → 初始化流程</span></span></a></li>
+      <li><a href="m4.html"><span class="no">04</span><span>寄存器表怎么逐列读<span class="sub">偏移、位域、Reserved、R/W、W1C、复位值</span></span></a></li>
+      <li><a href="m5.html"><span class="no">05</span><span>四个真实例子：从手册到代码<span class="sub">CCM、IOMUXC、UART、GPIO 各走一遍</span></span></a></li>
+      <li><a href="m6.html" class="active"><span class="no">06</span><span>从板子上的一个脚，查到 dts 一行<span class="sub">原理图 → 引脚名 → 复用功能 → 设备树节点</span></span></a></li>
+      <li><a href="m7.html"><span class="no">07</span><span>八个坑，和一张速查<span class="sub">页码对不上、复位值不算、W1C 写 1 才清…</span></span></a></li>
+    </ol>
+    <div class="vol-nav"><a href="../hardware/index.html">硬件入口</a><a href="../juan/index.html">十四卷总览</a></div>
+  </aside>
+  <main class="doc">
+    <div class="doc-kicker">芯片手册研读 · i.MX6ULL <span>·</span> 第 06 章</div>
+    <div class="ch-head">
+      <h1>从板子上的一个脚，查到 dts 一行</h1>
+      <div class="ch-meta"><span class="hot">第 06 章</span><span>约 24 分钟</span><span>★★ 核心</span></div>
+    </div>
+<h2 id="s1">从一根线到一行 dts：五个节点</h2>
+<pre class="asm"><code>原理图网络名 → 球号 → 引脚名 → 功能名 → dts 里的节点与属性
+    UART_RX     A15    GPIO1_IO03   UART1_RX_DATA   &amp;uart1 { pinctrl-... }</code></pre>
+<p>每一步都有具体材料可查，缺一步就会猜：</p>
+<table class="regtbl"><thead><tr><th>步骤</th><th>查什么</th><th>产出</th></tr></thead><tbody><tr><td class="nm">1 网络名</td><td>原理图 PDF，搜网络名</td><td>它连到哪个球</td></tr><tr><td class="nm">2 球号 → 引脚名</td><td>Datasheet 的 ball map</td><td class="nm"><code>GPIO1_IO03</code></td></tr><tr><td class="nm">3 引脚名 → 功能</td><td>RM 的 Signal Multiplexing 表</td><td class="nm"><code>ALT5 = GPIO</code>、<code>ALT0 = UART1_RX_DATA</code></td></tr><tr><td class="nm">4 功能 → 引脚组</td><td>同表，看这个功能属于哪个 <code>pinctrl</code> 组</td><td class="nm"><code>uart1grp</code></td></tr><tr><td class="nm">5 组 → dts</td><td class="nm"><code>dtsi</code> 里 <code>&amp;iomuxc</code> 下的子节点</td><td>一组 <code>fsl,pins</code></td></tr></tbody></table>
+<h2 id="s2">dts 里那行长什么样</h2>
+<pre class="asm"><code>&amp;iomuxc {
+    pinctrl_uart1: uart1grp {
+        fsl,pins = &lt;
+            MX6UL_PAD_UART1_RX_DATA__UART1_RX_DATA  0x1b0b1
+            MX6UL_PAD_UART1_TX_DATA__UART1_TX_DATA  0x1b0b1
+        &gt;;
+    };
+};
+
+&amp;uart1 {
+    pinctrl-names = "default";
+    pinctrl-0 = &lt;&amp;pinctrl_uart1&gt;;
+    status = "okay";
+};</code></pre>
+<p>三个要点：</p>
+<p><b>① 宏的名字就是「引脚 + 功能」的组合。</b> <code>MX6UL_PAD_UART1_RX_DATA__UART1_RX_DATA</code> 拆开读是「引脚 <code>UART1_RX_DATA</code> 复用成功能 <code>UART1_RX_DATA</code>」。宏里第二个 <code>__</code> 之后的部分就是 <code>MUX_MODE</code> 的语义名，编译后变成一个 <code>mux + config</code> 的 32 位数。</p>
+<p><b>② 后面那个十六进制数不是地址，是 <code>PAD_CTL</code> 值。</b> 它编码驱动强度、速率、上下拉。这个值来自「参考板实测 + 数据手册位域」，抄了能用，改了要知道自己在改什么。</p>
+<p><b>③ <code>status = "okay"</code> 才是「打开这个设备」。</b> 很多新手配了半天 pins，忘了改 status（或改错了节点），现象是「设备树里明明写了，驱动却没跑」。</p>
+<h2 id="s3">宏怎么查出来的</h2>
+<p><code>MX6UL_PAD_*</code> 系列宏定义在内核头文件里（形如 <code>arch/arm/boot/dts/imx6ul-pinfunc.h</code>）。它本质是四个数：</p>
+<pre class="asm"><code>&lt;mux_reg  mux_val  config_reg  config_val&gt;</code></pre>
+<p>其中 <code>mux_reg</code> 就是 <code>SW_MUX_CTL_PAD_*</code> 的偏移，<code>mux_val</code> 就是 ALT 号。<b>所以你在手册里查到的「偏移 + ALT 号」，就是内核宏里那两个数。</b> 对不上时，一眼就能看出是「引脚选错」还是「ALT 号选错」。</p>
+<p>查法：直接在内核源码里 grep 引脚名：</p>
+<pre class="asm"><code>grep -rn "UART1_RX_DATA" arch/arm/boot/dts/imx6ul-pinfunc.h</code></pre>
+<h2 id="s4">三个常见断点及现象</h2>
+<table class="regtbl"><thead><tr><th>断在哪</th><th>现象</th></tr></thead><tbody><tr><td class="nm">pins 没配（或组没引用）</td><td>设备能注册，但收发全无；读引脚电平是悬空值</td></tr><tr><td class="nm"><code>status</code> 没开</td><td class="nm"><code>/proc/device-tree</code> 里能看到节点，但驱动不 probe</td></tr><tr><td class="nm">引脚被别的设备抢了（两个节点引用同一个脚）</td><td>后 probe 的那个报 <code>-EBUSY</code>，前一个突然失灵</td></tr></tbody></table>
+<p>第三种最难查，因为两个驱动各自都「看起来对」。排查办法：<code>cat /sys/kernel/debug/pinctrl/*/pinmux-pins</code> 看每个脚归谁。</p>
+<h2 id="s5">用 <code>pinctrl</code> 调试的三个命令</h2>
+<pre class="asm"><code>cat /sys/kernel/debug/pinctrl/&lt;控制器&gt;/pinmux-pins   # 谁占了这个脚
+cat /sys/kernel/debug/pinctrl/&lt;控制器&gt;/pinconf-pins  # 电气配置生效了没
+grep -n "" /proc/device-tree/soc/.../pinctrl-0       # 确认引用链</code></pre>
+<p>第一条给你「归属」，第二条给你「参数」。<b>大多数「引脚配了但不工作」在这两条里就能定位</b>：要么归属不对（被别的设备拿了），要么参数不对（驱动太弱/上拉类型错）。</p>
+<h2 id="s6">一个完整的例子：把一个 LED 接上</h2>
+<ol>
+<li>原理图：<code>LED_RED</code> → 球 <code>A15</code>。</li>
+<li>Datasheet ball map：<code>A15</code> = <code>GPIO1_IO03</code>。</li>
+<li>RM 复用表：<code>GPIO1_IO03</code> 的 ALT5 = <code>GPIO1_IO03</code>（GPIO 功能）。</li>
+<li>内核宏：<code>MX6UL_PAD_GPIO1_IO03__GPIO1_IO03</code>。</li>
+<li>dts：</li>
+</ol>
+<pre class="asm"><code>&amp;iomuxc {
+    pinctrl_led: ledgrp {
+        fsl,pins = &lt; MX6UL_PAD_GPIO1_IO03__GPIO1_IO03 0x10B0 &gt;;
+    };
+};
+
+leds {
+    compatible = "gpio-leds";
+    led-red {
+        gpios = &lt;&amp;gpio1 3 GPIO_ACTIVE_LOW&gt;;
+        pinctrl-0 = &lt;&amp;pinctrl_led&gt;;
+        linux,default-trigger = "heartbeat";
+    };
+};</code></pre>
+<p><code>GPIO_ACTIVE_LOW</code> 表示「拉低才亮」——这来自硬件（LED 阳极接 3.3V、阴极接引脚）。<b>这个极性写反，灯会常亮或常灭</b>，而不是不工作，很容易被误判成「代码没跑」。</p>
+<h2 id="s7">本篇验收</h2>
+<ul>
+<li>能默写「一根线到一行 dts」的五步，并说出每步查什么材料。</li>
+<li>能解释 <code>MX6UL_PAD_A__B</code> 宏的名字含义，以及它编译后是哪四个数。</li>
+<li>能说出 <code>status = "okay"</code> 漏写、pins 漏配、引脚被抢三种情况各自的现象。</li>
+<li>能用 <code>pinmux-pins</code> 判断某个脚归谁。</li>
+<li>能解释 <code>GPIO_ACTIVE_LOW</code> 来自硬件的哪一部分。</li>
+</ul>
+<h2 id="s8">下一篇</h2>
+<p>最后一篇是「坑与速记」：把前面七篇里最容易错的地方压成一页，附一张速查表。真正干活时翻的就是那一页。</p>
+<div class="pager">
+      <a href="m5.html"><span>上一篇</span><b>← 05 四个真实例子：从手册到代码</b></a>
+      <a href="index.html"><span>目录</span><b>篇目总览</b></a>
+      <a class="nx" href="m7.html"><span>下一篇</span><b>07 八个坑，和一张速查 →</b></a>
+    </div>
+  </main>
+</div>
+<script src="../assets/asm-tools.js"></script>
+</body>
+</html>

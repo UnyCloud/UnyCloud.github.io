@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>第 05 章 · 四个真实例子：从手册到代码 | i.MX6ULL 学习手册</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/doc-compat.css">
+<link rel="stylesheet" href="../assets/mobile.css">
+<link rel="stylesheet" href="../assets/asm.css">
+</head><body style="--acc:#8b7bff">
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+    <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+    <div class="spacer"></div>
+    <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home hide-sm" href="index.html">☰ 手册目录</a>
+  <a class="home" href="../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+  <aside id="sidebar">
+    <div class="vol-h">看懂一份芯片手册 · 8 篇</div>
+    <ol>
+      <li><a href="index.html"><span class="no">⌂</span><span>路口目录<span class="sub">篇目总览与读法</span></span></a></li>
+      <li><a href="m0.html"><span class="no">00</span><span>六份文档，别拿错<span class="sub">Datasheet / RM / AN / 勘误 / 原理图 / dts 各管什么</span></span></a></li>
+      <li><a href="m1.html"><span class="no">01</span><span>拿到手册，先做四件事<span class="sub">建索引、画内存图、找时钟树、贴引脚表</span></span></a></li>
+      <li><a href="m2.html"><span class="no">02</span><span>Datasheet 怎么读：只读五处<span class="sub">订货型号、绝对最大额定、电气特性、引脚定义、封装</span></span></a></li>
+      <li><a href="m3.html"><span class="no">03</span><span>Reference Manual 一章的固定骨架<span class="sub">概述 → 功能 → 外部信号 → 时钟 → 寄存器 → 初始化流程</span></span></a></li>
+      <li><a href="m4.html"><span class="no">04</span><span>寄存器表怎么逐列读<span class="sub">偏移、位域、Reserved、R/W、W1C、复位值</span></span></a></li>
+      <li><a href="m5.html" class="active"><span class="no">05</span><span>四个真实例子：从手册到代码<span class="sub">CCM、IOMUXC、UART、GPIO 各走一遍</span></span></a></li>
+      <li><a href="m6.html"><span class="no">06</span><span>从板子上的一个脚，查到 dts 一行<span class="sub">原理图 → 引脚名 → 复用功能 → 设备树节点</span></span></a></li>
+      <li><a href="m7.html"><span class="no">07</span><span>八个坑，和一张速查<span class="sub">页码对不上、复位值不算、W1C 写 1 才清…</span></span></a></li>
+    </ol>
+    <div class="vol-nav"><a href="../hardware/index.html">硬件入口</a><a href="../juan/index.html">十四卷总览</a></div>
+  </aside>
+  <main class="doc">
+    <div class="doc-kicker">芯片手册研读 · i.MX6ULL <span>·</span> 第 05 章</div>
+    <div class="ch-head">
+      <h1>四个真实例子：从手册到代码</h1>
+      <div class="ch-meta"><span class="hot">第 05 章</span><span>约 32 分钟</span><span>★★ 核心</span></div>
+    </div>
+<h2 id="s1">四个例子，四个层次</h2>
+<pre class="asm"><code>CCM     → 模块「有没有电」        （时钟门控）
+IOMUXC  → 引脚「通向哪里」        （复用 + 电气）
+UART    → 模块「怎么工作」        （模式、FIFO、状态）
+GPIO    → 最简单的位操作          （方向、数据、中断）</code></pre>
+<p>每个例子都写清三件事：<b>手册哪一行 → 代码哪一句 → 写错会怎样</b>。地址一律以 RM 的 Memory Map 为准，下面给的是常见取值，换板子/换实例要重查。</p>
+<h2 id="s2">例一：CCM —— 给 GPIO1 开时钟</h2>
+<p>手册：<code>CCM</code> 章的 <code>CCGR1</code> 寄存器，每 2 位管一个模块时钟，<code>00</code> 关、<code>11</code> 开（<code>01</code>/<code>10</code> 通常也视为开，但<b>别用中间值偷懒</b>，语义不明确）。</p>
+<p>代码：</p>
+<pre class="asm"><code>#define CCM_CCGR1  (0x020C4000 + 0x6C)
+
+<span class="c">/* 模块 13 对应 bit[27:26]（以 RM 表为准） */</span>
+u32 v = readl(CCM_CCGR1);
+v &amp;= ~(3u &lt;&lt; 26);
+v |=  (3u &lt;&lt; 26);
+writel(v, CCM_CCGR1);</code></pre>
+<p>写错会怎样：<b>不报错，静默失效</b>。写这个 GPIO 的寄存器读回全 0，且往往「有时又能用」——因为别的驱动已经替这个模块开了时钟。这类 bug 最难查，因为它取决于初始化顺序。</p>
+<p>一句话总结：<b>先清后置，别整写，别用中间值。</b></p>
+<h2 id="s3">例二：IOMUXC —— 把引脚交给 GPIO</h2>
+<p>手册：<code>IOMUXC</code> 章有两张关键表——</p>
+<ul>
+<li><code>SW_MUX_CTL_PAD_*</code>：选功能（<code>MUX_MODE</code>，3 位）。</li>
+<li><code>SW_PAD_CTL_PAD_*</code>：定电气属性（驱动强度、速率、上下拉、开漏等）。</li>
+</ul>
+<p>代码：</p>
+<pre class="asm"><code>#define MUX_GPIO1_IO03   (0x020E0068)<span class="c">   /* SW_MUX_CTL_PAD_GPIO1_IO03 */</span>
+#define PAD_GPIO1_IO03   (0x020E02F4)<span class="c">   /* SW_PAD_CTL_PAD_GPIO1_IO03 */</span>
+
+writel(5, MUX_GPIO1_IO03);<span class="c">      /* ALT5 = GPIO（ALT 号按复用总表） */</span>
+writel(0x10B0, PAD_GPIO1_IO03);<span class="c"> /* 电气配置，参考板上实测/官方取值 */</span></code></pre>
+<p>写错会怎样：</p>
+<ul>
+<li><code>MUX_MODE</code> 写错 → 引脚还连着 UART/I2C，你改 GPIO 寄存器完全无效。</li>
+<li><code>PAD_CTL</code> 不配 → 可能推不动负载（驱动太弱），或输入悬空（没上拉）。</li>
+<li>整写 <code>MUX</code> 寄存器 → 顺手把 <code>SION</code> 等位清掉，输入回读路径失效。</li>
+</ul>
+<p><b>注意 <code>PAD_CTL</code> 的值不是「随便一个数」</b>：它是有位域语义的组合（驱动强度档位、 slew rate 档位、pull 类型）。官方 BSP 与参考板给的 <code>0x10B0</code> 是「已知能跑」的组合，先用它，再按需调。</p>
+<h2 id="s4">例三：UART —— 从「模块端口」到「能收发」</h2>
+<p>手册：UART 章的顺序是 Overview → Block Diagram → Signal Descriptions → Functional（含 FIFO 与错误处理）→ Register → Initialization。</p>
+<p>关键寄存器（偏移以 RM 为准）：<code>URXD</code>（收）、<code>UTXD</code>（发）、<code>UCR1</code>（含 <code>UARTEN</code>）、<code>UCR2</code>（含 <code>SRST</code>、<code>RXEN</code>、<code>TXEN</code>）、<code>USR1</code>/<code>USR2</code>（状态）、<code>UBIR</code>/<code>UBMR</code>（波特率分子分母）。</p>
+<p>正确的初始化顺序（照 Initialization 小节）：</p>
+<pre class="asm"><code><span class="c">/* 1. 关模块 */</span>
+v = readl(UART1 + UCR1); v &amp;= ~1u; writel(v, UART1 + UCR1);
+
+<span class="c">/* 2. 软复位：写 SRST=1，等它自己清 0 */</span>
+writel(1u, UART1 + UCR2);
+while (readl(UART1 + UCR2) &amp; 1u) { }
+
+<span class="c">/* 3. 配波特率（分子/分母） */</span>
+writel(bir, UART1 + UBIR);
+writel(bmr, UART1 + UBMR);
+
+<span class="c">/* 4. 配帧格式、使能收发 */</span>
+v = readl(UART1 + UCR2);
+v |= (1u &lt;&lt; 1) | (1u &lt;&lt; 2);<span class="c">        /* RXEN | TXEN */</span>
+v &amp;= ~(1u &lt;&lt; 8);<span class="c">                   /* 8 位数据、无校验之类，看表 */</span>
+writel(v, UART1 + UCR2);
+
+<span class="c">/* 5. 最后才使能模块 */</span>
+v = readl(UART1 + UCR1); v |= 1u; writel(v, UART1 + UCR1);</code></pre>
+<p>写错会怎样：</p>
+<ul>
+<li><b>先使能再复位</b> → 带着旧 FIFO 数据启动，第一帧全是垃圾。</li>
+<li><b>波特率算错</b> → 收到的全是乱码（不是收不到，是收错）。</li>
+<li><b>没配 MUX</b> → UART 模块里 <code>USR1</code> 显示发送完成，但引脚上什么也没有。</li>
+</ul>
+<h2 id="s5">例四：GPIO —— 最小闭环</h2>
+<p>手册：GPIO 章的寄存器很少，<code>DR</code>（数据）、<code>GDIR</code>（方向）、<code>PSR</code>（引脚状态）、<code>ICR1/2</code>（中断配置）、<code>IMR</code>（中断屏蔽）、<code>ISR</code>（中断状态，多为 W1C）。</p>
+<p>完整闭环：</p>
+<pre class="asm"><code>writel(readl(GPIO1 + GDIR) | (1u &lt;&lt; 3), GPIO1 + GDIR);<span class="c">  /* 输出 */</span>
+writel(readl(GPIO1 + DR)  ^ (1u &lt;&lt; 3), GPIO1 + DR);<span class="c">     /* 翻转 */</span>
+
+<span class="c">/* 读引脚真实电平：读 PSR，不是读 DR */</span>
+v = readl(GPIO1 + PSR) &amp; (1u &lt;&lt; 3);</code></pre>
+<p><b><code>DR</code> 与 <code>PSR</code> 的区别是这块最容易错的地方</b>：<code>DR</code> 是你「想输出什么」，<code>PSR</code> 是「引脚上实际是什么」。输出模式下两者一般一致；输入模式下 <code>DR</code> 无意义，必须读 <code>PSR</code>。用 <code>DR</code> 判断按键，会出现「按键永远读不到」。</p>
+<p>中断部分：<code>ICR1</code> 每两位管一个脚，配「上升沿/下降沿/双边/低电平」；<code>IMR</code> 是屏蔽位；<code>ISR</code> 是 W1C——<b>清中断必须写 1</b>。</p>
+<h2 id="s6">四张手册表 → 四行代码的对照</h2>
+<table class="regtbl"><thead><tr><th>手册里的一行</th><th>代码里的一行</th><th>错一个的后果</th></tr></thead><tbody><tr><td class="nm"><code>CCGR1</code> 的 <code>CG13[27:26]</code></td><td class="nm">`v</td><td>= (3u &lt;&lt; 26)`</td><td>静默失效</td></tr><tr><td class="nm"><code>SW_MUX_CTL_PAD_*</code> 的 <code>MUX_MODE[2:0]</code></td><td class="nm"><code>writel(5, ...)</code></td><td>引脚不通</td></tr><tr><td class="nm"><code>UCR2.SRST</code></td><td class="nm"><code>writel(1, UCR2)</code> 后等清</td><td>首帧乱码</td></tr><tr><td class="nm"><code>ISR</code> 的 <code>W1C</code></td><td class="nm"><code>writel(mask, ISR)</code></td><td>中断反复触发</td></tr></tbody></table>
+<h2 id="s7">本篇验收</h2>
+<ul>
+<li>能解释为什么 CCM 写错是「静默失效」，而 UART 写错是「有状态但乱码」。</li>
+<li>能说出 <code>MUX_MODE</code> 与 <code>PAD_CTL</code> 各自解决什么问题。</li>
+<li>能默写 UART 的五步初始化，并说出每一步跳过的后果。</li>
+<li>能解释 <code>DR</code> 与 <code>PSR</code> 的差别，并说明为什么按键必须读 <code>PSR</code>。</li>
+<li>能说出 GPIO 中断里 <code>ICR/IMR/ISR</code> 各管什么，以及 <code>ISR</code> 的 W1C 特性。</li>
+</ul>
+<h2 id="s8">下一篇</h2>
+<p>四个例子都在「裸机寄存器」层面。06 篇换成 Linux 视角：同样一根线，怎么从原理图查到 <code>dts</code> 里那一行，以及「寄存器地址」为什么会变成 <code>reg = &lt;...&gt;</code>。</p>
+<div class="pager">
+      <a href="m4.html"><span>上一篇</span><b>← 04 寄存器表怎么逐列读</b></a>
+      <a href="index.html"><span>目录</span><b>篇目总览</b></a>
+      <a class="nx" href="m6.html"><span>下一篇</span><b>06 从板子上的一个脚，查到 dts 一行 →</b></a>
+    </div>
+  </main>
+</div>
+<script src="../assets/asm-tools.js"></script>
+</body>
+</html>

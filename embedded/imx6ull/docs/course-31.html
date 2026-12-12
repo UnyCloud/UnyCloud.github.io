@@ -1,0 +1,175 @@
+<!doctype html><html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>调度 · 卷 04 | i.MX6ULL 学习手册</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/viz.css">
+<link rel="stylesheet" href="../assets/iviz.css">
+<link rel="stylesheet" href="../assets/anim2.css">
+<link rel="stylesheet" href="../assets/anim.css">
+<link rel="stylesheet" href="../assets/cpu3.css">
+<link rel="stylesheet" href="../assets/ikit.css">
+<link rel="stylesheet" href="../assets/doc-compat.css">
+<link rel="stylesheet" href="../assets/mobile.css">
+<script src="../assets/readmode.js"></script>
+<script src="../assets/ikit.js" defer></script>
+<script src="../assets/anime.iife.min.js" defer></script>
+<script src="../assets/viz.js" defer></script>
+<script src="../assets/iviz.js" defer></script>
+<script src="../assets/anim2.js" defer></script>
+<script src="../assets/cpu3.js" defer></script>
+<script src="../assets/cpu-cycle.js" defer></script>
+<script src="../assets/catalog.js" defer></script>
+<script src="../assets/sidebar.js" defer></script>
+</head><body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+    <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+    <div class="spacer"></div>
+    <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home hide-sm" href="../juan/j04.html">☰ 本卷目录</a>
+  <a class="home" href="../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+<aside id="sidebar" data-root="../" data-page="docs/course-31.html"></aside>
+<main class="doc">
+  <div class="doc-kicker">卷 04<span>·</span>操作系统<span>·</span>04.05</div>
+  <h1>调度</h1>
+  <p class="lede">只有一个 CPU 核，却有几十个任务想跑。切得太多，切换开销吃掉性能；切得太少，用户感觉卡。调度器就是在这两个极端之间做决策的东西。这一课讲 Linux 的主调度器 CFS——它到底在「公平」什么，以及实时任务为什么能插队。</p>
+  <div class="doc-chips">
+    <span class="hot">★ 一读</span>
+    <span>纯读约 1 小时</span>
+    <span>左侧是本卷目录</span>
+    <span>理论为主 · 实作可跳</span>
+  </div>
+
+<details class="lab-embed" open>
+  <summary><span class="pill">先玩再读</span><span>互动动画：Linux 时间片轮转与 I/O 阻塞调度台</span><span class="tip">随时制造磁盘阻塞、中断唤醒与按键抢占，在甘特时间轴上看清多任务真相</span><a class="open-full" href="../viz/scheduler.html" target="_blank" onclick="event.stopPropagation()">↗ 全屏玩</a></summary>
+  <iframe src="../viz/scheduler.html" loading="lazy" style="height:680px" title="互动动画：Linux 时间片轮转与 I/O 阻塞调度台"></iframe>
+</details>
+
+
+
+
+    
+    
+
+    <div class="viz" data-kind="tree" data-title="CFS 的就绪队列是一棵红黑树" data-sub="最左边那个就是「欠账最多」的，下一个跑它" data-json='{"nodes":[{"n":"vruntime 50","d":"中等","c":"gray","ch":[{"n":"vruntime 30","d":"更「饿」","c":"vi","ch":[{"n":"vruntime 12","d":"最左","c":"gr"},{"n":"vruntime 40","d":"","c":"gray"}]},{"n":"vruntime 80","d":"吃得最饱","c":"or"}]}],"note":"为什么用红黑树：要频繁「取最小」和「插入删除」，红黑树 O(log n)，比堆更平衡。最左节点就是下一个调度的任务——「谁欠的 CPU 时间最多，谁先跑」。"}'></div>
+
+    <div class="card">
+      <h4>这一课要回答的问题</h4>
+      <p>① CFS 的「公平」公平在哪？② vruntime 怎么算？③ nice 值怎么影响权重？④ 实时任务为什么能插队？⑤ 为什么内核也要能被抢占？</p>
+    </div>
+
+    <h2 id="s1">1. 核心思想：按权重分配时间</h2>
+
+    <p>CFS 不用「时间片轮转」，而是记录每个任务的虚拟运行时间 <b>vruntime</b>：</p>
+
+    <pre><code>vruntime += 实际运行时间 × (基准权重 / 本任务权重)
+
+# nice = 0  → 权重 1024（基准），跑 1ms 算 1ms
+# nice = -5 → 权重更大，跑 1ms 只算 0.6ms（更「抗饿」）
+# nice = 10 → 权重更小，跑 1ms 算 2ms（很快欠账）</code></pre>
+
+    <p>调度器总是挑 vruntime 最小的那个跑。于是<b>权重高的任务跑得更频繁、但 vruntime 增长得更慢</b>，最终达到「按权重比例分摊 CPU」的效果。</p>
+
+    <div class="viz" data-kind="bars" data-title="nice 值与权重（近似）" data-sub="每降 1 个 nice，权重约乘 1.25" data-json='{"items":[{"n":"nice -20","v":88761,"c":"rd"},{"n":"nice -5","v":3121,"c":"or"},{"n":"nice 0","v":1024,"c":"cy"},{"n":"nice 5","v":335,"c":"vi"},{"n":"nice 19","v":15,"c":"gr"}],"unit":"权重","max":88761,"note":"权重差距是 6000 倍，但实际 CPU 占比不会差 6000 倍——因为权重只影响「vruntime 增长速度」，实际分配还受唤醒行为与休眠影响。"}'></div>
+
+<h2 id="s2">2. 实时任务：完全另一套规则</h2>
+
+    <table>
+      <thead><tr><th>类</th><th>策略</th><th>特点</th><th>典型用途</th></tr></thead>
+      <tbody>
+        <tr><td>实时</td><td>SCHED_FIFO / SCHED_RR</td><td>优先级 1~99，永远压过普通任务</td><td>电机控制、音频、工业 IO</td></tr>
+        <tr><td>普通</td><td>SCHED_NORMAL（CFS）</td><td>按权重公平分配</td><td>绝大多数进程</td></tr>
+        <tr><td>空闲</td><td>SCHED_IDLE</td><td>只在没别的事时跑</td><td>后台清理</td></tr>
+      </tbody>
+    </table>
+
+    <p><b>实时任务的危险</b>：如果它死循环，普通任务永远得不到 CPU，系统看起来「死机」。所以内核留了 5% 的「给非实时任务的保底」（<code>sched_rt_runtime_us</code>），防止实时任务锁死系统。</p>
+
+    <pre><code>chrt -f 50 ./motor_ctrl       # 以 FIFO 优先级 50 运行
+chrt -p $$                    # 查看当前策略
+taskset -c 0 ./prog           # 绑到 CPU0（单核时无意义，多核有用）
+ionice -c1 -n0 ./io_heavy     # 调整 IO 优先级</code></pre>
+
+<h2 id="s3">3. 抢占：内核也要能被切</h2>
+
+    <p>早期 Linux 内核不可抢占：一个系统调用跑长循环，别的任务只能等。现在（<code>CONFIG_PREEMPT</code>）内核在多数位置可被抢占，这让「桌面响应」明显改善。</p>
+
+    <p>但即使在可抢占内核里，也有「不可抢占区」：持自旋锁、关中断、中断上下文。这些区域必须短——<b>这正是「中断上半部要短」的另一半理由</b>（第 30 课）。</p>
+
+    <h2 id="s4">4. 观察调度行为</h2>
+
+    <pre><code># 每个任务的调度统计
+cat /proc/<pid>/sched
+cat /proc/sched_debug | head -40
+
+# 看唤醒与迁移
+perf stat -e sched:sched_switch,sched:sched_wakeup ./prog
+perf sched record ./prog && perf sched latency
+
+# 实时性抖动测试（工业场景常用）
+cyclictest -m -p 80 -i 1000 -l 10000</code></pre>
+
+    <p><code>cyclictest</code> 测的是「我要求 1ms 后醒来，实际晚了多少」。<b>这个「晚了多少」就是实时系统的核心指标</b>，嵌入式 Linux 上常在几十到几百微秒。</p>
+
+    <h2 id="s5">5. 三条常见误解</h2>
+
+    <div class="viz" data-kind="compare" data-title="关于调度的误解" data-sub="左边是想当然，右边是实际" data-json='{"bad":{"t":"想当然","items":["nice 值决定 CPU 占比的精确百分比","实时任务优先级越高越好","CFS 会给每个任务固定的时间片"]},"good":{"t":"实际","items":["只影响权重比例，实际占比还取决于休眠/唤醒行为","优先级过高会让关键系统线程饿死，导致看门狗复位","没有固定时间片，按 vruntime 动态决定何时切换"]},"note":"第二条在嵌入式里会造成真实事故：把控制线程设成 FIFO 99 且死循环，系统的看门狗喂狗线程拿不到 CPU，板子被复位。"}'></div>
+
+    <h2 id="s6">6. 自测与动手</h2>
+
+    <div class="q"><span class="n">1</span><p>vruntime 增长得快说明什么？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>该任务权重低（nice 高），「欠账」累积快，会更晚被调度。</p>
+    </div></details>
+
+    <div class="q"><span class="n">2</span><p>为什么 CFS 用红黑树而不是链表？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>要频繁取最小、插入、删除，红黑树 O(log n) 且最左节点即最小，链表 O(n) 太慢。</p>
+    </div></details>
+
+    <div class="q"><span class="n">3</span><p>实时任务死循环会怎样？内核怎么防？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>普通任务饿死、系统像死机；内核对 RT 任务限流（默认留约 5% 给非 RT 任务）。</p>
+    </div></details>
+
+    <div class="q"><span class="n">4</span><p>cyclictest 测的是什么？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>期望唤醒时刻与实际唤醒时刻的差值（延迟抖动），是实时性核心指标。</p>
+    </div></details>
+
+    <div class="q"><span class="n">5</span><p>哪些区域不可抢占？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>持自旋锁、关中断、中断上下文、部分原子操作区——所以这些区域必须短。</p>
+    </div></details>
+
+    <div class="steps">
+      <ol>
+        <li>用 <code>nice -n 19</code> 跑一个忙循环，再用 <code>top</code> 看它的 CPU 占比。</li>
+        <li>用 <code>chrt -f 50</code> 跑同样的循环，观察系统响应变差。</li>
+        <li>读 <code>/proc/&lt;pid&gt;/sched</code>，找出 vruntime 与切换次数。</li>
+        <li>在板子上跑 cyclictest，记录最大延迟。</li>
+      </ol>
+    </div>
+
+    <div class="note">
+      <b>下一课预告</b>
+      调度的动作最终落在「换人」上：保存 A 的寄存器、恢复 B 的寄存器、换栈、换页表。第 32 课讲上下文切换的那五行汇编。
+    </div>
+
+  
+    <div class="iviz" data-kind="switch" data-iviz="1" data-json='{"title":"三种调度策略，取舍完全不同","hint":"切换策略","note":"CFS 追求公平（按权重分时间），实时策略追求确定性（必须在期限内跑完）。普通进程用 CFS，音频、电机控制才需要实时。","views":[{"b":"CFS 公平调度","items":[{"t":"按 vruntime 排队","d":"谁累计运行时间最少谁先跑。权重来自 nice 值，nice 每降 1，权重约乘 1.25。"},{"t":"没有固定时间片","d":"时间片是从权重和目标延迟算出来的动态值，不是常数。"}]},{"b":"SCHED_FIFO 实时","items":[{"t":"同优先级先到先跑，跑到底","d":"不主动让出就一直占着 CPU。写错一个死循环，整机就可能卡死。"}]},{"b":"SCHED_RR 实时轮转","items":[{"t":"同优先级按固定时间片轮转","d":"比 FIFO 温和一点，但依然压过所有普通进程。"}]}]}'></div>
+  
+
+<nav class="pager">
+  <a href="course-30.html"><span>← 上一篇</span><b>中断</b></a>
+  <a class="nx" href="course-32.html"><span>下一篇 →</span><b>上下文切换</b></a>
+</nav>
+<footer class="doc-foot">本篇属于《i.MX6ULL · 从比特到产品》十四卷主线，共 113 篇。左侧是本卷篇目；「动手 / 实作」段落默认折叠，右下角可一键展开。</footer>
+</main>
+</div>
+</body></html>

@@ -1,0 +1,37 @@
+@startuml
+!include _style.puml
+title 图 5-1 · VZC-1 后台无扰动切页与 Freeze 落盘时序
+
+actor "Master\n(CANape/pyXCP)" as M
+participant "XCP Slave\n(PAG / CalAdapter)" as XCP
+database "Storage\n(PFlash/EMEM/NvM)" as MEM
+
+== 1. 查页并初始化工作页 ==
+M -> XCP : EA 01 00 (GET_CAL_PAGE ECU, S0) -> FF 00 00 00 (P0)
+M -> XCP : E4 00 00 00 01 (COPY_CAL_PAGE S0/P0->P1)
+XCP -> MEM : memcpy 64KB: PFlash(0xA0080000)->EMEM(0xB9000000)
+XCP --> M : FF (P1 数据就绪)
+
+== 2. 后台暗改（ECU 稳跑 P0，XCP 改 P1） ==
+M -> XCP : EB 02 00 01 (SET_CAL_PAGE XCP->P1)
+XCP --> M : FF (仅 XCP=P1，ECU 仍锁定 P0)
+M -> XCP : F6 00 00 00 20 10 08 80 (SET_MTA 0x80081020)
+XCP --> M : FF
+M -> XCP : F0 04 00 00 82 42 (DOWNLOAD 65.0f)
+XCP -> MEM : 写 EMEM 0xB9001020=65.0f (PFlash 仍 50.0f)
+XCP --> M : FF (MTA+=4，ECU 控制环仍跑 50.0f)
+
+== 3. 单帧原子切页生效 ==
+M -> XCP : EB 01 00 01 (SET_CAL_PAGE ECU->P1)
+XCP -> MEM : 激活硬件重映射 (如 SCU_OVCCON)，ECU 瞬时切至 P1
+XCP --> M : FF
+
+== 4. 冻结标记 + 异步落盘 NvM ==
+M -> XCP : E6 01 00 (SET_SEGMENT_MODE FREEZE=1)
+XCP --> M : FF
+M -> XCP : F9 01 00 00 (SET_REQUEST STORE_CAL_REQ)
+XCP -> MEM : 触发后台 NvM_WriteBlock (DFlash 异步写)
+XCP --> M : FF (仅已受理，切勿立刻断电!)
+MEM --> XCP : NvM 写盘完成回调 (数十~数百 ms 后)
+XCP --> M : FD 03 (EV_STORE_CAL: 已落盘，此时可安全断电)
+@enduml

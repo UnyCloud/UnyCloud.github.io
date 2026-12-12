@@ -1,0 +1,1268 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta name="robots" content="noindex, nofollow">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>x02 · 数据包格式与通信模式 | XCP 从零到大神</title>
+  <link rel="stylesheet" href="assets/xcp.css">
+  <script src="assets/xcp-stage.js"></script>
+  <script src="assets/xcp-labs.js"></script>
+  <script src="assets/xcp-nav.js" defer></script>
+</head>
+<body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+  <div class="brand"><span class="dot"></span>XCP 从零到大神</div>
+  <div class="spacer"></div>
+  <button type="button" class="top-btn" data-open-search>🔍 搜索 (/)</button>
+  <label for="navChk" class="nav-btn">☰ 目录</label>
+  <a class="top-btn" href="index.html">⌂ 总目录</a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+  <aside id="sidebar" aria-label="XCP 教程目录">
+    <div class="vol-h">XCP 从零到大神 · 15 章</div>
+    <ol>
+      <li><a href="index.html"><span class="no">目录</span><span>全书总目录与学习路线</span></a></li>
+      <li><a href="x00.html"><span class="no">x00</span><span>XCP 是什么：3 分钟直觉入门</span></a></li>
+      <li><a href="x01.html"><span class="no">x01</span><span>汽车标定与测量全景</span></a></li>
+      <li><a href="x02.html" class="active" aria-current="page"><span class="no">x02</span><span>XCP 协议基石与报文帧解剖</span></a></li>
+      <li><a href="x03.html"><span class="no">x03</span><span>主从握手、连接与保护解锁</span></a></li>
+      <li><a href="x04.html"><span class="no">x04</span><span>在线测量：Polling vs DAQ vs STIM</span></a></li>
+      <li><a href="x05.html"><span class="no">x05</span><span>在线标定与页切换 CAL / PAG</span></a></li>
+      <li><a href="x06.html"><span class="no">x06</span><span>硬件 Overlay 原理与实战</span></a></li>
+      <li><a href="x07.html"><span class="no">x07</span><span>ECU 刷写 PGM 与内存布局</span></a></li>
+      <li><a href="x08.html"><span class="no">x08</span><span>A2L 描述文件深度解析</span></a></li>
+      <li><a href="x09.html"><span class="no">x09</span><span>传输层详解：CAN/CAN-FD 与以太网</span></a></li>
+      <li><a href="x10.html"><span class="no">x10</span><span>AUTOSAR BSW 中的 XCP 栈</span></a></li>
+      <li><a href="x11.html"><span class="no">x11</span><span>上位机实战：CANape 与自建客户端</span></a></li>
+      <li><a href="x12.html"><span class="no">x12</span><span>高频踩坑、故障诊断与量产边界</span></a></li>
+      <li><a href="x13.html"><span class="no">x13</span><span>参考资料与官网索引</span></a></li>
+      <li><a href="x14.html"><span class="no">x14</span><span>XCP 命令大字典（全 62 条）</span></a></li>
+    </ol>
+  </aside>
+  <main class="doc">
+    <div class="doc-kicker">x02 · 协议底座</div>
+    <h1>数据包格式与 <em>通信模式</em></h1>
+    <div class="doc-meta">
+      <span class="meta-pill">先修：x01</span>
+      <span class="meta-pill">依据：ASAM MCD-1 XCP §6~§7 [R1]</span>
+      <span class="meta-pill">含交互实验 L03 / L03-B + 12 题自测</span>
+    </div>
+    <p class="lede">
+      打开 CANoe / CANape 的 Trace 窗口，满屏都是 <code>FF 1D 00 08 08 00 01 01</code>、<code>F6 00 00 00 20 10 08 80</code>、<code>FE 25</code>。读完这一章，你应当具备三项“肉眼解码”能力：一眼分清任何一帧是谁发的、属于哪一类包；按字节序与地址粒度（AG）把每个字段手算出来；并能用吞吐公式判断 Standard / Block / Interleaved 哪一种节奏最适合手头的总线。本章所有示例统一使用虚构控制器 <strong>VZC-1</strong>：REQ <code>0x7A0</code> / RES <code>0x7A1</code>，标定地址 <code>0x80081020</code>。
+    </p>
+
+    <h2 id="master-slave">主从架构与多连接隔离</h2>
+    <p>
+      XCP 严格采用 <strong>单主多从（Single-Master / Multi-Slave）</strong> 的逻辑点对点模型：一个逻辑连接里只有一个 Master（上位机）和一个 Slave（ECU 内的 XCP 驱动）。Master 永远是“发起方”，Slave 只在两种情况下开口：回应命令，或者按已配置的事件主动推送数据与通知。如果多个工具想同时连同一个 ECU，答案是配置<strong>多个相互独立的 XCP 连接通道</strong>。例如 VZC-1：
+    </p>
+    <ul>
+      <li><strong>连接 0（主标定口）</strong>：REQ <code>0x7A0</code> / RES <code>0x7A1</code>，给 CANape 在线调参、录波形；</li>
+      <li><strong>连接 1（第二测量口）</strong>：REQ <code>0x7B0</code> / RES <code>0x7B1</code>，给另一台数采设备抓测量信号，各自拥有独立的 <a href="x14.html#cmd-CONNECT"><code>CONNECT</code></a> 会话与状态机。</li>
+    </ul>
+    <p>
+      请记住一条贯穿全章的结论：<strong>XCP 的“协议包（XCP Packet）”与总线无关，总线只负责把它装进“传输帧”里</strong>。理解了这一点，换 CAN、CAN-FD、UDP、TCP、FlexRay，变的只是包头与包尾。
+    </p>
+
+    <h2 id="frame-model">XCP 帧模型：Transport Header + XCP Packet + Transport Tail</h2>
+    <p>
+      线上每一帧可以拆成三层套娃，协议规范称之为 <strong>XCP Frame</strong> [R1 §7.1]：
+    </p>
+    <figure class="puml-fig">
+      <div class="fig-head">
+        <span>图 2-1 · XCP Frame 分层与 CTO / DTO 包内字段布局</span>
+        <span>diagrams/x02_packet_cto_dto_layout.svg</span>
+      </div>
+      <div class="fig-scroll">
+        <img src="diagrams/x02_packet_cto_dto_layout.svg" alt="XCP Frame 与 CTO、DTO 字段布局图">
+      </div>
+      <figcaption>外层是传输层头/尾（总线相关），中间是 XCP Packet（协议相关），其内部 CTO 为“PID + 参数”，DTO 为“Identification Field + 可选 Timestamp + Data”。</figcaption>
+    </figure>
+    <ol>
+      <li><strong>Transport Header（传输层头）</strong>：CAN / CAN-FD 没有，因为 CAN ID 就是寻址、DLC 就是长度；Ethernet 必须有 4 字节；FlexRay 有自己的头。</li>
+      <li><strong>XCP Packet（协议正文）</strong>：CTO = <code>PID</code> + 命令参数/响应数据；DTO = <code>Identification Field</code>（含 PID）+ 可选时间戳 + 数据区。</li>
+      <li><strong>Transport Tail（传输层尾）</strong>：CAN-FD 的 DLC 对齐填充（Padding）、部分总线的校验字节。</li>
+    </ol>
+
+    <h3 id="frame-per-bus">各传输层的帧封装一览</h3>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>传输层</th><th>Transport Header</th><th>Transport Tail</th><th>XCP Packet 上限</th><th>寻址与长度由谁给出</th></tr></thead>
+        <tbody>
+          <tr><td>Classic CAN</td><td>无</td><td>无（DLC 可强制补满）</td><td><code>MAX_CTO</code> = <code>MAX_DTO</code> ≤ 8</td><td>CAN ID 寻址，DLC 给长度</td></tr>
+          <tr><td>CAN-FD</td><td>无</td><td>DLC 填充（9~12→12、13~16→16、17~20→20、21~24→24、25~32→32、33~48→48、49~64→64）</td><td>≤ 64</td><td>CAN ID + DLC；Padding 内容 Slave 忽略</td></tr>
+          <tr><td>Ethernet UDP / TCP</td><td><code>LEN</code>(2B) + <code>CTR</code>(2B)，共 4B，均为 Intel 小端</td><td>无</td><td>受以太网 MTU 限制，VZC-1 取 252</td><td>头内 LEN 给出包长；同一数据报可拼接多个“头+包”</td></tr>
+          <tr><td>FlexRay</td><td>有（含节点地址等字段，详见 [x09](x09.html)）</td><td>槽位尾部填充</td><td>≤ 静态槽负载</td><td>CMD、RES、DAQ、STIM 分布在不同 Slot / Buffer</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 id="frame-can">Classic CAN：最薄的一层</h3>
+    <p>
+      经典 CAN 上 XCP 包就是 CAN 数据域本身，一帧最多 8 字节。<code>CONNECT</code> 响应里的 <code>MAX_CTO</code> 与 <code>MAX_DTO</code> 都不会超过 8。VZC-1 的 Master → Slave 帧用 <code>0x7A0</code>，Slave → Master 的 RES / ERR / EV / SERV / DAQ 共用 <code>0x7A1</code>（亦可给 DAQ 单独分配 ID），因此<strong>同一个 CAN ID 上必须靠 PID 区分包类型</strong>。如果 A2L / 配置里勾选了 <code>MAX_DLC_REQUIRED</code>，命令帧的 DLC 必须固定为 8，短命令（如 <code>FF 00</code>）需补 0 到 8 字节；否则 Slave 可以按实际 DLC 解析。
+    </p>
+
+    <h3 id="frame-canfd">CAN-FD：Padding 的规则与代价</h3>
+    <p>
+      CAN-FD 的 DLC 在 8 字节之后只取离散值 <code>12/16/20/24/32/48/64</code>。比如一个 10 字节的 XCP 包不能用 10 字节的帧发，必须补到 DLC=12，多出的 2 字节就是 Transport Tail，填充值通常取 <code>0xAA</code>（任意值都行，Slave 按 PID 与命令格式解析，<strong>不得依赖填充内容</strong>）。上位机在 CAN-FD 上算有效载荷占比时，千万别忘了这部分。
+    </p>
+
+    <h3 id="frame-eth">Ethernet：4 字节头与多包拼接</h3>
+    <p>
+      以太网（UDP 或 TCP）的头固定 4 字节：
+    </p>
+<pre><code>Offset  0     1     2     3     4 ...
+        [LEN lo][LEN hi][CTR lo][CTR hi][ XCP Packet (LEN 字节) ]
+         └─ 仅统计 XCP Packet 字节数，不含 4B 头 ─┘
+         CTR：发送方每发一个包自增 1（Master、Slave 各自独立计数），用于检测丢包/乱序</code></pre>
+    <ul>
+      <li><strong>LEN</strong> 是 XCP Packet 的字节数，<strong>不含</strong>这 4 字节头本身；比如 <code>SET_MTA</code> 的 LEN 为 <code>08 00</code>；</li>
+      <li><strong>CTR</strong> 由发送方自增，接收方据此发现丢包；UDP 上的丢包会被 <code>t1</code> 超时与重发兜底，TCP 上则用来做流式重新分帧的校验；</li>
+      <li>头里的 <code>LEN/CTR</code> 总是 Intel 小端，<strong>与 CONNECT 里宣告的 XCP 包字节序无关</strong>，这是不少自建客户端第一次接以太网时的坑；</li>
+      <li><strong>多包拼接</strong>：一个 UDP 数据报可以首尾相接装下多个“头+包”，接收方循环取 LEN 逐包解析；TCP 是字节流，更必须按 LEN 重新分帧。拼接可显著减少小包的 IP/UDP 开销，但 Slave 必须保证拼接内的命令顺序性。</li>
+    </ul>
+
+    <h3 id="frame-flexray">FlexRay 简述</h3>
+    <p>
+      FlexRay 是时间触发总线，XCP on FlexRay 同样遵循“头 + 包 + 尾”，但它把 CMD、RES、DAQ、STIM 分配到不同的 Slot 与 Buffer 里，由配置而不是 PID 的方向规则隔开；包头带 XCP 节点地址等字段，尾部按槽位长度补齐。这套模型在量产座舱中少见，章节 <a href="x09.html">x09 传输层详解</a> 再展开，本章只要知道“它也是三段式”即可。
+    </p>
+
+    <h2 id="cto-vs-dto">两大报文家族：CTO 与 DTO</h2>
+    <p>XCP 把所有数据包分成两大类，分工极其干净：</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>家族</th><th>全称</th><th>方向</th><th>职责与性格</th><th>典型代表</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><strong>CTO</strong></td>
+            <td>Command Transfer Object（命令传输对象）</td>
+            <td>双向</td>
+            <td><strong>控制通道</strong>：一问一答为主，低频、严谨、讲顺序，最大长度受 <code>MAX_CTO</code> 限制</td>
+            <td><code>CMD</code>、<code>RES</code>、<code>ERR</code>、<code>EV</code>、<code>SERV</code></td>
+          </tr>
+          <tr>
+            <td><strong>DTO</strong></td>
+            <td>Data Transfer Object（数据传输对象）</td>
+            <td>双向</td>
+            <td><strong>高速数据通道</strong>：无握手应答、纯流式推送，最大长度受 <code>MAX_DTO</code> 限制</td>
+            <td><code>DAQ</code>（Slave 定时推测量）、<code>STIM</code>（Master 注入激励）</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      CTO 里还有一个设计细节：<strong>RES / ERR / EV / SERV 全是 Slave → Master</strong>，而 Master → Slave 的 CTO 只有 CMD 一种。DTO 方向则两边都有：Slave→Master 为 DAQ，Master→Slave 为 STIM（后者在 <a href="x04.html">x04</a> 展开）。
+    </p>
+
+    <h2 id="pid-map">生死分界线：PID 编码全图</h2>
+    <p>
+      每个 XCP 包的第 0 个字节（或 Ethernet 头之后第一个字节）就是 <strong>PID（Packet Identifier）</strong>。只看这 1 个字节，再加上<strong>通信方向</strong>，包的身份立刻确定 [R1 §7.1.5]。注意旧版资料常见的笔误：DAQ 的 PID 范围是 <code>0x00..0xFB</code>，不是 <code>0xBB</code>。
+    </p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>方向</th><th>PID 范围</th><th>包类型</th><th>含义</th></tr></thead>
+        <tbody>
+          <tr><td>Master → Slave</td><td><code>0x00 .. 0xBF</code></td><td><strong>STIM DTO</strong></td><td>同步激励数据（绝对 ODT 编号，或相对 ODT + DAQ 号）</td></tr>
+          <tr><td>Master → Slave</td><td><code>0xC0 .. 0xFF</code></td><td><strong>CMD CTO</strong></td><td>命令码；<code>0xC0</code> 为扩展命令前缀（带子命令），<code>0xFF</code> 是 <code>CONNECT</code></td></tr>
+          <tr><td>Slave → Master</td><td><code>0x00 .. 0xFB</code></td><td><strong>DAQ DTO</strong></td><td>同步采集数据，绝对 ODT 模式下最多 252 个 PID</td></tr>
+          <tr><td>Slave → Master</td><td><code>0xFC</code></td><td><strong>SERV CTO</strong></td><td>服务请求：<code>0x00 SERV_RESET</code>、<code>0x01 SERV_TEXT</code></td></tr>
+          <tr><td>Slave → Master</td><td><code>0xFD</code></td><td><strong>EV CTO</strong></td><td>异步事件：<code>0x00..0x0C</code> 为 V1.3 定义，<code>0x0D/0x0E</code> 保留，<code>0xFE</code> = <code>EV_USER</code>，<code>0xFF</code> = <code>EV_TRANSPORT</code></td></tr>
+          <tr><td>Slave → Master</td><td><code>0xFE</code></td><td><strong>ERR CTO</strong></td><td>负响应，Byte1 为错误码（<code>0x00</code> 专用于 <code>ERR_CMD_SYNCH</code>）</td></tr>
+          <tr><td>Slave → Master</td><td><code>0xFF</code></td><td><strong>RES CTO</strong></td><td>命令正响应，表示上一条 CMD 执行成功</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 id="direction-rule">方向区分规则：同一个字节，两种含义</h3>
+    <p>
+      因为方向不同，同一个字节值含义截然不同。把它画成速记表，抓包时一眼识别：
+    </p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>首字节</th><th>Master → Slave</th><th>Slave → Master</th></tr></thead>
+        <tbody>
+          <tr><td><code>0xFF</code></td><td><a href="x14.html#cmd-CONNECT"><code>CONNECT</code></a></td><td><strong>RES</strong>（正响应）</td></tr>
+          <tr><td><code>0xFE</code></td><td><a href="x14.html#cmd-DISCONNECT"><code>DISCONNECT</code></a></td><td><strong>ERR</strong>（负响应）</td></tr>
+          <tr><td><code>0xFD</code></td><td><a href="x14.html#cmd-GET_STATUS"><code>GET_STATUS</code></a></td><td><strong>EV</strong>（事件）</td></tr>
+          <tr><td><code>0xFC</code></td><td><a href="x14.html#cmd-SYNCH"><code>SYNCH</code></a></td><td><strong>SERV</strong>（服务请求）</td></tr>
+          <tr><td><code>0x00..0xBF</code></td><td>STIM DTO</td><td>DAQ DTO（<code>0x00..0xFB</code>）</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      这也是为什么在 CAN 上<strong>绝不能</strong>把 REQ 与 RES 设成同一个 CAN ID：没有方向，<code>FE</code> 究竟是“断开”还是“错误”无从区分。以太网同理，通过源/目的端口区分。
+    </p>
+
+    <h3 id="cmd-quick">CMD PID 速查（高频 30 条）</h3>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>PID</th><th>命令</th><th>PID</th><th>命令</th><th>PID</th><th>命令</th></tr></thead>
+        <tbody>
+          <tr><td><code>FF</code></td><td><a href="x14.html#cmd-CONNECT">CONNECT</a></td><td><code>F5</code></td><td><a href="x14.html#cmd-UPLOAD">UPLOAD</a></td><td><code>E2</code></td><td><a href="x14.html#cmd-SET_DAQ_PTR">SET_DAQ_PTR</a></td></tr>
+          <tr><td><code>FE</code></td><td><a href="x14.html#cmd-DISCONNECT">DISCONNECT</a></td><td><code>F4</code></td><td><a href="x14.html#cmd-SHORT_UPLOAD">SHORT_UPLOAD</a></td><td><code>E1</code></td><td><a href="x14.html#cmd-WRITE_DAQ">WRITE_DAQ</a></td></tr>
+          <tr><td><code>FD</code></td><td><a href="x14.html#cmd-GET_STATUS">GET_STATUS</a></td><td><code>F3</code></td><td><a href="x14.html#cmd-BUILD_CHECKSUM">BUILD_CHECKSUM</a></td><td><code>E0</code></td><td><a href="x14.html#cmd-SET_DAQ_LIST_MODE">SET_DAQ_LIST_MODE</a></td></tr>
+          <tr><td><code>FC</code></td><td><a href="x14.html#cmd-SYNCH">SYNCH</a></td><td><code>F0</code></td><td><a href="x14.html#cmd-DOWNLOAD">DOWNLOAD</a></td><td><code>DE</code></td><td><a href="x14.html#cmd-START_STOP_DAQ_LIST">START_STOP_DAQ_LIST</a></td></tr>
+          <tr><td><code>FB</code></td><td><a href="x14.html#cmd-GET_COMM_MODE_INFO">GET_COMM_MODE_INFO</a></td><td><code>EF</code></td><td><a href="x14.html#cmd-DOWNLOAD_NEXT">DOWNLOAD_NEXT</a></td><td><code>DD</code></td><td><a href="x14.html#cmd-START_STOP_SYNCH">START_STOP_SYNCH</a></td></tr>
+          <tr><td><code>FA</code></td><td><a href="x14.html#cmd-GET_ID">GET_ID</a></td><td><code>EE</code></td><td><a href="x14.html#cmd-DOWNLOAD_MAX">DOWNLOAD_MAX</a></td><td><code>DC</code></td><td><a href="x14.html#cmd-GET_DAQ_CLOCK">GET_DAQ_CLOCK</a></td></tr>
+          <tr><td><code>F9</code></td><td><a href="x14.html#cmd-SET_REQUEST">SET_REQUEST</a></td><td><code>ED</code></td><td><a href="x14.html#cmd-SHORT_DOWNLOAD">SHORT_DOWNLOAD</a></td><td><code>D5</code></td><td><a href="x14.html#cmd-ALLOC_DAQ">ALLOC_DAQ</a></td></tr>
+          <tr><td><code>F8</code></td><td><a href="x14.html#cmd-GET_SEED">GET_SEED</a></td><td><code>EC</code></td><td><a href="x14.html#cmd-MODIFY_BITS">MODIFY_BITS</a></td><td><code>D2</code></td><td><a href="x14.html#cmd-PROGRAM_START">PROGRAM_START</a></td></tr>
+          <tr><td><code>F7</code></td><td><a href="x14.html#cmd-UNLOCK">UNLOCK</a></td><td><code>EB</code></td><td><a href="x14.html#cmd-SET_CAL_PAGE">SET_CAL_PAGE</a></td><td><code>D0</code></td><td><a href="x14.html#cmd-PROGRAM">PROGRAM</a></td></tr>
+          <tr><td><code>F6</code></td><td><a href="x14.html#cmd-SET_MTA">SET_MTA</a></td><td><code>EA</code></td><td><a href="x14.html#cmd-GET_CAL_PAGE">GET_CAL_PAGE</a></td><td><code>C0</code></td><td>扩展命令前缀（带子命令）</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 id="err-ev-serv">ERR / EV / SERV 常用码表</h3>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>包类型</th><th>码</th><th>名称</th><th>典型触发</th></tr></thead>
+        <tbody>
+          <tr><td>ERR</td><td><code>0x00</code></td><td>ERR_CMD_SYNCH</td><td>对 <code>SYNCH</code> 的“正常应答”（唯一特殊的 ERR）</td></tr>
+          <tr><td>ERR</td><td><code>0x10</code></td><td>ERR_CMD_BUSY</td><td>Slave 忙，Master 应稍后重试同一命令</td></tr>
+          <tr><td>ERR</td><td><code>0x11</code></td><td>ERR_DAQ_ACTIVE</td><td>DAQ 运行中不允许改配置</td></tr>
+          <tr><td>ERR</td><td><code>0x20</code> / <code>0x21</code></td><td>ERR_CMD_UNKNOWN / SYNTAX</td><td>未实现命令 / 参数格式不对</td></tr>
+          <tr><td>ERR</td><td><code>0x22</code> / <code>0x23</code></td><td>OUT_OF_RANGE / WRITE_PROTECTED</td><td>参数越界 / 写只读区</td></tr>
+          <tr><td>ERR</td><td><code>0x24</code> / <code>0x25</code></td><td>ACCESS_DENIED / ACCESS_LOCKED</td><td>地址禁访 / 资源未解锁</td></tr>
+          <tr><td>ERR</td><td><code>0x29</code></td><td>ERR_SEQUENCE</td><td>命令序列错，如 Block 下载中 <code>DOWNLOAD_NEXT</code> 乱序</td></tr>
+          <tr><td>ERR</td><td><code>0x30</code></td><td>ERR_MEMORY_OVERFLOW</td><td>DAQ 内存不足</td></tr>
+          <tr><td>EV</td><td><code>0x05</code></td><td>EV_CMD_PENDING</td><td>命令处理时间较长，请 Master 继续等待（刷新 <code>t1</code>）</td></tr>
+          <tr><td>EV</td><td><code>0x06</code></td><td>EV_DAQ_OVERLOAD</td><td>DAQ 数据发不过来，已丢包</td></tr>
+          <tr><td>EV</td><td><code>0x07</code></td><td>EV_SESSION_TERMINATED</td><td>Slave 主动终止会话</td></tr>
+          <tr><td>EV</td><td><code>0x0C</code></td><td>EV_ECU_STATE_CHANGE</td><td>ECU 状态变化（V1.3）</td></tr>
+          <tr><td>SERV</td><td><code>0x00</code> / <code>0x01</code></td><td>SERV_RESET / SERV_TEXT</td><td>请求 Master 重启会话 / 发送文本（ASCII，NUL 结尾）</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="dto-ident">DTO 的 Identification Field 与带宽效率</h2>
+    <p>
+      DAQ / STIM 包的第一个字段称为 <strong>Identification Field</strong>，由 <a href="x14.html#cmd-GET_DAQ_PROCESSOR_INFO"><code>GET_DAQ_PROCESSOR_INFO</code></a> 声明的 <code>DAQ_KEY_BYTE</code> 决定，一共四种格式：
+    </p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>类型</th><th>Identification Field 内容</th><th>占用字节</th><th>容量</th></tr></thead>
+        <tbody>
+          <tr><td>绝对 ODT 编号</td><td><code>PID</code> = 绝对 ODT 号</td><td>1</td><td>≤ 252 个 ODT（<code>0x00..0xFB</code>）</td></tr>
+          <tr><td>相对 ODT + 绝对 DAQ 号（Byte）</td><td><code>PID</code>(相对 ODT) + <code>DAQ</code>(1B)</td><td>2</td><td>256 个列表 × 252 个相对 ODT</td></tr>
+          <tr><td>相对 ODT + 绝对 DAQ 号（Word，对齐）</td><td><code>PID</code> + <code>DAQ</code>(2B)，起始对齐 2</td><td>3</td><td>6.5 万个列表</td></tr>
+          <tr><td>相对 ODT + 绝对 DAQ 号（Word，带 FILL）</td><td><code>PID</code> + <code>FILL</code> + <code>DAQ</code>(2B)</td><td>4</td><td>同上，保证 DAQ 号 2 字节对齐</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      “相对 ODT”意味着 <code>PID</code> 只代表本列表内的第几个 ODT，真正的列表编号放在后面的 <code>DAQ</code> 字段，这样容量就从 252 扩展到几万个 ODT。后面三种格式的缺点也很明显：每个 DTO 多吃 1~3 字节，而 CAN 一帧才 8 字节。
+    </p>
+    <p>
+      <strong>时间戳</strong>只出现在每个 DAQ 列表<strong>第一个 ODT</strong>（ODT 0）里，位置紧跟 Identification Field，宽度 1/2/4 字节由 <code>GET_DAQ_RESOLUTION_INFO</code> 的 <code>TIMESTAMP_SIZE</code> 决定。下面是一个经典的效率手算：
+    </p>
+<pre><code>DTO 有效载荷占比 = (MAX_DTO - IdentLen - TsLen) / MAX_DTO
+
+Classic CAN，MAX_DTO = 8，绝对 ODT(1B)，TS = 4B：
+  可放信号 = 8 - 1 - 4 = 3 B          →  3 / 8  = 37.5 %
+CAN-FD，MAX_DTO = 64，同样 1B + 4B TS：
+  可放信号 = 64 - 1 - 4 = 59 B        →  59 / 64 = 92.2 %</code></pre>
+    <p>
+      这就是为什么经典 CAN 上常把时间戳缩到 2 字节，甚至干脆关闭 ODT 0 的时间戳（用 DAQ 的时间戳由 Master 端按周期推算），而 CAN-FD 可以放心地用 4 字节时间戳。ODT 1 以后没有时间戳，效率一路升到 <code>7/8 = 87.5%</code>（CAN）。
+    </p>
+
+    <h2 id="endian-ag">两大新手杀手：字节序与地址粒度 AG</h2>
+    <h3 id="endian">字节序：Intel 小端 vs Motorola 大端</h3>
+    <p>
+      <a href="x14.html#cmd-CONNECT"><code>CONNECT</code></a> 响应的 <code>COMM_MODE_BASIC</code>（Byte2）bit0 决定了<strong>协议层多字节参数</strong>（WORD / DWORD 的地址、长度、时间戳、数据）怎么排：
+    </p>
+    <ul>
+      <li><code>bit0 = 0</code> → <strong>Intel 小端</strong>（Little-Endian，低字节在前），TriCore / ARM Cortex / x86 属此类；</li>
+      <li><code>bit0 = 1</code> → <strong>Motorola 大端</strong>（Big-Endian，高字节在前），部分 PowerPC 属此类。</li>
+    </ul>
+    <p>
+      <code>COMM_MODE_BASIC</code> 完整位图（Byte2）：
+    </p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>位</th><th>名称</th><th>含义</th></tr></thead>
+        <tbody>
+          <tr><td>bit0</td><td>BYTE_ORDER</td><td>0 = Intel，1 = Motorola</td></tr>
+          <tr><td>bit1..2</td><td>ADDRESS_GRANULARITY</td><td><code>00</code> = AG1（字节），<code>01</code> = AG2（字），<code>10</code> = AG4（双字）</td></tr>
+          <tr><td>bit6</td><td>SLAVE_BLOCK_MODE</td><td>1 = Slave 支持块上传（<code>UPLOAD</code> 连续多帧）</td></tr>
+          <tr><td>bit7</td><td>OPTIONAL</td><td>1 = 有可选通信模式信息，Master 可继续发 <a href="x14.html#cmd-GET_COMM_MODE_INFO"><code>GET_COMM_MODE_INFO</code></a></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 id="endian-math">手算 4 题：字节序一次吃透</h3>
+<pre><code>[手算 1] float 50.0f
+  IEEE754：50.0 = 110010b = 1.10010 × 2^5
+          S=0  E=5+127=132=1000 0100b  M=1001 0000...
+          0 10000100 10010000000000000000000 = 0x42480000
+  Intel 小端 : 00 00 48 42
+  Motorola 大端: 42 48 00 00
+
+[手算 2] float 125.5f
+  125.5 = 1111101.1b = 1.1111011 × 2^6  → E=133=0x85
+  0 10000101 11110110000000000000000 = 0x42FB0000
+  Intel 小端 : 00 00 FB 42
+
+[手算 3] float -12.375f
+  12.375 = 1100.011b = 1.100011 × 2^3  → E=130=0x82，符号位=1
+  1 10000010 10001100000000000000000 = 0xC1460000
+  Intel 小端 : 00 00 46 C1
+
+[手算 4] 地址 0x80081020（SET_MTA 的 Byte4..7）
+  Intel 小端 : 20 10 08 80
+  Motorola 大端: 80 08 10 20</code></pre>
+    <p>
+      验证口诀：<strong>小端从最低有效字节开始写，看到 <code>... 42</code> 结尾的 4 字节且前面一堆 <code>00</code>，十有八九是小端 float</strong>。完整 <code>SET_MTA</code> 帧小端：<code>F6 00 00 00 20 10 08 80</code>，大端：<code>F6 00 00 00 80 08 10 20</code>；Byte1..2 是保留位，Byte3 是 <strong>地址扩展（Address Extension）</strong>，VZC-1 恒为 0。
+    </p>
+
+    <h3 id="ag-detail">地址粒度 AG：1 / 2 / 4 字节与对齐填充</h3>
+    <p>
+      99% 的车规 MCU（TriCore、ARM Cortex-R/M、PowerPC）按字节寻址（<strong><code>AG = 1</code></strong>）；少数 DSP 的每个地址增量对应 16 位字（<code>AG = 2</code>）或 32 位双字（<code>AG = 4</code>）。协议规定：<strong>所有“元素数 n”都按 AG 为单位计数，数据区必须按 AG 对齐，不足处用填充字节补</strong>。对 <a href="x14.html#cmd-UPLOAD"><code>UPLOAD</code></a>、<a href="x14.html#cmd-SHORT_UPLOAD"><code>SHORT_UPLOAD</code></a>、<a href="x14.html#cmd-DOWNLOAD"><code>DOWNLOAD</code></a>、<a href="x14.html#cmd-DOWNLOAD_NEXT"><code>DOWNLOAD_NEXT</code></a> 而言：
+    </p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>AG</th><th><code>UPLOAD</code> / <code>SHORT_UPLOAD</code> 响应数据起点</th><th><code>DOWNLOAD</code> 数据起点</th><th>单包最大数据（MAX_CTO=8）</th><th><code>n</code> 的含义</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td>Byte1</td><td>Byte2</td><td>下载 6 B / 上传 7 B</td><td>字节数</td></tr>
+          <tr><td>2</td><td>Byte2（Byte1 为 1B 填充）</td><td>Byte2</td><td>6 B = 3 个元素</td><td>元素数（×2 = 字节）</td></tr>
+          <tr><td>4</td><td>Byte4（Byte1..3 为填充）</td><td>Byte4</td><td>4 B = 1 个元素</td><td>元素数（×4 = 字节）</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      以 <code>DOWNLOAD</code> 写入一个 <code>float</code> 4 字节为例（Intel 小端，数据 <code>00 00 FB 42</code>）：
+    </p>
+<pre><code>AG=1:  F0 04 00 00 FB 42           n=4(字节)，数据从 Byte2 开始，共 6 B
+AG=2:  F0 02 00 00 FB 42           n=2(元素)，Byte2 开始，共 6 B
+AG=4:  F0 01 00 00 00 00 FB 42     n=1(元素)，Byte2..3 为填充，数据从 Byte4 开始，共 8 B</code></pre>
+    <p>
+      若上位机没读懂 <code>CONNECT</code> 响应里的 <code>COMM_MODE_BASIC[2:1]</code>，所有数值会错位 1~3 个字节，而且错得“非常规整”，让人误以为是传感器零偏。Slave 侧务必在 <code>CONNECT</code> 阶段就把 AG 宣告正确；若实现时只支持 AG=1，Master 做 AG>1 对齐的请求要返回 <code>ERR_OUT_OF_RANGE</code>。
+    </p>
+
+    <h2 id="lab-l03">交互实验室 L03：XCP 报文帧与字节序实时解剖台</h2>
+    <section class="v3-stage" aria-label="L03 XCP 报文帧与字节序解剖台">
+      <div class="v3-stage-head">
+        <h3 class="v3-stage-title">L03 · 一键切换总线与字节序，逐字节看透帧结构</h3>
+        <span class="v3-stage-badge">交互解剖</span>
+      </div>
+      <p class="v3-stage-lead">选择不同场景（SET_MTA 命令、DAQ 带时间戳数据帧、错误响应）并切换传输层和大小端，观察每个字节的编码变化。以太网头的 LEN/CTR 始终为小端，不随 XCP 字节序改变；CAN-FD 自动补到合法 DLC。</p>
+      <div class="v3-chip-row" id="l03Scenarios">
+        <button type="button" class="v3-chip active" data-sc="setmta">CMD: SET_MTA (0x80081020)</button>
+        <button type="button" class="v3-chip" data-sc="daq">DAQ: ODT0 (含 4B 时间戳 + 信号)</button>
+        <button type="button" class="v3-chip" data-sc="err">ERR: 未解锁拒访 (0xFE 0x25)</button>
+      </div>
+      <div class="v3-controls">
+        <label>传输层：
+          <select id="l03Bus">
+            <option value="can">Classic CAN (MAX_CTO=8, 无包头)</option>
+            <option value="canfd">CAN-FD (MAX_CTO=64, 无包头+Padding)</option>
+            <option value="eth">Ethernet UDP (4B Header: LEN+CTR)</option>
+          </select>
+        </label>
+        <label>字节序：
+          <select id="l03Endian">
+            <option value="le">Intel 小端 (TriCore / ARM)</option>
+            <option value="be">Motorola 大端 (PowerPC)</option>
+          </select>
+        </label>
+      </div>
+      <div id="l03PktBox" style="margin:12px 0;"></div>
+      <div class="v3-telemetry">
+        <div class="v3-metric ok"><small>协议包净长</small><strong id="l03ProtoLen">8 B</strong></div>
+        <div class="v3-metric"><small>传输层封装开销</small><strong id="l03Overhead">0 B</strong></div>
+        <div class="v3-metric"><small>线上总字节</small><strong id="l03WireLen">8 B</strong></div>
+      </div>
+      <div class="v3-verdict" id="l03Verdict"></div>
+    </section>
+
+    <h2 id="comm-modes">三种通信模式深度对比：Standard vs Block vs Interleaved</h2>
+    <p>
+      在经典 CAN 上批量上传或下载标定表，如果每一帧都“发一帧等一帧回 <code>0xFF</code>”，带宽有一大半被浪费在往返等待上。XCP 协议层原生设计了三种收发节奏，靠 <a href="x14.html#cmd-GET_COMM_MODE_INFO"><code>GET_COMM_MODE_INFO (0xFB)</code></a> 协商：
+    </p>
+    <figure class="puml-fig">
+      <div class="fig-head">
+        <span>图 2-2 · Standard、Master Block 与 Interleaved 三种通信模式时序对比</span>
+        <span>diagrams/13_comm_modes_compare.svg</span>
+      </div>
+      <div class="fig-scroll">
+        <img src="diagrams/13_comm_modes_compare.svg" alt="三种通信模式对比图">
+      </div>
+      <figcaption>Block 把“多帧一应答”，Interleaved 把“多命令不等应答”：前者省的是应答次数，后者省的是等待时间，二者在协议上<strong>互斥</strong>。</figcaption>
+    </figure>
+
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>模式</th><th>握手机制</th><th>核心约束参数</th><th>典型场景</th></tr></thead>
+        <tbody>
+          <tr><td><strong>Standard（标准问答）</strong></td><td>1 条 CMD 必须等回 1 条 RES/ERR 才能发下一条</td><td>受 <code>t1</code> 超时约束</td><td><code>CONNECT</code>、<code>GET_STATUS</code>、单变量 <code>SHORT_UPLOAD</code></td></tr>
+          <tr><td><strong>Block（块传输）</strong></td><td>Master 连续发 <code>DOWNLOAD + N×DOWNLOAD_NEXT</code>（或 Slave 连发多帧 <code>UPLOAD</code>），末帧统一确认</td><td><code>MAX_BS</code>（单块最大包数）与 <code>MIN_ST</code>（最小包间隔，单位 <strong>100 μs</strong>）</td><td>整张 Map 下载、大块上传、PGM 刷写</td></tr>
+          <tr><td><strong>Interleaved（交织）</strong></td><td>Master 不等上一条回包，连续挂起最多 <code>QUEUE_SIZE</code> 条命令</td><td><code>QUEUE_SIZE</code>（Slave 命令队列深度）</td><td>高延迟（以太网 / 网关转发）链路，减少 RTT 空等</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 id="comm-info">GET_COMM_MODE_INFO 响应逐字节</h3>
+<pre><code>Byte0  FF                 RES
+Byte1  --                 保留
+Byte2  COMM_MODE_OPTIONAL  bit0 MASTER_BLOCK_MODE, bit1 INTERLEAVED_MODE
+Byte3  --                 保留
+Byte4  MAX_BS             Master Block 模式的单块最大包数
+Byte5  MIN_ST             包间最小间隔，单位 100 μs（0x05 = 500 μs）
+Byte6  QUEUE_SIZE         Interleaved 模式的命令队列深度
+Byte7  XCP_DRIVER_VERSION 驱动版本
+
+示例 CAN 块模式：   FF 00 01 00 2B 00 00 01   MAX_BS=43, MIN_ST=0, QUEUE=0
+示例 Eth 交织模式： FF 00 02 00 00 00 04 01   QUEUE_SIZE=4（Byte6）</code></pre>
+    <p>
+      注意<strong>Block 与 Interleaved 互斥</strong>：同一连接里 <code>COMM_MODE_OPTIONAL</code> 的 bit0 与 bit1 不应同时置位；Master 一旦进入 Block 传输就不可穿插其他命令。<code>MAX_BS</code> 是 <strong>包数</strong>而不是字节数，一次块传输的字节数还受 <code>n</code>（1 字节，≤ 255）限制。
+    </p>
+
+    <h3 id="block-detail">Master Block 模式的包序与应答规则</h3>
+    <ul>
+      <li>块下载：第一包 <a href="x14.html#cmd-DOWNLOAD"><code>DOWNLOAD</code></a> 的 <code>n</code> 填<strong>整块总字节数</strong>，随后 <a href="x14.html#cmd-DOWNLOAD_NEXT"><code>DOWNLOAD_NEXT</code></a> 的 <code>n</code> 填<strong>剩余字节数</strong>（每包递减），最后一包发完 Slave 才发<strong>一次</strong>总 <code>RES</code>；</li>
+      <li>块上传：Master 发一次 <a href="x14.html#cmd-UPLOAD"><code>UPLOAD</code></a> 请求，Slave 连发多个 <code>FF ...</code>，直到 <code>n</code> 字节发完，其中每包独立 RES，Master 不再逐包请求；</li>
+      <li>如果某包序号不对（比如丢了一帧），Slave 回 <code>FE 29 &lt;N&gt;</code>：<code>ERR_SEQUENCE</code>，<code>N</code> 为 Slave 仍期望收到的 <code>DOWNLOAD_NEXT</code> 个数，Master 应从该块起点重发；</li>
+      <li><code>MIN_ST</code> 约束的是 <strong>Master 连发的包间隔</strong>（Slave 来不及处理时的保护节拍），不是 Slave 的响应延迟。</li>
+    </ul>
+
+    <h3 id="ilv-timing">Interleaved 的时序</h3>
+    <figure class="puml-fig">
+      <div class="fig-head">
+        <span>图 2-3 · Interleaved 与 Block 的时序对比（64 KB 写入）</span>
+        <span>diagrams/x02_interleaved_vs_block_timing.svg</span>
+      </div>
+      <div class="fig-scroll">
+        <img src="diagrams/x02_interleaved_vs_block_timing.svg" alt="Interleaved 与 Block 时序对比图">
+      </div>
+      <figcaption>Block 以“块”为单位只在块尾等 1 次应答；Interleaved 则每条命令都有独立应答，但窗口内最多 <code>QUEUE_SIZE</code> 条在途，等待被摊薄为 <code>N / Q</code> 次。</figcaption>
+    </figure>
+
+    <h2 id="throughput">64 KB 吞吐率手算：选哪种模式，数字说话</h2>
+    <p>
+      条件：向 ECU 写入 64 KB（<code>65536</code> B），单次传输。设 <strong>L</strong> 为 Slave 每次“事务”的额外处理延迟（任务调度、写 Flash 缓冲等）。三个公式可以反推出下面的表格：
+    </p>
+<pre><code>Standard    : T = N_cmd × (t_roundtrip + L)
+Block       : T = N_frame × t_frame + N_block × L        （无 MIN_ST 限制）
+Block + MIN_ST: T ≈ N_frame × max(t_frame, MIN_ST) + N_block × L
+Interleaved : T = N_cmd × t_roundtrip + (N_cmd / Q) × L
+
+CAN 8B：每包数据 6 B → N_cmd = ⌈65536/6⌉ = 10923
+        Block 每块 255 B（n 为 1 字节上限）→ N_block = 258，
+        每块 ⌈255/6⌉ = 43 帧 → 257×43 + 1 = 11052 帧</code></pre>
+    <p>
+      <strong>CAN 8B（500 kbit/s，MAX_BS=43）</strong>：
+    </p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>场景</th><th>Standard</th><th>Block</th><th>Interleaved（Q=4）</th></tr></thead>
+        <tbody>
+          <tr><td>L = 0（理想 Slave）</td><td>3.63 s（17.6 KB/s）</td><td>2.47 s（25.9 KB/s）</td><td>—（接近 Standard）</td></tr>
+          <tr><td>L = 1 ms（每次事务）</td><td>14.5 s（4.4 KB/s）</td><td>2.73 s（23.5 KB/s）</td><td>≈ 6.4 s（10.1 KB/s）</td></tr>
+          <tr><td>Block + <code>MIN_ST</code> = 500 μs（<code>0x05</code>）</td><td>—</td><td>5.81 s（11 KB/s）</td><td>—</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      <strong>CAN-FD 64B（仲裁 500 kbit/s，数据 2 Mbit/s）</strong>：每包数据 62 B，N_cmd = 1057，Block 每块 255 B 对应 5 帧：
+    </p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>场景</th><th>Standard</th><th>Block</th><th>Interleaved（Q=4）</th></tr></thead>
+        <tbody>
+          <tr><td>L = 0</td><td>149 KB/s</td><td>164 KB/s</td><td>—</td></tr>
+          <tr><td>L = 1 ms</td><td>43 KB/s</td><td>98.9 KB/s</td><td>92 KB/s</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      <strong>Ethernet UDP 252B（100 Mbit/s）</strong>：每包数据 250 B，N_cmd ≈ 263：
+    </p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>场景</th><th>Standard</th><th>Block</th><th>Interleaved（Q=4）</th></tr></thead>
+        <tbody>
+          <tr><td>L = 0</td><td>7.5 MB/s</td><td>6.3 MB/s（反而更慢）</td><td>—</td></tr>
+          <tr><td>L = 300 μs</td><td>732 KB/s</td><td>—</td><td>2259 KB/s（约 3.1 倍）</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      读表要点：
+    </p>
+    <ol>
+      <li><strong>L = 0 时 Block 也只快 40%</strong>，因为 CAN 的瓶颈是线上比特时间；L 越大，Block 越显威力：L = 1 ms 时 Block 把 Standard 的 14.5 s 压到 2.73 s（5.3 倍）。</li>
+      <li><strong>Block + 大 MIN_ST 会反噬</strong>：<code>MIN_ST = 500 μs</code> 时 11052 帧 × 0.5 ms ≈ 5.5 s 成了硬下限，此时吞吐比 L=1 ms 的无间隔 Block 低一半，Slave 保守配置的代价很高。</li>
+      <li><strong>以太网上 Block 反而慢</strong>：<code>MAX_CTO = 252</code> 时 Standard 的一次 <code>DOWNLOAD</code> 可带 250 B，而 Block 一块最多 255 B（<code>n</code> 单字节上限）= 1 个 <code>DOWNLOAD</code>(250 B) + 1 个 <code>DOWNLOAD_NEXT</code>(5 B)，包数翻倍，还要额外等块尾应答。以太网要提速，请用 <strong>Interleaved</strong> 或更大 MTU 的 <a href="x14.html#cmd-SHORT_DOWNLOAD"><code>SHORT_DOWNLOAD</code></a>。</li>
+      <li><strong>Interleaved 的公式简洁</strong>：把“每个事务都付 L”变成“每 <code>Q</code> 个事务才付一次 L”，因此高延迟链路收益最大。</li>
+    </ol>
+    <div class="callout warn">
+      <div class="callout-title">选型决策口诀</div>
+      <div>CAN / CAN-FD 的大数据块 → <strong>Block</strong>（先评估 <code>MIN_ST</code>）；以太网 / 网关转发 → <strong>Interleaved</strong>；零星小命令与握手 → <strong>Standard</strong>。三者不可混用：Block 传输途中必须把整个块发完，Interleaved 窗口未清空前不可进入 Block。</div>
+    </div>
+
+    <h2 id="trace">字节级 Trace 实战：三组完整抓包</h2>
+    <p>
+      以下抓包假设 VZC-1：MAX_CTO = MAX_DTO = 8，AG = 1，Intel，DAQ 时间戳 2 B（单位 μs）。格式为 <code>时间(ms)  CAN ID  字节</code>，<code>7A0</code> 为 Master→Slave，<code>7A1</code> 为 Slave→Master。
+    </p>
+
+    <h3 id="trace-a">Trace A：握手、通信模式协商与读 float</h3>
+<pre><code>  0.000  7A0  FF 00 00 00 00 00 00 00     CMD  CONNECT(mode=0)
+  0.210  7A1  FF 1D 00 08 08 00 01 01     RES  RESOURCE=0x1D(CAL|DAQ|STIM|PGM) Intel AG=1 MAX_CTO=8 MAX_DTO=8
+  1.000  7A0  FB 00 00 00 00 00 00 00     CMD  GET_COMM_MODE_INFO
+  1.200  7A1  FF 00 01 00 2B 00 00 01     RES  Block=1 Interleaved=0 MAX_BS=43 MIN_ST=0 QUEUE=0
+  2.000  7A0  F6 00 00 00 20 10 08 80     CMD  SET_MTA ext=0 addr=0x80081020
+  2.200  7A1  FF                          RES  OK
+  2.400  7A0  F5 04                       CMD  UPLOAD n=4
+  2.600  7A1  FF 00 00 48 42              RES  data=00 00 48 42 → float 50.0
+  3.000  7A0  F4 04 00 00 20 10 08 80     CMD  SHORT_UPLOAD n=4 ext=0 addr=0x80081020
+  3.200  7A1  FF 00 00 48 42              RES  50.0</code></pre>
+    <p>
+      逐字节解读：<code>CONNECT</code> 响应 <code>FF 1D 00 08 08 00 01 01</code> 中，<code>1D = 0001 1101b</code> 表示 CAL/PAG、DAQ、STIM、PGM 四项资源可用；<code>00</code> 表示 Intel + AG1 + 无 Slave Block；<code>08</code> 是 MAX_CTO；<code>08 00</code> 是小端的 MAX_DTO = 8；最后两个 <code>01</code> 是协议层与传输层版本。<a href="x14.html#cmd-SHORT_UPLOAD"><code>SHORT_UPLOAD</code></a> 与“<code>SET_MTA</code> + <code>UPLOAD</code>”等价，但省掉一次往返，是读单个变量的首选。
+    </p>
+
+    <h3 id="trace-b">Trace B：CMD / RES / ERR / EV / SERV / DAQ 混合抓包</h3>
+<pre><code>  4.000  7A0  FD 00 00 00 00 00 00 00     CMD  GET_STATUS
+  4.200  7A1  FF 40 11 00 00 00           RES  session=DAQ_RUNNING protect=0x11 (CAL,PGM 仍锁定) cfg=0
+  5.000  7A0  DE 01 00 00 00 00 00 00     CMD  START_STOP_DAQ_LIST mode=start list=0
+  5.200  7A1  FF 00                       RES  FIRST_PID=0x00
+ 10.000  7A1  00 10 27 E8 03 B4 00        DAQ  ODT0: TS=10000us Speed=1000 Pedal=180
+ 10.020  7A1  01 00 00 48 42              DAQ  ODT1: TorqueLim=50.0
+ 15.000  7A1  00 98 3A F2 03 B6 00        DAQ  ODT0: TS=15000us Speed=1010 Pedal=182
+ 15.020  7A1  01 00 00 48 42              DAQ  ODT1: TorqueLim=50.0
+ 17.000  7A0  F6 00 00 00 20 10 08 80     CMD  SET_MTA 0x80081020
+ 17.200  7A1  FF                          RES  OK
+ 17.400  7A0  F0 04 00 00 FB 42           CMD  DOWNLOAD n=4 data=00 00 FB 42 (125.5f)
+ 17.600  7A1  FE 25                       ERR  ERR_ACCESS_LOCKED (CAL 资源未解锁)
+ 20.000  7A1  FD 06                       EV   EV_DAQ_OVERLOAD
+ 20.100  7A1  FC 01 56 5A 43 2D 31 00     SERV SERV_TEXT "VZC-1"</code></pre>
+    <p>
+      这段抓包里有四个关键细节：
+    </p>
+    <ul>
+      <li><code>DAQ</code> 帧与 RES 共用 <code>0x7A1</code>，靠首字节区分：<code>00/01</code> 属 <code>0x00..0xFB</code> 的 DAQ 范围，<code>FF/FE/FD/FC</code> 属 CTO 范围；</li>
+      <li>ODT 0 含 2 B 时间戳：<code>10 27 → 0x2710 = 10000 μs</code>，<code>98 3A → 0x3A98 = 15000 μs</code>，两帧相差 5 ms，正是 5 ms 事件周期；</li>
+      <li><code>FE 25</code> 的根因在 <code>protect=0x11</code>：bit0 的 CAL/PAG 仍为锁定。解锁流程见 <a href="x14.html#cmd-GET_SEED"><code>GET_SEED</code></a> 与 <a href="x14.html#cmd-UNLOCK"><code>UNLOCK</code></a>；</li>
+      <li><code>FD 06</code> 的 <code>EV_DAQ_OVERLOAD</code> 说明 Slave 的 DAQ 发送队列溢出，Master 此时应降低采样率或扩大 ODT，而不是盲目重发命令。</li>
+    </ul>
+
+    <h3 id="trace-c">Trace C：Block 下载、ERR_SEQUENCE 与续传</h3>
+    <p>
+      向 <code>0x80081020</code> 起始写 24 B 成功，再写 54 B 时第 1 个 <code>DOWNLOAD_NEXT</code> 的剩余计数错位，Slave 回 <code>FE 29 08</code>：
+    </p>
+<pre><code>[块 1：24 B，成功]
+ 30.000  7A0  F6 00 00 00 20 10 08 80     SET_MTA
+ 30.200  7A1  FF                          RES
+ 30.400  7A0  F0 18 00 01 02 03 04 05     DOWNLOAD      n=24 (整块总字节)，前 6 B
+ 30.500  7A0  EF 12 06 07 08 09 0A 0B     DOWNLOAD_NEXT n=18 (剩余)，再 6 B
+ 30.600  7A0  EF 0C 0C 0D 0E 0F 10 11     DOWNLOAD_NEXT n=12
+ 30.700  7A0  EF 06 12 13 14 15 16 17     DOWNLOAD_NEXT n=6，最后 6 B
+ 30.900  7A1  FF                          RES  整块一次性确认
+
+[块 2：54 B，序列错位 → 续传]
+ 40.000  7A0  F6 00 00 00 38 10 08 80     SET_MTA 0x80081038
+ 40.200  7A1  FF                          RES
+ 40.400  7A0  F0 36 00 01 02 03 04 05     DOWNLOAD      n=54，前 6 B
+ 40.500  7A0  EF 2A 06 07 08 09 0A 0B     DOWNLOAD_NEXT n=42 ← 本应是 n=48（一帧丢失）
+ 40.700  7A1  FE 29 08                    ERR  ERR_SEQUENCE，Slave 仍期望 8 个 DOWNLOAD_NEXT
+ 40.900  7A0  F6 00 00 00 38 10 08 80     Master 回到块起点：重新 SET_MTA
+ 41.100  7A1  FF                          RES
+ 41.300  7A0  F0 36 00 01 02 03 04 05     重发 DOWNLOAD n=54
+ 41.400  7A0  EF 30 06 07 08 09 0A 0B     DOWNLOAD_NEXT n=48
+ ...                                       继续 n=42,36,30,24,18,12,6 共 8 包
+ 42.300  7A1  FF                          RES  块完成</code></pre>
+    <p>
+      续传规则一句话：<strong>块内任何错位都使整块作废，Master 必须从块起点（<code>SET_MTA</code> + <code>DOWNLOAD</code>）重发</strong>；<code>FE 29 08</code> 中的 <code>08</code> 是诊断线索（Slave 还在等 8 个 NEXT），不是“从第 8 包继续”。第 2 块的 MTA 之所以是 <code>0x80081038</code>，因为 24 B = 0x18，<code>0x...1020 + 0x18 = 0x...1038</code>；若没有重新 <code>SET_MTA</code>，部分实现会因 MTA 已经前移而写错地址，这是量产中最难查的静默损坏之一。
+    </p>
+
+    <h3 id="trace-eth">Trace D：Ethernet 多包拼接</h3>
+<pre><code>Master → Slave  UDP payload（18 B，一个数据报含 2 个 XCP 包）
+  08 00 01 00  F6 00 00 00 20 10 08 80     [LEN=8  CTR=1] SET_MTA 0x80081020
+  02 00 02 00  F5 04                       [LEN=2  CTR=2] UPLOAD n=4
+
+Slave → Master  UDP payload（14 B）
+  01 00 01 00  FF                          [LEN=1  CTR=1] RES（对 SET_MTA）
+  05 00 02 00  FF 00 00 48 42              [LEN=5  CTR=2] RES（float 50.0）</code></pre>
+    <p>
+      接收方按 LEN 逐包切分：<code>offset=0</code> 读 <code>LEN=8</code> → 包为 <code>[4..12)</code>；<code>offset=12</code> 读 <code>LEN=2</code> → 包为 <code>[16..18)</code>；总长恰好吃完，说明没有半包残留。Slave 的 CTR 与 Master 的 CTR <strong>各自计数</strong>，只用来发现“本方向丢了包”。
+    </p>
+
+    <h2 id="code">配套代码：C 侧通用编解码与 Python 抓包解码</h2>
+    <h3 id="code-c">Slave 侧 C：字节序、AG 对齐与 DLC 取整</h3>
+<pre><code>#include &lt;stdint.h&gt;
+#include &lt;stddef.h&gt;
+#include &lt;string.h&gt;
+
+typedef struct {
+    uint8_t big_endian;   /* CONNECT 响应 bit0 */
+    uint8_t ag;           /* 1 / 2 / 4         */
+    uint8_t max_cto;
+} XcpCfg;
+
+static void xcp_put_u16(uint8_t *p, uint16_t v, uint8_t be) {
+    if (be) { p[0] = (uint8_t)(v &gt;&gt; 8); p[1] = (uint8_t)v; }
+    else    { p[0] = (uint8_t)v;        p[1] = (uint8_t)(v &gt;&gt; 8); }
+}
+static void xcp_put_u32(uint8_t *p, uint32_t v, uint8_t be) {
+    for (int i = 0; i &lt; 4; i++) {
+        p[be ? 3 - i : i] = (uint8_t)(v &gt;&gt; (8 * i));
+    }
+}
+static uint32_t xcp_get_u32(const uint8_t *p, uint8_t be) {
+    uint32_t v = 0;
+    for (int i = 0; i &lt; 4; i++) v |= (uint32_t)p[be ? 3 - i : i] &lt;&lt; (8 * i);
+    return v;
+}
+
+/* COMM_MODE_BASIC：bit0 字节序，bit1..2 AG 编码（0/1/2 → 1/2/4B） */
+static uint8_t xcp_comm_mode_basic(const XcpCfg *c, uint8_t slave_block) {
+    uint8_t ag_code = (c-&gt;ag == 4) ? 2 : (c-&gt;ag == 2) ? 1 : 0;
+    return (uint8_t)((c-&gt;big_endian &amp; 1) | (ag_code &lt;&lt; 1) | (slave_block ? 0x40 : 0));
+}
+
+/* 数据区起点：上传响应 = AG；下载命令 = max(2, AG) */
+static size_t xcp_up_off(const XcpCfg *c)   { return c-&gt;ag; }
+static size_t xcp_down_off(const XcpCfg *c) { return c-&gt;ag &gt; 2 ? c-&gt;ag : 2; }
+
+/* 构造 UPLOAD 响应：n 为元素数，返回包长 */
+static size_t xcp_build_upload_res(const XcpCfg *c, uint8_t *out,
+                                   const uint8_t *data, uint8_t n_elem) {
+    size_t off = xcp_up_off(c), bytes = (size_t)n_elem * c-&gt;ag;
+    out[0] = 0xFF;
+    memset(out + 1, 0, off - 1);              /* AG&gt;1 时的对齐填充 */
+    memcpy(out + off, data, bytes);
+    return off + bytes;
+}
+
+/* 解析 DOWNLOAD：成功返回 0，data/bytes 给出载荷 */
+static int xcp_parse_download(const XcpCfg *c, const uint8_t *pkt, size_t len,
+                              const uint8_t **data, size_t *bytes) {
+    size_t off = xcp_down_off(c);
+    *bytes = (size_t)pkt[1] * c-&gt;ag;
+    if (len &lt; off + *bytes || len &gt; c-&gt;max_cto) return -1;  /* ERR_CMD_SYNTAX */
+    *data = pkt + off;
+    return 0;
+}
+
+/* CAN-FD：把包长取整到合法 DLC（返回字节数） */
+static size_t xcp_dlc_round(size_t len) {
+    static const uint8_t t[] = {12, 16, 20, 24, 32, 48, 64};
+    if (len &lt;= 8) return len;
+    for (size_t i = 0; i &lt; sizeof t; i++) if (len &lt;= t[i]) return t[i];
+    return 64;
+}</code></pre>
+
+    <h3 id="code-eth">Ethernet 封包 / 拆包（多包拼接）</h3>
+<pre><code>/* 追加一个 XCP 包到 UDP 载荷，返回新的写入偏移；失败返回 0 */
+static size_t xcp_eth_append(uint8_t *dst, size_t off, size_t cap,
+                             uint16_t *ctr, const uint8_t *pkt, uint16_t len) {
+    if (off + 4u + len &gt; cap) return 0;
+    dst[off + 0] = (uint8_t)len;            /* LEN 小端 */
+    dst[off + 1] = (uint8_t)(len &gt;&gt; 8);
+    dst[off + 2] = (uint8_t)*ctr;           /* CTR 小端 */
+    dst[off + 3] = (uint8_t)(*ctr &gt;&gt; 8);
+    (*ctr)++;
+    memcpy(dst + off + 4, pkt, len);
+    return off + 4u + len;
+}
+
+/* 遍历数据报内所有 XCP 包；handler 返回非 0 时终止 */
+static int xcp_eth_foreach(const uint8_t *buf, size_t n,
+                           int (*handler)(uint16_t ctr, const uint8_t *pkt, uint16_t len)) {
+    size_t i = 0;
+    while (i + 4 &lt;= n) {
+        uint16_t len = (uint16_t)(buf[i] | (buf[i + 1] &lt;&lt; 8));
+        uint16_t ctr = (uint16_t)(buf[i + 2] | (buf[i + 3] &lt;&lt; 8));
+        if (len == 0 || i + 4u + len &gt; n) return -1;   /* 半包 / 脏数据 */
+        int r = handler(ctr, buf + i + 4, len);
+        if (r) return r;
+        i += 4u + len;
+    }
+    return (i == n) ? 0 : -1;
+}</code></pre>
+    <p>
+      对照 Trace D：<code>xcp_eth_append</code> 先写 <code>08 00 01 00 + SET_MTA</code>，再写 <code>02 00 02 00 + UPLOAD</code>，与手抄一致。TCP 场景要在外层把字节流先缓冲，凑够 4 字节头再取 LEN，凑够整包再调 <code>xcp_eth_foreach</code>。
+    </p>
+
+    <h3 id="code-py">Python 抓包解码器</h3>
+<pre><code>#!/usr/bin/env python3
+"""xcp_decode.py - XCP on CAN 抓包解码（VZC-1：MAX_CTO=8, AG=1, Intel, TS=2B）
+行格式：&lt;时间ms&gt; &lt;CAN ID hex&gt; &lt;字节...&gt;，7A0=Master，7A1=Slave
+"""
+import struct, sys
+
+REQ, RES = 0x7A0, 0x7A1
+CMD = {0xFF:'CONNECT', 0xFE:'DISCONNECT', 0xFD:'GET_STATUS', 0xFC:'SYNCH',
+       0xFB:'GET_COMM_MODE_INFO', 0xF8:'GET_SEED', 0xF7:'UNLOCK', 0xF6:'SET_MTA',
+       0xF5:'UPLOAD', 0xF4:'SHORT_UPLOAD', 0xF3:'BUILD_CHECKSUM', 0xF0:'DOWNLOAD',
+       0xEF:'DOWNLOAD_NEXT', 0xDE:'START_STOP_DAQ_LIST'}
+ERR = {0x00:'ERR_CMD_SYNCH', 0x10:'ERR_CMD_BUSY', 0x11:'ERR_DAQ_ACTIVE',
+       0x20:'ERR_CMD_UNKNOWN', 0x21:'ERR_CMD_SYNTAX', 0x22:'ERR_OUT_OF_RANGE',
+       0x23:'ERR_WRITE_PROTECTED', 0x24:'ERR_ACCESS_DENIED', 0x25:'ERR_ACCESS_LOCKED',
+       0x29:'ERR_SEQUENCE', 0x30:'ERR_MEMORY_OVERFLOW'}
+EV = {0x00:'EV_RESUME_MODE', 0x05:'EV_CMD_PENDING', 0x06:'EV_DAQ_OVERLOAD',
+      0x07:'EV_SESSION_TERMINATED', 0x0C:'EV_ECU_STATE_CHANGE',
+      0xFE:'EV_USER', 0xFF:'EV_TRANSPORT'}
+
+class Ctx:
+    def __init__(self, be=False, ag=1, ts=2):
+        self.bo = '&gt;' if be else '&lt;'
+        self.ag, self.ts, self.last = ag, ts, None
+
+def hx(b): return ' '.join('%02X' % x for x in b)
+
+def dec_cmd(c, b):
+    c.last = pid = b[0]
+    name = CMD.get(pid, 'CMD_0x%02X' % pid)
+    if pid == 0xF6 and len(b) == 8:
+        return '%s ext=%d addr=0x%08X' % (name, b[3], struct.unpack(c.bo + 'I', bytes(b[4:8]))[0])
+    if pid in (0xF0, 0xEF):
+        off = max(2, c.ag)
+        return '%s n=%d data=[%s]' % (name, b[1], hx(b[off:]))
+    if pid in (0xF5, 0xF4):
+        return '%s n=%d' % (name, b[1])
+    return name
+
+def dec_res(c, b):
+    if c.last == 0xFF and len(b) == 8:
+        be = b[2] &amp; 1
+        ag = {0: 1, 1: 2, 2: 4}.get((b[2] &gt;&gt; 1) &amp; 3, '?')
+        mdto = struct.unpack(('&gt;' if be else '&lt;') + 'H', bytes(b[4:6]))[0]
+        return 'RES(CONNECT) res=0x%02X %s AG=%s MAX_CTO=%d MAX_DTO=%d' % (
+            b[1], 'Motorola' if be else 'Intel', ag, b[3], mdto)
+    if c.last == 0xFB and len(b) == 8:
+        return 'RES(COMM_MODE) block=%d ilv=%d MAX_BS=%d MIN_ST=%dus QUEUE=%d' % (
+            b[2] &amp; 1, (b[2] &gt;&gt; 1) &amp; 1, b[4], b[5] * 100, b[6])
+    if c.last in (0xF5, 0xF4):
+        d = bytes(b[c.ag:])
+        f = ' = float %g' % struct.unpack(c.bo + 'f', d)[0] if len(d) == 4 else ''
+        return 'RES(UPLOAD) data=[%s]%s' % (hx(d), f)
+    return 'RES ' + hx(b[1:])
+
+DAQ = {0x00: ('ODT0', True, [('Speed', 'H'), ('Pedal', 'H')]),
+       0x01: ('ODT1', False, [('TorqueLim', 'f')])}
+
+def dec_slave(c, b):
+    pid = b[0]
+    if pid == 0xFF: return dec_res(c, b)
+    if pid == 0xFE:
+        tail = ' expect_next=%d' % b[2] if b[1] == 0x29 and len(b) &gt; 2 else ''
+        return 'ERR %s(0x%02X)%s' % (ERR.get(b[1], '?'), b[1], tail)
+    if pid == 0xFD: return 'EV %s(0x%02X)' % (EV.get(b[1], '?'), b[1])
+    if pid == 0xFC:
+        return 'SERV_RESET' if b[1] == 0 else 'SERV_TEXT "%s"' % bytes(b[2:]).split(b'\0')[0].decode()
+    name, has_ts, sigs = DAQ.get(pid, ('pid=0x%02X' % pid, False, []))
+    i, out = 1, []
+    if has_ts:
+        out.append('TS=%dus' % struct.unpack(c.bo + {1: 'B', 2: 'H', 4: 'I'}[c.ts], bytes(b[i:i + c.ts]))[0])
+        i += c.ts
+    for n, f in sigs:
+        sz = struct.calcsize(f)
+        out.append('%s=%g' % (n, struct.unpack(c.bo + f, bytes(b[i:i + sz]))[0]))
+        i += sz
+    return 'DAQ %s %s' % (name, ' '.join(out))
+
+def split_eth(buf):
+    """以太网数据报 → [(ctr, packet)]，头永远小端"""
+    i, out = 0, []
+    while i + 4 &lt;= len(buf):
+        ln, ctr = struct.unpack('&lt;HH', buf[i:i + 4])
+        if ln == 0 or i + 4 + ln &gt; len(buf): raise ValueError('bad LEN @%d' % i)
+        out.append((ctr, buf[i + 4:i + 4 + ln])); i += 4 + ln
+    return out
+
+def main(lines):
+    c = Ctx()
+    for ln in lines:
+        p = ln.split()
+        if ln.lstrip().startswith('#') or len(p) &lt; 3: continue
+        t, cid, b = p[0], int(p[1], 16), [int(x, 16) for x in p[2:]]
+        txt = dec_cmd(c, b) if cid == REQ else dec_slave(c, b) if cid == RES else '(非 XCP)'
+        print('%8s %03X  %-26s %s' % (t, cid, hx(b), txt))
+
+if __name__ == '__main__':
+    main(sys.stdin if len(sys.argv) &lt; 2 else open(sys.argv[1], encoding='utf-8-sig'))</code></pre>
+    <p>
+      用法：把上面 Trace A/B 各行存为 <code>a.txt</code>，执行 <code>python xcp_decode.py a.txt</code>，即可看到 <code>RES(CONNECT) res=0x1D Intel AG=1 MAX_CTO=8 MAX_DTO=8</code>、<code>DAQ ODT0 TS=10000us Speed=1000 Pedal=180</code>、<code>ERR ERR_ACCESS_LOCKED(0x25)</code> 等输出。解码是<strong>有状态</strong>的：RES 的含义取决于上一条 CMD（<code>last</code>），这与 XCP 自身“RES 不带命令码”的设计一一对应。
+    </p>
+
+    <h2 id="lab-l03b">交互实验室 L03-B：XCP 帧解析器 &amp; 大小端 / AG 对齐验证器</h2>
+    <section class="v3-stage" aria-label="L03-B XCP 帧解析器与大小端 AG 验证器">
+      <div class="v3-stage-head">
+        <h3 class="v3-stage-title">L03-B · 粘贴 Trace，立刻解码并校验</h3>
+        <span class="v3-stage-badge">解析 + 校验</span>
+      </div>
+      <p class="v3-stage-lead">每行以 <code>M</code>（Master→Slave）或 <code>S</code>（Slave→Master）开头，后跟十六进制字节。选 CAN 时每行为一帧；选 Ethernet 时每行为一个 UDP 数据报，自动按 <code>LEN+CTR</code> 拆分多包。解码器会校验长度、AG 对齐与 <code>SET_MTA</code> 格式。</p>
+      <div class="v3-controls">
+        <label>传输层：
+          <select id="l3bBus">
+            <option value="can">CAN (MAX_CTO=8)</option>
+            <option value="canfd">CAN-FD (MAX_CTO=64)</option>
+            <option value="eth">Ethernet UDP</option>
+          </select>
+        </label>
+        <label>XCP 字节序：
+          <select id="l3bEnd">
+            <option value="le">Intel 小端</option>
+            <option value="be">Motorola 大端</option>
+          </select>
+        </label>
+        <label>AG：
+          <select id="l3bAg">
+            <option value="1">1 字节</option>
+            <option value="2">2 字节</option>
+            <option value="4">4 字节</option>
+          </select>
+        </label>
+        <label>时间戳：
+          <select id="l3bTs">
+            <option value="2">2 B</option>
+            <option value="4">4 B</option>
+            <option value="1">1 B</option>
+          </select>
+        </label>
+      </div>
+      <textarea id="l3bIn" rows="12" spellcheck="false" style="width:100%;box-sizing:border-box;margin:10px 0;font-family:Consolas,monospace;font-size:13px;background:#0b1620;color:#d7f2f2;border:1px solid #2a4a5a;border-radius:6px;padding:8px;">M FF 00 00 00 00 00 00 00
+S FF 1D 00 08 08 00 01 01
+M F6 00 00 00 20 10 08 80
+S FF
+M F5 04
+S FF 00 00 48 42
+S 00 10 27 E8 03 B4 00
+M F0 04 00 00 FB 42
+S FE 25
+M EF 2A 06 07 08 09 0A 0B
+S FE 29 08
+S FD 06
+S FC 01 56 5A 43 2D 31 00</textarea>
+      <div class="v3-controls">
+        <button type="button" class="v3-btn primary" id="l3bRun">解码并校验</button>
+        <button type="button" class="v3-btn" id="l3bSample">载入 Ethernet 示例</button>
+      </div>
+      <div class="v3-telemetry">
+        <div class="v3-metric ok"><small>解析的 XCP 包数</small><strong id="l3bCount">0</strong></div>
+        <div class="v3-metric"><small>告警 / 错误</small><strong id="l3bWarn">0</strong></div>
+        <div class="v3-metric"><small>线上总字节</small><strong id="l3bBytes">0 B</strong></div>
+      </div>
+      <div id="l3bOut" style="overflow:auto;margin-top:10px;"></div>
+
+      <h4 style="margin:18px 0 6px;">字节序 / AG 编码器</h4>
+      <div class="v3-controls">
+        <label>32 位地址（十六进制）：<input id="l3bAddr" value="80081020" style="width:110px;"></label>
+        <label>float 值：<input id="l3bFlt" value="50.0" style="width:90px;"></label>
+        <button type="button" class="v3-btn" id="l3bEnc">编码</button>
+      </div>
+      <div class="v3-verdict" id="l3bEncOut"></div>
+    </section>
+
+    <h2 id="fault-matrix">帧格式与通信模式故障矩阵</h2>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>#</th><th>现象</th><th>最可能的根因</th><th>定位 / 修复</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td>地址变成 <code>0x20100880</code>、读到垃圾</td><td>字节序读反（Intel/Motorola）</td><td>核对 <code>CONNECT</code> 响应 Byte2 bit0；地址 <code>80081020</code> 小端应是 <code>20 10 08 80</code></td></tr>
+          <tr><td>2</td><td>float 读出来是 <code>3.2e-41</code> 之类的极小值</td><td>float 字节序反或 AG 偏移错</td><td><code>00 00 48 42</code> 小端 = 50.0；先查 AG，再查字节序</td></tr>
+          <tr><td>3</td><td>AG=2/4 下所有数值错位 1~3 字节</td><td>忽略 <code>UPLOAD</code> 响应前的对齐填充</td><td>数据起点：上传 = AG，下载 = <code>max(2,AG)</code>；读 <code>COMM_MODE_BASIC[2:1]</code></td></tr>
+          <tr><td>4</td><td>收到 <code>FE 21</code>（SYNTAX）</td><td>命令 DLC / 长度不足（CAN 配置 <code>MAX_DLC_REQUIRED</code>）</td><td>补满到 8 字节；以太网检查 LEN 是否与实际一致</td></tr>
+          <tr><td>5</td><td>CAN-FD 命令偶发被拒或解析错位</td><td>DLC 非法取值，被物理层补零后包长改变</td><td>按 <code>12/16/20/24/32/48/64</code> 取整并按 PID 格式解析，忽略 Padding</td></tr>
+          <tr><td>6</td><td>UDP 抓包 4 字节开头看起来像随机数</td><td>未识别 <code>LEN+CTR</code> 头，或误按大端解 LEN</td><td>头固定 Intel；<code>08 00 01 00</code> 为 LEN=8, CTR=1</td></tr>
+          <tr><td>7</td><td>以太网偶发丢命令、重发后又重复执行</td><td>CTR 未校验，Slave 收到重复包</td><td>Master 重发用相同命令幂等设计；Slave 通过 CTR 去重</td></tr>
+          <tr><td>8</td><td>TCP 联调时偶尔包错乱</td><td>未按 LEN 重新分帧，粘包/半包</td><td>先累积到 4 字节头，再累积 LEN 字节，完整才送入协议栈</td></tr>
+          <tr><td>9</td><td>Block 写大表时返回 <code>FE 29 xx</code></td><td>块内丢包 / <code>n</code> 剩余计数算错</td><td>从块起点重发；检查 <code>n</code> 逐包递减 6、<code>MIN_ST</code> 是否足够</td></tr>
+          <tr><td>10</td><td>Block 下载完成后数据位置错一块</td><td>续传时未重设 MTA</td><td>每块首包前都发 <a href="x14.html#cmd-SET_MTA"><code>SET_MTA</code></a>；或使用 <a href="x14.html#cmd-SHORT_DOWNLOAD"><code>SHORT_DOWNLOAD</code></a> 自带地址</td></tr>
+          <tr><td>11</td><td>开启 Block 后速度反而更慢</td><td><code>MIN_ST</code> 过大（如 <code>0x05</code>=500 μs）或以太网 255 B 块限制</td><td>CAN：减小 <code>MIN_ST</code>；以太网：改用 Interleaved 或 <code>SHORT_DOWNLOAD</code></td></tr>
+          <tr><td>12</td><td>同时请求 Block 与 Interleaved 被拒</td><td>两者互斥</td><td>读 <a href="x14.html#cmd-GET_COMM_MODE_INFO"><code>GET_COMM_MODE_INFO</code></a> 的 <code>COMM_MODE_OPTIONAL</code>，二选一</td></tr>
+          <tr><td>13</td><td>Interleaved 下命令乱序执行</td><td><code>QUEUE_SIZE</code> 超 Slave 能力，队列溢出</td><td>窗口不得超过 Byte6 的 <code>QUEUE_SIZE</code>；溢出时 Slave 回 <code>ERR_CMD_BUSY</code>，应稍后重试</td></tr>
+          <tr><td>14</td><td>DAQ 帧被当成命令响应解析</td><td>PID <code>0x00..0xFB</code> 与 <code>0xFC..0xFF</code> 混淆，或误用 <code>0x00..0xBB</code> 旧范围</td><td>按方向 + PID 判别，DAQ 绝对 PID 上限为 <code>0xFB</code></td></tr>
+          <tr><td>15</td><td>CAN 8 B 下 ODT 0 只能放 3 字节</td><td>4 B 时间戳 + 1 B PID 吃掉 5 字节</td><td>时间戳缩为 2 B，或迁移 CAN-FD（59 B 可用，占比 92.2%）</td></tr>
+          <tr><td>16</td><td>DAQ 运行中突然收到 <code>FD 06</code></td><td>EV_DAQ_OVERLOAD，总线 / Slave 队列饱和</td><td>降低采样率、增加 ODT 容量，查 <code>DAQ_OVERLOAD</code> 标志</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout ref" style="margin-top:20px;">
+      <div class="callout-title">一句话总结与权威参考</div>
+      <div>
+        <strong>核心记住一句话</strong>：看到一帧 XCP 十六进制报文，先剥传输层头尾，再看 Byte 0（PID）+ 方向判家族（<code>0xC0..0xFF</code> 是命令 / 应答，<code>0x00..0xFB</code> 是 DAQ 数据），然后按字节序与 AG 对齐解字段，最后对照 <a href="x14.html">x14 命令大字典</a> 逐字节核验；吞吐问题先问“链路有多慢、Slave 每次事务延迟多大”，再决定 Standard / Block / Interleaved。<br>
+        参考来源：<strong>[R1]</strong> <a href="https://www.asam.net/standards/detail/mcd-1-xcp/" target="_blank" rel="noopener">ASAM MCD-1 XCP V1.5.0 §6~§7</a> · <strong>[R4]</strong> <a href="https://cdn.vector.com/cms/content/application-areas/ecu-calibration/xcp/XCP_Book_V1.5_EN.pdf" target="_blank" rel="noopener">Vector XCP Book V1.5 EN §4</a>
+      </div>
+    </div>
+
+    <h2 id="quiz">12 题自测</h2>
+    <div class="quiz-box">
+      <div class="quiz-q" data-answer="C">
+        <p>1. 从站在 CAN 上发出一条首字节为 <code>0xFD</code> 的报文，它是什么包？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q1" value="A"> A. GET_STATUS 命令请求</label>
+          <label class="quiz-opt"><input type="radio" name="q1" value="B"> B. DAQ 第 253 号 ODT 数据</label>
+          <label class="quiz-opt"><input type="radio" name="q1" value="C"> C. Slave 主动发出的异步事件（EV）</label>
+          <label class="quiz-opt"><input type="radio" name="q1" value="D"> D. 服务请求（SERV）</label>
+        </div>
+        <div class="quiz-exp">解析：方向决定含义。Master→Slave 的 0xFD 是 GET_STATUS；Slave→Master 的 0xFD 是 EV，0xFC 才是 SERV。</div>
+      </div>
+      <div class="quiz-q" data-answer="D">
+        <p>2. 绝对 ODT 编号模式下，Slave→Master 的 DAQ DTO 的 PID 范围是？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q2" value="A"> A. 0x00 ~ 0xBF</label>
+          <label class="quiz-opt"><input type="radio" name="q2" value="B"> B. 0x00 ~ 0xFF</label>
+          <label class="quiz-opt"><input type="radio" name="q2" value="C"> C. 0x00 ~ 0xBB</label>
+          <label class="quiz-opt"><input type="radio" name="q2" value="D"> D. 0x00 ~ 0xFB（共 252 个）</label>
+        </div>
+        <div class="quiz-exp">解析：0xFC(SERV)、0xFD(EV)、0xFE(ERR)、0xFF(RES) 四个特殊 PID 被占用，DAQ 为 0x00..0xFB。0x00..0xBF 是 Master→Slave 的 STIM；0xBB 是旧资料笔误。</div>
+      </div>
+      <div class="quiz-q" data-answer="A">
+        <p>3. Intel 小端 Slave，<code>SET_MTA</code> 的地址 <code>0x80081020</code> 在 Byte4..7 的线上字节是？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q3" value="A"> A. 20 10 08 80</label>
+          <label class="quiz-opt"><input type="radio" name="q3" value="B"> B. 80 08 10 20</label>
+          <label class="quiz-opt"><input type="radio" name="q3" value="C"> C. 02 01 80 08</label>
+          <label class="quiz-opt"><input type="radio" name="q3" value="D"> D. 08 80 20 10</label>
+        </div>
+        <div class="quiz-exp">解析：小端从最低有效字节开始：0x20、0x10、0x08、0x80。B 是大端排法。</div>
+      </div>
+      <div class="quiz-q" data-answer="B">
+        <p>4. 小端上 <code>float -12.375f</code> 的 4 字节是？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q4" value="A"> A. C1 46 00 00</label>
+          <label class="quiz-opt"><input type="radio" name="q4" value="B"> B. 00 00 46 C1</label>
+          <label class="quiz-opt"><input type="radio" name="q4" value="C"> C. 00 00 48 42</label>
+          <label class="quiz-opt"><input type="radio" name="q4" value="D"> D. 42 48 00 00</label>
+        </div>
+        <div class="quiz-exp">解析：12.375 = 1.100011b × 2³，E=130=0x82，符号位=1，得 0xC1460000，小端为 00 00 46 C1；A 是大端。</div>
+      </div>
+      <div class="quiz-q" data-answer="C">
+        <p>5. CAN-FD 上一个长度为 10 字节的 XCP 包，线上 DLC 对应多少字节？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q5" value="A"> A. 10</label>
+          <label class="quiz-opt"><input type="radio" name="q5" value="B"> B. 16</label>
+          <label class="quiz-opt"><input type="radio" name="q5" value="C"> C. 12（含 2 B Padding）</label>
+          <label class="quiz-opt"><input type="radio" name="q5" value="D"> D. 8</label>
+        </div>
+        <div class="quiz-exp">解析：CAN-FD 合法数据长度为 0..8、12、16、20、24、32、48、64，10 取整到 12。</div>
+      </div>
+      <div class="quiz-q" data-answer="A">
+        <p>6. UDP 载荷 <code>08 00 05 00 F6 00 00 00 20 10 08 80</code> 中，<code>LEN</code> 与 <code>CTR</code> 的含义是？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q6" value="A"> A. LEN=8（仅 XCP Packet 字节数，不含 4 B 头），CTR=5，均为小端</label>
+          <label class="quiz-opt"><input type="radio" name="q6" value="B"> B. LEN=12（含头），CTR=5</label>
+          <label class="quiz-opt"><input type="radio" name="q6" value="C"> C. LEN=0x0800，CTR=0x0500（大端）</label>
+          <label class="quiz-opt"><input type="radio" name="q6" value="D"> D. LEN=8，CTR=0x0500（CTR 随字节序）</label>
+        </div>
+        <div class="quiz-exp">解析：头里的 LEN/CTR 固定小端，LEN 只统计 XCP Packet；SET_MTA 8 字节，所以 LEN=8。</div>
+      </div>
+      <div class="quiz-q" data-answer="D">
+        <p>7. 关于 Block 与 Interleaved 通信模式，下列说法正确的是？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q7" value="A"> A. 可以同时开启，速度叠加</label>
+          <label class="quiz-opt"><input type="radio" name="q7" value="B"> B. Block 用于握手，Interleaved 用于 DAQ</label>
+          <label class="quiz-opt"><input type="radio" name="q7" value="C"> C. Interleaved 只在 CAN 上有效</label>
+          <label class="quiz-opt"><input type="radio" name="q7" value="D"> D. 两者互斥，一次只能选一种</label>
+        </div>
+        <div class="quiz-exp">解析：协议规定 Block 与 Interleaved 互斥；Block 减少应答次数，Interleaved 摊薄等待时间。</div>
+      </div>
+      <div class="quiz-q" data-answer="B">
+        <p>8. <code>GET_COMM_MODE_INFO</code> 响应里 <code>MIN_ST = 0x05</code> 表示？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q8" value="A"> A. 5 μs</label>
+          <label class="quiz-opt"><input type="radio" name="q8" value="B"> B. 500 μs（单位 100 μs）</label>
+          <label class="quiz-opt"><input type="radio" name="q8" value="C"> C. 5 ms</label>
+          <label class="quiz-opt"><input type="radio" name="q8" value="D"> D. 50 μs</label>
+        </div>
+        <div class="quiz-exp">解析：MIN_ST 单位为 100 μs，0x05 = 500 μs。在 CAN 8B 上会把 64 KB Block 写入拖到约 5.81 s。</div>
+      </div>
+      <div class="quiz-q" data-answer="A">
+        <p>9. AG=4 的 Slave，<code>UPLOAD</code> 响应 <code>FF 00 00 00 ...</code> 的数据区从哪里开始？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q9" value="A"> A. Byte4（Byte1..3 为填充）</label>
+          <label class="quiz-opt"><input type="radio" name="q9" value="B"> B. Byte1</label>
+          <label class="quiz-opt"><input type="radio" name="q9" value="C"> C. Byte2</label>
+          <label class="quiz-opt"><input type="radio" name="q9" value="D"> D. Byte3</label>
+        </div>
+        <div class="quiz-exp">解析：上传数据起点 = AG；AG=4 时 PID 后插 3 字节填充，数据从 Byte4 开始。</div>
+      </div>
+      <div class="quiz-q" data-answer="D">
+        <p>10. <code>QUEUE_SIZE</code> 位于 <code>GET_COMM_MODE_INFO</code> 响应的哪个字节？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q10" value="A"> A. Byte2</label>
+          <label class="quiz-opt"><input type="radio" name="q10" value="B"> B. Byte4</label>
+          <label class="quiz-opt"><input type="radio" name="q10" value="C"> C. Byte5</label>
+          <label class="quiz-opt"><input type="radio" name="q10" value="D"> D. Byte6</label>
+        </div>
+        <div class="quiz-exp">解析：Byte2=COMM_MODE_OPTIONAL，Byte4=MAX_BS，Byte5=MIN_ST，Byte6=QUEUE_SIZE，Byte7=驱动版本。</div>
+      </div>
+      <div class="quiz-q" data-answer="C">
+        <p>11. 为什么 Ethernet UDP 252B 链路上 L=0 时 Block（6.3 MB/s）比 Standard（7.5 MB/s）更慢？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q11" value="A"> A. UDP 不支持 Block</label>
+          <label class="quiz-opt"><input type="radio" name="q11" value="B"> B. MIN_ST 默认 500 μs</label>
+          <label class="quiz-opt"><input type="radio" name="q11" value="C"> C. 一块最多 255 B，只比 1 个 DOWNLOAD（250 B）多 5 B，包数翻倍且要多等块尾应答</label>
+          <label class="quiz-opt"><input type="radio" name="q11" value="D"> D. Block 必须校验 CRC</label>
+        </div>
+        <div class="quiz-exp">解析：n 为 1 字节，块上限 255 B。以太网包本身很大，Block 无法发挥优势，应选 Interleaved。</div>
+      </div>
+      <div class="quiz-q" data-answer="B">
+        <p>12. Block 下载时 Slave 回 <code>FE 29 08</code>，含义是？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q12" value="A"> A. ERR_ACCESS_LOCKED，需解锁 8 号资源</label>
+          <label class="quiz-opt"><input type="radio" name="q12" value="B"> B. ERR_SEQUENCE，Slave 仍期望 8 个 DOWNLOAD_NEXT，Master 应从块起点重发</label>
+          <label class="quiz-opt"><input type="radio" name="q12" value="C"> C. 命令 0x08 未实现</label>
+          <label class="quiz-opt"><input type="radio" name="q12" value="D"> D. 事件 EV 0x08 TIME_SYNC</label>
+        </div>
+        <div class="quiz-exp">解析：0xFE 是 ERR，0x29 是 ERR_SEQUENCE，第三字节为期望的 DOWNLOAD_NEXT 个数；续传应重新 SET_MTA 并重发 DOWNLOAD。</div>
+      </div>
+      <button type="button" class="v3-btn primary" data-quiz-submit>提交批改</button>
+      <div data-quiz-result style="margin-top:10px;"></div>
+    </div>
+
+    <div class="pager">
+      <a href="x01.html"><small>← 上一章</small><strong>x01 · 汽车标定与测量全景</strong></a>
+      <a href="x03.html"><small>下一章 →</small><strong>x03 · 主从握手、连接与保护解锁</strong></a>
+    </div>
+  </main>
+</div>
+
+<script>
+(function () {
+  var sc = 'setmta';
+  var scBtns = document.querySelectorAll('#l03Scenarios .v3-chip');
+  var busEl = document.getElementById('l03Bus');
+  var endEl = document.getElementById('l03Endian');
+  var pktBox = document.getElementById('l03PktBox');
+  var protoLenEl = document.getElementById('l03ProtoLen');
+  var ovhEl = document.getElementById('l03Overhead');
+  var wireLenEl = document.getElementById('l03WireLen');
+  var verdict = document.getElementById('l03Verdict');
+
+  function hexBytes(arr, cls, lbl) {
+    return arr.map(function (h, i) { return { hex: h, cls: cls, lbl: lbl + (arr.length > 1 ? '[' + i + ']' : '') }; });
+  }
+  function dlcRound(n) {
+    if (n <= 8) return 8;
+    var t = [12, 16, 20, 24, 32, 48, 64];
+    for (var i = 0; i < t.length; i++) { if (n <= t[i]) return t[i]; }
+    return 64;
+  }
+
+  function render() {
+    var bus = busEl.value;
+    var le = (endEl.value === 'le');
+    var proto = [];
+    var note = '';
+
+    if (sc === 'setmta') {
+      var addr = le ? ['20', '10', '08', '80'] : ['80', '08', '10', '20'];
+      proto = [
+        { hex: 'F6', cls: 'b-pid', lbl: 'SET_MTA' },
+        { hex: '00', cls: 'b-fill', lbl: 'Rsv' },
+        { hex: '00', cls: 'b-fill', lbl: 'Rsv' },
+        { hex: '00', cls: 'b-addr', lbl: 'AddrExt' }
+      ].concat(hexBytes(addr, 'b-addr', 'Addr'));
+      note = '<code>SET_MTA</code> 总计 8 字节：Byte1..2 保留填充 00，Byte3 为地址扩展，Byte4..7 为 <code>0x80081020</code>（' + (le ? '小端 20 10 08 80' : '大端 80 08 10 20') + '）。';
+    } else if (sc === 'daq') {
+      var ts = le ? ['4A', '12', '00', '00'] : ['00', '00', '12', '4A'];
+      var sig = le ? ['E8', '03'] : ['03', 'E8'];
+      proto = [{ hex: '00', cls: 'b-pid', lbl: 'ODT=0' }]
+        .concat(hexBytes(ts, 'b-addr', 'TS'))
+        .concat(hexBytes(sig, 'b-data', 'Sig16'))
+        .concat([{ hex: '2A', cls: 'b-data', lbl: 'Sig8' }]);
+      note = '经典 CAN 8 字节帧里，ODT 0 一旦开启 4 字节硬件时间戳，<strong>信号只剩 3 字节可用空间（37.5%）</strong>；切换到 CAN-FD 64B 可用 59 字节（92.2%）。';
+    } else {
+      proto = [
+        { hex: 'FE', cls: 'b-err', lbl: 'PID=ERR' },
+        { hex: '25', cls: 'b-err', lbl: 'ACCESS_LOCKED' }
+      ];
+      note = '错误包仅需 2 字节有效载荷：<code>0xFE</code> + 错误码 <code>0x25 (ERR_ACCESS_LOCKED)</code>，提示先完成 GET_SEED + UNLOCK。';
+    }
+
+    var all = [];
+    var ovh = 0;
+    if (bus === 'eth') {
+      var plen = proto.length;
+      var lbytes = [plen.toString(16).toUpperCase().padStart(2, '0'), '00'];
+      all = hexBytes(lbytes, 'b-res', 'ETH_LEN').concat([
+        { hex: '07', cls: 'b-res', lbl: 'CTR[0]' },
+        { hex: '00', cls: 'b-res', lbl: 'CTR[1]' }
+      ]).concat(proto);
+      ovh = 4;
+    } else {
+      all = proto.slice();
+      if (bus === 'canfd') {
+        var target = dlcRound(all.length);
+        while (all.length < target) { all.push({ hex: 'AA', cls: 'b-fill', lbl: 'Pad' }); ovh++; }
+      }
+    }
+
+    XcpStage.renderPacket(pktBox, all);
+    protoLenEl.textContent = proto.length + ' B';
+    ovhEl.textContent = ovh + ' B';
+    wireLenEl.textContent = all.length + ' B';
+    verdict.innerHTML = note + (bus === 'eth' ? ' 以太网头固定 4 字节（LEN + CTR，均为小端，不随 XCP 字节序变化）。' : '');
+  }
+
+  scBtns.forEach(function (b) {
+    b.addEventListener('click', function () {
+      scBtns.forEach(function (x) { x.classList.remove('active'); });
+      b.classList.add('active');
+      sc = b.dataset.sc;
+      render();
+    });
+  });
+  busEl.addEventListener('change', render);
+  endEl.addEventListener('change', render);
+  render();
+})();
+
+(function () {
+  var CMD = { 0xFF: 'CONNECT', 0xFE: 'DISCONNECT', 0xFD: 'GET_STATUS', 0xFC: 'SYNCH', 0xFB: 'GET_COMM_MODE_INFO',
+    0xF8: 'GET_SEED', 0xF7: 'UNLOCK', 0xF6: 'SET_MTA', 0xF5: 'UPLOAD', 0xF4: 'SHORT_UPLOAD', 0xF3: 'BUILD_CHECKSUM',
+    0xF0: 'DOWNLOAD', 0xEF: 'DOWNLOAD_NEXT', 0xED: 'SHORT_DOWNLOAD', 0xDE: 'START_STOP_DAQ_LIST' };
+  var ERR = { 0x00: 'ERR_CMD_SYNCH', 0x10: 'ERR_CMD_BUSY', 0x11: 'ERR_DAQ_ACTIVE', 0x20: 'ERR_CMD_UNKNOWN',
+    0x21: 'ERR_CMD_SYNTAX', 0x22: 'ERR_OUT_OF_RANGE', 0x23: 'ERR_WRITE_PROTECTED', 0x24: 'ERR_ACCESS_DENIED',
+    0x25: 'ERR_ACCESS_LOCKED', 0x29: 'ERR_SEQUENCE', 0x30: 'ERR_MEMORY_OVERFLOW' };
+  var EV = { 0x00: 'EV_RESUME_MODE', 0x05: 'EV_CMD_PENDING', 0x06: 'EV_DAQ_OVERLOAD', 0x07: 'EV_SESSION_TERMINATED',
+    0x0C: 'EV_ECU_STATE_CHANGE', 0xFE: 'EV_USER', 0xFF: 'EV_TRANSPORT' };
+
+  function $(id) { return document.getElementById(id); }
+  function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+  function h2(n) { var s = n.toString(16).toUpperCase(); return s.length < 2 ? '0' + s : s; }
+  function hex(b) { return b.map(h2).join(' '); }
+  function rd(b, off, n, le) {
+    var v = 0, i;
+    if (le) { for (i = n - 1; i >= 0; i--) v = v * 256 + b[off + i]; }
+    else { for (i = 0; i < n; i++) v = v * 256 + b[off + i]; }
+    return v;
+  }
+  function f32(b, off, le) {
+    var dv = new DataView(new ArrayBuffer(4));
+    for (var i = 0; i < 4; i++) dv.setUint8(i, b[off + i]);
+    return dv.getFloat32(0, le);
+  }
+
+  function run() {
+    var bus = $('l3bBus').value, le = $('l3bEnd').value === 'le';
+    var ag = parseInt($('l3bAg').value, 10), tsz = parseInt($('l3bTs').value, 10);
+    var maxCto = bus === 'can' ? 8 : bus === 'canfd' ? 64 : 252;
+    var lines = $('l3bIn').value.split(/\r?\n/);
+    var rows = [], warn = 0, total = 0, pk = 0, last = null;
+
+    function emit(dir, b, text, w) {
+      pk++;
+      if (w) warn++;
+      rows.push('<tr><td>' + pk + '</td><td>' + (dir === 'M' ? 'M→S' : 'S→M') + '</td><td><code>' + hex(b) +
+        '</code></td><td>' + esc(text) + '</td><td' + (w ? ' style="color:#ff8585"' : '') + '>' + esc(w || '') + '</td></tr>');
+    }
+
+    function decode(dir, b) {
+      var pid = b[0], text = '', w = '';
+      if (b.length > maxCto) w = '长度 ' + b.length + ' B 超过 MAX_CTO=' + maxCto;
+      if (dir === 'M') {
+        last = pid;
+        var name = CMD[pid] || (pid >= 0xC0 ? 'CMD_0x' + h2(pid) : 'STIM DTO pid=0x' + h2(pid));
+        text = name;
+        if (pid === 0xF6) {
+          if (b.length !== 8) { w = w || 'SET_MTA 必须 8 字节'; }
+          else text = 'SET_MTA ext=' + b[3] + ' addr=0x' + ('00000000' + rd(b, 4, 4, le).toString(16).toUpperCase()).slice(-8);
+        } else if (pid === 0xF0 || pid === 0xEF) {
+          var off = ag > 2 ? ag : 2, bytes = b[1] * ag;
+          text = name + ' n=' + b[1] + (ag > 1 ? '(元素) ' : ' ') + 'data=[' + hex(b.slice(off)) + ']';
+          if (b.length - off !== bytes && pid === 0xF0 && b.length - off > bytes) text += ' (块内续包由 DOWNLOAD_NEXT 携带)';
+          if (b.length - off < Math.min(bytes, maxCto - off) && b.length < maxCto && b.length - off !== bytes) w = w || '数据字节数与 n×AG 不符，检查 AG 对齐填充';
+        } else if (pid === 0xF5 || pid === 0xF4) {
+          text = name + ' n=' + b[1];
+        } else if (pid === 0xFF) { last = 0xFF; }
+      } else {
+        if (pid === 0xFF) {
+          if (last === 0xFF && b.length === 8) {
+            var be = b[2] & 1, ag2 = [1, 2, 4, '?'][(b[2] >> 1) & 3];
+            text = 'RES(CONNECT) res=0x' + h2(b[1]) + ' ' + (be ? 'Motorola' : 'Intel') + ' AG=' + ag2 + ' MAX_CTO=' + b[3] + ' MAX_DTO=' + rd(b, 4, 2, !be);
+          } else if (last === 0xFB && b.length === 8) {
+            text = 'RES(COMM_MODE) block=' + (b[2] & 1) + ' ilv=' + ((b[2] >> 1) & 1) + ' MAX_BS=' + b[4] + ' MIN_ST=' + (b[5] * 100) + 'us QUEUE=' + b[6];
+            if ((b[2] & 3) === 3) w = 'Block 与 Interleaved 同时置位（应互斥）';
+          } else if (last === 0xF5 || last === 0xF4) {
+            var d = b.slice(ag);
+            text = 'RES(UPLOAD) data=[' + hex(d) + ']' + (d.length === 4 ? ' = float ' + f32(b, ag, le) : '');
+            if (ag > 1) { for (var k = 1; k < ag; k++) { if (b[k] !== 0) { w = '对齐填充字节非 0（建议填 0）'; break; } } }
+          } else { text = 'RES ' + hex(b.slice(1)); }
+        } else if (pid === 0xFE) {
+          text = 'ERR ' + (ERR[b[1]] || '?') + '(0x' + h2(b[1]) + ')';
+          if (b[1] === 0x29 && b.length > 2) text += ' 仍期望 ' + b[2] + ' 个 DOWNLOAD_NEXT，Master 应从块起点重发';
+        } else if (pid === 0xFD) {
+          text = 'EV ' + (EV[b[1]] || 'EV_?') + '(0x' + h2(b[1]) + ')';
+        } else if (pid === 0xFC) {
+          text = b[1] === 0 ? 'SERV_RESET' : 'SERV_TEXT "' + String.fromCharCode.apply(null, b.slice(2).filter(function (x) { return x; })) + '"';
+        } else {
+          if (pid === 0x00) {
+            text = 'DAQ ODT0 TS=' + rd(b, 1, tsz, le) + 'us Speed=' + rd(b, 1 + tsz, 2, le) + ' Pedal=' + rd(b, 3 + tsz, 2, le);
+          } else if (pid === 0x01 && b.length >= 5) {
+            text = 'DAQ ODT1 TorqueLim=' + f32(b, 1, le);
+          } else { text = 'DAQ pid=0x' + h2(pid) + ' data=[' + hex(b.slice(1)) + ']'; }
+        }
+      }
+      emit(dir, b, text, w);
+    }
+
+    lines.forEach(function (ln) {
+      var m = /^\s*([MS])\s*:?\s*(.*)$/i.exec(ln);
+      if (!m) return;
+      var dir = m[1].toUpperCase();
+      var parts = m[2].trim().split(/\s+/).filter(function (x) { return x; });
+      var b = parts.map(function (x) { return parseInt(x, 16); });
+      if (!b.length || b.some(function (x) { return isNaN(x) || x < 0 || x > 255; })) {
+        warn++; rows.push('<tr><td colspan="5" style="color:#ff8585">无法解析：' + esc(ln) + '</td></tr>'); return;
+      }
+      total += b.length;
+      if (bus === 'eth') {
+        var i = 0;
+        while (i + 4 <= b.length) {
+          var len = b[i] + b[i + 1] * 256, ctr = b[i + 2] + b[i + 3] * 256;
+          if (len === 0 || i + 4 + len > b.length) {
+            warn++; rows.push('<tr><td colspan="5" style="color:#ff8585">LEN=' + len + ' 与数据报剩余 ' + (b.length - i - 4) + ' B 不符（偏移 ' + i + '）</td></tr>'); i = b.length; break;
+          }
+          decode(dir, b.slice(i + 4, i + 4 + len));
+          rows[rows.length - 1] = rows[rows.length - 1].replace('</code></td>', '</code> <small>[CTR=' + ctr + ']</small></td>');
+          i += 4 + len;
+        }
+        if (i < b.length) { warn++; rows.push('<tr><td colspan="5" style="color:#ff8585">数据报尾部残留 ' + (b.length - i) + ' B</td></tr>'); }
+      } else {
+        if (bus === 'canfd' && b.length > 8 && [12, 16, 20, 24, 32, 48, 64].indexOf(b.length) < 0) {
+          warn++; rows.push('<tr><td colspan="5" style="color:#ff8585">CAN-FD 非法 DLC 长度 ' + b.length + ' B</td></tr>');
+        }
+        decode(dir, b);
+      }
+    });
+
+    $('l3bOut').innerHTML = '<table class="regtbl"><thead><tr><th>#</th><th>方向</th><th>字节</th><th>解码</th><th>校验</th></tr></thead><tbody>' + rows.join('') + '</tbody></table>';
+    $('l3bCount').textContent = pk;
+    $('l3bWarn').textContent = warn;
+    $('l3bBytes').textContent = total + ' B';
+  }
+
+  function encode() {
+    var a = parseInt($('l3bAddr').value, 16) >>> 0, f = parseFloat($('l3bFlt').value);
+    var dv = new DataView(new ArrayBuffer(8));
+    dv.setUint32(0, a, true); dv.setFloat32(4, f, true);
+    var addrLE = [0, 1, 2, 3].map(function (i) { return h2(dv.getUint8(i)); });
+    var fltLE = [4, 5, 6, 7].map(function (i) { return h2(dv.getUint8(i)); });
+    var ag = parseInt($('l3bAg').value, 10);
+    var off = ag > 2 ? ag : 2, pad = [];
+    for (var i = 2; i < off; i++) pad.push('00');
+    var n = ag === 1 ? 4 : 4 / ag;
+    $('l3bEncOut').innerHTML = '地址 <code>0x' + h2(a >>> 24) + h2((a >>> 16) & 255) + h2((a >>> 8) & 255) + h2(a & 255) + '</code>：小端 <code>' + addrLE.join(' ') +
+      '</code> / 大端 <code>' + addrLE.slice().reverse().join(' ') + '</code><br>float <code>' + f + '</code>：小端 <code>' + fltLE.join(' ') +
+      '</code> / 大端 <code>' + fltLE.slice().reverse().join(' ') + '</code><br>AG=' + ag + ' 下 DOWNLOAD 写该 float（小端）：<code>F0 ' + h2(n) + ' ' +
+      pad.concat(fltLE).join(' ') + '</code>（数据起点 Byte' + off + '）';
+  }
+
+  $('l3bRun').addEventListener('click', run);
+  $('l3bEnc').addEventListener('click', encode);
+  $('l3bSample').addEventListener('click', function () {
+    $('l3bBus').value = 'eth';
+    $('l3bIn').value = 'M 08 00 01 00 F6 00 00 00 20 10 08 80 02 00 02 00 F5 04\nS 01 00 01 00 FF 05 00 02 00 FF 00 00 48 42';
+    run();
+  });
+  ['l3bBus', 'l3bEnd', 'l3bAg', 'l3bTs'].forEach(function (id) { $(id).addEventListener('change', run); });
+  run(); encode();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,38 @@
+﻿@startuml
+!include _style.puml
+title TRANSPORT_LAYER_CMD 0xF2 广播发现与动态 DAQ ID 配置
+
+participant "Master\n上位机" as M
+participant "ECU A\n7A0 / 7A1" as A
+participant "ECU B\n7B0 / 7B1" as B
+
+== 1. CAN 广播发现 GET_SLAVE_ID ==
+M -> A : F2 FF 58 43 50 00  (广播 ID, 回显模式)
+M -> B : 同一帧同时到达
+A --> M : FF 58 43 50 + CMD ID 0x7A0 (DTO ID 7A1)
+B --> M : FF 58 43 50 + CMD ID 0x7B0 (DTO ID 7B1)
+M -> A : F2 FF 58 43 50 01  (取反确认)
+A --> M : FF A7 BC AF + CMD ID 0x7A0
+
+== 2. 动态 DAQ ID 配置 (CAN) ==
+M -> A : CONNECT 到 0x7A0
+M -> A : F2 FE 01 00  GET_DAQ_ID 列表 1
+A --> M : FF 00 00 00 + ID 0x7A1  (非固定可改)
+M -> A : F2 FD 01 00 + ID 0x7A2  SET_DAQ_ID
+A --> M : FF  (ID 生效)
+note right of A
+  DAQ List 1 改用 0x7A2 发送
+  ID 越小仲裁优先级越高
+end note
+
+== 3. Ethernet 多播时钟同步 UDP 5555 ==
+M -> A : F2 FA CLUSTER_ID + CTR  GET_DAQ_CLOCK_MULTICAST
+M -> B : 多播组 同一数据报
+A --> M : EV_TIME_SYNC 含本地时间戳
+B --> M : EV_TIME_SYNC 含本地时间戳
+note over M, B
+  PTP 802.1AS 提供同一 grandmaster
+  Master 据此做多 ECU 时间戳对齐
+end note
+@enduml
+

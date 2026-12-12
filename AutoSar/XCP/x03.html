@@ -1,0 +1,1227 @@
+﻿<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta name="robots" content="noindex, nofollow">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>x03 · 主从握手、连接与保护解锁 | XCP 从零到大神</title>
+  <link rel="stylesheet" href="assets/xcp.css">
+  <script src="assets/xcp-stage.js"></script>
+  <script src="assets/xcp-labs.js"></script>
+  <script src="assets/xcp-nav.js" defer></script>
+</head>
+<body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+  <div class="brand"><span class="dot"></span>XCP 从零到大神</div>
+  <div class="spacer"></div>
+  <button type="button" class="top-btn" data-open-search>🔍 搜索 (/)</button>
+  <label for="navChk" class="nav-btn">☰ 目录</label>
+  <a class="top-btn" href="index.html">⌂ 总目录</a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+  <aside id="sidebar" aria-label="XCP 教程目录">
+    <div class="vol-h">XCP 从零到大神 · 15 章</div>
+    <ol>
+      <li><a href="index.html"><span class="no">目录</span><span>全书总目录与学习路线</span></a></li>
+      <li><a href="x00.html"><span class="no">x00</span><span>XCP 是什么：3 分钟直觉入门</span></a></li>
+      <li><a href="x01.html"><span class="no">x01</span><span>汽车标定与测量全景</span></a></li>
+      <li><a href="x02.html"><span class="no">x02</span><span>XCP 协议基石与报文帧解剖</span></a></li>
+      <li><a href="x03.html" class="active" aria-current="page"><span class="no">x03</span><span>主从握手、连接与保护解锁</span></a></li>
+      <li><a href="x04.html"><span class="no">x04</span><span>在线测量：Polling vs DAQ vs STIM</span></a></li>
+      <li><a href="x05.html"><span class="no">x05</span><span>在线标定与页切换 CAL / PAG</span></a></li>
+      <li><a href="x06.html"><span class="no">x06</span><span>硬件 Overlay 原理与实战</span></a></li>
+      <li><a href="x07.html"><span class="no">x07</span><span>ECU 刷写 PGM 与内存布局</span></a></li>
+      <li><a href="x08.html"><span class="no">x08</span><span>A2L 描述文件深度解析</span></a></li>
+      <li><a href="x09.html"><span class="no">x09</span><span>传输层详解：CAN/CAN-FD 与以太网</span></a></li>
+      <li><a href="x10.html"><span class="no">x10</span><span>AUTOSAR BSW 中的 XCP 栈</span></a></li>
+      <li><a href="x11.html"><span class="no">x11</span><span>上位机实战：CANape 与自建客户端</span></a></li>
+      <li><a href="x12.html"><span class="no">x12</span><span>高频踩坑、故障诊断与量产边界</span></a></li>
+      <li><a href="x13.html"><span class="no">x13</span><span>参考资料与官网索引</span></a></li>
+      <li><a href="x14.html"><span class="no">x14</span><span>XCP 命令大字典（全 62 条）</span></a></li>
+    </ol>
+  </aside>
+  <main class="doc">
+    <div class="doc-kicker">x03 · 会话与安全</div>
+    <h1>主从握手、连接与 <em>保护解锁</em></h1>
+    <div class="doc-meta">
+      <span class="meta-pill">先修：x02</span>
+      <span class="meta-pill">涵盖命令：STD 全部 15 条（0xFF ~ 0xF1，参见 <a href="x14.html#grp-STD">x14 STD 词条</a>）</span>
+      <span class="meta-pill">含 L04 握手舞台 + L04-B 响应解码器/Seed&amp;Key 沙盒</span>
+    </div>
+    <p class="lede">
+      插上 CAN 线点下 CANape 的“Online”按钮，短短几十毫秒内上位机和 VZC-1 之间究竟聊了什么？为什么输错一次 Seed&amp;Key 密钥就会直接断线？为什么 <code>SYNCH</code> 的“成功”居然是一条错误包？本章按“精通级”深度走完整个会话层：15 条 STD 命令、<code>CONNECT</code> 响应的每一个比特、七级超时 t1~t7、Seed&amp;Key 的多帧分块与安全设计，并给出 4 组字节级 Trace、一份完整的从站 C 状态机和一份主站 Python 连接管理器。统一约定：Master 的 CAN ID 为 <code>0x7A0</code>，VZC-1 从站的 CAN ID 为 <code>0x7A1</code>，字节序为 Intel 小端，除特别说明外 <code>MAX_CTO = MAX_DTO = 8</code>。
+    </p>
+
+    <div class="callout ref">
+      <div class="callout-title">本章学习目标</div>
+      <div>读完后你应当能做到：① 背出 15 条 STD 命令的 PID 与语义；② 对任意 8 字节 <code>CONNECT</code> 响应逐字节说出含义；③ 写出 t1~t7 各自覆盖的命令；④ 手算教学 Seed&amp;Key；⑤ 看着一段十六进制日志判断主站做错了什么；⑥ 在从站侧写出带锁定计数与恒定时间比较的解锁逻辑。</div>
+    </div>
+
+    <h2 id="state-machine">从站四大核心状态</h2>
+    <p>XCP 从站的“会话层”其实非常精简：规范只严格定义了 DISCONNECTED 与 CONNECTED 两种基本会话状态，RESUME 与 PGM 是叠加在其上的扩展模式。下表是工程里最常用的四态心智模型：</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>状态</th><th>ECU 行为特征</th><th>如何进入 / 离开</th></tr></thead>
+        <tbody>
+          <tr><td><strong>DISCONNECTED</strong></td><td>上电初始态。<strong>除 <code>CONNECT</code> 与传输层发现外，对所有命令静默丢弃！</strong>不回错误包，主站只会看到超时。</td><td>上电默认、<code>DISCONNECT</code>、或 <code>UNLOCK</code> 密钥错误被踢出</td></tr>
+          <tr><td><strong>CONNECTED</strong></td><td>已建立会话，可查询状态、解锁资源、读写内存、配置与运行 DAQ</td><td>收到合法 <code>CONNECT(0xFF)</code> 后进入</td></tr>
+          <tr><td><strong>RESUME</strong></td><td>ECU 上电即自动按 NVM 保存的配置发送 DAQ，此时<strong>尚未建立 CTO 会话</strong>，主站可随时 <code>CONNECT</code> 接管（<code>GET_STATUS</code> 的 RESUME 位为 1）</td><td>配合 <code>SET_REQUEST</code> 保存后重启进入</td></tr>
+          <tr><td><strong>PGM（刷写态）</strong></td><td><code>PROGRAM_START</code> 后进入，专心擦写 Flash，其他会冲突的命令回 <code>ERR_PGM_ACTIVE (0x12)</code></td><td><code>PROGRAM_RESET</code> 复位退出</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>特别提醒：<code>ERR_PGM_ACTIVE</code> 的编码是 <strong><code>0x12</code></strong>，属于“可重试的临时性错误”家族（0x10~0x12），与 <code>0x2x</code> 家族的“命令本身不合法”完全不同；后文会反复用到这个分界线。</p>
+
+    <h2 id="std-15">STD 标准命令全景：15 条命令一次看全</h2>
+    <p>STD（Standard）命令组是所有 XCP 从站<strong>必须</strong>理解的最小集合，其中只有 <code>CONNECT</code>、<code>DISCONNECT</code>、<code>GET_STATUS</code>、<code>SYNCH</code> 在“最小从站”里是强制实现，其余在 <code>RESOURCE</code> 与 <code>COMMUNICATION</code> 能力里声明后才实现。下面按 PID 从大到小列全 15 条：</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>PID</th><th>命令</th><th>请求要点（Master→Slave）</th><th>正响应要点</th><th>语义一句话</th></tr></thead>
+        <tbody>
+          <tr><td><code>0xFF</code></td><td><a href="x14.html#cmd-CONNECT">CONNECT</a></td><td><code>FF mode</code>：0=NORMAL，1=USER_DEFINED</td><td>8 字节能力名片</td><td>建立会话并交换能力</td></tr>
+          <tr><td><code>0xFE</code></td><td><a href="x14.html#cmd-DISCONNECT">DISCONNECT</a></td><td><code>FE</code></td><td><code>FF</code></td><td>结束会话，所有解锁权限收回</td></tr>
+          <tr><td><code>0xFD</code></td><td><a href="x14.html#cmd-GET_STATUS">GET_STATUS</a></td><td><code>FD</code></td><td>会话状态、保护掩码、配置 ID</td><td>查询“门锁”与 DAQ 运行状态</td></tr>
+          <tr><td><code>0xFC</code></td><td><a href="x14.html#cmd-SYNCH">SYNCH</a></td><td><code>FC</code></td><td><strong>固定负响应 <code>FE 00</code></strong></td><td>复位命令处理器，重新对齐请求/应答</td></tr>
+          <tr><td><code>0xFB</code></td><td><a href="x14.html#cmd-GET_COMM_MODE_INFO">GET_COMM_MODE_INFO</a></td><td><code>FB</code></td><td>Block/Interleaved 能力、MAX_BS、MIN_ST、QUEUE_SIZE、驱动版本</td><td>读取通信模式细节</td></tr>
+          <tr><td><code>0xFA</code></td><td><a href="x14.html#cmd-GET_ID">GET_ID</a></td><td><code>FA type</code></td><td>mode + 长度（4 字节）</td><td>读 ECU 标识、A2L 名、EPK</td></tr>
+          <tr><td><code>0xF9</code></td><td><a href="x14.html#cmd-SET_REQUEST">SET_REQUEST</a></td><td><code>F9 mode cfgID(2)</code></td><td><code>FF</code></td><td>请求保存标定 / 保存或清除 DAQ 配置</td></tr>
+          <tr><td><code>0xF8</code></td><td><a href="x14.html#cmd-GET_SEED">GET_SEED</a></td><td><code>F8 mode resource</code></td><td><code>FF len seed…</code></td><td>取解锁挑战种子</td></tr>
+          <tr><td><code>0xF7</code></td><td><a href="x14.html#cmd-UNLOCK">UNLOCK</a></td><td><code>F7 len key…</code></td><td><code>FF protStatus</code></td><td>提交密钥解锁资源</td></tr>
+          <tr><td><code>0xF6</code></td><td><a href="x14.html#cmd-SET_MTA">SET_MTA</a></td><td><code>F6 res res ext addr(4)</code></td><td><code>FF</code></td><td>设置内存传输地址指针</td></tr>
+          <tr><td><code>0xF5</code></td><td><a href="x14.html#cmd-UPLOAD">UPLOAD</a></td><td><code>F5 n</code></td><td><code>FF data…</code>（至多 MAX_CTO-1 字节）</td><td>从 MTA 读 n 个元素并后移 MTA</td></tr>
+          <tr><td><code>0xF4</code></td><td><a href="x14.html#cmd-SHORT_UPLOAD">SHORT_UPLOAD</a></td><td><code>F4 n res ext addr(4)</code></td><td><code>FF data…</code></td><td>一条命令完成“设地址 + 读”</td></tr>
+          <tr><td><code>0xF3</code></td><td><a href="x14.html#cmd-BUILD_CHECKSUM">BUILD_CHECKSUM</a></td><td><code>F3 res res res size(4)</code></td><td>校验类型 + 校验值</td><td>对 MTA 起的块求校验（用 t2）</td></tr>
+          <tr><td><code>0xF2</code></td><td><a href="x14.html#cmd-TRANSPORT_LAYER_CMD">TRANSPORT_LAYER_CMD</a></td><td><code>F2 subcmd …</code></td><td>由传输层定义</td><td>传输层专属（如 CAN 的 GET_SLAVE_ID）</td></tr>
+          <tr><td><code>0xF1</code></td><td><a href="x14.html#cmd-USER_CMD">USER_CMD</a></td><td><code>F1 subcmd …</code></td><td>由厂商定义</td><td>厂商自定义扩展入口</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>记忆口诀：<strong>“连断状同，通标置种，解设上短，校传用”</strong>——连接、断开、状态、同步；通信模式、标识、置位请求、种子；解锁、设 MTA、上传、短上传；校验和、传输层、用户。</p>
+
+    <h3 id="std-detail">逐条精读：容易被忽视的细节</h3>
+    <ul>
+      <li><strong><a href="x14.html#cmd-CONNECT"><code>CONNECT</code></a></strong>：<code>mode=0</code> 为 NORMAL；<code>mode=1</code> 为 USER_DEFINED，厂商用它实现“特殊启动连接”，其超时单独使用 <code>t6</code>。从站已处于 CONNECTED 时再次收到 <code>CONNECT</code>，应按“重新建立会话”处理并回正响应，同时把保护状态恢复为全锁，这是主站异常退出后重连的基础。</li>
+      <li><strong><a href="x14.html#cmd-DISCONNECT"><code>DISCONNECT</code></a></strong>：回正响应后从站退回 DISCONNECTED；若有 DAQ 在运行，规范要求从站同时停止所有 DAQ 列表（RESUME 模式除外）。</li>
+      <li><strong><a href="x14.html#cmd-GET_STATUS"><code>GET_STATUS</code></a></strong>：在任何 CONNECTED 状态都必须可用，是主站判断“我现在到底能干什么”的唯一权威来源，务必在每次 <code>CONNECT</code> 后查一次。</li>
+      <li><strong><a href="x14.html#cmd-SYNCH"><code>SYNCH</code></a></strong>：即使从站正在处理别的命令也必须立刻响应；它的响应是特殊的 <code>FE 00</code>，下文专门分析。</li>
+      <li><strong><a href="x14.html#cmd-GET_COMM_MODE_INFO"><code>GET_COMM_MODE_INFO</code></a></strong>：仅当 <code>COMM_MODE_BASIC.OPTIONAL = 1</code> 时才可调用，否则从站可回 <code>ERR_CMD_UNKNOWN (0x20)</code>。</li>
+      <li><strong><a href="x14.html#cmd-GET_ID"><code>GET_ID</code></a></strong>：只返回“长度与模式”，真正的内容需要紧跟 <code>UPLOAD</code> 读取（MTA 已由从站自动设好）。</li>
+      <li><strong><a href="x14.html#cmd-SET_REQUEST"><code>SET_REQUEST</code></a></strong>：bit0 <code>STORE_CAL_REQ</code>、bit2 <code>STORE_DAQ_REQ</code>、bit3 <code>CLEAR_DAQ_REQ</code>，会话配置 ID 2 字节小端，ECU 重启后通过 <code>GET_STATUS</code> 回读用于确认“还是同一份配置”。</li>
+      <li><strong><a href="x14.html#cmd-SET_MTA"><code>SET_MTA</code></a> / <a href="x14.html#cmd-UPLOAD"><code>UPLOAD</code></a> / <a href="x14.html#cmd-SHORT_UPLOAD"><code>SHORT_UPLOAD</code></a></strong>：读内存的三件套。<code>UPLOAD(n)</code> 每次最多读 <code>(MAX_CTO-1)/AG</code> 个元素，8 字节 CAN 下一次最多 7 字节。</li>
+      <li><strong><a href="x14.html#cmd-BUILD_CHECKSUM"><code>BUILD_CHECKSUM</code></a></strong>：大块 CRC 可能算很久，所以拥有独占超时 <code>t2</code>，必要时从站发 <code>EV_CMD_PENDING</code> 续命。</li>
+      <li><strong><a href="x14.html#cmd-TRANSPORT_LAYER_CMD"><code>TRANSPORT_LAYER_CMD</code></a> / <a href="x14.html#cmd-USER_CMD"><code>USER_CMD</code></a></strong>：两个“后门”，前者的子命令由 XCP on CAN / Ethernet 各自定义，后者完全由厂商定义，A2L 的 <code>OPTIONAL_CMD</code> 里要声明。</li>
+    </ul>
+
+    <h2 id="handshake-flow">标准连接与自我介绍五连发</h2>
+    <figure class="puml-fig">
+      <div class="fig-head">
+        <span>图 3-1 · XCP 建立会话与 Seed&amp;Key 解锁时序图</span>
+        <span>diagrams/02_connect_seedkey.svg</span>
+      </div>
+      <div class="fig-scroll">
+        <img src="diagrams/02_connect_seedkey.svg" alt="XCP连接与Seed&Key时序图">
+      </div>
+      <figcaption>注意底部红色分支：若 UNLOCK 验证密钥失败，规范要求从站返回 0xFE 0x25 并立即退回 DISCONNECTED！</figcaption>
+    </figure>
+
+    <ol>
+      <li><strong><code>CONNECT (0xFF)</code></strong>：上位机发 <code>FF 00</code>（Normal 模式），从站回 8 字节“名片”：支持哪些资源（<code>RESOURCE</code>）、大小端与地址粒度（<code>COMM_MODE_BASIC</code>）、<code>MAX_CTO</code>、<code>MAX_DTO</code> 及协议/传输层主版本号。</li>
+      <li><strong><code>GET_STATUS (0xFD)</code></strong>：查“门锁状态”（<code>Resource Protection</code>），确认 CAL/DAQ/STIM/PGM 哪些被锁住，以及是否有 <code>DAQ_RUNNING</code> 或 <code>RESUME</code>。</li>
+      <li><strong><code>GET_COMM_MODE_INFO (0xFB)</code></strong>：仅当 <code>COMM_MODE_BASIC</code> bit7=1 时发送，读取 <code>MAX_BS</code>（连续包数，如 43）与 <code>MIN_ST</code>（最小包间隔，单位 <strong>100 µs</strong>）。</li>
+      <li><strong><code>GET_ID (0xFA)</code></strong>：读取 ECU 身份标识、A2L 文件名或 EPK（如返回 <code>Mode=0, Length=20</code>，再连发 3 次 <code>UPLOAD(7/7/6)</code> 即可读出 <code>VZC1_CAL_20261206_01</code>）。</li>
+      <li><strong><code>GET_SEED (0xF8)</code> + <code>UNLOCK (0xF7)</code></strong>：把锁住的资源逐个解锁。</li>
+    </ol>
+
+    <h2 id="connect-resp">CONNECT 响应逐字节、逐位解剖</h2>
+    <p><code>CONNECT</code> 的正响应永远是 <strong>8 个字节</strong>（即使 MAX_CTO 更大，也只用前 8 字节），它几乎决定了后续整个会话的“游戏规则”。VZC-1 的 CAN 8 字节配置（<strong>变体 A</strong>）如下：</p>
+<pre>
+Master → 0x7A0 : FF 00
+Slave  → 0x7A1 : FF 1D 80 08 08 00 01 01      ← 变体 A（经典 CAN，8 字节）
+Slave  → 0x7A1 : FF 1D 80 40 40 00 01 01      ← 变体 B（CAN-FD，64 字节）
+                 │  │  │  │  └──┴─ MAX_DTO  (B4,B5 小端)
+                 │  │  │  └─────── MAX_CTO  (B3)
+                 │  │  └────────── COMM_MODE_BASIC (B2)
+                 │  └───────────── RESOURCE (B1)
+                 └──────────────── PID = 0xFF 正响应 (B0)
+</pre>
+    <figure class="puml-fig">
+      <div class="fig-head">
+        <span>图 3-3 · CONNECT 响应字节解剖 + 超时 / SYNCH 恢复流程</span>
+        <span>diagrams/x03_connect_resp_and_synch.svg</span>
+      </div>
+      <div class="fig-scroll">
+        <img src="diagrams/x03_connect_resp_and_synch.svg" alt="CONNECT 响应字节解剖与 SYNCH 恢复流程">
+      </div>
+      <figcaption>上半部分是 CONNECT 响应的位域解剖（含变体 B），下半部分是超时后的三种分支：EV_CMD_PENDING 续命、SYNCH 同步、CONNECT 无限重发。</figcaption>
+    </figure>
+
+    <h3 id="connect-bytes">字节逐项表</h3>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>字节</th><th>字段</th><th>变体 A 值</th><th>变体 B 值</th><th>解读</th></tr></thead>
+        <tbody>
+          <tr><td>B0</td><td>PID</td><td><code>FF</code></td><td><code>FF</code></td><td>正响应（RES）</td></tr>
+          <tr><td>B1</td><td>RESOURCE</td><td><code>1D</code></td><td><code>1D</code></td><td>支持 CAL/PAG、DAQ、STIM、PGM 四类资源</td></tr>
+          <tr><td>B2</td><td>COMM_MODE_BASIC</td><td><code>80</code></td><td><code>80</code></td><td>小端、字节粒度、无 Slave Block、OPTIONAL=1</td></tr>
+          <tr><td>B3</td><td>MAX_CTO</td><td><code>08</code></td><td><code>40</code></td><td>命令包最大 8 / 64 字节</td></tr>
+          <tr><td>B4-B5</td><td>MAX_DTO</td><td><code>08 00</code></td><td><code>40 00</code></td><td>数据包最大 8 / 64 字节（小端 16 位）</td></tr>
+          <tr><td>B6</td><td>XCP 协议层主版本</td><td><code>01</code></td><td><code>01</code></td><td>协议层主版本号</td></tr>
+          <tr><td>B7</td><td>传输层主版本</td><td><code>01</code></td><td><code>01</code></td><td>传输层（CAN）主版本号</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p><strong>关于 <code>0x0D</code> 的说明</strong>：在 <a href="x10.html">x10 的 BSW 配置</a>里你会看到量产版 RESOURCE 被裁剪为 <code>0x0D</code>（<code>0x1D - 0x10</code>），即关闭了 PGM 位。这是量产裁剪：出厂软件不再通过 XCP 刷写，只保留标定与测量。教学与开发版本一律以 <code>0x1D</code> 为准。</p>
+
+    <h3 id="resource-bits">RESOURCE 位域（B1）</h3>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>bit</th><th>7</th><th>6</th><th>5</th><th>4</th><th>3</th><th>2</th><th>1</th><th>0</th></tr></thead>
+        <tbody>
+          <tr><td>含义</td><td>0</td><td>0</td><td>0</td><td>PGM</td><td>STIM</td><td>DAQ</td><td>0</td><td>CAL/PAG</td></tr>
+          <tr><td><code>0x1D</code></td><td>0</td><td>0</td><td>0</td><td>1</td><td>1</td><td>1</td><td>0</td><td>1</td></tr>
+          <tr><td><code>0x0D</code>（量产）</td><td>0</td><td>0</td><td>0</td><td>0</td><td>1</td><td>1</td><td>0</td><td>1</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>注意 <strong>bit1 与 bit5~7 永远是 0</strong>。同样的位排布也用于 <code>GET_STATUS</code> 的“保护状态”：置 1 表示该资源<strong>仍被保护（锁住）</strong>。CONNECT 里的 RESOURCE 则表示“<em>支持</em>该资源”，并且“支持”的资源在连接之初通常也是被保护的。</p>
+
+    <h3 id="commmode-bits">COMM_MODE_BASIC 位域（B2 = <code>0x80</code>）</h3>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>位</th><th>名称</th><th>取值含义</th><th>VZC-1</th></tr></thead>
+        <tbody>
+          <tr><td>bit0</td><td>BYTE_ORDER</td><td>0 = Intel 小端；1 = Motorola 大端</td><td>0（小端）</td></tr>
+          <tr><td>bit1-2</td><td>ADDRESS_GRANULARITY</td><td>00 = BYTE；01 = WORD；10 = DWORD</td><td>00（字节寻址）</td></tr>
+          <tr><td>bit3-5</td><td>保留</td><td>必须为 0</td><td>000</td></tr>
+          <tr><td>bit6</td><td>SLAVE_BLOCK_MODE</td><td>1 = 支持从站块传输（UPLOAD 一次回多包）</td><td>0</td></tr>
+          <tr><td>bit7</td><td>OPTIONAL</td><td>1 = 支持 GET_COMM_MODE_INFO</td><td>1</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>所以 <code>0x80 = 1000 0000b</code>：只有 OPTIONAL 置位，其余全零。这意味着主站读到 <code>0x80</code> 后<strong>应当</strong>接着发 <code>GET_COMM_MODE_INFO</code>；如果读到 <code>0x00</code> 就不要发，否则会吃 <code>ERR_CMD_UNKNOWN</code>。</p>
+
+    <h3 id="connect-variants">变体 A 与变体 B：MAX_CTO 的两个世界</h3>
+    <p>变体 B 里 <code>MAX_CTO = MAX_DTO = 0x40 = 64</code> 对应 CAN-FD 的 64 字节帧。差异会直接改变后续多帧行为：8 字节下 <code>UPLOAD</code> 每次 7 字节、<code>GET_SEED</code> 每帧 6 字节；64 字节下分别为 63 字节与 62 字节，16 字节 Seed 一帧即可取完，EPK 20 字节也只需要一次 <code>UPLOAD(20)</code>。因此<strong>任何依赖“分几帧”的主站代码都必须由 <code>MAX_CTO</code> 动态计算，而不是写死</strong>。</p>
+
+    <h2 id="status-commmode-id">GET_STATUS、GET_COMM_MODE_INFO 与 GET_ID 详解</h2>
+    <h3 id="get-status">GET_STATUS（0xFD）</h3>
+    <p>请求仅 1 字节。VZC-1 刚连接后的响应为 <code>FF 00 1D 00 01 00</code>：</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>字节</th><th>字段</th><th>示例</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr><td>B0</td><td>PID</td><td><code>FF</code></td><td>正响应</td></tr>
+          <tr><td>B1</td><td>Current session status</td><td><code>00</code></td><td>bit0 STORE_CAL_REQ；bit2 STORE_DAQ_REQ；bit3 CLEAR_DAQ_REQ；bit6 DAQ_RUNNING；bit7 RESUME</td></tr>
+          <tr><td>B2</td><td>Current resource protection status</td><td><code>1D</code></td><td>1 = 该资源仍被锁；解锁后对应位清零</td></tr>
+          <tr><td>B3</td><td>保留</td><td><code>00</code></td><td>必须为 0</td></tr>
+          <tr><td>B4-B5</td><td>Session configuration id</td><td><code>01 00</code></td><td>小端 16 位，配合 RESUME 校验配置一致</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>解锁 CAL 后，B2 由 <code>1D</code> 变为 <code>1C</code>；全部解锁则为 <code>00</code>。主站最好在每次 <code>UNLOCK</code> 后以 <code>GET_STATUS</code> 回读，而不是只相信 <code>UNLOCK</code> 响应里的掩码，二者应一致。</p>
+
+    <h3 id="get-comm-mode-info">GET_COMM_MODE_INFO（0xFB）</h3>
+    <p>VZC-1 响应：<code>FF 00 01 00 2B 05 00 32</code>。</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>字节</th><th>字段</th><th>示例</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr><td>B1</td><td>保留</td><td><code>00</code></td><td></td></tr>
+          <tr><td>B2</td><td>COMM_MODE_OPTIONAL</td><td><code>01</code></td><td>bit0 MASTER_BLOCK_MODE；bit1 INTERLEAVED_MODE</td></tr>
+          <tr><td>B3</td><td>保留</td><td><code>00</code></td><td></td></tr>
+          <tr><td>B4</td><td>MAX_BS</td><td><code>2B</code> = 43</td><td>Master Block 模式下一个块最多多少个包</td></tr>
+          <tr><td>B5</td><td>MIN_ST</td><td><code>05</code></td><td>包间最小间隔，单位 <strong>100 µs</strong>，<code>05</code> = 500 µs</td></tr>
+          <tr><td>B6</td><td>QUEUE_SIZE</td><td><code>00</code></td><td>Interleaved 模式下的命令队列深度</td></tr>
+          <tr><td>B7</td><td>XCP 驱动版本</td><td><code>32</code></td><td>高/低半字节 = 主/次版本，<code>0x32</code> = 3.2</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Master Block 模式用于 <code>DOWNLOAD</code> 与 <code>PROGRAM</code> 这类大数据命令：主站连续发 N 个包而不等逐个应答，从站只在最后一包回一个应答。主站必须遵守 <code>MAX_BS</code> 与 <code>MIN_ST</code>，否则从站缓冲区会被冲掉。</p>
+
+    <h3 id="get-id">GET_ID（0xFA）与 EPK 的 7+7+6 三帧读取</h3>
+    <p>EPK（EPROM Kennung）是标定软件用来<strong>确认 A2L 与 ECU 软件版本一致</strong>的版本字符串，是防止“拿错 A2L 乱标定”的最后一道防线。读取分两步：先 <code>GET_ID</code> 得到长度，再用 <code>UPLOAD</code> 取内容。VZC-1 的 EPK 为 <code>VZC1_CAL_20261206_01</code>，共 <strong>20 字节</strong>；在 <code>MAX_CTO = 8</code> 下每次 <code>UPLOAD</code> 最多 7 字节，因此拆成 <strong>7 + 7 + 6</strong> 三帧：</p>
+<pre>
+M→S  FA 00                         GET_ID(type=0, ASCII 文本)
+S→M  FF 00 00 00 14 00 00 00       mode=0, length=0x00000014=20
+M→S  F5 07                         UPLOAD(7)
+S→M  FF 56 5A 43 31 5F 43 41       "VZC1_CA"
+M→S  F5 07                         UPLOAD(7)
+S→M  FF 4C 5F 32 30 32 36 31       "L_20261"
+M→S  F5 06                         UPLOAD(6)   ← 剩余 20-14=6
+S→M  FF 32 30 36 5F 30 31          "206_01"
+结果拼接 = "VZC1_CAL_20261206_01"
+</pre>
+    <p>关键点：① <code>GET_ID</code> 响应的 B1 回显 type，B2~B3 保留，<b>B4~B7 为 32 位小端长度</b>；② <code>GET_ID</code> 会隐式设置 MTA 指向标识字符串起点，所以紧接着 <code>UPLOAD</code> 不需要 <code>SET_MTA</code>；③ 最后一帧必须把 <code>n</code> 减到剩余字节数，否则读越界；④ 其他 type：1 = A2L 文件名（不含路径与扩展名），2 = 含路径文件名，3 = A2L 的 URL，4 = A2L 文件本身（可 <code>UPLOAD</code> 取下来，让 ECU 自带 A2L）。</p>
+
+    <h2 id="seed-key-rules">Seed &amp; Key 深入：多帧分块、状态机与安全设计</h2>
+    <p>VZC-1 受保护的资源（CAL/PAG、DAQ、STIM、PGM）在连接之初全锁定。想用它们，必须过 <code>GET_SEED</code> / <code>UNLOCK</code> 这一关。下面是铁律的完整、严谨版本。</p>
+
+    <h3 id="seed-iron">四条铁律</h3>
+    <ul>
+      <li><strong>铁律 1 · 每次只能解锁 1 个资源</strong>：<code>GET_SEED(Mode=0, Resource)</code> 的 <code>Resource</code> 只能是 <code>0x01</code>(CAL/PAG)、<code>0x04</code>(DAQ)、<code>0x08</code>(STIM)、<code>0x10</code>(PGM) 之一；传 <code>0x05</code> 想一次解锁两个会吃 <code>ERR_OUT_OF_RANGE (0x22)</code>。</li>
+      <li><strong>铁律 2 · 长种子/长密钥必须分块接力</strong>：<code>mode 0</code> 表示“首块”，<code>mode 1</code> 表示“后续块”。每帧最多携带 <code>MAX_CTO - 2 = 6</code> 字节。16 字节 Seed 在 8 字节下要 <strong>6 + 6 + 4 共三帧</strong>；顺序错乱立刻 <code>ERR_SEQUENCE (0x29)</code>。</li>
+      <li><strong>铁律 3 · 密钥错误立刻踢断连接</strong>：<code>UNLOCK</code> 校验失败，从站返回 <code>FE 25 (ERR_ACCESS_LOCKED)</code> 并<strong>立刻回到 DISCONNECTED</strong>，想重试必须重新 <code>CONNECT</code>。</li>
+      <li><strong>铁律 4 · 解锁无状态记忆跨会话</strong>：任何一次 <code>DISCONNECT</code>、被踢、复位后解锁位全部恢复，新会话必须重新 <code>GET_SEED</code> / <code>UNLOCK</code>。</li>
+    </ul>
+
+    <h3 id="seed-frame">GET_SEED / UNLOCK 帧格式</h3>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>帧</th><th>Master→Slave</th><th>Slave→Master</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr><td>首块 Seed</td><td><code>F8 00 res</code></td><td><code>FF len s0 … s5</code></td><td><code>len</code> = Seed 总长（剩余未传字节数）；本帧至多带 6 字节</td></tr>
+          <tr><td>后续 Seed</td><td><code>F8 01 00</code></td><td><code>FF len s…</code></td><td><code>len</code> = 剩余未传字节数；Mode 1 的 Byte2 不含资源语义，置 0</td></tr>
+          <tr><td>资源已解锁</td><td><code>F8 00 res</code></td><td><code>FF 00</code></td><td>Seed 长度 0 = 无需解锁，可直接跳过 UNLOCK</td></tr>
+          <tr><td>首块 Key</td><td><code>F7 len k0 … k5</code></td><td>（块内）无应答直至末块</td><td><code>len</code> = Key 总长；Key 多帧时每帧都发 <code>F7</code></td></tr>
+          <tr><td>末块 Key</td><td><code>F7 len k…</code></td><td><code>FF prot</code></td><td><code>prot</code> = 解锁后的当前保护掩码；错误则 <code>FE 25</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>关于“Key 多帧是否每帧都有应答”：为了让 Trace 清晰，本章约定 VZC-1 对 Key 的每个非末块回一个 <code>FF</code> 占位应答（或按 A2L/驱动实现忽略）。不同厂商从站对中间块的应答略有差异，主站应以“收到末块应答才算完成”为准，不可依赖中间应答数量。</p>
+
+    <h3 id="seed-chunk">多帧分块算例</h3>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>Seed 长度</th><th>MAX_CTO</th><th>每帧容量</th><th>分块</th><th>GET_SEED 次数</th></tr></thead>
+        <tbody>
+          <tr><td>4 B</td><td>8</td><td>6</td><td>4</td><td>1（Mode 0）</td></tr>
+          <tr><td>10 B</td><td>8</td><td>6</td><td>6 + 4</td><td>2（Mode 0 + Mode 1）</td></tr>
+          <tr><td>16 B</td><td>8</td><td>6</td><td>6 + 6 + 4</td><td>3（Mode 0 + Mode 1 + Mode 1）</td></tr>
+          <tr><td>16 B</td><td>64</td><td>62</td><td>16</td><td>1</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>计算公式：</p>
+    $$ N_{\text{frames}} = \left\lceil \frac{L_{\text{seed}}}{\text{MAX\_CTO}-2} \right\rceil $$
+    <p>16 字节 Seed 的完整 Trace 见下文 Trace 3。</p>
+
+    <h3 id="seed-algo">教学算法与已验证算例</h3>
+    <p>真实工程的 Seed&amp;Key 算法保存在厂商提供的 DLL 里（<strong>主站不知道算法，只调用 DLL</strong>）。本章为教学使用统一的 <strong>VZC-1 教学算法</strong>：对 Seed 的每个字节，先按位取反，再循环左移 1 位（ROL1）。形式化：</p>
+    $$ K_i = \mathrm{ROL1}\big(\lnot S_i\big) = \big(((\lnot S_i)\ll 1)\,|\,((\lnot S_i)\gg 7)\big)\ \&\ \mathrm{0xFF} $$
+    <p>手算一次：Seed 字节 <code>0x11 = 0001 0001b</code>，取反得 <code>1110 1110b = 0xEE</code>，循环左移 1 位得 <code>1101 1101b = 0xDD</code>。已验证的算例：</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>Seed</th><th>逐字节取反</th><th>Key（取反 + ROL1）</th><th>用途</th></tr></thead>
+        <tbody>
+          <tr><td><code>11 22 33 44</code></td><td><code>EE DD CC BB</code></td><td><code>DD BB 99 77</code></td><td>本章 L04 与 Trace 1</td></tr>
+          <tr><td><code>5A C3 0F 81</code></td><td><code>A5 3C F0 7E</code></td><td><code>4B 78 E1 FC</code></td><td>Trace 2（失败与重试）</td></tr>
+          <tr><td><code>12 34 56 78</code></td><td><code>ED CB A9 87</code></td><td><code>DB 97 53 0F</code></td><td>与 <a href="x10.html">x10</a> 的 BSW 例程对齐</td></tr>
+          <tr><td><code>00 01 02 03 04 05 06 07 08 09</code>（10 B）</td><td><code>FF FE FD FC FB FA F9 F8 F7 F6</code></td><td><code>FF FD FB F9 F7 F5 F3 F1 EF ED</code></td><td>6 + 4 两帧分块示例</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>10 字节算例的传输：Seed 按 <code>00 01 02 03 04 05</code> + <code>06 07 08 09</code> 两帧收取，Key 按 <code>FF FD FB F9 F7 F5</code> + <code>F3 F1 EF ED</code> 两帧发出，长度字节分别为 <code>0A</code> 与 <code>04</code>。</p>
+
+    <h3 id="seed-dll">XCP_ComputeKeyFromSeed：DLL 接口约定</h3>
+    <p>ASAM 约定的 Seed&amp;Key DLL 导出两个函数（以 Windows 下常见签名为例，位数与调用约定以厂商文档为准）：</p>
+<pre>
+/* 返回 0 表示成功；各参数含义见注释 */
+unsigned long XCP_GetAvailablePrivileges(unsigned char *privilege);
+
+unsigned long XCP_ComputeKeyFromSeed(
+        unsigned char  privilege,     /* 资源位：0x01 / 0x04 / 0x08 / 0x10 */
+        unsigned char  byteLenSeed,   /* 输入：Seed 长度                    */
+        unsigned char *seed,          /* 输入：Seed 缓冲                    */
+        unsigned char *byteLenKey,    /* 输入输出：Key 缓冲容量 → 实际长度  */
+        unsigned char *key);          /* 输出：Key 缓冲                     */
+</pre>
+    <p>A2L 里 <code>SEED_AND_KEY</code> 的位置由 <code>/begin XCP ... /end XCP</code> 外的 <code>XCP_PROTECT</code> 或厂商配置工具指定；CANape 则在设备配置的“Seed&amp;Key”页选择 DLL。<strong>注意位数匹配</strong>：32 位 CANape 只能加载 32 位 DLL，这是新手最高频的“解锁失败”原因之一。</p>
+
+    <h3 id="seed-err">解锁失败的两种出口：0x25 与 0x29</h3>
+    <ul>
+      <li><strong><code>ERR_ACCESS_LOCKED (0x25)</code></strong>：Key 校验失败（或被锁定计数拒绝），从站<strong>进入 DISCONNECTED</strong>。副作用：已建立的 DAQ 配置、MTA、已解锁的其它资源统统丢失，主站必须重新 <code>CONNECT</code>。</li>
+      <li><strong><code>ERR_SEQUENCE (0x29)</code></strong>：命令序列错——没有 <code>GET_SEED</code> 就 <code>UNLOCK</code>；<code>GET_SEED Mode=1</code> 但此前没有 <code>Mode=0</code>；Key 长度与 Seed 之后的预期不一致等。<strong>不会断开连接</strong>，主站只需从头 <code>GET_SEED(Mode=0)</code>。</li>
+      <li><strong><code>ERR_OUT_OF_RANGE (0x22)</code></strong>：<code>Resource</code> 不是单个合法位。</li>
+      <li><strong><code>ERR_CMD_UNKNOWN (0x20)</code></strong>：从站根本不支持 <code>GET_SEED</code>/<code>UNLOCK</code>（<code>RESOURCE</code> 全为 0 也即无需保护）。</li>
+    </ul>
+
+    <h3 id="seed-security">安全性分析：教学算法 vs 量产方案</h3>
+    <p>教学算法（取反 + ROL1）<strong>仅用于演示</strong>——它是可逆、线性的位变换，任何人抓到一组 Seed/Key 就能反推出算法。量产要关注三点：</p>
+    <ul>
+      <li><strong>防重放</strong>：Seed 必须是 TRNG 或带计数器的伪随机数，且<strong>每次 <code>GET_SEED</code> 都变化</strong>；若 Seed 固定，攻击者抓一次 Key 就可永久重放。</li>
+      <li><strong>防爆破</strong>：连续失败计数超限后<strong>锁定一段时间</strong>（指数退避或需 ECU 复位），并在日志中记录；本章 C 代码实现了 3 次失败→锁定 10 s。</li>
+      <li><strong>防算法暴露</strong>：量产建议用 HSM 内的 <strong>AES-CMAC</strong>（Key 由 HSM 持有，不出芯片），Seed 可为 16 字节 TRNG 值，Key = CMAC(K_ecu, Seed || 资源位 || 会话计数)，此时 <code>GET_SEED</code> 的三帧分块就成了常态；</li>
+      <li><strong>与 UDS 门控联动</strong>：XCP 的 <code>UNLOCK</code> 应受 UDS 安全访问（Service 0x27）状态“门控”——ECU 只有在 UDS 已达到某个安全等级、或处于工厂/开发模式时才接受 XCP 解锁。这样“诊断侧”的权限体系与“标定侧”统一，运营商不会通过一个孤立的 XCP 口绕过诊断安全。</li>
+    </ul>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>方案</th><th>算法</th><th>Seed 长度</th><th>防重放</th><th>防爆破</th><th>适用阶段</th></tr></thead>
+        <tbody>
+          <tr><td>VZC-1 教学</td><td>取反 + ROL1</td><td>4 B</td><td>否（固定 Seed 时）</td><td>示例代码有</td><td>课堂、仿真</td></tr>
+          <tr><td>厂商 DLL 对称</td><td>私有混淆/查表</td><td>4~8 B</td><td>视实现</td><td>视实现</td><td>开发与台架</td></tr>
+          <tr><td>HSM + AES-CMAC</td><td>CMAC(K, Seed‖ctx)</td><td>16 B</td><td>是（TRNG）</td><td>是（锁定+退避）</td><td>量产、售后</td></tr>
+          <tr><td>量产彻底关闭</td><td>—</td><td>—</td><td>—</td><td>—</td><td>XCP 编译期移除（RESOURCE=0）</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="synch-timeouts">超时恢复与 <code>SYNCH (0xFC)</code> 悖论</h2>
+    <p>
+      通信中途突然丢帧超时（比如线束接触不良或 <code>BUILD_CHECKSUM</code> 算太久）怎么办？上位机在等待超时后，不会傻等，而是发一条 <a href="x14.html#cmd-SYNCH"><code>SYNCH (0xFC)</code></a> 清空从站命令队列。<strong>最反直觉的是：<code>SYNCH</code> 的确认响应是负响应包 <code>FE 00 (ERR_CMD_SYNCH)</code>！</strong>因为协议规定其它任何真实错误码都 ≥ <code>0x01</code>，只有 <code>0x00</code> 专属于 <code>SYNCH</code>，从而保证主站能把“迟到的旧命令回包”和“新同步包”彻底区分开。
+    </p>
+    <h3 id="synch-why">为什么必须是 FE 00</h3>
+    <p>假设主站发了 <code>UPLOAD</code> 超时，随后发 <code>SYNCH</code>。这期间从站可能：（a）从未收到 <code>UPLOAD</code>；（b）收到了但还在处理；（c）处理完且应答包在线上延迟。若 <code>SYNCH</code> 的回复也是 <code>FF</code>，主站就无法区分这个 <code>FF</code> 到底是 <code>UPLOAD</code> 的迟到应答还是 <code>SYNCH</code> 的。而 <code>FE 00</code> 是一个“绝不会被任何其它命令产生”的特征包：主站只要<strong>等到 <code>FE 00</code></strong>，就能确信此前所有挂起的应答都已被冲刷干净，可以安全重发原命令。因此：</p>
+    <ul>
+      <li>收到 <code>FE 00</code> 之前收到的所有其它包（包括迟到的 <code>FF</code>），一律<strong>丢弃</strong>；</li>
+      <li>收不到 <code>FE 00</code>：<code>SYNCH</code> 本身也受 <code>t1</code> 约束，可重复发送，仍无应答则按“从站失联”处理，退回主站侧的重新 <code>CONNECT</code>；</li>
+      <li>从站实现里 <code>SYNCH</code> 必须<strong>始终最高优先级</strong>：清除命令处理状态、清除未完成的 Seed 序列和 MTA 以外的挂起状态，回 <code>FE 00</code>。</li>
+    </ul>
+
+    <h3 id="synch-pending">EV_CMD_PENDING 与超时续命</h3>
+    <p>如果从站确实需要很久才能算完（如擦除 Flash 或算大块 CRC），它可以每隔一段时间向主站发送异步事件 <code>FD 05 (EV_CMD_PENDING)</code>（注意 <code>FD</code> 是事件包 PID，与命令 <code>GET_STATUS</code> 的 <code>0xFD</code> 方向不同）。主站收到后的正确处理是：<strong>重新启动（重置）当前命令的超时定时器，且<em>不重发</em>命令</strong>。典型错误是把它当成失败而重发，导致 Flash 擦除被重复触发。</p>
+    <h3 id="synch-connect">CONNECT 超时：无限重发的特例</h3>
+    <p><code>CONNECT(NORMAL)</code> 的超时采用 <code>t1</code>，并且<strong>没有任何“前置动作”</strong>：不发 <code>SYNCH</code>，也不 <code>DISCONNECT</code>，主站只需按 <code>t1</code> 间隔<strong>无限次重复 <code>CONNECT</code></strong>，直到收到应答或用户取消。原因很直观：此时从站要么没上电、要么在 DISCONNECTED 下静默丢弃一切非 <code>CONNECT</code> 命令，发 <code>SYNCH</code> 毫无意义。这也是 CANape 点“连接”后只显示“等待 ECU 响应”而不是报错的原因。</p>
+
+    <h2 id="t1-t7-table">七级超时参数（t1 ~ t7）全表与错误恢复矩阵</h2>
+    <p>ASAM MCD-1 XCP V1.3 规范（表 217~221）按命令耗时特点，定义了 <strong><code>t1 ~ t7</code></strong> 七个专用超时。真正的毫秒数由 A2L 文件的 <code>PROTOCOL_LAYER</code> 头里的 <code>T1_CMD_STS</code> ~ <code>T7_COMMAND_TIME</code> 给出，<strong>规范只定义“哪个命令用哪个 t”，具体毫秒值来自 A2L</strong>。表中“典型取值”为 VZC-1 的<strong>工程经验</strong>。</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>超时符号</th><th>适用命令（规范）</th><th>典型取值（工程经验）</th><th>超时后标准恢复动作</th></tr></thead>
+        <tbody>
+          <tr><td><code>t1</code></td><td><strong>通用</strong>命令超时：除下列专用 t 外所有命令（含 <code>CONNECT(NORMAL)</code>、<code>UPLOAD</code>、<code>DOWNLOAD</code>、<code>GET_SEED</code>…）</td><td>1000 ms</td><td>发 <a href="x14.html#cmd-SYNCH"><code>SYNCH</code></a> 后重发，常见最多 2 次；<code>CONNECT(NORMAL)</code> 无前置动作，无限重复</td></tr>
+          <tr><td><code>t2</code></td><td><strong>仅</strong> <a href="x14.html#cmd-BUILD_CHECKSUM"><code>BUILD_CHECKSUM (0xF3)</code></a></td><td>2000 ms</td><td>大区间 CRC 较慢；超时 <code>SYNCH</code>，或依靠 <code>EV_CMD_PENDING</code> 续命</td></tr>
+          <tr><td><code>t3</code></td><td><a href="x14.html#cmd-PROGRAM_START"><code>PROGRAM_START</code></a> / <code>PROGRAM_PREPARE</code> / <code>PROGRAM_VERIFY</code></td><td>2000 ms</td><td>进入编程态、预备、校验较慢，超时 <code>SYNCH</code> 重试</td></tr>
+          <tr><td><code>t4</code></td><td><a href="x14.html#cmd-PROGRAM_CLEAR"><code>PROGRAM_CLEAR</code></a>（Flash 擦除）</td><td>5000~10000 ms</td><td>擦除大扇区耗时最长，建议搭配 <code>EV_CMD_PENDING</code></td></tr>
+          <tr><td><code>t5</code></td><td><a href="x14.html#cmd-PROGRAM"><code>PROGRAM</code></a> / <code>PROGRAM_NEXT</code> / <code>PROGRAM_MAX</code> / <a href="x14.html#cmd-PROGRAM_RESET"><code>PROGRAM_RESET</code></a></td><td>2000~5000 ms</td><td>Flash 写页；<code>PROGRAM_RESET</code> 允许无应答，随后主站重新 <code>CONNECT</code></td></tr>
+          <tr><td><code>t6</code></td><td><strong>仅</strong> <code>CONNECT</code> 的 <code>USER_DEFINED</code> 模式（mode=1）</td><td>500~1000 ms</td><td>厂商自定义启动序列使用，超时后由主站策略决定</td></tr>
+          <tr><td><code>t7</code></td><td><code>ERR_CMD_BUSY (0x10)</code> / <code>ERR_PGM_ACTIVE (0x12)</code> 之后的<strong>重试间隔</strong></td><td>50~200 ms</td><td>等 t7 后重发原命令；超过最大重试次数则按错误上报</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>两条常见误区：① “t6 是 CONNECT 通用超时”——错，t6 <strong>只</strong>用于 <code>CONNECT(USER_DEFINED)</code>，<code>CONNECT(NORMAL)</code> 用 t1；② “t2 覆盖所有校验”——错，t2 <strong>只</strong>覆盖 <code>BUILD_CHECKSUM</code>。第 5 张表会在“重试策略”中给出每个错误码对应的 t。</p>
+
+    <h2 id="error-recovery">标准错误码与重试恢复策略表</h2>
+    <p>负响应格式为 <code>FE err [data…]</code>。错误码按 <strong>0x10~0x12（临时）</strong> 与 <strong>0x20~0x3x（命令性错误）</strong> 分家，前者“等一等就好”，后者“重发也没用”。</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>错误码</th><th>名称</th><th>含义</th><th>主站恢复策略</th><th>是否重发原命令</th></tr></thead>
+        <tbody>
+          <tr><td><code>0x00</code></td><td>ERR_CMD_SYNCH</td><td><code>SYNCH</code> 专属确认</td><td>丢弃旧包，继续</td><td>是（重发被打断的命令）</td></tr>
+          <tr><td><code>0x10</code></td><td>ERR_CMD_BUSY</td><td>从站正忙于上一条命令</td><td>等 t7 再发，限次数</td><td>是</td></tr>
+          <tr><td><code>0x11</code></td><td>ERR_DAQ_ACTIVE</td><td>DAQ 正在运行，命令（如改配置）被拒</td><td>先 <code>START_STOP_ALL</code> 停 DAQ 再重做</td><td>停 DAQ 后是</td></tr>
+          <tr><td><code>0x12</code></td><td>ERR_PGM_ACTIVE</td><td>编程态占用，命令被拒</td><td>等 t7，或先 <code>PROGRAM_RESET</code> 退出</td><td>视情况</td></tr>
+          <tr><td><code>0x20</code></td><td>ERR_CMD_UNKNOWN</td><td>命令不被支持</td><td>读 A2L 能力，回退到支持的命令</td><td>否</td></tr>
+          <tr><td><code>0x21</code></td><td>ERR_CMD_SYNTAX</td><td>语法错误（参数个数/格式）</td><td>检查帧格式、字节序</td><td>否（修正后）</td></tr>
+          <tr><td><code>0x22</code></td><td>ERR_OUT_OF_RANGE</td><td>参数越界（如 Resource=0x05）</td><td>改合法参数</td><td>否（修正后）</td></tr>
+          <tr><td><code>0x23</code></td><td>ERR_WRITE_PROTECTED</td><td>目标地址写保护</td><td>确认页/资源与 A2L 一致</td><td>否</td></tr>
+          <tr><td><code>0x24</code></td><td>ERR_ACCESS_DENIED</td><td>地址不可访问</td><td>检查地址与内存段</td><td>否</td></tr>
+          <tr><td><code>0x25</code></td><td>ERR_ACCESS_LOCKED</td><td>资源被锁 / Key 错误</td><td>重新 <code>CONNECT</code> → <code>GET_SEED</code> → <code>UNLOCK</code></td><td>重新建立后</td></tr>
+          <tr><td><code>0x26</code></td><td>ERR_PAGE_NOT_VALID</td><td>页不存在</td><td>改合法页号</td><td>否</td></tr>
+          <tr><td><code>0x27</code></td><td>ERR_MODE_NOT_VALID</td><td>模式不存在</td><td>改合法 mode</td><td>否</td></tr>
+          <tr><td><code>0x28</code></td><td>ERR_SEGMENT_NOT_VALID</td><td>段不存在</td><td>改合法段号</td><td>否</td></tr>
+          <tr><td><code>0x29</code></td><td>ERR_SEQUENCE</td><td>命令序列错误</td><td>回到序列起点重做</td><td>从头做</td></tr>
+          <tr><td><code>0x2A</code></td><td>ERR_DAQ_CONFIG</td><td>DAQ 配置无效</td><td>重新 <code>FREE_DAQ</code> 并分配</td><td>从头做</td></tr>
+          <tr><td><code>0x30</code></td><td>ERR_MEMORY_OVERFLOW</td><td>内存溢出</td><td>减少分配、缩小块</td><td>否</td></tr>
+          <tr><td><code>0x31</code></td><td>ERR_GENERIC</td><td>通用错误</td><td>记录并复位会话</td><td>谨慎</td></tr>
+          <tr><td><code>0x32</code></td><td>ERR_VERIFY</td><td>校验失败（刷写）</td><td>重新编程该块</td><td>重做</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>配套的“超时 → 动作”决策流程可以概括为：</p>
+    $$ \text{timeout}(t_x) \Rightarrow \begin{cases} \text{CONNECT(NORMAL)} & \text{无前置，无限重发} \\ \text{EV\_CMD\_PENDING 到达} & \text{重启 } t_x \text{，不重发} \\ \text{其他命令} & \text{SYNCH → 等 FE 00 → 重发 (≤2 次)} \end{cases} $$
+
+    <h2 id="traces">字节级 Trace：4 组完整十六进制会话</h2>
+    <p>以下 Trace 全部来自 VZC-1 仿真（Master <code>0x7A0</code> ↔ Slave <code>0x7A1</code>），左侧箭头 <code>M→S</code> 表示 ID <code>0x7A0</code>，<code>S→M</code> 表示 ID <code>0x7A1</code>。</p>
+
+    <h3 id="trace1">Trace 1：全新连接 + 解锁 CAL（成功路径）</h3>
+<pre>
+ #  dir  data(hex)                  解读
+ 1  M→S  FF 00                      CONNECT(NORMAL)
+ 2  S→M  FF 1D 80 08 08 00 01 01    RES=1D MAXCTO=8 MAXDTO=8 小端 OPTIONAL
+ 3  M→S  FD                         GET_STATUS
+ 4  S→M  FF 00 1D 00 01 00          会话=0, 保护=1D(全锁), cfg=1
+ 5  M→S  FB                         GET_COMM_MODE_INFO
+ 6  S→M  FF 00 01 00 2B 05 00 32    MasterBlock, BS=43, ST=500us
+ 7  M→S  F8 00 01                   GET_SEED(mode0, CAL)
+ 8  S→M  FF 04 11 22 33 44          len=4, Seed=11 22 33 44
+ 9  M→S  F7 04 DD BB 99 77          UNLOCK(Key=DD BB 99 77)
+10  S→M  FF 1C                      保护掩码 1D→1C，CAL 解锁
+11  M→S  FD                         GET_STATUS 回读
+12  S→M  FF 00 1C 00 01 00          确认 CAL 位已清零
+</pre>
+    <p>要点：第 8 行 Seed 取 <code>11 22 33 44</code>，第 9 行 Key 为 <code>DD BB 99 77</code>（逐字节取反 + ROL1，参见 Seed&amp;Key 算例表）；第 10 行掩码 <code>1D → 1C</code> 说明只有 bit0（CAL/PAG）清零。</p>
+
+    <h3 id="trace2">Trace 2：错误 Key → 被踢 → 重连重解（失败路径）</h3>
+<pre>
+ 1  M→S  F8 00 04                   GET_SEED(DAQ)
+ 2  S→M  FF 04 5A C3 0F 81          Seed=5A C3 0F 81
+ 3  M→S  F7 04 DE AD BE EF          UNLOCK(错误 Key)
+ 4  S→M  FE 25                      ERR_ACCESS_LOCKED，从站→DISCONNECTED
+ 5  M→S  FD                         GET_STATUS（此刻从站静默）
+    ...  (t1 超时 1000ms)           无应答
+ 6  M→S  FF 00                      CONNECT（无限重发的第 1 次）
+ 7  S→M  FF 1D 80 08 08 00 01 01    重新连接成功，保护全锁
+ 8  M→S  F8 00 04                   重新 GET_SEED(DAQ)
+ 9  S→M  FF 04 5A C3 0F 81          （教学固定 Seed；量产应变化）
+10  M→S  F7 04 4B 78 E1 FC          UNLOCK(正确 Key)
+11  S→M  FF 19                      保护 1D→19（DAQ 解锁，bit2 清零）
+</pre>
+    <p>第 5~6 行是常见现象：被踢后主站不知情，继续发命令只会得到沉默。第 11 行掩码 <code>1D → 19</code>：DAQ 位是 bit2（<code>0x04</code>），<code>0x1D &amp; ~0x04 = 0x19</code>，以<strong>位运算</strong>为准：<code>prot_new = prot_old &amp; ~resource</code>；它与量产 RESOURCE=<code>0x0D</code>（CONNECT 能力字段）不是同一个概念。</p>
+
+    <h3 id="trace3">Trace 3：16 字节 Seed 三帧取回 + 16 字节 Key 三帧提交</h3>
+<pre>
+ 1  M→S  F8 00 10                   GET_SEED(mode0, PGM)
+ 2  S→M  FF 10 A0 A1 A2 A3 A4 A5    len=16(剩余), 本帧 6 字节
+ 3  M→S  F8 01 00                   GET_SEED(mode1)
+ 4  S→M  FF 0A A6 A7 A8 A9 AA AB    len=10(剩余), 6 字节
+ 5  M→S  F8 01 00                   GET_SEED(mode1)
+ 6  S→M  FF 04 AC AD AE AF          len=4(剩余), 4 字节  → 共 6+6+4=16
+ 7  M→S  F7 10 k0 k1 k2 k3 k4 k5    UNLOCK 首块(总长 16)
+ 8  S→M  FF 10                      (占位应答，不改变保护掩码)
+ 9  M→S  F7 0A k6 k7 k8 k9 kA kB    UNLOCK 次块(剩余 10)
+10  S→M  FF 0A
+11  M→S  F7 04 kC kD kE kF          UNLOCK 末块(剩余 4)
+12  S→M  FF 0C                      PGM 位清零，保护 1D → 0D
+</pre>
+    <p>此处 <code>A0..AF</code> 与 <code>k0..kF</code> 是占位符，代表 Seed/Key 的具体字节。最关键的是长度字节：Seed 的 <code>len</code> 是<strong>剩余字节数</strong>（16→10→4），Key 的 <code>len</code> 同理。主站收取时要累加到 <code>len = 0</code> 为止。</p>
+
+    <h3 id="trace4">Trace 4：超时 → SYNCH → EV_CMD_PENDING → 序列错误</h3>
+<pre>
+ 1  M→S  F3 00 00 00 00 00 10 00    BUILD_CHECKSUM(size=0x1000)
+    ...  (t2 = 2000ms 内无应答)
+ 2  S→M  FD 05                      EV_CMD_PENDING → 主站重启 t2，不重发
+    ...  (再等一轮仍无应答)
+ 3  M→S  FC                         SYNCH
+ 4  S→M  FE 00                      ERR_CMD_SYNCH ✔ 同步完成
+ 5  M→S  F3 00 00 00 00 00 10 00    重发 BUILD_CHECKSUM
+ 6  S→M  FF 02 00 00 78 56 34 12    type=0x02(CRC16/32)，校验值 小端 0x12345678
+ 7  M→S  F7 04 DD BB 99 77          UNLOCK，但此前没有 GET_SEED
+ 8  S→M  FE 29                      ERR_SEQUENCE，会话保持 CONNECTED
+ 9  M→S  F8 00 01                   从头 GET_SEED
+10  S→M  FF 04 11 22 33 44
+</pre>
+    <p>第 1~2 行：<code>EV_CMD_PENDING</code> 到达，主站“重启定时器，不重发”；第 3~4 行：<code>SYNCH</code> 的回复是 <code>FE 00</code>；第 7~8 行：序列错不踢线，与 <code>0x25</code> 形成鲜明对比。</p>
+
+    <h2 id="slave-code">从站侧完整 C 实现：分派、Seed&amp;Key 与锁定</h2>
+    <p>下面是一份可编译的从站会话层精简实现（省略 CAN 驱动与内存访问），涵盖状态机、分派、多帧 Seed/Key、恒定时间比较与失败计数锁定。</p>
+<pre>
+#include &lt;stdint.h&gt;
+#include &lt;string.h&gt;
+
+#define PID_CONNECT   0xFFu
+#define PID_DISCONN   0xFEu
+#define PID_STATUS    0xFDu
+#define PID_SYNCH     0xFCu
+#define PID_COMMINFO  0xFBu
+#define PID_GETID     0xFAu
+#define PID_SEED      0xF8u
+#define PID_UNLOCK    0xF7u
+#define PID_RES       0xFFu
+#define PID_ERR       0xFEu
+
+#define ERR_CMD_BUSY      0x10u
+#define ERR_CMD_UNKNOWN   0x20u
+#define ERR_CMD_SYNTAX    0x21u
+#define ERR_OUT_OF_RANGE  0x22u
+#define ERR_ACCESS_LOCKED 0x25u
+#define ERR_SEQUENCE      0x29u
+
+#define RES_CAL 0x01u
+#define RES_DAQ 0x04u
+#define RES_STM 0x08u
+#define RES_PGM 0x10u
+#define RES_ALL (RES_CAL | RES_DAQ | RES_STM | RES_PGM)
+
+#define MAX_CTO       8u
+#define SEED_LEN      4u
+#define MAX_FAILS     3u
+#define LOCKOUT_MS    10000u
+
+typedef enum { ST_DISCONNECTED = 0, ST_CONNECTED } XcpSt;
+
+static XcpSt   g_st       = ST_DISCONNECTED;
+static uint8_t g_prot     = RES_ALL;            /* 1 = 仍被锁 */
+static uint8_t g_seed[SEED_LEN];
+static uint8_t g_seedPos  = 0;                  /* 已发送的 Seed 字节数 */
+static uint8_t g_seedRes  = 0;                  /* 当前挑战的资源       */
+static uint8_t g_keyBuf[SEED_LEN];
+static uint8_t g_keyPos   = 0;
+static uint8_t g_fails    = 0;
+static uint32_t g_lockUntil = 0;
+
+extern uint32_t Sys_NowMs(void);
+extern void     Rng_Fill(uint8_t *p, uint8_t n);   /* TRNG */
+
+/* 教学算法：逐字节取反再循环左移 1 位 */
+static uint8_t Teach_Key(uint8_t s)
+{
+    uint8_t n = (uint8_t)(~s);
+    return (uint8_t)((n &lt;&lt; 1) | (n &gt;&gt; 7));
+}
+
+/* 恒定时间比较：耗时与内容无关，避免时序侧信道 */
+static uint8_t CtEqual(const uint8_t *a, const uint8_t *b, uint8_t n)
+{
+    uint8_t diff = 0;
+    for (uint8_t i = 0; i &lt; n; i++) { diff |= (uint8_t)(a[i] ^ b[i]); }
+    return (uint8_t)(diff == 0);
+}
+
+static uint8_t Err(uint8_t *tx, uint8_t code)
+{
+    tx[0] = PID_ERR; tx[1] = code; return 2;
+}
+
+static void Kick(void)           /* 回 DISCONNECTED，收回所有权限 */
+{
+    g_st = ST_DISCONNECTED; g_prot = RES_ALL;
+    g_seedPos = g_keyPos = g_seedRes = 0;
+}
+
+static uint8_t H_Seed(const uint8_t *rx, uint8_t *tx)
+{
+    uint8_t mode = rx[1];
+    if (mode == 0) {
+        uint8_t res = rx[2];
+        if (res != RES_CAL &amp;&amp; res != RES_DAQ &amp;&amp; res != RES_STM &amp;&amp; res != RES_PGM)
+            return Err(tx, ERR_OUT_OF_RANGE);            /* 不是单一位 */
+        if ((g_prot &amp; res) == 0) { tx[0] = PID_RES; tx[1] = 0; return 2; }
+        if (Sys_NowMs() &lt; g_lockUntil) return Err(tx, ERR_ACCESS_LOCKED);
+        Rng_Fill(g_seed, SEED_LEN);
+        g_seedRes = res; g_seedPos = 0; g_keyPos = 0;
+    } else if (mode == 1) {
+        if (g_seedRes == 0 || g_seedPos == 0) return Err(tx, ERR_SEQUENCE);
+    } else {
+        return Err(tx, ERR_OUT_OF_RANGE);
+    }
+    uint8_t remain = (uint8_t)(SEED_LEN - g_seedPos);
+    uint8_t chunk  = (remain &gt; (MAX_CTO - 2u)) ? (MAX_CTO - 2u) : remain;
+    tx[0] = PID_RES; tx[1] = remain;
+    memcpy(&amp;tx[2], &amp;g_seed[g_seedPos], chunk);
+    g_seedPos = (uint8_t)(g_seedPos + chunk);
+    return (uint8_t)(2u + chunk);
+}
+
+static uint8_t H_Unlock(const uint8_t *rx, uint8_t *tx, uint8_t rxLen)
+{
+    uint8_t len = rx[1];
+    uint8_t n   = (uint8_t)(rxLen - 2u);
+    uint8_t expected = (uint8_t)(SEED_LEN - g_keyPos);
+    if (g_seedRes == 0 || g_seedPos != SEED_LEN)       return Err(tx, ERR_SEQUENCE);
+    if (len != expected || n &gt; expected)               return Err(tx, ERR_SEQUENCE);
+    memcpy(&amp;g_keyBuf[g_keyPos], &amp;rx[2], n);
+    g_keyPos = (uint8_t)(g_keyPos + n);
+    if (g_keyPos &lt; SEED_LEN) { tx[0] = PID_RES; tx[1] = g_prot; return 2; }
+
+    uint8_t good[SEED_LEN];
+    for (uint8_t i = 0; i &lt; SEED_LEN; i++) good[i] = Teach_Key(g_seed[i]);
+    uint8_t ok = CtEqual(good, g_keyBuf, SEED_LEN);
+    if (ok) {
+        g_prot &amp;= (uint8_t)(~g_seedRes);
+        g_seedRes = 0; g_seedPos = 0; g_keyPos = 0; g_fails = 0;
+        tx[0] = PID_RES; tx[1] = g_prot; return 2;
+    }
+    if (++g_fails &gt;= MAX_FAILS) { g_lockUntil = Sys_NowMs() + LOCKOUT_MS; g_fails = 0; }
+    Kick();
+    return Err(tx, ERR_ACCESS_LOCKED);                 /* 并回到 DISCONNECTED */
+}
+
+/* 返回要发送的字节数；0 = 静默不回 */
+uint8_t Xcp_Dispatch(const uint8_t *rx, uint8_t rxLen, uint8_t *tx)
+{
+    if (rxLen == 0) return 0;
+    uint8_t pid = rx[0];
+
+    if (pid == PID_SYNCH) {                            /* 最高优先级，任何状态 */
+        g_seedPos = g_keyPos = g_seedRes = 0;
+        return Err(tx, 0x00);                          /* 固定 FE 00 */
+    }
+    if (g_st == ST_DISCONNECTED) {
+        if (pid != PID_CONNECT) return 0;              /* 静默丢弃 */
+        g_st = ST_CONNECTED; g_prot = RES_ALL;
+        tx[0] = PID_RES; tx[1] = RES_ALL; tx[2] = 0x80;
+        tx[3] = MAX_CTO; tx[4] = MAX_CTO; tx[5] = 0;
+        tx[6] = 0x01; tx[7] = 0x01; return 8;
+    }
+    switch (pid) {
+    case PID_CONNECT:  g_prot = RES_ALL; g_seedRes = g_seedPos = g_keyPos = 0;
+                       tx[0]=PID_RES; tx[1]=RES_ALL; tx[2]=0x80; tx[3]=MAX_CTO;
+                       tx[4]=MAX_CTO; tx[5]=0; tx[6]=1; tx[7]=1; return 8;
+    case PID_DISCONN:  Kick(); tx[0] = PID_RES; return 1;
+    case PID_STATUS:   tx[0]=PID_RES; tx[1]=0; tx[2]=g_prot; tx[3]=0;
+                       tx[4]=1; tx[5]=0; return 6;
+    case PID_SEED:     return H_Seed(rx, tx);
+    case PID_UNLOCK:   return H_Unlock(rx, tx, rxLen);
+    default:           return Err(tx, ERR_CMD_UNKNOWN);
+    }
+}
+</pre>
+    <p>设计要点：① <code>SYNCH</code> 放在<strong>所有状态判断之前</strong>；② DISCONNECTED 下静默（<code>return 0</code>）；③ Key 错误先 <code>Kick()</code> 再回 <code>0x25</code>，而且无论比较在第几字节出错，耗时恒定；④ 失败 3 次后设定 10 s 锁定窗口，窗口内连 Seed 都不发；⑤ 保护掩码更新用 <code>prot &amp;= ~res</code>，而不是减法。</p>
+
+    <h2 id="master-code">主站侧：Python 连接管理器与 pyXCP</h2>
+    <h3 id="master-manager">自写连接管理器（含 t1~t7 重试策略）</h3>
+<pre>
+import time
+
+ERR_CMD_SYNCH, ERR_CMD_BUSY, ERR_DAQ_ACTIVE, ERR_PGM_ACTIVE = 0x00, 0x10, 0x11, 0x12
+ERR_ACCESS_LOCKED, ERR_SEQUENCE = 0x25, 0x29
+
+T = {"t1": 1.0, "t2": 2.0, "t3": 2.0, "t4": 8.0, "t5": 3.0, "t6": 1.0, "t7": 0.1}
+CMD_T = {0xF3: "t2", 0xD2: "t3", 0xD1: "t4", 0xD0: "t5", 0xCF: "t5"}   # 其余 t1
+
+def teach_key(seed: bytes) -> bytes:
+    out = bytearray()
+    for b in seed:
+        n = (~b) &amp; 0xFF
+        out.append(((n &lt;&lt; 1) | (n &gt;&gt; 7)) &amp; 0xFF)
+    return bytes(out)
+
+class XcpError(Exception):
+    def __init__(self, code): super().__init__(f"XCP error 0x{code:02X}"); self.code = code
+
+class XcpSession:
+    def __init__(self, link, max_cto=8):
+        self.link, self.max_cto, self.connected = link, max_cto, False
+
+    # ---- 底层：发一条命令，处理 t1~t7 ----
+    def request(self, payload: bytes, max_retry=2) -&gt; bytes:
+        tname = CMD_T.get(payload[0], "t1")
+        retry = 0
+        self.link.send(payload)
+        deadline = time.monotonic() + T[tname]
+        while True:
+            rsp = self.link.recv(max(0.0, deadline - time.monotonic()))
+            if rsp is None:                                  # 超时
+                if payload[0] == 0xFF and payload[1] == 0x00:
+                    self.link.send(payload)                  # CONNECT(NORMAL)：无前置，无限重发
+                    deadline = time.monotonic() + T["t1"]
+                    continue
+                if retry &gt;= max_retry:
+                    self.connected = False
+                    raise TimeoutError(f"{tname} timeout after {retry} resync")
+                self._synch()
+                retry += 1
+                self.link.send(payload)
+                deadline = time.monotonic() + T[tname]
+                continue
+            if rsp[0] == 0xFD and rsp[1] == 0x05:            # EV_CMD_PENDING
+                deadline = time.monotonic() + T[tname]       # 重启定时器，不重发
+                continue
+            if rsp[0] == 0xFF: return rsp
+            if rsp[0] == 0xFE:
+                code = rsp[1]
+                if code in (ERR_CMD_BUSY, ERR_PGM_ACTIVE) and retry &lt; max_retry + 3:
+                    time.sleep(T["t7"]); retry += 1          # 等 t7 重试
+                    self.link.send(payload); deadline = time.monotonic() + T[tname]
+                    continue
+                if code == ERR_ACCESS_LOCKED: self.connected = False
+                raise XcpError(code)
+
+    def _synch(self):
+        self.link.send(b"\xFC")
+        t_end = time.monotonic() + T["t1"]
+        while time.monotonic() &lt; t_end:
+            r = self.link.recv(t_end - time.monotonic())
+            if r and r[0] == 0xFE and r[1] == 0x00: return   # 唯一合法确认
+        raise TimeoutError("SYNCH not acknowledged")
+
+    # ---- 会话 ----
+    def connect(self):
+        r = self.request(b"\xFF\x00")
+        self.res, self.comm = r[1], r[2]
+        self.max_cto = r[3]; self.max_dto = r[4] | (r[5] &lt;&lt; 8)
+        self.connected = True
+        return r
+
+    def unlock(self, resource: int):
+        s = self.request(bytes([0xF8, 0x00, resource]))
+        total, seed = s[1], bytearray(s[2:])
+        if total == 0: return                               # 已解锁
+        while len(seed) &lt; total:
+            s = self.request(bytes([0xF8, 0x01, 0x00]))
+            seed += s[2:]
+        key, per = teach_key(bytes(seed)), self.max_cto - 2
+        for i in range(0, len(key), per):
+            blk = key[i:i + per]
+            self.request(bytes([0xF7, len(key) - i]) + blk)
+
+    def get_epk(self):
+        r = self.request(b"\xFA\x00")
+        n = int.from_bytes(r[4:8], "little"); out = b""
+        while len(out) &lt; n:
+            out += self.request(bytes([0xF5, min(self.max_cto - 1, n - len(out))]))[1:]
+        return out.decode("ascii")
+</pre>
+    <p>该实现把 t1~t7 逻辑集中在 <code>request()</code>：<strong>超时 → SYNCH → 重发</strong>、<strong>EV_CMD_PENDING → 重启定时器不重发</strong>、<strong>BUSY/PGM_ACTIVE → 等 t7 重试</strong>、<strong>ACCESS_LOCKED → 标记连接失效</strong>。注意 <code>unlock()</code> 里 Key 分块长度字节是“剩余字节数”，与 Seed 保持一致。</p>
+
+    <h3 id="master-pyxcp">使用 pyXCP</h3>
+    <p>pyXCP 是社区常用的 Python 版 XCP 主站（<code>pip install pyxcp</code>）。它的 <code>cond_unlock()</code> 会先 <code>GET_STATUS</code>，只对仍被锁的资源调用 Seed&amp;Key，免去手工位运算：</p>
+<pre>
+from pyxcp.cmdline import ArgumentParser
+
+ap = ArgumentParser(description="VZC-1 connect + unlock demo")
+
+with ap.run() as x:
+    x.connect()                                  # CONNECT(NORMAL)
+    print(x.slaveProperties)                     # MAX_CTO / MAX_DTO / 字节序 ...
+    x.cond_unlock(resources="calpag, daq")       # 仅解锁尚未解锁的 CAL/PAG 与 DAQ
+    print(x.getStatus())                         # 回读保护掩码
+    x.disconnect()
+
+# ---- Seed&Key：以 Python 回调形式提供（签名：transport, resource, seed）----
+def vzc1_key(transport, resource, seed):
+    out = bytearray()
+    for b in bytes(seed):
+        n = (~b) &amp; 0xFF
+        out.append(((n &lt;&lt; 1) | (n &gt;&gt; 7)) &amp; 0xFF)
+    return bytes(out)
+</pre>
+    <p>配置要点：pyXCP 通过命令行或配置文件（<code>--config</code>）选择传输层（SocketCAN、Vector、PCAN、UDP/TCP 等）和 Seed&amp;Key 来源（<code>.dll</code>/<code>.so</code> 或 Python 函数）。<strong>回调签名为 <code>(transport, resource, seed)</code></strong>，返回 Key 字节；不同版本对配置项命名略有差异，请以所装版本文档为准。若 DLL 位数与 Python 解释器位数不一致，会在加载阶段直接失败，与 CANape 的位数问题同源。</p>
+
+    <h2 id="lab-l04">交互实验室 L04：握手时序步进与故障注入舞台</h2>
+    <section class="v3-stage" aria-label="L04 握手与Seed&Key故障注入舞台">
+      <div class="v3-stage-head">
+        <h3 class="v3-stage-title">L04 · 步进观察 XCP 握手，并主动注入 3 类经典故障</h3>
+        <span class="v3-stage-badge">步进动画 + 故障注入</span>
+      </div>
+      <p class="v3-stage-lead">用“上一步/下一步/自动播放”走完正常握手，或点击右侧故障按钮体验真实 ECU 报错现场。第 5 步的 Key 已修正为 <code>DD BB 99 77</code>，与 Seed <code>11 22 33 44</code> 对应。</p>
+      <div class="v3-diagram-card">
+        <svg id="l04Svg" viewBox="0 0 760 190" aria-label="XCP握手交互动画">
+          <rect x="24" y="25" width="180" height="140" rx="10" fill="#132238" stroke="#7c9cff" stroke-width="2"/>
+          <text x="114" y="55" text-anchor="middle" fill="#fff" font-size="14" font-weight="bold">Master (0x7A0)</text>
+          <text id="l04MasterState" x="114" y="95" text-anchor="middle" fill="#9cc4f5" font-size="12.5">准备连接...</text>
+          <text id="l04MasterTx" x="114" y="132" text-anchor="middle" fill="#8ff4f1" font-family="monospace" font-size="12">TX: --</text>
+
+          <line id="l04WireReq" class="v3-wire" x1="204" y1="74" x2="544" y2="74"/>
+          <line id="l04WireRes" class="v3-wire" x1="544" y1="118" x2="204" y2="118"/>
+          <circle id="l04Orb" class="v3-orb" cx="204" cy="74" r="6" style="opacity:0"/>
+
+          <rect x="544" y="25" width="192" height="140" rx="10" fill="#132238" stroke="#3ddbd9" stroke-width="2"/>
+          <text x="640" y="55" text-anchor="middle" fill="#fff" font-size="14" font-weight="bold">VZC-1 Slave (0x7A1)</text>
+          <text id="l04SlaveState" x="640" y="95" text-anchor="middle" fill="#ffd9ab" font-size="12.5">DISCONNECTED</text>
+          <text id="l04SlaveLock" x="640" y="132" text-anchor="middle" fill="#ff9f9f" font-family="monospace" font-size="12">锁: CAL|DAQ|STIM|PGM</text>
+        </svg>
+      </div>
+      <div class="v3-controls">
+        <button type="button" class="v3-btn" id="l04Prev">◀ 上一步</button>
+        <button type="button" class="v3-btn primary" id="l04Next">下一步 ▶</button>
+        <button type="button" class="v3-btn" id="l04Auto">▶ 自动播放</button>
+        <button type="button" class="v3-btn" id="l04Reset">↺ 重置</button>
+        <button type="button" class="v3-btn danger" id="l04FaultMulti">⚡ 注入：同时解锁两资源</button>
+        <button type="button" class="v3-btn danger" id="l04FaultBadKey">⚡ 注入：提交错误 Key</button>
+        <button type="button" class="v3-btn danger" id="l04FaultNoConn">⚡ 注入：未连接发 UPLOAD</button>
+      </div>
+      <div id="l04Pkts" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;margin:8px 0;">
+        <div><small style="color:var(--muted);">Master → Slave 请求帧：</small><div id="l04ReqPkt"></div></div>
+        <div><small style="color:var(--muted);">Slave → Master 响应帧：</small><div id="l04ResPkt"></div></div>
+      </div>
+      <div class="v3-telemetry">
+        <div class="v3-metric" id="l04mStep"><small>当前阶段</small><strong>0 / 6</strong></div>
+        <div class="v3-metric" id="l04mFsm"><small>从站状态机</small><strong>DISCONNECTED</strong></div>
+        <div class="v3-metric" id="l04mProt"><small>Protection 掩码</small><strong>0x1D (全锁)</strong></div>
+      </div>
+      <div class="v3-verdict" id="l04Verdict"></div>
+    </section>
+
+    <h2 id="lab-l04b">交互实验室 L04-B：CONNECT 响应字节解码器 &amp; Seed&amp;Key 算法沙盒</h2>
+    <section class="v3-stage" aria-label="L04-B 响应解码器与Seed&Key沙盒">
+      <div class="v3-stage-head">
+        <h3 class="v3-stage-title">L04-B · 粘贴 8 字节 CONNECT 响应，自动解码；输入任意 Seed，自动算 Key</h3>
+        <span class="v3-stage-badge">解码器 + 算法沙盒</span>
+      </div>
+      <p class="v3-stage-lead">左侧是 CONNECT 响应解码器，右侧是教学 Seed&amp;Key 沙盒（取反 + ROL1）。可点预设按钮载入变体 A/B 或已验证的 Seed。</p>
+      <div class="v3-controls">
+        <input id="l04bResp" type="text" value="FF 1D 80 08 08 00 01 01" style="flex:1;min-width:260px;padding:6px 8px;font-family:monospace;" aria-label="CONNECT 响应十六进制">
+        <button type="button" class="v3-btn primary" id="l04bDecode">解码 CONNECT</button>
+        <button type="button" class="v3-btn" id="l04bPresetA">预设：变体 A</button>
+        <button type="button" class="v3-btn" id="l04bPresetB">预设：变体 B</button>
+        <button type="button" class="v3-btn" id="l04bPresetProd">预设：量产 0x0D</button>
+      </div>
+      <div class="v3-verdict" id="l04bDecoded"></div>
+      <div class="v3-controls">
+        <input id="l04bSeed" type="text" value="11 22 33 44" style="flex:1;min-width:260px;padding:6px 8px;font-family:monospace;" aria-label="Seed 十六进制">
+        <button type="button" class="v3-btn primary" id="l04bCalc">计算 Key</button>
+        <button type="button" class="v3-btn" id="l04bSeed1">Seed 11 22 33 44</button>
+        <button type="button" class="v3-btn" id="l04bSeed2">Seed 5A C3 0F 81</button>
+        <button type="button" class="v3-btn" id="l04bSeed3">Seed 12 34 56 78</button>
+      </div>
+      <div class="v3-verdict" id="l04bKey"></div>
+    </section>
+
+    <h2 id="slave-fsm">全量协议状态机：DISCONNECTED、CONNECTED、RESUME 与 PGM_ACTIVE</h2>
+    <p>理解从站内部状态转换，能瞬间看懂为什么某些命令在特定时刻必回 <code>ERR_SEQUENCE (0x29)</code> 或 <code>ERR_PGM_ACTIVE (0x12)</code>：</p>
+    <figure class="puml-fig">
+      <div class="fig-head">
+        <span>图 3-2 · XCP Slave 完整协议状态机（含 RESUME 冷启动测量与 PGM 编程态）</span>
+        <span>diagrams/14_slave_state_machine.svg</span>
+      </div>
+      <div class="fig-scroll">
+        <img src="diagrams/14_slave_state_machine.svg" alt="XCP Slave 完整协议状态机">
+      </div>
+      <figcaption>RESUME 模式是实车冷启动试验的神器：提前把 DAQ 存进 NVM，下次拧钥匙瞬间 ECU 还没连 CANape 就自动开始吐 5ms 波形！</figcaption>
+    </figure>
+
+    <h2 id="troubleshoot">故障排障全矩阵（17 条）</h2>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>#</th><th>现象</th><th>最可能原因</th><th>定位方法</th><th>解决办法</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td>CANape 一直“等待 ECU 响应”</td><td>CAN ID 配置反了（0x7A0/0x7A1）、波特率错、终端电阻缺失</td><td>CAN 总线抓包看有无 <code>0x7A0</code> 帧、有无应答</td><td>核对 A2L 里 <code>CAN_ID_MASTER/SLAVE</code>，核对波特率</td></tr>
+          <tr><td>2</td><td>CONNECT 有应答但随后全部超时</td><td>从站接收缓冲溢出，或主站 <code>MIN_ST</code> 违例</td><td>看 <code>GET_COMM_MODE_INFO</code> 的 MIN_ST</td><td>遵守 <code>MIN_ST</code> 间隔；降低发送速率</td></tr>
+          <tr><td>3</td><td>UNLOCK 后总被踢回断连</td><td>Key 算错（DLL 版本/位数/资源位不符）</td><td>抓包比对 Seed 与 Key，手算教学算法</td><td>换正确的 Seed&amp;Key DLL；位数匹配</td></tr>
+          <tr><td>4</td><td>多次解锁 20 秒后全部失败</td><td>连续失败触发锁定窗口</td><td>从站日志里 <code>g_lockUntil</code></td><td>等待锁定到期，修好 Key 再试</td></tr>
+          <tr><td>5</td><td>收到 <code>FE 29 ERR_SEQUENCE</code></td><td>没取 Seed 就 UNLOCK，或 mode 1 无 mode 0</td><td>回放序列检查</td><td>严格 <code>GET_SEED(0)</code>→(<code>GET_SEED(1)</code>)*→<code>UNLOCK</code></td></tr>
+          <tr><td>6</td><td>收到 <code>FE 22 OUT_OF_RANGE</code></td><td><code>Resource</code> 传了 <code>0x05</code> 这类多位值</td><td>看请求第 3 字节</td><td>每次只请求一个资源位</td></tr>
+          <tr><td>7</td><td>收到 <code>FE 20 CMD_UNKNOWN</code></td><td>从站未实现该命令，或 OPTIONAL=0 却发 <code>GET_COMM_MODE_INFO</code></td><td>比对 CONNECT 响应的 B1/B2</td><td>按 <code>RESOURCE</code>、<code>COMM_MODE_BASIC</code> 条件发命令</td></tr>
+          <tr><td>8</td><td>DISCONNECTED 下发命令只有沉默</td><td>被踢后不知情继续发命令</td><td>抓包看最后一条 <code>FE 25</code></td><td>监听 <code>FE 25</code>，立刻重新 <code>CONNECT</code></td></tr>
+          <tr><td>9</td><td>EV_CMD_PENDING 后命令被重复执行</td><td>主站错把 PENDING 当失败重发</td><td>看重发时序</td><td>收到 <code>FD 05</code> 重启定时器，不重发</td></tr>
+          <tr><td>10</td><td>SYNCH 后收到 <code>FF</code> 而非 <code>FE 00</code></td><td>那是迟到的旧命令应答</td><td>继续等 <code>FE 00</code></td><td>丢弃 <code>FE 00</code> 之前所有包</td></tr>
+          <tr><td>11</td><td>BUILD_CHECKSUM 总超时</td><td>块太大 / t2 太短</td><td>估算 CRC 耗时</td><td>增大 t2，使能 <code>EV_CMD_PENDING</code>，分块校验</td></tr>
+          <tr><td>12</td><td>Flash 擦除命令偶发超时</td><td>t4 太短</td><td>看擦除扇区大小与耗时</td><td>t4 取 ≥ 最大扇区擦除时间；加 PENDING</td></tr>
+          <tr><td>13</td><td>收到 <code>FE 10 CMD_BUSY</code> 风暴</td><td>主站发送太快、从站处理慢</td><td>统计 BUSY 密度</td><td>按 t7 退避重试，加队列限流</td></tr>
+          <tr><td>14</td><td>收到 <code>FE 12 PGM_ACTIVE</code></td><td>从站处于编程态</td><td><code>GET_STATUS</code> 与上一条 <code>PROGRAM_START</code></td><td>完成编程或 <code>PROGRAM_RESET</code> 退出</td></tr>
+          <tr><td>15</td><td>EPK 读取内容缺尾部</td><td>最后一次 <code>UPLOAD</code> 的 n 没减到剩余字节</td><td>对比 <code>GET_ID</code> 返回长度与累计长度</td><td>按 <code>min(MAX_CTO-1, remain)</code> 计算</td></tr>
+          <tr><td>16</td><td>CAN-FD 下 Seed 分块与预期不符</td><td>主站写死了 6 字节，从站 <code>MAX_CTO=64</code></td><td>看 CONNECT 的 B3</td><td>分块容量改用 <code>MAX_CTO-2</code> 动态计算</td></tr>
+          <tr><td>17</td><td>重连后 DAQ 全没了</td><td><code>CONNECT</code> 重置了会话、保护掩码、MTA</td><td><code>GET_STATUS</code> 对比 cfg id</td><td>重连后重新解锁并重配 DAQ（或用 RESUME）</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="engineering">工程落地清单与常见设计选择</h2>
+    <ul>
+      <li><strong>启动序列模板</strong>：<code>CONNECT</code> → <code>GET_STATUS</code> → <code>GET_COMM_MODE_INFO</code>（仅 OPTIONAL=1）→ <code>GET_ID(EPK)</code> 与 A2L 的 EPK 比较 → <code>cond_unlock</code> → <code>SET_MTA/UPLOAD</code> 业务操作。</li>
+      <li><strong>EPK 不一致的处理</strong>：宁可拒绝标定也不要“强行连”。EPK 不一致意味着 A2L 地址与 ECU 软件已经脱节，写入标定值会改到错误的内存。</li>
+      <li><strong>异常退出恢复</strong>：主站崩溃后从站可能仍在 CONNECTED；新进程直接 <code>CONNECT</code> 即可，从站应重置会话并回全锁掩码。</li>
+      <li><strong>多主站冲突</strong>：XCP 是单主多从，一个从站同时只服务一个主站；两个主站抢占会互踢，应通过 ID 约定或总线调度避免。</li>
+      <li><strong>日志要点</strong>：每次 <code>UNLOCK</code> 失败都记录时间、资源、Seed、失败计数；量产场景下 Seed 不得入日志。</li>
+      <li><strong>延迟取舍</strong>：MIN_ST 越小吞吐越高，但越容易触发 <code>ERR_CMD_BUSY</code>；t1 越短越敏捷，但慢速命令（如大 UPLOAD）越容易误判超时。</li>
+    </ul>
+
+    <div class="callout ref" style="margin-top:20px;">
+      <div class="callout-title">一句话总结与权威参考</div>
+      <div>
+        <strong>核心记住一句话</strong>：连上 ECU 的标准起手式是 <a href="x14.html#cmd-CONNECT"><code>CONNECT</code></a> → <a href="x14.html#cmd-GET_STATUS"><code>GET_STATUS</code></a> → <a href="x14.html#cmd-GET_SEED"><code>GET_SEED</code></a>/<a href="x14.html#cmd-UNLOCK"><code>UNLOCK</code></a>，任何超时错乱都先靠唯一固定回 <code>0xFE 0x00</code> 的 <a href="x14.html#cmd-SYNCH"><code>SYNCH</code></a> 复位命令处理器（<code>CONNECT(NORMAL)</code> 除外：它只会无限重发）。<br>
+        参考来源：<strong>[R1]</strong> <a href="https://www.asam.net/standards/detail/mcd-1-xcp/" target="_blank" rel="noopener">ASAM MCD-1 XCP V1.3/V1.5 命令与超时章节</a> · <strong>[R4]</strong> <a href="https://cdn.vector.com/cms/content/application-areas/ecu-calibration/xcp/XCP_Book_V1.5_EN.pdf" target="_blank" rel="noopener">Vector XCP Book V1.5 EN §5</a>
+      </div>
+    </div>
+
+    <h2 id="quiz">12 题自测</h2>
+    <div class="quiz-box">
+      <div class="quiz-q" data-answer="b">
+        <p>1. 收到 <code>SYNCH (0xFC)</code> 命令后，从站返回 <code>FE 00</code>，代表什么意思？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q1" value="a"> A. 从站不支持 SYNCH，命令执行失败</label>
+          <label class="quiz-opt"><input type="radio" name="q1" value="b"> B. 正常！0x00 (ERR_CMD_SYNCH) 是 SYNCH 唯一合法的同步确认响应</label>
+          <label class="quiz-opt"><input type="radio" name="q1" value="c"> C. 从站即将复位</label>
+          <label class="quiz-opt"><input type="radio" name="q1" value="d"> D. 上一条命令执行成功</label>
+        </div>
+        <div class="quiz-exp">解析：XCP 故意规定 SYNCH 只返回 FE 00，借此把“迟到的正常 FF 回包”和“同步信号”彻底区分开；真实错误码都 ≥ 0x01。</div>
+      </div>
+      <div class="quiz-q" data-answer="c">
+        <p>2. 某次 <code>UNLOCK (0xF7)</code> 发送了错误的密钥，规范规定从站应如何处理？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q2" value="a"> A. 返回 0xFF 提示再试一次</label>
+          <label class="quiz-opt"><input type="radio" name="q2" value="b"> B. 保持 CONNECTED 状态并忽略请求</label>
+          <label class="quiz-opt"><input type="radio" name="q2" value="c"> C. 返回 0xFE 0x25 (ERR_ACCESS_LOCKED) 并立即切回 DISCONNECTED</label>
+          <label class="quiz-opt"><input type="radio" name="q2" value="d"> D. 返回 0xFE 0x29 (ERR_SEQUENCE) 并保持连接</label>
+        </div>
+        <div class="quiz-exp">解析：Key 错误必须断回 DISCONNECTED，防暴力穷举；0x29 是序列错误，不会断线。</div>
+      </div>
+      <div class="quiz-q" data-answer="a">
+        <p>3. <code>GET_COMM_MODE_INFO</code> 返回 <code>MIN_ST = 15</code>，代表 Master Block 模式相邻两包的最小间隔是？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q3" value="a"> A. 1.5 ms（MIN_ST 单位为 100 µs）</label>
+          <label class="quiz-opt"><input type="radio" name="q3" value="b"> B. 15 ms</label>
+          <label class="quiz-opt"><input type="radio" name="q3" value="c"> C. 15 µs</label>
+          <label class="quiz-opt"><input type="radio" name="q3" value="d"> D. 150 µs</label>
+        </div>
+        <div class="quiz-exp">解析：MIN_ST 的分辨率是 100 微秒（0.1 ms），15 × 100 µs = 1.5 ms。</div>
+      </div>
+      <div class="quiz-q" data-answer="d">
+        <p>4. 16 字节 Seed 在 <code>MAX_CTO = 8</code> 下通过 <code>GET_SEED</code> 取回，需要多少帧、怎么分？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q4" value="a"> A. 1 帧，16 字节一次取完</label>
+          <label class="quiz-opt"><input type="radio" name="q4" value="b"> B. 2 帧，8 + 8</label>
+          <label class="quiz-opt"><input type="radio" name="q4" value="c"> C. 3 帧，7 + 7 + 2</label>
+          <label class="quiz-opt"><input type="radio" name="q4" value="d"> D. 3 帧，6 + 6 + 4（每帧容量 MAX_CTO-2）</label>
+        </div>
+        <div class="quiz-exp">解析：每帧头部占 PID 与 len 两字节，所以容量是 6；⌈16/6⌉ = 3，分块为 6+6+4。</div>
+      </div>
+      <div class="quiz-q" data-answer="c">
+        <p>5. 读取 20 字节 EPK <code>VZC1_CAL_20261206_01</code>，在 <code>MAX_CTO = 8</code> 下每次 <code>UPLOAD</code> 最多 7 字节，正确拆分是？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q5" value="a"> A. 6 + 6 + 8</label>
+          <label class="quiz-opt"><input type="radio" name="q5" value="b"> B. 8 + 8 + 4</label>
+          <label class="quiz-opt"><input type="radio" name="q5" value="c"> C. 7 + 7 + 6</label>
+          <label class="quiz-opt"><input type="radio" name="q5" value="d"> D. 10 + 10</label>
+        </div>
+        <div class="quiz-exp">解析：UPLOAD 响应 = 1 字节 PID + 最多 7 字节数据，20 = 7+7+6。</div>
+      </div>
+      <div class="quiz-q" data-answer="a">
+        <p>6. <code>CONNECT(NORMAL)</code> 发出后超时（t1 到期），主站应该怎么做？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q6" value="a"> A. 无前置动作，按 t1 间隔无限重复 CONNECT</label>
+          <label class="quiz-opt"><input type="radio" name="q6" value="b"> B. 先发 SYNCH，再发 CONNECT</label>
+          <label class="quiz-opt"><input type="radio" name="q6" value="c"> C. 先发 DISCONNECT，再发 CONNECT</label>
+          <label class="quiz-opt"><input type="radio" name="q6" value="d"> D. 重试 2 次后放弃</label>
+        </div>
+        <div class="quiz-exp">解析：从站未连接时会静默丢弃一切非 CONNECT，SYNCH/DISCONNECT 均无意义；CONNECT(NORMAL) 无限重复。</div>
+      </div>
+      <div class="quiz-q" data-answer="d">
+        <p>7. 用 VZC-1 教学算法（逐字节取反再循环左移 1 位），Seed <code>11 22 33 44</code> 对应的 Key 是？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q7" value="a"> A. EE DD CC BB</label>
+          <label class="quiz-opt"><input type="radio" name="q7" value="b"> B. A5 5A 12 34</label>
+          <label class="quiz-opt"><input type="radio" name="q7" value="c"> C. 22 44 66 88</label>
+          <label class="quiz-opt"><input type="radio" name="q7" value="d"> D. DD BB 99 77</label>
+        </div>
+        <div class="quiz-exp">解析：EE DD CC BB 只是取反结果，再各循环左移 1 位得到 DD BB 99 77。</div>
+      </div>
+      <div class="quiz-q" data-answer="b">
+        <p>8. <code>ERR_PGM_ACTIVE</code> 的错误码是？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q8" value="a"> A. 0x10</label>
+          <label class="quiz-opt"><input type="radio" name="q8" value="b"> B. 0x12</label>
+          <label class="quiz-opt"><input type="radio" name="q8" value="c"> C. 0x2B</label>
+          <label class="quiz-opt"><input type="radio" name="q8" value="d"> D. 0x29</label>
+        </div>
+        <div class="quiz-exp">解析：0x10 = ERR_CMD_BUSY，0x11 = ERR_DAQ_ACTIVE，0x12 = ERR_PGM_ACTIVE；0x29 是 ERR_SEQUENCE。</div>
+      </div>
+      <div class="quiz-q" data-answer="c">
+        <p>9. 主站正在等 <code>PROGRAM_CLEAR</code> 的应答，收到从站异步事件 <code>FD 05 (EV_CMD_PENDING)</code>，正确动作是？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q9" value="a"> A. 立即重发 PROGRAM_CLEAR</label>
+          <label class="quiz-opt"><input type="radio" name="q9" value="b"> B. 发 SYNCH 并重发</label>
+          <label class="quiz-opt"><input type="radio" name="q9" value="c"> C. 重启超时定时器，不重发命令</label>
+          <label class="quiz-opt"><input type="radio" name="q9" value="d"> D. 报告错误并 DISCONNECT</label>
+        </div>
+        <div class="quiz-exp">解析：EV_CMD_PENDING 的含义是“还在处理，请继续等”，重发会导致擦除重复触发。</div>
+      </div>
+      <div class="quiz-q" data-answer="a">
+        <p>10. 主站发 <code>F8 00 05</code>（Resource = CAL|DAQ）想一次解锁两个资源，从站会回？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q10" value="a"> A. FE 22 (ERR_OUT_OF_RANGE)</label>
+          <label class="quiz-opt"><input type="radio" name="q10" value="b"> B. FE 25 (ERR_ACCESS_LOCKED)</label>
+          <label class="quiz-opt"><input type="radio" name="q10" value="c"> C. FF 04 + 4 字节 Seed</label>
+          <label class="quiz-opt"><input type="radio" name="q10" value="d"> D. FE 29 (ERR_SEQUENCE)</label>
+        </div>
+        <div class="quiz-exp">解析：Resource 必须是单一位，多位值属于参数越界。</div>
+      </div>
+      <div class="quiz-q" data-answer="d">
+        <p>11. VZC-1 的 CONNECT 响应变体 B 为 <code>FF 1D 80 40 40 00 01 01</code>，其 <code>MAX_CTO</code> 是多少？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q11" value="a"> A. 8</label>
+          <label class="quiz-opt"><input type="radio" name="q11" value="b"> B. 32</label>
+          <label class="quiz-opt"><input type="radio" name="q11" value="c"> C. 128</label>
+          <label class="quiz-opt"><input type="radio" name="q11" value="d"> D. 64</label>
+        </div>
+        <div class="quiz-exp">解析：B3 = 0x40 = 64，对应 CAN-FD；MAX_DTO 为小端 40 00 = 0x0040 = 64。</div>
+      </div>
+      <div class="quiz-q" data-answer="b">
+        <p>12. 关于超时参数 t2，下列说法正确的是？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q12" value="a"> A. 所有校验、擦除、写入命令共用 t2</label>
+          <label class="quiz-opt"><input type="radio" name="q12" value="b"> B. t2 仅用于 BUILD_CHECKSUM</label>
+          <label class="quiz-opt"><input type="radio" name="q12" value="c"> C. t2 是 CONNECT 的专用超时</label>
+          <label class="quiz-opt"><input type="radio" name="q12" value="d"> D. t2 是 ERR_CMD_BUSY 后的重试间隔</label>
+        </div>
+        <div class="quiz-exp">解析：t2 仅 BUILD_CHECKSUM；t3 对应 PROGRAM_START/PREPARE/VERIFY；t6 仅 CONNECT(USER_DEFINED)；t7 是 BUSY/PGM_ACTIVE 重试间隔。</div>
+      </div>
+      <button type="button" class="v3-btn primary" data-quiz-submit>提交批改</button>
+      <div data-quiz-result style="margin-top:10px;"></div>
+    </div>
+
+    <div class="pager">
+      <a href="x02.html"><small>← 上一章</small><strong>x02 · XCP 协议基石与报文帧解剖</strong></a>
+      <a href="x04.html"><small>下一章 →</small><strong>x04 · 在线测量：Polling vs DAQ vs STIM</strong></a>
+    </div>
+  </main>
+</div>
+
+<script>
+(function () {
+  var svg = document.getElementById('l04Svg');
+  var orb = document.getElementById('l04Orb');
+  var mState = document.getElementById('l04MasterState');
+  var mTx = document.getElementById('l04MasterTx');
+  var sState = document.getElementById('l04SlaveState');
+  var sLock = document.getElementById('l04SlaveLock');
+  var reqPkt = document.getElementById('l04ReqPkt');
+  var resPkt = document.getElementById('l04ResPkt');
+  var mStep = document.getElementById('l04mStep');
+  var mFsm = document.getElementById('l04mFsm');
+  var mProt = document.getElementById('l04mProt');
+  var verdict = document.getElementById('l04Verdict');
+
+  var STEPS = [
+    {
+      label: '0 / 6 · 待机', fsm: 'DISCONNECTED', prot: '0x1D (全锁)', cls: '',
+      mTxt: '等待连接', sTxt: 'DISCONNECTED', sLock: '锁: CAL|DAQ|STIM|PGM',
+      req: [{ hex: '--', cls: 'b-fill', lbl: '未发包' }],
+      res: [{ hex: '--', cls: 'b-fill', lbl: '无响应' }],
+      msg: '初始状态为 DISCONNECTED。此时只有 CONNECT 和广播发现包会被从站理睬。'
+    },
+    {
+      label: '1 / 6 · CONNECT', fsm: 'CONNECTED', prot: '0x1D (全锁)', cls: 'ok',
+      mTxt: '发 CONNECT(Normal)', sTxt: 'CONNECTED', sLock: '锁: CAL|DAQ|STIM|PGM',
+      req: [{ hex: 'FF', cls: 'b-pid', lbl: 'CONNECT' }, { hex: '00', cls: 'b-data', lbl: 'Normal' }],
+      res: [{ hex: 'FF', cls: 'b-res', lbl: 'RES' }, { hex: '1D', cls: 'b-data', lbl: 'RES=1D' }, { hex: '80', cls: 'b-data', lbl: 'LE+OPT' }, { hex: '08', cls: 'b-addr', lbl: 'CTO=8' }, { hex: '08 00', cls: 'b-addr', lbl: 'DTO=8' }, { hex: '01', cls: 'b-data', lbl: 'P1' }, { hex: '01', cls: 'b-data', lbl: 'T1' }],
+      msg: '步骤 1：<code>CONNECT(0xFF 0x00)</code> 成功！VZC-1 亮出底牌：支持 CAL|DAQ|STIM|PGM、小端、MAX_CTO=8。'
+    },
+    {
+      label: '2 / 6 · GET_STATUS', fsm: 'CONNECTED', prot: '0x1D (全锁)', cls: 'warn',
+      mTxt: '查保护状态', sTxt: 'CONNECTED', sLock: '锁: CAL|DAQ|STIM|PGM',
+      req: [{ hex: 'FD', cls: 'b-pid', lbl: 'GET_STATUS' }],
+      res: [{ hex: 'FF', cls: 'b-res', lbl: 'RES' }, { hex: '00', cls: 'b-data', lbl: 'Sess=0' }, { hex: '1D', cls: 'b-err', lbl: 'Lock=1D' }, { hex: '00', cls: 'b-fill', lbl: 'Rsv' }, { hex: '01 00', cls: 'b-addr', lbl: 'CfgID=1' }],
+      msg: '步骤 2：<code>GET_STATUS(0xFD)</code> 显示 Protection=0x1D，所有核心能力都被 Seed&amp;Key 锁着。'
+    },
+    {
+      label: '3 / 6 · GET_COMM_MODE_INFO', fsm: 'CONNECTED', prot: '0x1D (全锁)', cls: 'ok',
+      mTxt: '查 Block 参数', sTxt: 'CONNECTED', sLock: '锁: CAL|DAQ|STIM|PGM',
+      req: [{ hex: 'FB', cls: 'b-pid', lbl: 'COMM_INFO' }],
+      res: [{ hex: 'FF', cls: 'b-res', lbl: 'RES' }, { hex: '00', cls: 'b-fill', lbl: 'Rsv' }, { hex: '01', cls: 'b-data', lbl: 'Blk=1' }, { hex: '00', cls: 'b-fill', lbl: 'Rsv' }, { hex: '2B', cls: 'b-addr', lbl: 'BS=43' }, { hex: '05', cls: 'b-addr', lbl: 'ST=500us' }, { hex: '00', cls: 'b-fill', lbl: 'Q=0' }, { hex: '32', cls: 'b-data', lbl: 'v3.2' }],
+      msg: '步骤 3：<code>GET_COMM_MODE_INFO(0xFB)</code> 得知支持 Master Block，<code>MAX_BS=43</code>、<code>MIN_ST=500µs</code>。'
+    },
+    {
+      label: '4 / 6 · GET_SEED (CAL)', fsm: 'CONNECTED', prot: '0x1D (全锁)', cls: 'warn',
+      mTxt: '请求 CAL 种子', sTxt: 'CONNECTED', sLock: '等待 UNLOCK...',
+      req: [{ hex: 'F8', cls: 'b-pid', lbl: 'GET_SEED' }, { hex: '00', cls: 'b-data', lbl: 'First' }, { hex: '01', cls: 'b-addr', lbl: 'Res=CAL' }],
+      res: [{ hex: 'FF', cls: 'b-res', lbl: 'RES' }, { hex: '04', cls: 'b-addr', lbl: 'Len=4' }, { hex: '11 22 33 44', cls: 'b-data', lbl: 'Seed(4B)' }],
+      msg: '步骤 4：上位机只请求单个资源 <code>0x01 (CAL/PAG)</code>，拿到 4 字节挑战种子 <code>11 22 33 44</code>，本地 DLL 逐字节取反再循环左移 1 位，算出密钥 <code>DD BB 99 77</code>。'
+    },
+    {
+      label: '5 / 6 · UNLOCK (CAL)', fsm: 'CONNECTED', prot: '0x1C (CAL已开)', cls: 'ok',
+      mTxt: '提交 Key 解锁', sTxt: 'CONNECTED', sLock: '锁: DAQ|STIM|PGM',
+      req: [{ hex: 'F7', cls: 'b-pid', lbl: 'UNLOCK' }, { hex: '04', cls: 'b-addr', lbl: 'Len=4' }, { hex: 'DD BB 99 77', cls: 'b-data', lbl: 'Key(4B)' }],
+      res: [{ hex: 'FF', cls: 'b-res', lbl: 'RES' }, { hex: '1C', cls: 'b-res', lbl: 'Prot=1C' }],
+      msg: '步骤 5：Key <code>DD BB 99 77</code> 校验通过！保护掩码从 <code>0x1D</code> 变为 <code>0x1C</code>（bit0 清零），现在可以标定与切页了（若要跑 DAQ 需再解锁 0x04）。'
+    },
+    {
+      label: '6 / 6 · DISCONNECT', fsm: 'DISCONNECTED', prot: '0x1D (复位)', cls: '',
+      mTxt: '会话结束断开', sTxt: 'DISCONNECTED', sLock: '锁: 已恢复保护',
+      req: [{ hex: 'FE', cls: 'b-pid', lbl: 'DISCONNECT' }],
+      res: [{ hex: 'FF', cls: 'b-res', lbl: 'RES' }],
+      msg: '步骤 6：标定结束，<code>DISCONNECT(0xFE)</code> 优雅退出会话，所有解锁权限自动收回。'
+    }
+  ];
+
+  function applyState(st, wireMode) {
+    mState.textContent = st.mTxt;
+    mTx.textContent = 'TX: ' + st.req.map(function (b) { return b.hex; }).join(' ');
+    sState.textContent = st.sTxt;
+    sLock.textContent = st.sLock;
+    XcpStage.renderPacket(reqPkt, st.req);
+    XcpStage.renderPacket(resPkt, st.res);
+    mStep.querySelector('strong').textContent = st.label;
+    mFsm.querySelector('strong').textContent = st.fsm;
+    mProt.querySelector('strong').textContent = st.prot;
+    mFsm.className = 'v3-metric ' + (st.fsm === 'CONNECTED' ? 'ok' : (wireMode === 'err' ? 'err' : ''));
+    mProt.className = 'v3-metric ' + (st.cls || '');
+    verdict.className = 'v3-verdict' + (wireMode === 'err' ? ' danger' : (st.cls === 'warn' ? ' warn' : ''));
+    verdict.innerHTML = st.msg;
+    XcpStage.setWire(svg, '#l04WireReq', wireMode === 'idle' ? 'idle' : (wireMode === 'err' ? 'err' : 'flow'));
+    XcpStage.setWire(svg, '#l04WireRes', wireMode === 'idle' ? 'idle' : (wireMode === 'err' ? 'err' : 'flow'));
+    XcpStage.moveOrb(orb, wireMode === 'err' ? 544 : 374, 74, wireMode !== 'idle');
+  }
+
+  var stepper = new XcpStage.Stepper({
+    steps: STEPS,
+    btnPrev: document.getElementById('l04Prev'),
+    btnNext: document.getElementById('l04Next'),
+    btnAuto: document.getElementById('l04Auto'),
+    btnReset: document.getElementById('l04Reset'),
+    onStep: function (st, i) { applyState(st, i === 0 ? 'idle' : 'ok'); }
+  });
+
+  document.getElementById('l04FaultMulti').addEventListener('click', function () {
+    stepper.stop();
+    applyState({
+      label: '故障注入 · 多资源并发', fsm: 'CONNECTED', prot: '0x1D (未解锁)', cls: 'err',
+      mTxt: '非法传 Resource=0x05', sTxt: 'CONNECTED (拒绝)', sLock: '锁: 全部保持锁定',
+      req: [{ hex: 'F8', cls: 'b-pid', lbl: 'GET_SEED' }, { hex: '00', cls: 'b-data', lbl: 'First' }, { hex: '05', cls: 'b-err', lbl: 'CAL|DAQ!' }],
+      res: [{ hex: 'FE', cls: 'b-err', lbl: 'ERR' }, { hex: '22', cls: 'b-err', lbl: 'OUT_OF_RANGE' }],
+      msg: '<strong>注入结果：</strong>试图在一条 <code>GET_SEED</code> 里传 <code>0x05 (CAL|DAQ)</code> 同时解锁两项，违反单资源规则，从站直接回 <code>0xFE 0x22 (ERR_OUT_OF_RANGE)</code>！'
+    }, 'err');
+  });
+  document.getElementById('l04FaultBadKey').addEventListener('click', function () {
+    stepper.stop();
+    applyState({
+      label: '故障注入 · 错误密钥', fsm: 'DISCONNECTED (踢出!)', prot: '0x1D (强制踢断)', cls: 'err',
+      mTxt: '发送错误 Key', sTxt: 'DISCONNECTED!', sLock: '锁: 已踢断会话',
+      req: [{ hex: 'F7', cls: 'b-pid', lbl: 'UNLOCK' }, { hex: '04', cls: 'b-addr', lbl: 'Len=4' }, { hex: 'DE AD BE EF', cls: 'b-err', lbl: '错Key!' }],
+      res: [{ hex: 'FE', cls: 'b-err', lbl: 'ERR' }, { hex: '25', cls: 'b-err', lbl: 'ACCESS_LOCKED' }],
+      msg: '<strong>注入结果：</strong>提交错误 Key 后，从站回 <code>0xFE 0x25 (ERR_ACCESS_LOCKED)</code> 并<strong>立刻退回 DISCONNECTED</strong>，后续命令全失灵，必须重新 CONNECT！'
+    }, 'err');
+  });
+  document.getElementById('l04FaultNoConn').addEventListener('click', function () {
+    stepper.stop();
+    applyState({
+      label: '故障注入 · 越级请求', fsm: 'DISCONNECTED', prot: '0x1D', cls: 'err',
+      mTxt: '未连接发 SHORT_UPLOAD', sTxt: '静默丢弃 (Timeout)', sLock: '无任何回包！',
+      req: [{ hex: 'F4', cls: 'b-pid', lbl: 'SHORT_UP' }, { hex: '04', cls: 'b-data', lbl: 'n=4' }, { hex: '00 00', cls: 'b-fill', lbl: 'Rsv/Ext' }, { hex: '00 10 00 70', cls: 'b-addr', lbl: 'Addr' }],
+      res: [{ hex: '--', cls: 'b-err', lbl: '静默无回复' }],
+      msg: '<strong>注入结果：</strong>DISCONNECTED 状态下发 <code>SHORT_UPLOAD</code>，从站<strong>连错误码都不会回</strong>（静默丢包），新手常误以为 CAN 线没接通！'
+    }, 'err');
+  });
+})();
+
+/* ---------- L04-B：CONNECT 响应解码器 + Seed&Key 沙盒（原生 JS，独立于 XcpStage） ---------- */
+(function () {
+  function $(id) { return document.getElementById(id); }
+  function parseHex(s) {
+    var t = (s || '').replace(/0x/gi, '').replace(/[^0-9a-fA-F]/g, ' ').trim();
+    if (!t) return [];
+    return t.split(/\s+/).map(function (x) { return parseInt(x, 16); });
+  }
+  function hx(v) { var s = v.toString(16).toUpperCase(); return (s.length < 2 ? '0' : '') + s; }
+  function fmt(arr) { return arr.map(hx).join(' '); }
+
+  function decodeConnect() {
+    var b = parseHex($('l04bResp').value), out = $('l04bDecoded');
+    if (b.length < 8) { out.className = 'v3-verdict danger'; out.textContent = '需要 8 个字节，当前只有 ' + b.length + ' 个。'; return; }
+    if (b[0] !== 0xFF) { out.className = 'v3-verdict danger'; out.textContent = 'B0 不是 0xFF，这不是 CONNECT 的正响应（可能是 FE 错误包）。'; return; }
+    var res = [];
+    if (b[1] & 0x01) res.push('CAL/PAG');
+    if (b[1] & 0x04) res.push('DAQ');
+    if (b[1] & 0x08) res.push('STIM');
+    if (b[1] & 0x10) res.push('PGM');
+    var bad = (b[1] & 0xE2) ? '（警告：bit1/bit5~7 应为 0）' : '';
+    var ag = (b[2] >> 1) & 3, agTxt = ag === 0 ? 'BYTE' : (ag === 1 ? 'WORD' : (ag === 2 ? 'DWORD' : '保留'));
+    var dto = b[4] | (b[5] << 8);
+    var html = '<strong>B1 RESOURCE = 0x' + hx(b[1]) + '</strong>：' + (res.join(' | ') || '无') + bad +
+      (b[1] === 0x0D ? '（量产裁剪：PGM 已关闭）' : '') + '<br>' +
+      '<strong>B2 COMM_MODE_BASIC = 0x' + hx(b[2]) + '</strong>：' + ((b[2] & 1) ? '大端' : '小端') +
+      '，粒度 ' + agTxt + '，SlaveBlock=' + ((b[2] >> 6) & 1) + '，OPTIONAL=' + ((b[2] >> 7) & 1) +
+      ((b[2] >> 7) & 1 ? '（应继续发 GET_COMM_MODE_INFO）' : '（不要发 GET_COMM_MODE_INFO）') + '<br>' +
+      '<strong>B3 MAX_CTO = ' + b[3] + '</strong> 字节；<strong>B4-B5 MAX_DTO = ' + dto + '</strong> 字节（小端）<br>' +
+      '<strong>B6 协议层主版本 = ' + b[6] + '</strong>；<strong>B7 传输层主版本 = ' + b[7] + '</strong><br>' +
+      '推论：Seed 每帧容量 = ' + (b[3] - 2) + ' 字节；UPLOAD 每帧 = ' + (b[3] - 1) + ' 字节；16 字节 Seed 需 ' +
+      Math.ceil(16 / (b[3] - 2)) + ' 帧。';
+    out.className = 'v3-verdict';
+    out.innerHTML = html;
+  }
+
+  function teachKey(seed) {
+    return seed.map(function (s) {
+      var n = (~s) & 0xFF;
+      return ((n << 1) | (n >> 7)) & 0xFF;
+    });
+  }
+  function calcKey() {
+    var s = parseHex($('l04bSeed').value), out = $('l04bKey');
+    if (!s.length || s.length > 32) { out.className = 'v3-verdict danger'; out.textContent = '请输入 1~32 字节十六进制 Seed。'; return; }
+    var inv = s.map(function (x) { return (~x) & 0xFF; });
+    var k = teachKey(s);
+    var per = 6, chunks = [], i;
+    for (i = 0; i < k.length; i += per) { chunks.push('F7 ' + hx(k.length - i) + ' ' + fmt(k.slice(i, i + per))); }
+    out.className = 'v3-verdict';
+    out.innerHTML = 'Seed = <code>' + fmt(s) + '</code><br>逐字节取反 = <code>' + fmt(inv) + '</code><br>' +
+      '循环左移 1 位 → Key = <strong><code>' + fmt(k) + '</code></strong><br>' +
+      '在 MAX_CTO=8 下的 UNLOCK 帧（共 ' + chunks.length + ' 帧）：<br><code>' + chunks.join('</code><br><code>') + '</code>';
+  }
+
+  $('l04bDecode').addEventListener('click', decodeConnect);
+  $('l04bCalc').addEventListener('click', calcKey);
+  $('l04bPresetA').addEventListener('click', function () { $('l04bResp').value = 'FF 1D 80 08 08 00 01 01'; decodeConnect(); });
+  $('l04bPresetB').addEventListener('click', function () { $('l04bResp').value = 'FF 1D 80 40 40 00 01 01'; decodeConnect(); });
+  $('l04bPresetProd').addEventListener('click', function () { $('l04bResp').value = 'FF 0D 80 08 08 00 01 01'; decodeConnect(); });
+  $('l04bSeed1').addEventListener('click', function () { $('l04bSeed').value = '11 22 33 44'; calcKey(); });
+  $('l04bSeed2').addEventListener('click', function () { $('l04bSeed').value = '5A C3 0F 81'; calcKey(); });
+  $('l04bSeed3').addEventListener('click', function () { $('l04bSeed').value = '12 34 56 78'; calcKey(); });
+  decodeConnect(); calcKey();
+})();
+</script>
+</body>
+</html>

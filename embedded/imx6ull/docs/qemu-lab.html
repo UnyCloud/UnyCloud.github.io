@@ -1,0 +1,140 @@
+<!doctype html><html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>没有开发板也能练全套：QEMU 模拟 i.MX6ULL 跑内核与自写驱动 · 卷 08 | i.MX6ULL 学习手册</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/viz.css">
+<link rel="stylesheet" href="../assets/iviz.css">
+<link rel="stylesheet" href="../assets/anim2.css">
+<link rel="stylesheet" href="../assets/ikit.css">
+<link rel="stylesheet" href="../assets/doc-compat.css">
+<link rel="stylesheet" href="../assets/mobile.css">
+<script src="../assets/readmode.js"></script>
+<script src="../assets/ikit.js" defer></script>
+<script src="../assets/anime.iife.min.js" defer></script>
+<script src="../assets/viz.js" defer></script>
+<script src="../assets/iviz.js" defer></script>
+<script src="../assets/anim2.js" defer></script>
+<script src="../assets/catalog.js" defer></script>
+<script src="../assets/sidebar.js" defer></script>
+</head><body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+    <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+    <div class="spacer"></div>
+    <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home hide-sm" href="../juan/j08.html">☰ 本卷目录</a>
+  <a class="home" href="../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+<aside id="sidebar" data-root="../" data-page="docs/qemu-lab.html"></aside>
+<main class="doc">
+  <div class="doc-kicker">卷 08<span>·</span>启动链<span>·</span>零硬件实战</div>
+  <h1>没有开发板也能练全套：用 QEMU 跑通内核、设备树与自写驱动</h1>
+  <p class="lede">学嵌入式 Linux 最大的借口就是「手头没有开发板」。其实 QEMU 内置了 <code>mcimx6ul-evk</code>（原生模拟 i.MX6UL/6ULL 芯片！），你在 Ubuntu 虚拟机或 WSL2 里敲 5 条命令，就能零成本跑起完整 ARM Linux 内核、加载自己写的 <code>.ko</code> 驱动、甚至故意制造 Kernel Oops 并用 GDB 单步调试内核！</p>
+  <div class="doc-chips">
+    <span class="hot">★ 零硬件可跑</span>
+    <span>读 0.5h · 搭环境 2h</span>
+    <span>支持直接加载 .ko 与 GDB 调内核</span>
+    <span>Ubuntu / WSL2 通用</span>
+  </div>
+
+<div class="card">
+  <h4>QEMU 能练什么、不能练什么？</h4>
+  <p><strong>90% 的核心技能都能在 QEMU 里练到炉火纯青</strong>：交叉编译内核与设备树、BusyBox 制作根文件系统、<code>bootargs</code> 启动排错、写字符设备 / platform / 虚拟 I2C 驱动、用 <code>insmod/dmesg/strace</code> 调试、制造并还原 Kernel Oops、甚至用 <code>gdb-multiarch</code> 停住内核单步看 <code>start_kernel()</code>！<br>
+  <strong>仅 10% 需要真板子</strong>：用万用表/示波器量真实电气波形、测真实外设（如温湿度传感器/LCD 屏）物理时序。</p>
+</div>
+
+<h2 id="s1">第一步：装好工具链与 QEMU（1 分钟）</h2>
+<pre><code>sudo apt update
+sudo apt install -y qemu-system-arm gcc-arm-linux-gnueabihf \
+    bison flex libssl-dev libncurses-dev bc cpio u-boot-tools gdb-multiarch
+
+# 确认你的 QEMU 支持 i.MX6UL 机型：
+qemu-system-arm -machine help | grep imx6ul
+# 预期输出：mcimx6ul-evk         Freescale i.MX6UL Evaluation Kit (Cortex-A7)</code></pre>
+
+<h2 id="s2">第二步：编译主线 ARM 内核 + 设备树（约 5 分钟）</h2>
+<pre><code># 1. 下载任一主线 LTS 内核（如 linux-5.15 或 6.1）并解压进入目录
+export ARCH=arm
+export CROSS_COMPILE=arm-linux-gnueabihf-
+
+# 2. 使用内置的 i.MX6/7 通用默认配置
+make imx_v6_v7_defconfig
+
+# 3. 编译内核镜像 zImage 与对应的设备树 dtb
+make -j$(nproc) zImage dtbs
+
+# 确认产物已生成：
+ls -lh arch/arm/boot/zImage arch/arm/boot/dts/imx6ul-14x14-evk.dtb</code></pre>
+
+<h2 id="s3">第三步：用 BusyBox 做一个 2 MB 迷你内存根文件系统（initramfs）</h2>
+<p>用 <code>initramfs</code>（打包进内存的 cpio 镜像）比折腾 SD 卡镜像快 10 倍，改完驱动 3 秒就能重进系统！</p>
+<pre><code># 1. 编译静态链接版 BusyBox（选 Settings -&gt; Build static binary）
+cd busybox-1.36.1
+make defconfig
+sed -i 's/# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
+make -j$(nproc) &amp;&amp; make install   # 安装到 _install/
+
+# 2. 补齐最小目录和 /init 启动脚本
+cd _install
+mkdir -p proc sys dev etc/init.d tmp mnt
+cat &lt;&lt;'EOF' &gt; init
+#!/bin/sh
+mount -t proc  none /proc
+mount -t sysfs none /sys
+mount -t devtmpfs none /dev
+echo "=== 欢迎进入 QEMU i.MX6UL Linux 实验台 ==="
+exec /bin/sh
+EOF
+chmod +x init
+
+# 3. 打包成 rootfs.cpio.gz
+find . | cpio -H newc -o | gzip &gt; ../rootfs.cpio.gz</code></pre>
+
+<h2 id="s4">第四步：一条命令点火启动虚拟 i.MX6UL！</h2>
+<pre><code>qemu-system-arm \
+  -M mcimx6ul-evk \
+  -m 512M \
+  -kernel arch/arm/boot/zImage \
+  -dtb arch/arm/boot/dts/imx6ul-14x14-evk.dtb \
+  -initrd rootfs.cpio.gz \
+  -nographic \
+  -append "console=ttymxc0,115200 rdinit=/init"</code></pre>
+<p>不到 3 秒，你的终端里就会刷出真实的 ARM Linux 启动日志并进入 <code>/ #</code> 命令行！（退出 QEMU 的快捷键是先按 <code>Ctrl+A</code>，松手再按 <code>X</code>。）</p>
+<pre><code>[    0.000000] Booting Linux on physical CPU 0x0
+[    0.000000] Machine model: Freescale i.MX6 UltraLite 14x14 EVK Board
+[    0.642180] Run /init as init process
+=== 欢迎进入 QEMU i.MX6UL Linux 实验台 ===
+/ # uname -a
+Linux (none) 5.15.0 #1 SMP armv7l GNU/Linux
+/ # ls /proc/device-tree/</code></pre>
+
+<h2 id="s5">第五步：在 QEMU 里加载自己写的驱动 &amp; GDB 单步调内核！</h2>
+<ol>
+  <li><strong>把你的 <code>mychar.ko</code> 放进虚拟板子</strong>：编译好 `.ko` 后复制到 `busybox/_install/root/`，重新打包 `rootfs.cpio.gz`（不到 1 秒），重启 QEMU 后直接 <code>insmod /root/mychar.ko</code> 即可实测！</li>
+  <li><strong>上帝视角单步调试 Linux 内核（真板子要买 JTAG，QEMU 免费自带！）</strong>：
+    <pre><code># 终端 1：在上面的 qemu-system-arm 命令末尾加上 -s -S（开启 1234 调试口并停在第一条指令）
+qemu-system-arm ... -s -S
+
+# 终端 2：用 gdb-multiarch 连上去，在 start_kernel 下断点！
+$ gdb-multiarch vmlinux
+(gdb) target remote :1234
+(gdb) b start_kernel
+(gdb) c
+# 瞬间停在内核 C 入口 start_kernel()，可以 info reg / bt / n 逐行看内核怎么启动！</code></pre>
+  </li>
+</ol>
+
+<div class="cal tip"><span class="h">新手必踩小坑</span>① 如果启动后串口一片空白，检查 <code>-append</code> 里是不是写成了 <code>ttyAMA0</code>（<code>vexpress-a9</code> 用 <code>ttyAMA0</code>，而 <code>mcimx6ul-evk</code> 用的是 NXP 的 <code>ttymxc0</code>！）；② 编译内核时打开 <code>CONFIG_DEBUG_INFO=y</code>，GDB 才能看到源码行号和变量名。</div>
+
+<nav class="pager">
+  <a href="course-ch11.html"><span>← 上一篇</span><b>根文件系统构建</b></a>
+  <a class="nx" href="viz-boot.html"><span>下一篇 →</span><b>互动台：启动链路逐级点亮</b></a>
+</nav>
+<footer class="doc-foot">本篇属于《i.MX6ULL · 从比特到产品》卷 08 零硬件实战指南。没板子也能把卷 08–12 的实验全部亲手敲一遍！</footer>
+</main>
+</div>
+</body></html>

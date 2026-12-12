@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>C 指针、内存布局与结构体对齐实验室 · i.MX6ULL</title>
+<style>
+*{box-sizing:border-box}
+:root{
+  --bg:#0a0e17; --card:#101726; --line:rgba(110,168,254,.18);
+  --fg:#e6ecfa; --muted:#8ea0c0; --cy:#3ddbd9; --ac:#7c9cff; --ok:#43d6a8; --warn:#ffb85c; --bad:#ff6b7a;
+  --mono:ui-monospace,SFMono-Regular,"Cascadia Mono",Consolas,monospace;
+}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+.wrap{max-width:1060px;margin:0 auto;padding:24px 16px 52px}
+body.in-iframe .wrap{padding:12px 12px 24px}
+body.in-iframe .nav-top{display:none}
+.nav-top{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px}
+a.back{display:inline-block;padding:6px 12px;border:1px solid rgba(110,168,254,.28);border-radius:9px;color:#cfdcf7;text-decoration:none;font-size:12.5px}
+a.back:hover{border-color:var(--cy);color:var(--cy)}
+h1{font-size:22px;margin:0 0 6px}
+.sub{color:var(--muted);font-size:13.5px;margin:0 0 14px}
+.tabs{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px}
+.tab{padding:8px 15px;border-radius:10px;border:1px solid var(--line);background:#0c1220;color:var(--muted);cursor:pointer;font:600 13.5px/1 inherit}
+.tab.on{background:rgba(61,219,217,.14);border-color:var(--cy);color:#eafcff}
+.pane{display:none}.pane.on{display:block}
+.box{border:1px solid var(--line);border-radius:14px;padding:16px;background:linear-gradient(180deg,rgba(16,23,38,.94),rgba(11,16,28,.96));margin-bottom:14px}
+.btns{display:flex;flex-wrap:wrap;gap:7px;align-items:center;margin-bottom:10px}
+.btn{padding:6px 11px;border-radius:8px;border:1px solid rgba(110,168,254,.26);background:rgba(255,255,255,.03);color:#d5e2fa;font:600 12.5px/1.2 inherit;cursor:pointer;transition:.15s}
+.btn:hover{border-color:var(--cy);color:#fff}
+.btn.on{background:rgba(61,219,217,.18);border-color:var(--cy);color:#fff}
+.btn.bad{border-color:rgba(255,107,122,.45);color:#ffc5cb}
+.btn.bad:hover,.btn.bad.on{background:rgba(255,107,122,.22);border-color:var(--bad);color:#fff}
+
+/* 16-byte memory strip */
+.mem-grid{display:grid;grid-template-columns:repeat(8,1fr);gap:7px;margin:12px 0}
+.cell{padding:8px 6px;border-radius:9px;border:1px solid rgba(110,168,254,.2);background:#0c1322;text-align:center;font-family:var(--mono);transition:.2s;position:relative}
+.cell .ad{font-size:10px;color:#6f83a6;display:block}
+.cell .bv{font-size:15px;font-weight:800;color:#d6e4fb;display:block;margin:3px 0}
+.cell .tg{font-size:10px;color:#8ea0c0;display:block;min-height:14px}
+.cell.var-a{background:rgba(124,156,255,.16);border-color:rgba(124,156,255,.55)}
+.cell.var-p{background:rgba(255,184,92,.14);border-color:rgba(255,184,92,.55)}
+.cell.pointed{box-shadow:0 0 0 2px var(--cy),0 0 16px rgba(61,219,217,.45);transform:translateY(-2px)}
+.cell.pointed .bv{color:var(--cy)}
+.cell.crash{border-color:var(--bad);background:rgba(255,107,122,.2)}
+
+.code-banner{padding:10px 13px;border-radius:10px;background:#070c15;border:1px solid var(--line);font:600 13px/1.6 var(--mono);color:#9fd8ff;margin-bottom:10px}
+.narr{padding:11px 14px;border-radius:10px;border-left:3px solid var(--cy);background:rgba(61,219,217,.07);font-size:13.5px;color:#dce8ff}
+.narr.err{border-left-color:var(--bad);background:rgba(255,107,122,.1);color:#ffdce0}
+
+/* Struct alignment & container_of */
+.struct-row{display:flex;flex-wrap:wrap;gap:5px;margin:10px 0 14px}
+.sbyte{width:54px;padding:7px 4px;border-radius:8px;text-align:center;font:700 11.5px/1.3 var(--mono);border:1px solid}
+.sbyte small{display:block;font-size:9.5px;opacity:.75;font-weight:500}
+.sb-a{background:rgba(61,219,217,.2);border-color:var(--cy);color:#e6ffff}
+.sb-b{background:rgba(124,156,255,.22);border-color:var(--ac);color:#eef2ff}
+.sb-c{background:rgba(67,214,168,.2);border-color:var(--ok);color:#e6fff6}
+.sb-pad{background:repeating-linear-gradient(45deg,rgba(255,184,92,.08),rgba(255,184,92,.08) 5px,rgba(255,184,92,.18) 5px,rgba(255,184,92,.18) 10px);border:1px dashed rgba(255,184,92,.55);color:#ffd79a}
+
+.cof-box{display:grid;grid-template-columns:1fr;gap:10px;margin-top:10px}
+.cof-mem{display:flex;flex-wrap:wrap;gap:6px;align-items:stretch}
+.cof-blk{flex:1;min-width:130px;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:#0c1322;font:600 12.5px/1.5 var(--mono);cursor:pointer;transition:.18s}
+.cof-blk:hover{border-color:var(--cy)}
+.cof-blk.sel{border-color:var(--warn);background:rgba(255,184,92,.14);box-shadow:0 0 16px rgba(255,184,92,.22)}
+.cof-blk.base{border-color:var(--ok);background:rgba(67,214,168,.12)}
+.cof-blk b{display:block;color:#fff;font-size:13px}
+.cof-blk span{display:block;color:var(--muted);font-size:11.5px}
+
+@media(max-width:760px){.mem-grid{grid-template-columns:repeat(4,1fr)}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="nav-top">
+    <a class="back" href="index.html">← 互动台目录</a>
+    <a class="back" href="../index.html">⌂ i.MX6ULL 学习站</a>
+    <a class="back" href="../../../index.html">⌂ 知识库</a>
+  </div>
+  <h1>C 指针、内存布局与结构体对齐实验室</h1>
+  <p class="sub">把看不见的内存摊成一排门牌号格子：亲眼看指针怎么指、小端序怎么存、`p++` 为什么一次跳 4 格、结构体为什么白白浪费内存、以及 Linux 内核神技 `container_of` 怎么一步倒推出首地址。</p>
+
+  <div class="tabs">
+    <button type="button" class="tab on" data-tab="t-ptr">① 指针、小端序与 p++ 跨步动画</button>
+    <button type="button" class="tab" data-tab="t-struct">② 结构体对齐浪费 &amp; container_of 倒推</button>
+  </div>
+
+  
+  <div class="pane on" id="t-ptr">
+    <div class="box">
+      <div class="btns">
+        <span style="font-size:12px;color:var(--muted)">指针类型：</span>
+        <button type="button" class="btn" data-pt="1">uint8_t *p (步长 1B)</button>
+        <button type="button" class="btn" data-pt="2">uint16_t *p (步长 2B)</button>
+        <button type="button" class="btn on" data-pt="4">uint32_t *p (步长 4B)</button>
+        <button type="button" class="btn" id="btnEndian">字节序：小端 Little-Endian (ARM)</button>
+      </div>
+      <div class="btns">
+        <span style="font-size:12px;color:var(--muted)">执行一句 C 代码：</span>
+        <button type="button" class="btn on" id="actInit">1. int a=0x12345678; p=&amp;a</button>
+        <button type="button" class="btn" id="actWrite">2. *p = 0xAABBCCDD (改指向的值)</button>
+        <button type="button" class="btn" id="actInc">3. p++ (看指针跳几格!)</button>
+        <button type="button" class="btn" id="actDec">4. p--</button>
+        <button type="button" class="btn bad" id="actNull">⚠ *(int *)0 = 1 (空指针崩溃)</button>
+      </div>
+      <div class="code-banner" id="ptrCode">uint32_t a = 0x12345678;  uint32_t *p = &amp;a;  // p 里存的就是 a 的门牌号 0x20000000</div>
+      <div class="mem-grid" id="memGrid"></div>
+      <div class="narr" id="ptrNarr"></div>
+    </div>
+  </div>
+
+  
+  <div class="pane" id="t-struct">
+    <div class="box">
+      <div class="btns">
+        <span style="font-size:12px;color:var(--muted)">切换结构体写法：</span>
+        <button type="button" class="btn on" data-st="bad">坏顺序：{ char a; int b; char c; } → 12 字节!</button>
+        <button type="button" class="btn" data-st="good">好顺序：{ int b; char a; char c; } → 8 字节!</button>
+        <button type="button" class="btn" data-st="packed">__attribute__((packed)) → 6 字节</button>
+      </div>
+      <div class="code-banner" id="stCode"></div>
+      <div class="struct-row" id="structRow"></div>
+      <div class="narr" id="stNarr"></div>
+    </div>
+
+    <div class="box">
+      <div style="font-weight:700;margin-bottom:6px">Linux 内核神技：点击任意成员，演示 <code>container_of(ptr, struct my_led, member)</code></div>
+      <div style="font-size:13px;color:var(--muted);margin-bottom:8px">驱动回调函数经常只给你结构体里某一个成员的地址 <code>ptr</code>（比如 <code>&amp;dev-&gt;cdev</code>），内核怎么找回整个大结构体的首地址？点下面任意一块就秒懂：</div>
+      <div class="cof-mem" id="cofMem"></div>
+      <div class="code-banner" id="cofFormula" style="margin-top:10px"></div>
+      <div class="narr" id="cofNarr"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function(){
+  if(window.self !== window.top) document.body.classList.add('in-iframe');
+  function openTab(id){
+    document.querySelectorAll('.tab').forEach(function(x){ x.classList.toggle('on', x.dataset.tab===id); });
+    document.querySelectorAll('.pane').forEach(function(p){ p.classList.toggle('on', p.id===id); });
+  }
+  document.querySelectorAll('.tab').forEach(function(b){ b.onclick = function(){ openTab(b.dataset.tab); }; });
+  if(location.hash && document.getElementById(location.hash.slice(1))) openTab(location.hash.slice(1));
+
+  /* ---------- TAB 1: Memory & Pointer ---------- */
+  var little = true, stepSize = 4, ptrOff = 0, crashed = false;
+  var mem = new Array(16);
+
+  function writeU32(off, v){
+    var bs = [(v>>>0)&255, (v>>>8)&255, (v>>>16)&255, (v>>>24)&255];
+    if(!little) bs.reverse();
+    for(var i=0;i<4;i++) mem[off+i] = bs[i];
+  }
+  function hex2(b){ return ('00' + (b&255).toString(16).toUpperCase()).slice(-2); }
+  function hex8(v){ return '0x' + ('00000000' + (v>>>0).toString(16).toUpperCase()).slice(-8); }
+
+  function resetMem(){
+    crashed = false;
+    for(var i=0;i<16;i++) mem[i] = 0x00;
+    writeU32(0, 0x12345678);
+    writeU32(4, 0x00000042);
+    ptrOff = 0;
+    writeU32(12, 0x20000000 + ptrOff);
+    paintMem('<b>初始化：</b>变量 <code>a = 0x12345678</code> 占用了 0x00~0x03 四格（注意 ' + (little?'<b>小端序</b>：低字节 78 放低地址 0x00！':'<b>大端序</b>：高字节 12 放低地址 0x00！') + '）；指针变量 <code>p</code> 自己住在 0x0C~0x0F，它里面存的值就是 <code>a</code> 的门牌号 <code>0x20000000</code>。');
+  }
+
+  function paintMem(msg){
+    var typeName = stepSize===1?'uint8_t':(stepSize===2?'uint16_t':'uint32_t');
+    var grid = document.getElementById('memGrid');
+    var html = '';
+    for(var i=0;i<16;i++){
+      var cls = 'cell';
+      var tg = '';
+      if(i < 4){ cls += ' var-a'; tg = 'a['+i+']'; }
+      else if(i >= 12){ cls += ' var-p'; tg = 'p['+(i-12)+']'; }
+      if(!crashed && i >= ptrOff && i < ptrOff + stepSize){
+        cls += ' pointed';
+        if(i === ptrOff) tg = '← p 指向';
+      }
+      if(crashed && i < 4) cls += ' crash';
+      html += '<div class="' + cls + '"><span class="ad">0x' + hex2(i) + '</span><span class="bv">' + hex2(mem[i]) + '</span><span class="tg">' + tg + '</span></div>';
+    }
+    grid.innerHTML = html;
+    var n = document.getElementById('ptrNarr');
+    n.className = 'narr' + (crashed ? ' err' : '');
+    n.innerHTML = msg;
+  }
+
+  document.querySelectorAll('[data-pt]').forEach(function(b){
+    b.onclick = function(){
+      stepSize = +b.dataset.pt;
+      document.querySelectorAll('[data-pt]').forEach(function(x){ x.classList.toggle('on', x===b); });
+      var t = stepSize===1?'uint8_t':(stepSize===2?'uint16_t':'uint32_t');
+      document.getElementById('ptrCode').textContent = t + ' *p = (' + t + ' *)0x200000' + hex2(ptrOff) + ';  // 每次解引用读 ' + stepSize + ' 字节，p++ 跳 ' + stepSize + ' 格';
+      paintMem('指针类型已切为 <b>' + t + ' *</b>：青色框亮起了 <b>' + stepSize + ' 个字节</b>。指针的「类型」决定两件事：① 解引用 <code>*p</code> 一次读几格；② <code>p++</code> 一次跨几格！');
+    };
+  });
+  document.getElementById('btnEndian').onclick = function(){
+    little = !little;
+    this.textContent = little ? '字节序：小端 Little-Endian (ARM)' : '字节序：大端 Big-Endian (网络字节序)';
+    resetMem();
+  };
+  document.getElementById('actInit').onclick = function(){
+    document.getElementById('ptrCode').textContent = 'uint32_t a = 0x12345678;  p = &a;  // p 指向 0x20000000';
+    resetMem();
+  };
+  document.getElementById('actWrite').onclick = function(){
+    crashed = false;
+    if(stepSize === 4 && ptrOff <= 12){
+      writeU32(ptrOff, 0xAABBCCDD);
+      document.getElementById('ptrCode').textContent = '*p = 0xAABBCCDD;  // 按门牌号 0x200000' + hex2(ptrOff) + ' 写入 4 字节';
+    }else if(stepSize === 2 && ptrOff <= 14){
+      mem[ptrOff] = little ? 0xDD : 0xCC; mem[ptrOff+1] = little ? 0xCC : 0xDD;
+      document.getElementById('ptrCode').textContent = '*p = 0xCCDD;  // 写入 2 字节到 0x200000' + hex2(ptrOff);
+    }else{
+      mem[ptrOff] = 0xFF;
+      document.getElementById('ptrCode').textContent = '*p = 0xFF;  // 只改 1 字节 0x200000' + hex2(ptrOff);
+    }
+    paintMem('<b style="color:var(--ok)">✓ 隔空修改成功！</b>我们没提变量名 <code>a</code>，而是顺着 <code>p</code> 里的门牌号直接改了内存格子里的内容——这就是 C 函数传指针就能修改外部变量、以及 Linux 驱动写硬件寄存器的全部秘密！');
+  };
+  document.getElementById('actInc').onclick = function(){
+    crashed = false;
+    if(ptrOff + stepSize <= 12 - stepSize + 4 && ptrOff + stepSize < 12){
+      ptrOff += stepSize;
+      writeU32(12, 0x20000000 + ptrOff);
+      document.getElementById('ptrCode').textContent = 'p++;  // 地址从 +0x' + hex2(ptrOff-stepSize) + ' 跳到 +0x' + hex2(ptrOff) + '（跨了 ' + stepSize + ' 字节！）';
+      paintMem('<b>p++ 不是地址加 1！</b>因为 <code>p</code> 是 ' + stepSize + ' 字节类型的指针，<code>p++</code> 自动把地址加上 <code>sizeof(*p) = ' + stepSize + '</code>，正好对准下一个元素！');
+    }else{
+      paintMem('已经快到指针自己住的区域（0x0C）了，点 <code>p--</code> 往回跳吧！');
+    }
+  };
+  document.getElementById('actDec').onclick = function(){
+    crashed = false;
+    if(ptrOff - stepSize >= 0){
+      ptrOff -= stepSize;
+      writeU32(12, 0x20000000 + ptrOff);
+      document.getElementById('ptrCode').textContent = 'p--;  // 地址退回到 0x200000' + hex2(ptrOff);
+      paintMem('指针退回 <b>' + stepSize + ' 字节</b>，现在指向 <code>0x200000' + hex2(ptrOff) + '</code>。');
+    }
+  };
+  document.getElementById('actNull').onclick = function(){
+    crashed = true;
+    document.getElementById('ptrCode').textContent = 'int *p = NULL;  *p = 1;  // 试图往 0x00000000 写数据！';
+    paintMem('<b>💥 Segmentation Fault / Kernel Oops！</b>地址 <code>0x00000000</code> 是操作系统故意留空的「雷区」，没有建立页表映射。用户态解引用直接被 MMU 拦下杀掉进程；内核态解引用直接触发 Kernel Oops 崩溃！');
+  };
+  resetMem();
+
+  /* ---------- TAB 2: Struct Alignment & container_of ---------- */
+  var STRUCTS = {
+    bad: {
+      code: 'struct Bad { char a; /* +3B 填充! */ int b; char c; /* +3B 填充! */ };  // sizeof = 12 字节',
+      bytes: [
+        {k:'a',c:'sb-a'},{k:'PAD',c:'sb-pad'},{k:'PAD',c:'sb-pad'},{k:'PAD',c:'sb-pad'},
+        {k:'b[0]',c:'sb-b'},{k:'b[1]',c:'sb-b'},{k:'b[2]',c:'sb-b'},{k:'b[3]',c:'sb-b'},
+        {k:'c',c:'sb-c'},{k:'PAD',c:'sb-pad'},{k:'PAD',c:'sb-pad'},{k:'PAD',c:'sb-pad'}
+      ],
+      note: '<b style="color:var(--warn)">白白浪费了 6 字节（50%）！</b>规则就两条：① 4 字节的 <code>int b</code> 起始偏移必须是 4 的倍数，所以 <code>a</code> 后面塞了 3 字节空气；② 整个结构体总大小必须是最大成员（4）的倍数，所以 <code>c</code> 后面又塞了 3 字节空气！'
+    },
+    good: {
+      code: 'struct Good { int b; char a; char c; /* +2B 填充 */ };  // sizeof = 8 字节（立刻省下 33% 内存！）',
+      bytes: [
+        {k:'b[0]',c:'sb-b'},{k:'b[1]',c:'sb-b'},{k:'b[2]',c:'sb-b'},{k:'b[3]',c:'sb-b'},
+        {k:'a',c:'sb-a'},{k:'c',c:'sb-c'},{k:'PAD',c:'sb-pad'},{k:'PAD',c:'sb-pad'}
+      ],
+      note: '<b style="color:var(--ok)">零代码成本省内存秘诀：</b>把字段按<b>从大到小</b>排列（8B → 4B → 2B → 1B），两个 <code>char</code> 挨在一起只补 2 字节尾部填充，总大小从 12 降到 8！写嵌入式结构体时永远把大成员放前面！'
+    },
+    packed: {
+      code: 'struct __attribute__((packed)) Pack { char a; int b; char c; };  // sizeof = 6 字节（0 填充）',
+      bytes: [
+        {k:'a',c:'sb-a'},{k:'b[0]',c:'sb-b'},{k:'b[1]',c:'sb-b'},{k:'b[2]',c:'sb-b'},{k:'b[3]',c:'sb-b'},{k:'c',c:'sb-c'}
+      ],
+      note: '<b>何时必须加 packed？</b>解析网络协议头、磁盘分区表、Flash 镜像头（如 i.MX6ULL 的 IVT/DCD）时必须严格按字节对应，这时用 <code>__attribute__((packed))</code> 取消填充。但平时普通结构体别乱加，因为非对齐的 <code>int b</code>（偏移 1）会逼迫 CPU 拆成多次读甚至触发对齐异常！'
+    }
+  };
+  function paintStruct(k){
+    var s = STRUCTS[k];
+    document.getElementById('stCode').textContent = s.code;
+    document.getElementById('structRow').innerHTML = s.bytes.map(function(b, idx){
+      return '<div class="sbyte ' + b.c + '">+' + idx + '<small>' + b.k + '</small></div>';
+    }).join('');
+    document.getElementById('stNarr').innerHTML = s.note;
+  }
+  document.querySelectorAll('[data-st]').forEach(function(b){
+    b.onclick = function(){
+      document.querySelectorAll('[data-st]').forEach(function(x){ x.classList.toggle('on', x===b); });
+      paintStruct(b.dataset.st);
+    };
+  });
+  paintStruct('bad');
+
+  /* container_of */
+  var BASE_ADDR = 0xC0801000;
+  var MEMBERS = [
+    {name:'dev_id', type:'int', off:0, sz:4},
+    {name:'gpio_pin', type:'int', off:4, sz:4},
+    {name:'cdev', type:'struct cdev', off:8, sz:64},
+    {name:'led_state', type:'int', off:72, sz:4}
+  ];
+  var selM = 2;
+  function paintCof(){
+    var m = MEMBERS[selM];
+    var ptr = BASE_ADDR + m.off;
+    document.getElementById('cofMem').innerHTML = MEMBERS.map(function(it, idx){
+      var cls = 'cof-blk' + (idx===selM ? ' sel' : '') + (idx===0 ? ' base' : '');
+      return '<div class="' + cls + '" data-mi="' + idx + '">' +
+        '<b>' + it.type + ' ' + it.name + '</b>' +
+        '<span>偏移 offset = +' + it.off + 'B</span>' +
+        '<span>地址 = ' + hex8(BASE_ADDR + it.off) + '</span></div>';
+    }).join('');
+    document.querySelectorAll('[data-mi]').forEach(function(d){
+      d.onclick = function(){ selM = +d.dataset.mi; paintCof(); };
+    });
+    document.getElementById('cofFormula').textContent =
+      'struct my_led *dev = container_of(' + hex8(ptr) + ', struct my_led, ' + m.name + ');\n' +
+      '// 实际就一句小学减法：ptr (' + hex8(ptr) + ') - offsetof(' + m.name + ' = ' + m.off + ') = ' + hex8(BASE_ADDR) + '（结构体首地址！）';
+    document.getElementById('cofNarr').innerHTML =
+      '<b>一句话秒懂 container_of：</b>你只知道手里拿的是「第 <b>' + m.off + '</b> 号房间（<code>' + m.name + '</code>）」的门牌 <code>' + hex8(ptr) + '</code>，往回减去 <b>' + m.off + '</b>，立刻就能算出整栋楼（<code>struct my_led</code>）的大门地址 <code>' + hex8(BASE_ADDR) + '</code>！于是 <code>dev-&gt;gpio_pin</code>、<code>dev-&gt;led_state</code> 全部都能拿到！';
+  }
+  paintCof();
+})();
+</script>
+</body>
+</html>

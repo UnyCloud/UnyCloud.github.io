@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>4.8 状态模式 STATE · C 与 C++ 双实现</title>
+<meta name="description" content="状态：订单从新建到支付、发货、完成，非法事件被明确拒绝。">
+<meta name="theme-color" content="#08090c">
+<link rel="stylesheet" href="../assets/pd.css">
+<script src="../assets/dp-demo.js"></script>
+</head>
+<body>
+<div class="bg" aria-hidden="true"></div>
+
+<header class="topbar">
+  <div class="topbar-in">
+    <label for="navChk" class="nav-toggle">☰ 目录</label>
+    <a class="brand" href="../index.html"><i></i>设计模式<small>C / C++ 双实现</small></a>
+    <span class="tb-sp"></span>
+    <a class="tb" href="../p1/c01.html">导读</a>
+    <a class="tb" href="../../../index.html">知识库</a>
+    <a class="tb" href="../index.html">目录</a>
+  </div>
+</header>
+
+<input type="checkbox" id="navChk" class="nav-chk" hidden>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+
+<div class="shell">
+  <aside id="sidebar">
+    <div class="vol-h" id="sideHead">设计模式全书 · 25 章<label for="navChk" class="nav-x" aria-label="收起目录">✕</label></div>
+    <ol id="sideList"></ol>
+    <div class="vol-nav" id="volNav"></div>
+  </aside>
+
+  <div class="wrap">
+  <div class="ch-meta"><span class="lv">篇四 · 行为型</span><span class="sep">/</span>第 8 章<span class="sep">/</span>约 30 分钟</div>
+  <h1>状态模式<span class="en">STATE</span></h1>
+  <p class="lede">订单有四个状态：新建、已支付、已发货、已完成。不是每个事件都能在任意状态发生：没付钱不能发货，付过钱不能再付。状态模式把<b>“当前状态 + 收到事件 → 下一个状态”</b>变成一张明确的转移表。</p>
+  <div class="chips"><span class="chip ok">状态与转移显式</span><span class="chip">非法事件被拒</span><span class="chip">C 用枚举+函数 · C++ 用状态类</span></div>
+
+  <section class="sec" id="s1">
+    <h2><span class="n">01</span>问题：坏代码长什么样</h2>
+    
+    
+      <div class="prose">
+        <p>坏写法是 <code>switch</code> 里再套 <code>if</code>：</p>
+        <pre><code>switch (st) {
+case NEW: if (e == PAY) st = PAID; break;
+case PAID: if (e == SHIP) st = SHIPPED; break;
+}</code></pre>
+        <p>分支会随状态和事件相乘；某个组合忘了写，就默默保持原状态，调用方还以为成功了。</p>
+        <p>状态模式把每个状态的合法事件写清楚：能转就返回新状态，不能转就明确拒绝。非法组合不再“静默通过”。</p>
+      </div>
+  </section>
+
+  <section class="sec" id="s2">
+    <h2><span class="n">02</span>结构：状态决定合法转移</h2>
+    <p class="subh">左边是订单，中间是当前状态，右边是下一个状态。</p>
+    
+  
+    <div class="fig">
+      <div class="fig-h"><b>合法才转移，非法就拒绝</b><span>structure</span></div>
+      <div class="diagram">
+<svg viewBox="0 0 880 360" role="img" aria-label="合法才转移，非法就拒绝">
+  <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5876a4"/></marker></defs>
+  <g class="node" data-role="order" data-note="订单只持有当前状态，不自己判断规则。"><rect x="24" y="140" width="150" height="76" rx="10"/><text class="nm" x="38" y="164">Order</text><text class="ty" x="38" y="183">上下文</text><text class="mt" x="38" y="201">handle(event)</text></g>
+  <g class="node" data-role="cur" data-note="每个状态知道自己的合法事件。"><rect x="250" y="140" width="190" height="84" rx="10"/><text class="nm" x="264" y="164">New</text><text class="ty" x="264" y="183">当前状态</text><text class="mt" x="264" y="201">pay → Paid</text></g>
+  <g class="node" data-role="next" data-note="转移由当前状态决定，不由调用方指定。"><rect x="520" y="56" width="190" height="74" rx="10"/><text class="nm" x="534" y="80">Paid</text><text class="ty" x="534" y="99">下一状态</text><text class="mt" x="534" y="117">ship → Shipped</text></g>
+  <g class="node" data-role="bad" data-note="已支付再支付：保持原状态并报错。"><rect x="520" y="212" width="190" height="74" rx="10"/><text class="nm" x="534" y="236">拒绝</text><text class="ty" x="534" y="255">非法事件</text><text class="mt" x="534" y="273">pay again</text></g>
+  <line x1="174" y1="178" x2="250" y2="178" stroke="#5876a4" stroke-width="1.4" marker-end="url(#ar)"/>
+  <text x="212.0" y="170.0" fill="#8fa3c4" font-size="10.5" text-anchor="middle">事件</text>
+  <line x1="440" y1="160" x2="520" y2="100" stroke="#5876a4" stroke-width="1.4" marker-end="url(#ar)"/>
+  <text x="480.0" y="122.0" fill="#8fa3c4" font-size="10.5" text-anchor="middle">pay</text>
+  <line x1="440" y1="200" x2="520" y2="242" stroke="#5876a4" stroke-width="1.4" marker-end="url(#ar)"/>
+  <text x="480.0" y="213.0" fill="#8fa3c4" font-size="10.5" text-anchor="middle">非法</text>
+</svg>
+      </div>
+      <div class="rolebar"><span class="rb-h">职责</span><span class="rb-t">状态对象负责“我能接受什么”，上下文只负责转发。</span></div>
+    </div>
+    <div class="fig puml-fig"><div class="fig-h"><b>标准 UML 类图</b><span>GoF 角色命名 · plantuml.com 渲染</span></div><div class="puml-shot"><img src="../assets/puml/cls-4-8.svg" alt="状态模式 的标准 UML 类图" decoding="async"></div></div><details class="puml-box"><summary>PlantUML 源码 · cls-4-8.puml</summary><pre><code>@startuml
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+interface State {
+  +handle(ctx)
+}
+class ConcreteStateA {
+  +handle(ctx)
+}
+class ConcreteStateB {
+  +handle(ctx)
+}
+class ConcreteStateC {
+  +handle(ctx)
+}
+class Context {
+  -state : State
+  +setState(s)
+  +request()
+}
+State &lt;|.. ConcreteStateA
+State &lt;|.. ConcreteStateB
+State &lt;|.. ConcreteStateC
+Context o--&gt; State
+note right of Context : 非法转移在状态里被拒，\n而不是靠外层 if
+@enduml</code></pre></details>
+  </section>
+
+  <section class="sec" id="s3">
+    <h2><span class="n">03</span>两份实现：C 与 C++</h2>
+    
+    <p class='subh'>C 版状态是枚举，转移函数集中判断；C++ 版每个状态一个类，<code>next()</code> 返回下一个状态。</p>
+      <div class="codecard">
+        <div class="ch"><span class="lang">C</span><span class="fn">state.c</span><button class="copy">复制</button></div>
+        <pre><code>/* 状态 · 订单状态流转
+ * gcc -std=c11 -Wall -Wextra state.c -o state
+ */
+#include &lt;stdio.h&gt;
+
+typedef enum { NEW, PAID, SHIPPED, DONE } state_t;
+
+static const char *name(state_t s)
+{
+    static const char *N[] = { "新建", "已支付", "已发货", "已完成" };
+    return N[s];
+}
+
+static state_t next(state_t s, const char *event, int *ok)
+{
+    *ok = 1;
+    if (s == NEW     &amp;&amp; event[0] == 'p') return PAID;
+    if (s == PAID    &amp;&amp; event[0] == 's') return SHIPPED;
+    if (s == SHIPPED &amp;&amp; event[0] == 'd') return DONE;
+    *ok = 0;
+    return s;
+}
+
+int main(void)
+{
+    state_t s = NEW;
+    const char *events[] = { "pay", "pay", "ship", "done" };
+    for (unsigned i = 0; i &lt; 4; i++) {
+        int ok;
+        state_t n = next(s, events[i], &amp;ok);
+        if (!ok) printf("%s 状态下 %s 被拒绝\n", name(s), events[i]);
+        else     printf("%s -&gt; %s（%s）\n", name(s), name(n), events[i]);
+        s = n;
+    }
+    return 0;
+}</code></pre>
+      </div>
+    <div class="run">
+      <div class="ch"><b>RUN</b><span>./state.exe</span></div>
+      <pre>新建 -&gt; 已支付（pay）
+已支付 状态下 pay 被拒绝
+已支付 -&gt; 已发货（ship）
+已发货 -&gt; 已完成（done）</pre>
+    </div>
+      <div class="codecard">
+        <div class="ch"><span class="lang">C++</span><span class="fn">state.cpp</span><button class="copy">复制</button></div>
+        <pre><code>// 状态 · 订单状态流转
+// g++ -std=c++17 -Wall -Wextra state.cpp -o state_cpp
+#include &lt;cstdio&gt;
+#include &lt;memory&gt;
+#include &lt;string&gt;
+
+class Order;
+
+class State {
+public:
+    virtual ~State() = default;
+    virtual const char* name() const = 0;
+    virtual State* next(const std::string&amp; event) = 0;
+};
+
+class New final : public State {
+public:
+    const char* name() const override { return "新建"; }
+    State* next(const std::string&amp; e) override;
+};
+class Paid final : public State {
+public:
+    const char* name() const override { return "已支付"; }
+    State* next(const std::string&amp; e) override;
+};
+class Shipped final : public State {
+public:
+    const char* name() const override { return "已发货"; }
+    State* next(const std::string&amp; e) override;
+};
+class Done final : public State {
+public:
+    const char* name() const override { return "已完成"; }
+    State* next(const std::string&amp;) override { return this; }
+};
+
+static New S_NEW; static Paid S_PAID; static Shipped S_SHIPPED; static Done S_DONE;
+
+State* New::next(const std::string&amp; e) { return e == "pay" ? static_cast&lt;State*&gt;(&amp;S_PAID) : this; }
+State* Paid::next(const std::string&amp; e) { return e == "ship" ? static_cast&lt;State*&gt;(&amp;S_SHIPPED) : this; }
+State* Shipped::next(const std::string&amp; e) { return e == "done" ? static_cast&lt;State*&gt;(&amp;S_DONE) : this; }
+
+class Order {
+public:
+    explicit Order(State* s) : s_(s) {}
+    void handle(const std::string&amp; e) {
+        State* n = s_-&gt;next(e);
+        if (n == s_) std::printf("%s 状态下 %s 被拒绝\n", s_-&gt;name(), e.c_str());
+        else { std::printf("%s -&gt; %s（%s）\n", s_-&gt;name(), n-&gt;name(), e.c_str()); s_ = n; }
+    }
+private:
+    State* s_;
+};
+
+int main()
+{
+    Order o(&amp;S_NEW);
+    o.handle("pay"); o.handle("pay"); o.handle("ship"); o.handle("done");
+    return 0;
+}</code></pre>
+      </div>
+    <div class="run">
+      <div class="ch"><b>RUN</b><span>./state_cpp.exe</span></div>
+      <pre>新建 -&gt; 已支付（pay）
+已支付 状态下 pay 被拒绝
+已支付 -&gt; 已发货（ship）
+已发货 -&gt; 已完成（done）</pre>
+    </div>
+    <div class="srcbar">
+      <div class="srcbar-h"><b>本章源码与编译</b><span>gcc -std=c11 -Wall -Wextra state.c -o state · g++ -std=c++17 -Wall -Wextra state.cpp -o state_cpp</span></div>
+      <div class="srcbar-links">
+        <a class="src-dl" href="../src/state.c" download>⬇ state.c</a>
+        <a class="src-dl" href="../src/state.cpp" download>⬇ state.cpp</a>
+        <a class="src-dl" href="../src/Makefile" download>⬇ Makefile</a>
+      </div>
+      <p class="srcbar-tip">全站 24 组源码：<code>make -C src</code> 一键编译到 <code>src/bin/</code>，<code>make -C src run</code> 编译并逐个运行，<code>make -C src clean</code> 清理。</p>
+    </div>
+  </section>
+
+  <section class="sec" id="s4">
+    <h2><span class="n">04</span>运行与演示</h2>
+    
+    
+<div class="demo" id="demo">
+  <div class="demo-h"><b>四个事件，看哪一步被拒</b><span>pay → pay → ship → done。</span></div>
+  <div class="stage">
+    <div class="dflow" id="dflow"></div>
+    <div class="dbar" id="dbar">未开始</div>
+    <div class="dctl">
+      <button class="btn" id="dPrev">复位</button>
+      <button class="btn" id="dNext">单步</button>
+      <button class="btn" id="dPlay">自动</button>
+      <button class="btn" id="dReset">清日志</button>
+    </div>
+    <div class="dnote" id="dnote">点上面的方框，看它在这次流程里负责什么。</div>
+    <div class="log" id="dlog"></div>
+  </div>
+</div>
+<script>dpDemo({nodes:[{id:'o',label:'Order',sub:'新建',note:''}, {id:'p',label:'已支付',sub:'Paid',note:''}, {id:'s',label:'已发货',sub:'Shipped',note:''}, {id:'d',label:'已完成',sub:'Done',note:''}],steps:[{hi:['o', 'p'],t:'新建 + pay → 已支付'}, {hi:['p'],t:'已支付 + pay：非法，拒绝',bad:true}, {hi:['p', 's'],t:'已支付 + ship → 已发货'}, {hi:['s', 'd'],t:'已发货 + done → 已完成'}, {hi:['d'],t:'已完成后再来事件：保持原状态'}]});</script>
+
+  </section>
+
+  <section class="sec" id="s5">
+    <h2><span class="n">05</span>C 与 C++ 对照</h2>
+    
+    
+    <div class="tbl">
+      <table>
+        <thead><tr><th>角色</th><th>C 版</th><th>C++ 版</th><th>差别意味着什么</th></tr></thead>
+        <tbody><tr><td>状态表示</td><td><code>enum state_t</code></td><td>状态类</td><td>C 用枚举，C++ 用对象</td></tr><tr><td>转移规则</td><td><code>next()</code> 集中判断</td><td>每个状态类自己实现</td><td>都只在一处</td></tr><tr><td>非法事件</td><td>返回原状态 + <code>ok=0</code></td><td>返回 <code>this</code>，上下文报错</td><td>必须显式拒绝</td></tr><tr><td>扩展状态</td><td>加枚举 + 改转移函数</td><td>加一个状态类 + 接线</td><td>C 要改中心函数，C++ 更分散</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="sec" id="s6">
+    <h2><span class="n">06</span>代价与坑</h2>
+    
+    <div class="prose"><p class="subh">参考教程：<a href="https://refactoringguru.cn/design-patterns/state" target="_blank" rel="noopener">refactoringguru.cn</a></p><ul><li><b>非法事件静默通过</b>调用方以为成功，订单却停在原地；必须返回明确的拒绝。</li><li><b>状态里做业务</b>状态只决定“能不能转”，不要在里面扣库存、发短信。</li><li><b>状态对象可变</b>C++ 状态类通常无状态、可共享；把每单数据放进上下文。</li></ul></div>
+  </section>
+
+  <section class="sec" id="s7">
+    <h2><span class="n">07</span>生产实例与 PlantUML</h2>
+    
+    
+    <p class="subh">生产实例：支付单状态机（重复回调 / 超时关单）</p>
+    <div class="prose">
+      <p>支付单状态：<code>INIT → PAYING → SUCCESS / FAILED / CLOSED</code>。渠道回调会重复、会乱序，用户还会重复点支付。状态模式把“当前状态能接受哪些事件”写死：已成功的单再收到支付回调只返回成功，不再扣款；超时未支付由定时器关单。</p>
+<ul><li><b>幂等</b>：同一 tradeNo 的回调重复到达，只认第一次。</li>
+<li><b>乱序</b>：FAILED 之后到达的 SUCCESS 进入人工复核，不直接覆盖。</li>
+<li><b>超时</b>：创建后 15 分钟未支付自动 CLOSED，并释放库存。</li></ul>
+      <h3 class="mini-h">生产约束</h3>
+      <ul class="cons"><li>非法事件必须显式拒绝并记录，不能静默忽略</li><li>状态转移要落库带版本号，防并发覆盖</li><li>回调验签在进入状态机之前完成</li></ul>
+    </div>
+    <div class="fig puml-fig">
+      <div class="fig-h"><b>PlantUML · state</b><span>plantuml.com 渲染</span></div>
+      <div class="puml-shot"><img src="../assets/puml/dp-4-8.svg" alt="生产实例：支付单状态机（重复回调 / 超时关单） 的 PlantUML 图" decoding="async"></div>
+    </div>
+    <details class="puml-box"><summary>PlantUML 源码 · dp-4-8.puml</summary><pre><code>@startuml
+[*] --&gt; INIT : createPayment
+INIT --&gt; PAYING : payRequested
+PAYING --&gt; SUCCESS : callbackSuccess(验签通过)
+PAYING --&gt; FAILED : callbackFail
+PAYING --&gt; CLOSED : timeout(15min)
+SUCCESS --&gt; [*]
+FAILED --&gt; [*]
+CLOSED --&gt; [*]
+PAYING --&gt; PAYING : duplicateCallback(幂等返回)
+SUCCESS --&gt; SUCCESS : duplicateCallback(不再扣款)
+note right of SUCCESS: 重复/迟到回调只记录，不改金额
+@enduml</code></pre></details>
+    
+    <div class="refs"><h3 class="mini-h">真实出处 · 点开看真代码与原文档</h3><ul class="refs-list"><li><a class="rf-n" href="https://www.dre.vanderbilt.edu/~schmidt/cs251/2021-PDFs/patterns-overview.pdf" target="_blank" rel="noopener">Schmidt · State（保证命令协议顺序）</a><span class="rf-w">Vanderbilt · Overview of Design Patterns in C++</span><span class="rf-t">映射表把“用户请求顺序容易出错”对应到 State。</span></li><li><a class="rf-n" href="https://www.kernel.org/doc/html/latest/driver-api/driver-model/design-patterns.html" target="_blank" rel="noopener">内核《Device Driver Design Patterns》· State Container</a><span class="rf-w">kernel.org · State Container</span><span class="rf-t">每个设备实例在 probe() 里分配自己的 struct foo，并把该实例指针一路传给中断/工作队列回调 —— 状态随实例走、回调可重入，是“状态放哪儿”的内核级答案。</span></li></ul></div>
+
+  </section>
+  <div class="ch-nav" id="chNav"></div>
+  </div>
+</div>
+
+<script src="../assets/pd.js"></script>
+<script src="../assets/dp-data.js"></script>
+<script src="../assets/dp-nav.js"></script>
+<script>dpNav('p4');</script>
+</body>
+</html>

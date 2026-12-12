@@ -1,0 +1,204 @@
+<!doctype html><html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>同步 · 卷 04 | i.MX6ULL 学习手册</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/viz.css">
+<link rel="stylesheet" href="../assets/iviz.css">
+<link rel="stylesheet" href="../assets/anim2.css">
+<link rel="stylesheet" href="../assets/anim.css">
+<link rel="stylesheet" href="../assets/cpu3.css">
+<link rel="stylesheet" href="../assets/ikit.css">
+<link rel="stylesheet" href="../assets/doc-compat.css">
+<link rel="stylesheet" href="../assets/mobile.css">
+<script src="../assets/readmode.js"></script>
+<script src="../assets/ikit.js" defer></script>
+<script src="../assets/anime.iife.min.js" defer></script>
+<script src="../assets/viz.js" defer></script>
+<script src="../assets/iviz.js" defer></script>
+<script src="../assets/anim2.js" defer></script>
+<script src="../assets/cpu3.js" defer></script>
+<script src="../assets/cpu-cycle.js" defer></script>
+<script src="../assets/catalog.js" defer></script>
+<script src="../assets/sidebar.js" defer></script>
+</head><body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+    <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+    <div class="spacer"></div>
+    <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home hide-sm" href="../juan/j04.html">☰ 本卷目录</a>
+  <a class="home" href="../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+<aside id="sidebar" data-root="../" data-page="docs/course-33.html"></aside>
+<main class="doc">
+  <div class="doc-kicker">卷 04<span>·</span>操作系统<span>·</span>04.07</div>
+  <h1>同步</h1>
+  <p class="lede">counter++ 看起来是一条语句，实际是「读、加、写」三步。两个核同时做，结果少加一次。这个「丢失更新」是并发 bug 的祖型。这一课从硬件的原子指令讲起，一路到自旋锁、互斥量、优先级反转与死锁——这些东西不是软件发明的，是硬件只提供了有限原语。</p>
+  <div class="doc-chips">
+    <span class="hot">★ 一读</span>
+    <span>纯读约 1 小时</span>
+    <span>左侧是本卷目录</span>
+    <span>理论为主 · 实作可跳</span>
+  </div>
+
+
+
+    
+    
+
+    <div class="anim2" data-json='{"title":"同步：当两个人同时想改同一个数","hint":"逐帧看数据怎么走，可暂停单步","kind":"flow","nodes":[{"k":"ldrex r1, [r0]"},{"k":"add r1, r1, #1"},{"k":"strex r2, r1, [r0]"},{"k":"检查 r2"}],"frames":[{"i":0,"d":"独占读，置监视器"},{"i":1,"d":"普通运算"},{"i":2,"d":"仅当监视器未被破坏才写入"},{"i":3,"d":"为 1 表示失败，重试整个循环"}]}'></div>
+
+    <div class="viz" data-kind="flow" data-title="ldrex / strex：ARM 的原子三件套" data-sub="没有「原子加法」指令，只有「独占读 + 条件写」" data-json='{"steps":[{"n":"ldrex r1, [r0]","d":"独占读，置监视器"},{"n":"add r1, r1, #1","d":"普通运算"},{"n":"strex r2, r1, [r0]","d":"仅当监视器未被破坏才写入"},{"n":"检查 r2","d":"为 1 表示失败，重试整个循环"}],"note":"为什么需要「独占」这个标记：两个核都读了同一个值，谁先写谁成功，第二个写会被硬件拒绝（它的监视器已被对方的写破坏）。这就是硬件提供的唯一原语。"}'></div>
+
+    <div class="card">
+      <h4>这一课要回答的问题</h4>
+      <p>① counter++ 为什么会丢更新？② 原子指令为什么必须靠硬件？③ 自旋锁与互斥量各用于什么场景？④ 优先级反转是什么？⑤ 死锁的四个必要条件？</p>
+    </div>
+
+    <h2 id="s1">1. 丢失更新：一步步看</h2>
+
+    <pre><code># 两个核，counter 初始 0，各执行 counter++
+
+时刻 核A                核B                counter
+ t1 读 counter = 0                         0
+ t2                     读 counter = 0     0
+ t3 写回 0+1 = 1                           1
+ t4                     写回 0+1 = 1       1   ← 只加了 1 次
+
+# 期望 2，实际 1。这就是「丢失更新」</code></pre>
+
+    <p>解决办法不是「小心点」，而是<b>让「读-改-写」成为一个不可分割的整体</b>。而软件做不到这件事，必须硬件支持。</p>
+
+    <h2 id="s2">2. 从原子指令到锁</h2>
+
+    <p>硬件只给一个原语：<code>ldrex/strex</code>（或 x86 的 <code>lock cmpxchg</code>）。在此之上，软件可以构造出：</p>
+
+    <ul>
+      <li><b>原子计数</b>：<code>atomic_inc</code>，循环重试 ldrex/strex。</li>
+      <li><b>自旋锁</b>：用一个整数的 0/1 表示锁，抢不到就循环重试。</li>
+      <li><b>互斥量</b>：抢不到就睡眠排队（要内核调度参与）。</li>
+    </ul>
+
+    <div class="viz" data-kind="compare" data-title="自旋锁 vs 互斥量：抢不到时做什么" data-sub="一个是「原地等」，一个是「睡下等」" data-json='{"bad":{"t":"自旋锁 spinlock","items":["抢不到 → 忙等（while 循环重试）","不睡眠，可用于中断上下文","临界区必须极短（微秒内）","多核才划算；单核上纯浪费"]},"good":{"t":"互斥量 mutex","items":["抢不到 → 睡眠，交出 CPU","只能用于进程上下文（可睡眠）","临界区可以较长（毫秒级）","唤醒有延迟，但期间 CPU 在做别的事"]},"note":"选择判据很简单：临界区短 + 可能在中断里 → 自旋；临界区长 + 只在进程里 → 互斥。用错会浪费 CPU（自旋）或直接崩（互斥在中断）。"}'></div>
+
+    <h2 id="s3">3. 优先级反转：一个真实事故</h2>
+
+    <p>1970 年代火星探路者就栽在这上面。三段场景：</p>
+
+    <ol>
+      <li>低优先级任务 L 拿着锁。</li>
+      <li>高优先级任务 H 要这把锁，被阻塞。</li>
+      <li>中优先级任务 M 就绪，抢走了 L 的 CPU（因为 M 比 L 高）。</li>
+      <li>于是 H 在等 L，L 在等 M，而 M 在跑——<b>H 的优先级被「反转」成了最低。</b></li>
+    </ol>
+
+    <p>解法：<b>优先级继承</b>——L 持有锁期间临时提升到 H 的优先级，让它尽快跑完释放。<code>rt_mutex</code> 就实现了这个。另一条解法是优先级天花板。</p>
+
+    <h2 id="s4">4. 死锁的四个条件</h2>
+
+    <div class="viz" data-kind="matrix" data-title="死锁四条件：缺一不可" data-sub="破坏任何一个就能避免死锁" data-json='{"corner":"条件","cols":["含义","怎么破坏","工程做法"],"rows":[{"n":"互斥","c":"cy","cells":["资源独占","用无锁算法","尽量减小临界区"]},{"n":"持有并等待","c":"or","cells":["拿一个还要拿另一个","一次性申请全部","统一加锁顺序"]},{"n":"不可剥夺","c":"vi","cells":["拿了不能抢","支持超时放弃","trylock + 回退"]},{"n":"循环等待","c":"rd","cells":["A 等 B，B 等 A","按全局编号加锁","锁分级（spin → mutex）"]}],"note":"工程上最有效的一条是「统一加锁顺序」：所有代码路径都按同一顺序（如先 A 后 B）获取锁，循环等待就无法形成。"}'></div>
+
+    <h2 id="s5">5. 内存序：比锁更隐蔽的一层</h2>
+
+    <p>即使每个变量都加了锁，编译器与 CPU 仍可能重排指令。所以内核有屏障：</p>
+
+    <table>
+      <thead><tr><th>原语</th><th>作用</th><th>典型场景</th></tr></thead>
+      <tbody>
+        <tr><td><code>barrier()</code></td><td>编译器屏障，只防编译器重排</td><td>循环里防止被优化掉</td></tr>
+        <tr><td><code>smp_mb()</code></td><td>CPU 全屏障</td><td>多核共享数据</td></tr>
+        <tr><td><code>smp_wmb() / rmb()</code></td><td>写/读屏障</td><td>生产者-消费者</td></tr>
+        <tr><td><code>readl() / writel()</code></td><td>含设备 IO 屏障</td><td>外设寄存器</td></tr>
+      </tbody>
+    </table>
+
+    <p><b>「屏障」不是「同步」，它只保证顺序，不保证互斥。</b>两者必须配合使用。</p>
+
+    <h2 id="s6">6. 实验：亲眼看到数据竞争</h2>
+
+    <pre><code>// 造一个必然出错的程序
+#include &lt;pthread.h&gt;
+int counter = 0;
+void *worker(void *a) {
+    for (int i = 0; i &lt; 1000000; i++) counter++;
+    return 0;
+}
+int main(void) {
+    pthread_t t[4];
+    for (int i = 0; i &lt; 4; i++) pthread_create(&amp;t[i], 0, worker, 0);
+    for (int i = 0; i &lt; 4; i++) pthread_join(t[i], 0);
+    printf("expect 4000000, got %d\n", counter);
+}
+
+// 编译：gcc -O2 -pthread race.c
+// 输出往往小于 4000000
+// 加上 -fsanitize=thread 会直接报 data race
+
+// 修法一：原子
+//   __atomic_add_fetch(&amp;counter, 1, __ATOMIC_RELAXED)
+// 修法二：互斥量
+//   pthread_mutex_lock/unlock</code></pre>
+
+    <p>加上 <code>-fsanitize=thread</code>（TSan）后再跑，你会看到精确的「哪个线程读了哪个地址、与谁冲突」。<b>这是排查并发 bug 最有效的工具。</b></p>
+
+    <h2 id="s7">7. 三条常见误解</h2>
+
+    <div class="viz" data-kind="compare" data-title="关于同步的误解" data-sub="左边是想当然，右边是实际" data-json='{"bad":{"t":"想当然","items":["volatile 能解决并发问题","加了锁就绝对安全","单核系统不需要锁"]},"good":{"t":"实际","items":["volatile 只管「不被优化」，不管原子性与顺序","锁只保护「所有访问都在锁内」的情况；漏一处就白做","单核也可能被中断/抢占打断，同样需要锁"]},"note":"第二条是实践中最常见的失败：代码里 10 处访问有 9 处加了锁，漏掉 1 处，bug 依然存在，而且更难查（因为偶发）。"}'></div>
+
+    <h2 id="s8">8. 自测与动手</h2>
+
+    <div class="q"><span class="n">1</span><p>为什么 <code>counter++</code> 不是原子的？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>它是「load → add → store」三条指令，中间可被打断或插入另一个核的操作。</p>
+    </div></details>
+
+    <div class="q"><span class="n">2</span><p>ldrex/strex 的「监视器」机制解决什么问题？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>保证「读之后没人改过」才允许写，从而让读-改-写整体不可分割。</p>
+    </div></details>
+
+    <div class="q"><span class="n">3</span><p>中断上下文里为什么只能用自旋锁？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>互斥量会睡眠，而中断上下文不能睡眠。</p>
+    </div></details>
+
+    <div class="q"><span class="n">4</span><p>优先级反转怎么破？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>优先级继承（持锁者临时提升）或优先级天花板协议。</p>
+    </div></details>
+
+    <div class="q"><span class="n">5</span><p>死锁四条件里，工程上最容易破坏哪个？</p></div>
+    <details class="ans"><summary>看答案</summary><div class="body">
+      <p>循环等待：统一加锁顺序；其次是持有并等待：一次性申请全部。</p>
+    </div></details>
+
+    <div class="steps">
+      <ol>
+        <li>跑数据竞争程序，对比有/无原子操作的结果。</li>
+        <li>加 <code>-fsanitize=thread</code> 复现并读 TSan 的报告。</li>
+        <li>写一个必然死锁的程序（两把锁反序），用 gdb 看两个线程卡在哪。</li>
+        <li>在驱动里用 <code>spin_lock_irqsave</code>，说明为什么要保存中断状态。</li>
+      </ol>
+    </div>
+
+    <div class="note">
+      <b>下一课预告</b>
+      P6 部最后一课：一切皆文件。第 34 课讲 VFS 怎么把磁盘文件、串口、GPIO、网络都统一成「open/read/write/ioctl」。
+    </div>
+
+  
+    <div class="iviz" data-kind="pick" data-iviz="1" data-json='{"title":"六种同步手段，用错就是灾难","hint":"点一个看适用场景","note":"判断标准只有两个：临界区会不会睡眠？竞争发生在进程之间还是中断之间？答案决定你该用哪一种。","items":[{"b":"原子操作","d":"单条指令完成读改写，不涉及锁。适合计数器、标志位，代价最低。"},{"b":"自旋锁 spinlock","d":"拿不到就一直空转。临界区必须极短、且不能睡眠，适合中断上下文。"},{"b":"互斥锁 mutex","d":"拿不到就睡，让出 CPU。适合可能耗时、可能睡眠的临界区，只能用在进程上下文。"},{"b":"信号量 semaphore","d":"可以计数，用来限制「同时最多 N 个」。也能做生产者消费者。"},{"b":"内存屏障 barrier","d":"防止编译器和 CPU 重排。没有它，锁保护的数据仍可能被看到中间状态。"},{"b":"RCU","d":"读不加锁、写复制后替换。适合读多写少，比如路由表、文件描述符表。"}]}'></div>
+  
+
+<nav class="pager">
+  <a href="course-32.html"><span>← 上一篇</span><b>上下文切换</b></a>
+  <a class="nx" href="course-th01.html"><span>下一篇 →</span><b>操作系统与 Linux 的分层</b></a>
+</nav>
+<footer class="doc-foot">本篇属于《i.MX6ULL · 从比特到产品》十四卷主线，共 113 篇。左侧是本卷篇目；「动手 / 实作」段落默认折叠，右下角可一键展开。</footer>
+</main>
+</div>
+</body></html>

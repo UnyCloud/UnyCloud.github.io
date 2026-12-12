@@ -1,0 +1,617 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="控制器、通道、报文、位时序、收发器的边界"><title>c08 CAN FD | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="deep.css"><link rel="stylesheet" href="../shared/v3-stage.css"><script src="../shared/v3-stage.js" defer></script><script src="wave2-v3.js" defer></script><script src="c08.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script>  <script src="../shared/v4-wave-labs.js" defer></script>
+</head>
+<body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录"><header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ 芯片专题</a><a class="home" href="../index.html">⌂ 总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell"><aside id="sidebar" aria-label="芯片与模块原理"><div class="vol-h">芯片与模块原理 · 18 章</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li>
+<li><a href="c01.html"><span class="no">c01</span><span>芯片总览与框图</span></a></li>
+<li><a href="c02.html"><span class="no">c02</span><span>双核与核间通信</span></a></li>
+<li><a href="c03.html"><span class="no">c03</span><span>内存和地址空间</span></a></li>
+<li><a href="c04.html"><span class="no">c04</span><span>复位与启动</span></a></li>
+<li><a href="c05.html"><span class="no">c05</span><span>时钟树</span></a></li>
+<li><a href="c06.html"><span class="no">c06</span><span>GPIO 和 HSIOM</span></a></li>
+<li><a href="c07.html"><span class="no">c07</span><span>中断与异常</span></a></li>
+<li><a href="c08.html" class="active" aria-current="page"><span class="no">c08</span><span>CAN FD</span></a></li>
+<li><a href="c09.html"><span class="no">c09</span><span>SCB：UART / SPI / I²C</span></a></li>
+<li><a href="c10.html"><span class="no">c10</span><span>LIN 与 CXPI</span></a></li>
+<li><a href="c11.html"><span class="no">c11</span><span>TCPWM</span></a></li>
+<li><a href="c12.html"><span class="no">c12</span><span>SAR ADC</span></a></li>
+<li><a href="c13.html"><span class="no">c13</span><span>DMA 与触发</span></a></li>
+<li><a href="c14.html"><span class="no">c14</span><span>电源和低功耗</span></a></li>
+<li><a href="c15.html"><span class="no">c15</span><span>看门狗与故障</span></a></li>
+<li><a href="c16.html"><span class="no">c16</span><span>Flash 编程和 OTA 基础</span></a></li>
+<li><a href="c17.html"><span class="no">c17</span><span>安全与保护</span></a></li>
+<li><a href="c18.html"><span class="no">c18</span><span>RTC、Smart I/O、eFuse、其他资源</span></a></li>
+</ol><div class="vol-nav"><a href="../index.html">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">芯片与模块原理 · c08</div>
+<h1>c08 · CAN FD：从控制器、消息 RAM 到位时序，再到板上的三路总线</h1>
+<p class="lede">CYT2BL 的 CAN FD 基于 M_TTCAN IP。本篇先讲清“组、通道、共享消息 RAM、双时钟、两条中断线”这套结构，再手算名义与数据相位的位时序和发送延迟补偿（TDC），最后用课堂板上三种接法完全不同的 CAN 通道，说明从原理图到配置要核对什么。</p>
+<div class="notice"><strong>证据范围：</strong>芯片事实摘自 Infineon 公开资料：Datasheet 002-28876 Rev. *J、寄存器 TRM 002-29852 Rev. *E、架构 TRM 002-19314 Rev. *J 第 23 章。课堂板 HB-1 是由一份真实原理图改写的<span class="ev board">假想板卡</span>。所有时钟、波特率、采样点、消息 RAM 分配、收发器延迟都是<span class="ev hyp">假想示例</span>，必须按实际板卡、收发器和网络规范重新计算。AUTOSAR Can 参数名已对照 R22-11 Can SWS 原文；供应商扩展部分仍需按所用版本核实。本文未做生成、编译或上板验证。</div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#v3-c08-microscope">🔬 00 V3 显微镜：CAN FD 变速/TDC/MRAM 与车规 SIC SBC 剧场</a></li>
+<li><a href="#why">本篇解决什么问题</a></li>
+<li><a href="#concept">一句话概念与资料</a></li>
+<li><a href="#arch">硬件原理：组、通道与两套时钟</a></li>
+<li><a href="#numbers">关键参数与查表</a></li>
+<li><a href="#mram">消息 RAM：自己画的地图</a></li>
+<li><a href="#timing">位时序：名义相位与数据相位</a></li>
+<li><a href="#tdc">发送延迟补偿 TDC</a></li>
+<li><a href="#states">工作状态、错误与低功耗</a></li>
+<li><a href="#regs">寄存器入口</a></li>
+<li><a href="#hb1">课堂板：三路 CAN 三种接法</a></li>
+<li><a href="#autosar">AUTOSAR 关联</a></li>
+<li><a href="#lab">交互练习：位时序计算器</a></li>
+<li><a href="#debug">排障</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#sources">来源与边界</a></li>
+</ol></nav>
+
+
+  <section id="v4-lab-c08-canfd" class="v4-wave-lab lab" aria-label="c08 · CAN FD 物理波形与 TDC 仿真器"></section>
+<h2 id="v3-c08-microscope">零、通信显微镜：CAN FD BRS 变速、TDC 补偿、共享 MRAM 与车规 SIC SBC 剧场</h2>
+<div class="v3-hero-badges">
+  <span class="v3-pill">🔬 M_TTCAN + MRAM + 车规 SIC 收发器显微镜</span>
+  <span class="v3-pill">⚡ 5 套 BRS/STB/漏TDC/MRAM撞车/Bus-Off 剧本</span>
+  <span class="v3-pill">📐 2 张UML 图解（可放大）</span>
+  <span class="v3-pill warn">🛡 CAN FD 配置逐行审计器</span>
+</div>
+
+<div class="v3-analogy-grid">
+  <div class="v3-card"><strong>1. 仲裁慢谈 · 数据狂飙（BRS）</strong><span>前半段 ID 抢麦用 500 kbps 稳稳仲裁，抢到麦在 BRS 位瞬间切 2–5 Mbps 猛倒 64 字节货！</span></div>
+  <div class="v3-card"><strong>2. TDC = 补偿物理回声延迟</strong><span>2 Mbps 每一位仅 500 ns，收发器走个来回就要 ~200 ns！不开 TDC 补偿，控制器会把前一位电平当成报错！</span></div>
+  <div class="v3-card"><strong>3. 共享 MRAM = 绝禁画重地盘</strong><span>同组多通道共用一块带 ECC 的消息 RAM；单测都好、一并发就掉 <code>INIT</code>，99% 是两路偏移画重叠了！</span></div>
+  <div class="v3-card"><strong>4. 车规 CAN FD SIC 收发器</strong><span>如车规 CAN FD SIC SBC（信号改善能力）可在复杂线束主动削平振铃，配合准确 STB 退待机稳跑 5 Mbps！</span></div>
+</div>
+
+<div id="c08-can-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ① · CAN FD 消息 RAM → M_TTCAN + TDC → 车规 SIC 收发器显微镜</h3>
+    <span class="ev ds">Datasheet §3.3 · TRM §23 · ISO 11898-1</span>
+  </div>
+  <div class="v3-controls">
+    <label for="c08-sc" style="color:#9cb8d4;font-size:.88rem">总线剧本：</label>
+    <select id="c08-sc">
+      <option value="ok">✅ 正常全通：500k 仲裁 → BRS 切 2M 数据 + TDC + 车规 SIC 振铃抑制</option>
+      <option value="stb_sleep">💥 惨案 1：收发器 STB(P5.1) 未退出待机 → 控制器狂重发、总线一条死直线！</option>
+      <option value="no_tdc">💥 惨案 2：2~5 Mbps 漏开 TDC 补偿 → 环路延迟导致自己读错自己，狂报 Bit Error！</option>
+      <option value="mram_overlap">💥 惨案 3：同组多通道共享 MRAM 偏移重叠 → 单测好、并发即炸 ECC 退回 INIT！</option>
+      <option value="busoff">💥 惨案 4：TEC &gt; 255 强制脱网 Bus-Off → 须清 INIT 后听满 128×11 隐性位恢复！</option>
+    </select>
+    <button type="button" id="c08-auto" class="v3-btn primary">▶ 自动慢放 CAN FD</button>
+    <button type="button" id="c08-next" class="v3-btn">下一拍 →</button>
+    <button type="button" id="c08-reset" class="v3-btn">重置</button>
+  </div>
+  <div class="v3-svg-stage" aria-label="CAN FD 控制器、消息 RAM 与车规 SIC 收发器流动画">
+    <svg viewBox="0 -8 680 180" width="680" height="180" role="img" aria-label="CYT2BL CAN FD 共享消息 RAM、M_TTCAN 与车规 SIC 收发器显微镜">
+      <defs><marker id="c08m-cy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#3DDBD9"/></marker></defs>
+      <path id="w-c8-1" d="M 186 84 L 246 84" fill="none" stroke="#60A5FA" stroke-width="3" class="v3-wire idle" marker-end="url(#c08m-cy)"/>
+      <path id="w-c8-2" d="M 436 84 L 494 84" fill="none" stroke="#3DDBD9" stroke-width="3" class="v3-wire idle" marker-end="url(#c08m-cy)"/>
+      <path id="w-c8-3" d="M 580 130 L 580 154 L 340 154 L 340 130" fill="none" stroke="#34D399" stroke-width="2.4" class="v3-wire idle" marker-end="url(#c08m-cy)"/>
+
+      <rect x="14"  y="36" width="172" height="94" rx="10" fill="#13253A" stroke="#60A5FA" stroke-width="1.6"/>
+      <text x="100" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#93C5FD">共享消息 RAM</text>
+      <text x="100" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">Filter/FIFO/Tx (ECC)</text>
+      <text x="100" y="110" text-anchor="middle" font-size="10" fill="#FF9F9F">同组偏移禁重叠!</text>
+
+      <rect x="248" y="36" width="188" height="94" rx="10" fill="#102C32" stroke="#3DDBD9" stroke-width="1.6"/>
+      <text x="342" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#3DDBD9">M_TTCAN 核心</text>
+      <text x="342" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">BRS 变速 + TDC/SSP</text>
+      <text x="342" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">TEC/REC · Bus-Off</text>
+
+      <g id="b-c8-phy"><rect x="496" y="36" width="170" height="94" rx="10" fill="#132F26" stroke="#34D399" stroke-width="1.6"/>
+        <text x="581" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#6EE7B7">SBC / 收发器</text>
+        <text x="581" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">SIC 振铃抑制 · STB</text>
+        <text x="581" y="110" text-anchor="middle" font-size="10" fill="#8FE3C5">CANH / CANL 差分</text></g>
+
+      <g id="c08-orb" class="v3-orb" style="opacity:0">
+        <rect x="-52" y="-13" width="104" height="26" rx="13" fill="#156B70" stroke="#8FE3C5" stroke-width="2"/>
+        <text id="c08-orb-txt" x="0" y="4" text-anchor="middle" font-size="10.5" font-weight="700" font-family="Consolas,monospace" fill="#FFFFFF">待命</text>
+      </g>
+    </svg>
+    <small id="c08-svg-cap" class="v3-svg-caption">待命</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="c08-m-phase"><small>波特率相位</small><strong>—</strong></div>
+    <div class="v3-metric" id="c08-m-mram"><small>消息 RAM / ECC</small><strong>—</strong></div>
+    <div class="v3-metric" id="c08-m-tdc"><small>TDC / 收发器</small><strong>—</strong></div>
+    <div class="v3-metric" id="c08-m-err"><small>控制器状态</small><strong>—</strong></div>
+  </div>
+  <div id="c08-verdict" class="v3-verdict"></div>
+</div>
+
+<div id="c08-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ② · CAN FD TDC、消息 RAM 与收发器模式逐行审计器</h3>
+    <div class="v3-chip-row" style="margin:0">
+      <button type="button" class="v3-chip danger active" data-audit-mode="broken">❌ 问题配置原稿（3 大高速坑）</button>
+      <button type="button" class="v3-chip" data-audit-mode="fixed">✅ 量产合规版</button>
+    </div>
+  </div>
+  <div data-audit-list class="v3-audit-list"></div>
+  <div data-audit-detail class="v3-verdict"></div>
+</div>
+
+<div class="v3-diagram-grid">
+  <article class="v3-diagram-card">
+    <header><strong>PlantUML 架构图 · CAN FD 全链路与车规 SIC SBC</strong><small>点击 180% 高清放大</small></header>
+    <button type="button" class="v3-diagram-preview" data-v3-zoom-src="diagrams/c08-canfd-arch.svg" data-v3-zoom-title="CYT2BL CAN FD 控制器、共享消息 RAM 与车规 SBC 收发器架构图">
+      <img src="diagrams/c08-canfd-arch.svg" width="960" height="360" alt="CYT2BL CAN FD 控制器、共享消息 RAM 与车规 SBC 收发器架构图">
+      <span class="v3-zoom-hint">🔍 点击 180% 放大预览</span>
+    </button>
+    <div class="v3-diagram-foot">一图看穿双时钟、MRAM 分区、TDC 与 HB-1 三路物理层差异。<a href="diagrams/c08-canfd-arch.puml">下载 .puml 源码</a></div>
+  </article>
+  <article class="v3-diagram-card">
+    <header><strong>PlantUML 状态图 · ISO 11898-1 Bus-Off 恢复机制</strong><small>点击 180% 高清放大</small></header>
+    <button type="button" class="v3-diagram-preview" data-v3-zoom-src="diagrams/c08-busoff-state.svg" data-v3-zoom-title="ISO 11898-1 CAN 错误主动、错误被动与 Bus-Off 恢复状态机">
+      <img src="diagrams/c08-busoff-state.svg" width="920" height="290" alt="CAN 错误状态与 Bus-Off 恢复状态图">
+      <span class="v3-zoom-hint">🔍 点击 180% 放大预览</span>
+    </button>
+    <div class="v3-diagram-foot">记住脱网后必听满 128 × 11 连续隐性位才归队。<a href="diagrams/c08-busoff-state.puml">下载 .puml 源码</a></div>
+  </article>
+</div>
+
+<h2 id="why">一、本篇解决什么问题</h2>
+<p>课堂板 HB-1 上有三路 CAN，接法各不相同：<span class="ev board">假想板卡</span></p>
+<ul>
+<li><strong>CANA</strong>：P8.0/P8.1（第 21、22 脚），即 CAN0 通道 0。接到 SBC 内部集成的 CAN 收发器，再到车身总线 A。</li>
+<li><strong>CANB</strong>：P14.0/P14.1（第 38、39 脚），即 CAN1 通道 0。接到一颗独立的 CAN 收发器，收发器的待机脚 STB 由 P5.1（第 8 脚）控制。</li>
+<li><strong>ICAN</strong>：P18.6/P18.7（第 46、47 脚），即 CAN1 通道 2。这是一条板内私有总线，<strong>没有收发器</strong>：MCU 和协处理器 A 的 TX 送进一个二输入与门，与门输出经 1 kΩ 电阻分别送回两边的 RX。</li>
+</ul>
+<p>调试这样一块板时，常见的问题有：</p>
+<ol>
+<li>CANB 发出去的帧一直重发，示波器上看不到差分波形。</li>
+<li>ICAN 在实验室里一切正常，把数据相位提到更高速率后开始报位错误。</li>
+<li>CANA 和 CANB 单独测试都没问题，一起工作时其中一路突然进入 INIT，消息 RAM 地址报错。</li>
+<li>波特率算对了，对方却偶发报错，换一个采样点就好了。</li>
+</ol>
+<p>要回答这些问题，需要把“芯片里的 CAN 控制器怎么工作”和“板上信号怎样走到总线”分开看。本篇按“结构 → 资源 → 消息 RAM → 位时序 → TDC → 状态 → 寄存器 → 课堂板 → AUTOSAR”的顺序展开。</p>
+
+<h2 id="concept">二、一句话概念与资料</h2>
+<div class="tipbox"><strong>一句话：</strong>CAN FD 控制器只负责协议：组帧、仲裁、位时序、过滤和缓冲。它通过 TX/RX 两根逻辑电平线连到收发器；差分总线、终端电阻、唤醒和待机都属于收发器和板级设计。控制器的报文缓冲不在控制器内部，而在一块由同组各通道共享、需要软件自己划分的消息 RAM 中。</div>
+<p>先修知识：CAN 帧格式与仲裁的基本概念；<a href="c05.html">c05 时钟树</a>里外设时钟分频的读法；<a href="c06.html">c06</a> 的引脚复用；<a href="c07.html">c07</a> 的系统中断路由。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>要查什么</th><th>去哪查</th><th>页码（PDF）</th></tr></thead><tbody>
+<tr><td>CYT2BL 有几个 CAN 实例、每种封装几路、消息 RAM 多大</td><td>Datasheet Table 1 功能表、§3.3.6、Table 12 外设 I/O 映射</td><td>D1 第 8、18、24 页</td></tr>
+<tr><td>CAN 时钟上限</td><td>Datasheet Table 40 CAN FD specifications（SID630/631）</td><td>D1 第 175 页</td></tr>
+<tr><td>引脚：哪个端口能当 CANx_y_TX/RX</td><td>Datasheet 引脚表与多路复用表（CAN 在 ACT#9 列）</td><td>D1 第 36、53–68 页</td></tr>
+<tr><td>中断编号</td><td>Datasheet Table 18（53–72 号）</td><td>D1 第 72 页</td></tr>
+<tr><td>架构、双时钟、中断线、FD 操作、TDC、消息 RAM、ECC</td><td>架构 TRM 第 23 章 CAN FD controller</td><td>D3 第 319–395 页</td></tr>
+<tr><td>寄存器位域</td><td>寄存器 TRM 第 2 章 CANFD</td><td>D2 第 26–100 页附近</td></tr>
+</tbody></table></div>
+
+<h2 id="arch">三、硬件原理：组、通道与两套时钟</h2>
+<h3>3.1 组（instance）与通道（channel）</h3>
+<p>CYT2BL 有两个 CAN FD 控制器组：CAN0 和 CAN1。每组最多 4 个通道，每个通道是一个独立的 M_TTCAN 协议控制器，有自己的位时序、错误计数器和中断线。同一组内的通道共享三样东西：一块消息 RAM、主机侧时钟和一组全局寄存器（时钟停止请求、时间戳计数器、ECC 控制、合并中断原因）。<span class="ev ds">原厂手册</span></p>
+<p>D1 §3.3.6 说明：控制器符合 ISO 11898-1:2015，并有 ISO 16845:2015 一致性证书；同时在硬件中完整实现了 ISO 11898-4 的 TTCAN（时间触发 CAN）1 级和 2 级。报文处理由 Rx 处理器和 Tx 处理器完成：Rx 处理器负责接收过滤、把收到的报文写进消息 RAM、给出接收状态；Tx 处理器负责从消息 RAM 取出待发报文、交给协议核心、给出发送状态。</p>
+
+<figure class="diagram inline-svg" role="img" aria-label="CAN FD 组的结构简化图：同组多个 M_TTCAN 通道通过 SRAM 仲裁器共享消息 RAM，每个通道有自己的 CAN 时钟、TX/RX 引脚和两条中断线，组级有合并中断、时间戳和 ECC 故障上报">
+<svg viewBox="0 0 920 380" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="a8" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#70d5d0"/></marker></defs>
+<g font-size="13" fill="#e2eaf2">
+<rect x="20" y="20" width="620" height="340" rx="10" fill="#101d30" stroke="#4d6a8a"/>
+<text x="330" y="44" text-anchor="middle" font-weight="bold">CAN FD 组（CAN0 或 CAN1）</text>
+<rect x="40" y="65" width="170" height="110" rx="8" fill="#16304a" stroke="#70d5d0"/>
+<text x="125" y="88" text-anchor="middle" font-weight="bold">通道 0（M_TTCAN）</text>
+<text x="125" y="112" text-anchor="middle" font-size="12">NBTP / DBTP / TDCR</text>
+<text x="125" y="134" text-anchor="middle" font-size="12">过滤、Rx/Tx 处理器</text>
+<text x="125" y="156" text-anchor="middle" font-size="12">IR → ILS → int0/int1</text>
+<rect x="245" y="65" width="170" height="110" rx="8" fill="#16304a" stroke="#70d5d0"/>
+<text x="330" y="88" text-anchor="middle" font-weight="bold">通道 1</text>
+<text x="330" y="120" text-anchor="middle" font-size="12">（同上，独立速率）</text>
+<rect x="450" y="65" width="170" height="110" rx="8" fill="#16304a" stroke="#70d5d0"/>
+<text x="535" y="88" text-anchor="middle" font-weight="bold">通道 2 / 3</text>
+<text x="535" y="120" text-anchor="middle" font-size="12">（按封装引出）</text>
+<rect x="40" y="215" width="380" height="60" rx="8" fill="#1a2d45" stroke="#b5c5ea"/>
+<text x="230" y="240" text-anchor="middle" font-weight="bold">SRAM 仲裁 + 共享消息 RAM（32 KB/组）</text>
+<text x="230" y="262" text-anchor="middle" font-size="12">ECC 生成/校验 · 地址越界检测 · CPU 也可经 AHB 访问</text>
+<rect x="450" y="215" width="170" height="60" rx="8" fill="#1a2d45" stroke="#b5c5ea"/>
+<text x="535" y="240" text-anchor="middle" font-size="12">全局：STOP_REQ、MRAM_OFF</text>
+<text x="535" y="260" text-anchor="middle" font-size="12">时间戳、合并中断原因</text>
+<rect x="40" y="300" width="580" height="44" rx="8" fill="#13243a" stroke="#4d6a8a"/>
+<text x="330" y="327" text-anchor="middle" font-size="12">主机侧：CLK_SYS（寄存器与 RAM 访问，所有通道共用） ≥ 各通道 CAN 时钟 PCLK_CANFDx_CLOCK_CANy</text>
+<rect x="680" y="65" width="220" height="110" rx="8" fill="#13243a" stroke="#4d6a8a"/>
+<text x="790" y="90" text-anchor="middle" font-weight="bold">引脚 → 收发器</text>
+<text x="790" y="116" text-anchor="middle" font-size="12">CANx_y_TX（逻辑电平）</text>
+<text x="790" y="138" text-anchor="middle" font-size="12">CANx_y_RX（逻辑电平）</text>
+<text x="790" y="160" text-anchor="middle" font-size="12" fill="#aabbd0">差分总线在收发器之后</text>
+<rect x="680" y="215" width="220" height="110" rx="8" fill="#13243a" stroke="#4d6a8a"/>
+<text x="790" y="240" text-anchor="middle" font-weight="bold">系统中断（c07）</text>
+<text x="790" y="264" text-anchor="middle" font-size="12">每通道 int0、int1</text>
+<text x="790" y="286" text-anchor="middle" font-size="12">每组合并 int0、int1</text>
+<text x="790" y="308" text-anchor="middle" font-size="12">ECC → 故障结构</text>
+</g>
+<g stroke="#70d5d0" stroke-width="1.6" fill="none" marker-end="url(#a8)">
+<path d="M125,175 L160,215"/><path d="M330,175 L300,215"/><path d="M535,175 L380,215"/>
+<path d="M620,120 L680,120"/><path d="M620,260 L680,260"/>
+</g>
+</svg>
+<figcaption>图 1：CAN FD 组结构（简化图）。依据 D3 图 23-1、图 23-2、§23.2；消息 RAM 容量依据 D1 Table 1。</figcaption>
+</figure>
+
+<h3>3.2 两套时钟：协议时钟与主机时钟</h3>
+<p>每个通道有两路时钟输入（D3 §23.2.2）：</p>
+<ul>
+<li><strong>PCLK_CANFDx_CLOCK_CANy</strong>（下文简称 clk_can）：协议时钟。位时间的最小单位 mtq 就是它的一个周期。每个通道各有一路，所以同组通道可以跑不同速率。它来自外设时钟分频器，查法见 <a href="c05.html">c05</a>。</li>
+<li><strong>CLK_SYS</strong>（时钟组 5）：寄存器访问、消息 RAM 访问等其余一切操作用的时钟，同组所有通道共用。</li>
+</ul>
+<p>手册对这两路时钟有三条约束：CAN FD 运行时推荐 clk_can 取 20、40 或 80 MHz；CLK_SYS 必须等于或快于 clk_can；clk_can 最高 100 MHz，且不超过 fHCLK（D1 SID631，设计保证）。<span class="ev ds">原厂手册</span>推荐这三个值，是因为它们能被常用速率整除，并能在数据相位留出足够的时间量子。</p>
+
+<h3>3.3 两条中断线与合并中断</h3>
+<p>通道内部的各种事件（新报文、发送完成、错误被动、总线关闭、消息 RAM 位错误等）先记在 <code>IR</code> 寄存器中。<code>IE</code> 决定哪些事件能产生中断；<code>ILS</code> 把每个事件分配到 int0 或 int1；<code>ILE</code> 再分别打开这两条线。复位后所有事件都分配在 int0 上（D3 §23.2.3）。</p>
+<p>每个通道的 int0/int1 各自是一个系统中断（CAN0 为 57–64 号，CAN1 为 65–72 号）。同组所有通道的 int0 相“或”得到合并中断 0，int1 得到合并中断 1（53–56 号），组级的 <code>INTR0_CAUSE</code>/<code>INTR1_CAUSE</code> 告诉你是哪个通道。常见用法是：接收和发送完成放在 int0，错误和总线状态变化放在 int1，再给 int1 分配一根优先级不同的 CPU 中断线。</p>
+
+<h2 id="numbers">四、关键参数与查表</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>项目</th><th>系列 / 器件能力</th><th>CYT2BL3CAS · 64-LQFP</th><th>来源</th></tr></thead><tbody>
+<tr><td>CAN FD 组</td><td>2 组（CAN0、CAN1），每组 4 通道</td><td>CAN0 引出 3 路，CAN1 引出 2 路</td><td>D1 §3.3.6、Table 1</td></tr>
+<tr><td>64-LQFP 可用通道与引脚</td><td>—</td><td>CAN0_0：P2.0/P2.1 或 P8.0/P8.1；CAN0_1：P0.2/P0.3；CAN0_2：P6.2/P6.3；CAN1_0：P14.0/P14.1；CAN1_2：P18.6/P18.7</td><td>D1 第 36 页引脚图、多路复用表</td></tr>
+<tr><td>最高速率</td><td>CAN FD 数据相位最高 8 Mbit/s</td><td>同左（还受收发器和网络限制）</td><td>D1 Table 1；D3 §23.1.1</td></tr>
+<tr><td>每帧数据</td><td>最多 64 字节</td><td>同左</td><td>D3 §23.1.1</td></tr>
+<tr><td>消息 RAM</td><td>每组 32 KB，共 64 KB</td><td>同左（组内通道共享）</td><td>D1 Table 1、D1 第 135 页</td></tr>
+<tr><td>单通道可配置区段</td><td>最多 4480 个 32 位字</td><td>受所在组实际 RAM 限制</td><td>D3 §23.4.1</td></tr>
+<tr><td>过滤器</td><td>11 位最多 128 个，29 位最多 64 个（合计 192）</td><td>同左</td><td>D3 §23.1、图 23-17</td></tr>
+<tr><td>缓冲</td><td>2 个 Rx FIFO（各 ≤64 元素）、≤64 个专用 Rx 缓冲、≤32 个 Tx 缓冲（可分为专用与 FIFO/队列）、Tx 事件 FIFO ≤32</td><td>同左</td><td>D3 §23.1.1、图 23-17</td></tr>
+<tr><td>clk_can</td><td>≤100 MHz 且 ≤ fHCLK；推荐 20/40/80 MHz</td><td>同左</td><td>D1 SID631；D3 §23.2.2</td></tr>
+<tr><td>寄存器基址</td><td>CAN0 0x40520000，CAN1 0x40540000，每通道间隔 0x200</td><td>同左</td><td>D1 Table 12</td></tr>
+<tr><td>消息 RAM 地址</td><td>CAN0 0x40530000，CAN1 0x40550000，各 0x8000 字节</td><td>同左</td><td>D1 Table 12</td></tr>
+<tr><td>低功耗</td><td>只在 Active/Sleep 工作；DeepSleep 保持但不工作（时间戳计数器除外）；Hibernate 不保持</td><td>同左</td><td>D3 §23.1</td></tr>
+</tbody></table></div>
+<p>注意“CAN1 引出 2 路”是指 CAN1_0 和 CAN1_2，并不是通道 0、1。驱动和配置工具里的“控制器编号”往往是逻辑编号，物理上对应哪一组、哪一个通道，要逐项核对。</p>
+
+<h3>4.1 CAN FD 的 DLC 编码</h3>
+<p>DLC 0–8 与经典 CAN 相同。9–15 依次表示 12、16、20、24、32、48、64 字节（D3 Table 23-1）。<span class="ev ds">原厂手册</span>所以“发 10 字节”是不存在的：上层若交下来 10 字节，驱动必须补到 12 字节，填充值由配置决定。</p>
+
+<h2 id="mram">五、消息 RAM：一张要自己画的地图</h2>
+<h3>5.1 区段与元素大小</h3>
+<p>消息 RAM 宽 32 位。每个通道可以配置下列区段，每个区段的起始地址和元素数由对应寄存器给出，顺序不限（D3 图 23-17）：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>区段</th><th>起始地址字段</th><th>最大元素数</th><th>每元素字数</th></tr></thead><tbody>
+<tr><td>11 位 ID 过滤器</td><td>SIDFC.FLSSA</td><td>128</td><td>1</td></tr>
+<tr><td>29 位 ID 过滤器</td><td>XIDFC.FLESA</td><td>64</td><td>2</td></tr>
+<tr><td>Rx FIFO 0 / Rx FIFO 1</td><td>RXF0C.F0SA / RXF1C.F1SA</td><td>各 64</td><td>2 + 数据字（8 字节为 2，64 字节为 16，故 4–18）</td></tr>
+<tr><td>专用 Rx 缓冲</td><td>RXBC.RBSA</td><td>64</td><td>同上</td></tr>
+<tr><td>Tx 事件 FIFO</td><td>TXEFC.EFSA</td><td>32</td><td>2</td></tr>
+<tr><td>Tx 缓冲</td><td>TXBC.TBSA</td><td>32</td><td>2 + 数据字</td></tr>
+<tr><td>触发存储（TTCAN）</td><td>TMC.TMSA</td><td>64</td><td>2</td></tr>
+</tbody></table></div>
+<p>“每元素字数”是从图 23-17 的上限反推出来的：例如 Rx FIFO 64 个元素最多 1152 字，即每元素 18 字，等于 2 个头部字加 64 字节数据。数据域大小由 <code>RXESC</code>（F0DS、F1DS、RBDS）和 <code>TXESC</code> 选择，编码 0–7 依次对应 8、12、16、20、24、32、48、64 字节（D2 §2.3.9.6.33）。</p>
+<p>起始地址写的是字节偏移，但只有 bit15:2 有效，最低两位被忽略。控制器<strong>不检查</strong>区段是否重叠，也不检查是否超出实际 RAM（D3 §23.4.1）。<span class="ev ds">原厂手册</span>地址越界的访问会被当作地址错误：读的一方如果是 CAN 通道，通道立即进入 INIT；如果是 CPU，得到总线错误。这正是第一节第 3 种现象的典型原因：两个通道的区段画重了，或者某个区段超出了 32 KB。</p>
+<p>手册还要求两件事：配置之前先把消息 RAM 清零，避免读到未初始化字导致 ECC 错误或产生意外的过滤器；未使用的消息 RAM 不能挪作他用（D3 §23.4）。</p>
+
+<div class="worked-example">
+<h3>算例：给 CAN1 组的两个通道分配消息 RAM <span class="ev hyp">假想示例</span></h3>
+<p>CAN1 组用了通道 0（CANB，经典帧为主）和通道 2（ICAN，FD 64 字节）。假设需求如下：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>通道</th><th>区段</th><th>元素 × 字/元素</th><th>字数</th><th>字节偏移（起始）</th></tr></thead><tbody>
+<tr><td rowspan="5">CANB（通道 0）</td><td>11 位过滤器</td><td>16 × 1</td><td>16</td><td>0x0000</td></tr>
+<tr><td>29 位过滤器</td><td>4 × 2</td><td>8</td><td>0x0040</td></tr>
+<tr><td>Rx FIFO 0（8 字节）</td><td>16 × 4</td><td>64</td><td>0x0060</td></tr>
+<tr><td>Tx 事件 FIFO</td><td>8 × 2</td><td>16</td><td>0x0160</td></tr>
+<tr><td>Tx 缓冲（8 字节）</td><td>8 × 4</td><td>32</td><td>0x01A0</td></tr>
+<tr><td rowspan="3">ICAN（通道 2）</td><td>11 位过滤器</td><td>8 × 1</td><td>8</td><td>0x0220</td></tr>
+<tr><td>Rx FIFO 0（64 字节）</td><td>12 × 18</td><td>216</td><td>0x0240</td></tr>
+<tr><td>Tx 缓冲（64 字节）</td><td>6 × 18</td><td>108</td><td>0x05A0</td></tr>
+</tbody></table></div>
+<p>核对：CANB 合计 136 字，结束于 0x0220（= 136×4）；ICAN 从 0x0220 开始，合计 332 字，结束于 0x0750。两通道合计 468 字（1872 字节），远小于 32 KB，且没有重叠。每一行的“下一个起始 = 本起始 + 字数×4”，都可以手工复核。</p>
+<p>如果误把 ICAN 的 Rx 数据域设成 8 字节（F0DS=0），而对端发 64 字节帧，控制器只会存入前 8 字节，并在 IR 中标记相应事件。这类错误在“能收到帧”的表象下很难发现，所以要把 F0DS 与网络规范一起核对。</p>
+</div>
+
+<figure class="diagram inline-svg" role="img" aria-label="消息 RAM 分配示意条：CAN1 组 32KB 中前 1872 字节依次为 CANB 的过滤器、FIFO、事件 FIFO、Tx 缓冲和 ICAN 的过滤器、FIFO、Tx 缓冲，其余空闲">
+<svg viewBox="0 0 920 150" xmlns="http://www.w3.org/2000/svg">
+<g font-size="12" fill="#e2eaf2">
+<text x="20" y="28">CAN1 组消息 RAM 0x40550000 起（按字节偏移，前 0x0800 放大显示）</text>
+<rect x="20" y="45" width="16" height="50" fill="#2b6f8f"/><rect x="36" y="45" width="8" height="50" fill="#3a86a8"/>
+<rect x="44" y="45" width="64" height="50" fill="#1f5f74"/><rect x="108" y="45" width="16" height="50" fill="#3a86a8"/>
+<rect x="124" y="45" width="32" height="50" fill="#2b6f8f"/>
+<rect x="156" y="45" width="8" height="50" fill="#7a5c99"/><rect x="164" y="45" width="216" height="50" fill="#5d4a85"/>
+<rect x="380" y="45" width="108" height="50" fill="#7a5c99"/>
+<rect x="488" y="45" width="412" height="50" fill="#1a2433" stroke="#4d6a8a"/>
+<text x="90" y="115" text-anchor="middle">CANB 136 字</text>
+<text x="322" y="115" text-anchor="middle">ICAN 332 字</text>
+<text x="694" y="75" text-anchor="middle" fill="#aabbd0">空闲（不能挪作他用）</text>
+<text x="20" y="140" fill="#aabbd0">0x0000</text><text x="150" y="140" fill="#aabbd0">0x0220</text><text x="470" y="140" fill="#aabbd0">0x0750</text>
+</g>
+</svg>
+<figcaption>图 2：假想消息 RAM 分配（比例为每字 1 像素，仅示意）。<span class="ev hyp">假想示例</span></figcaption>
+</figure>
+
+<h3>5.2 接收过滤：默认值会“照单全收”</h3>
+<p>每个过滤器元素可以配置成三种匹配方式之一：一个 ID 范围、一个 ID 加位掩码，或者一两个专用 ID（D3 §23.1）。匹配后的去向也可以选择：存进 Rx FIFO 0、存进 Rx FIFO 1、存进某个专用 Rx 缓冲、标记为高优先级报文，或者直接拒收。过滤器按顺序比较，第一个匹配的元素生效。</p>
+<p>所有过滤器都不匹配的报文怎么处理，由全局过滤配置 <code>GFC</code> 决定（D2 §2.3.9.6.19）：<span class="ev ds">原厂手册</span></p>
+<ul>
+<li><code>ANFS</code>、<code>ANFE</code>（标准帧、扩展帧各一个）：00 存入 Rx FIFO 0，01 存入 Rx FIFO 1，10 或 11 拒收。</li>
+<li><code>RRFS</code>、<code>RRFE</code>：是否直接拒收远程帧。</li>
+</ul>
+<p>GFC 的复位值是 0。这意味着：如果只配了几个过滤器而忘了改 GFC，所有没匹配上的报文也会进 Rx FIFO 0。在车身总线这种报文很多的网络上，FIFO 0 会被无关报文迅速填满，真正需要的报文反而因为溢出而丢失。表面现象是“偶尔收不到某个 ID”，根本原因却在全局过滤。配置完过滤器后，应明确决定不匹配报文是接收还是拒收。</p>
+<p>29 位扩展 ID 还要先和 <code>XIDAM</code>（扩展 ID 与掩码）做“与”运算，再进入过滤。它的复位值是全 1，即不屏蔽任何位。</p>
+
+<h3>5.3 发送：专用缓冲、FIFO 与队列</h3>
+<p>Tx 缓冲区段可以拆成两部分（<code>TXBC</code>）：前 <code>NDTB</code> 个是专用发送缓冲，后 <code>TFQS</code> 个组成发送 FIFO 或发送队列，由 <code>TFQM</code> 选择。两者合计最多 32 个。<span class="ev ds">原厂手册</span></p>
+<ul>
+<li><strong>专用缓冲</strong>：一个缓冲固定放一个 ID，适合周期报文，“更新数据后再请求发送”。</li>
+<li><strong>FIFO 模式</strong>：按写入顺序发送。如果先写入的是低优先级（ID 数值大）的报文，它会挡住后面的高优先级报文，这叫“内部优先级反转”。</li>
+<li><strong>队列模式</strong>：每次都从队列中挑 ID 最小（优先级最高）的报文先发，避免了上面的问题。</li>
+</ul>
+<p>当多个专用缓冲和队列同时有待发报文时，控制器在它们之间也按 ID 优先级仲裁。AUTOSAR 的 CanIf/Can 通常要求“高优先级报文不会被本节点内部的低优先级报文阻塞”，所以如何把硬件对象映射到这些缓冲上，会影响网络级的时序分析。这部分映射由供应商驱动决定，需要按其手册核实。<span class="ev todo">待核实</span></p>
+<p>Tx 事件 FIFO 记录“哪一帧在什么时刻发出”，它不是发送缓冲。只在需要发送时间戳或发送确认顺序时使用，不用时元素数配成 0，省出消息 RAM。</p>
+
+<h2 id="timing">六、位时序：名义相位与数据相位</h2>
+<h3>6.1 一个位由多少个时间量子组成</h3>
+<p>位时间以时间量子 tq 计数，tq = (预分频 + 1) × mtq，mtq 是 clk_can 的一个周期。一个位依次分为：同步段（固定 1 tq）、采样点之前的段 TSEG1（在 M_CAN 里已合并了传播段和相位缓冲段 1）、采样点之后的段 TSEG2。采样点位置 = (1 + TSEG1) / (1 + TSEG1 + TSEG2)。同步跳转宽度 SJW 决定重同步时最多能调整多少 tq。</p>
+<p>寄存器里所有字段都是“写入值 + 1 = 实际值”（D2 §2.3.9.6.3、§2.3.9.6.7）：<span class="ev ds">原厂手册</span></p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>相位</th><th>寄存器</th><th>预分频</th><th>TSEG1</th><th>TSEG2</th><th>SJW</th></tr></thead><tbody>
+<tr><td>名义（仲裁）</td><td>NBTP</td><td>NBRP[24:16]：0–511 → ÷1–512</td><td>NTSEG1[15:8]：1–255 → 2–256 tq</td><td>NTSEG2[6:0]：1–127 → 2–128 tq</td><td>NSJW[31:25]：0–127 → 1–128 tq</td></tr>
+<tr><td>数据</td><td>DBTP</td><td>DBRP[20:16]：0–31 → ÷1–32</td><td>DTSEG1[12:8]：0–31 → 1–32 tq</td><td>DTSEG2[7:4]：0–15 → 1–16 tq</td><td>DSJW[3:0]：0–15 → 1–16 tq</td></tr>
+</tbody></table></div>
+<p>这两个寄存器都是“受保护写入”：只有在 <code>CCCR.INIT=1</code> 且 <code>CCCR.CCE=1</code> 时才能修改。</p>
+
+<figure class="diagram inline-svg" role="img" aria-label="一个 CAN 位的时间量子分段图：同步段 1 tq，TSEG1 若干 tq，采样点，TSEG2 若干 tq">
+<svg viewBox="0 0 920 140" xmlns="http://www.w3.org/2000/svg">
+<g font-size="12" fill="#e2eaf2">
+<rect x="40" y="40" width="20" height="40" fill="#7a5c99"/>
+<rect x="60" y="40" width="620" height="40" fill="#1f5f74"/>
+<rect x="680" y="40" width="160" height="40" fill="#2b6f8f"/>
+<text x="50" y="32" text-anchor="middle">Sync 1</text>
+<text x="370" y="65" text-anchor="middle">TSEG1 = NTSEG1+1（名义例：31 tq）</text>
+<text x="760" y="65" text-anchor="middle">TSEG2（8 tq）</text>
+<line x1="680" y1="25" x2="680" y2="100" stroke="#f2c18b" stroke-width="2"/>
+<text x="680" y="118" text-anchor="middle" fill="#f2c18b">采样点 80%</text>
+<text x="40" y="118">位起点</text><text x="840" y="118" text-anchor="end">下一位</text>
+</g>
+</svg>
+<figcaption>图 3：名义位的分段（以下方算例为例：1 + 31 + 8 = 40 tq）。<span class="ev hyp">假想示例</span></figcaption>
+</figure>
+
+<div class="worked-example">
+<h3>算例 1：先用手册的复位值验算公式</h3>
+<p>D2 第 57 页注明：NBTP 复位值 0x06000A03，在 8 MHz CAN 时钟下对应 500 kbit/s。拆开看：NSJW = 0x06000A03 &gt;&gt; 25 = 3；NBRP = 0；NTSEG1 = 0x0A = 10；NTSEG2 = 3。</p>
+<pre class="calc">tq   = (0+1) / 8 MHz           = 125 ns
+位长 = 1 + (10+1) + (3+1)       = 16 tq = 2.0 µs → 500 kbit/s  ✓
+采样点 = (1+11)/16               = 75 %
+SJW  = 3+1                       = 4 tq</pre>
+<p>公式和手册的说法对上了，说明“写入值 + 1”的理解是正确的。<span class="ev ds">原厂手册</span></p>
+</div>
+
+<div class="worked-example">
+<h3>算例 2：clk_can = 40 MHz，名义 500 kbit/s、采样点 80% <span class="ev hyp">假想示例</span></h3>
+<p>说明：本章算例取 clk_can = 40 MHz，是为了让每位的 mtq 数取整数、便于演示；课堂板 HB-1 在 <a href="c05.html">c05</a>、<a href="../minimum/s02.html">s02</a>、<a href="../bringup/b04.html">b04</a>、<a href="../bringup/b06.html">b06</a> 里采用的方案是 clk_can = 20 MHz。两者是独立的假想条件，都合法，换算方法相同。</p>
+<pre class="calc">每位 mtq 数 = 40 MHz / 500 kHz = 80
+选 NBRP=1（÷2）：tq = 50 ns，每位 40 tq
+采样点 80% → 采样点前 32 tq = Sync 1 + TSEG1 31  → NTSEG1 = 30
+采样点后 8 tq                              → NTSEG2 = 7
+SJW 取 8 tq（与 TSEG2 相同）               → NSJW   = 7
+NBTP = 7&lt;&lt;25 | 1&lt;&lt;16 | 30&lt;&lt;8 | 7 = 0x0E011E07</pre>
+<p>也可以选 NBRP=0（每位 80 tq）。tq 越细，采样点能设得越精确，SJW 的可选范围也越大。但同一网络中各节点的 tq 和采样点应按网络规范统一，不能只追求本节点的“好看”。</p>
+</div>
+
+<div class="worked-example">
+<h3>算例 3：同一时钟下，数据相位 2 Mbit/s、采样点 75% <span class="ev hyp">假想示例</span></h3>
+<pre class="calc">每位 mtq 数 = 40 MHz / 2 MHz = 20
+DBRP=0：tq = 25 ns，每位 20 tq
+采样点前 15 tq → DTSEG1 = 13；采样点后 5 tq → DTSEG2 = 4；DSJW = 4
+DBTP（TDC=1）= 1&lt;&lt;23 | 0&lt;&lt;16 | 13&lt;&lt;8 | 4&lt;&lt;4 | 4 = 0x00800D44</pre>
+<p>数据相位的 DTSEG1 最多只有 32 tq。所以 clk_can 太高、数据速率又太低时，可能“分不下”，只能加大 DBRP。反过来，D3 §23.3.1.3 举例：clk_can 为 20 MHz、最短位时间 4 tq 时，数据相位最高 5 Mbit/s。这说明 clk_can 也决定了数据相位速率的上限。</p>
+</div>
+<p>要启用 FD 收发，需要置 <code>CCCR.FDOE</code>；要在数据相位切换速率，还需要置 <code>CCCR.BRSE</code>。两者都只能在 INIT 和 CCE 同时为 1 时修改。FDOE=0 时，收到 FD 帧会被当作格式错误并回送错误帧（D3 §23.3.1.3）。</p>
+
+<h2 id="tdc">七、发送延迟补偿 TDC</h2>
+<p>节点发送时，会从自己的 RX 脚读回总线电平，检查每一位是否发对了。RX 上看到的电平相对 TX 有一段延迟：收发器内部的 TX→总线→RX 环路，加上板上走线。仲裁相位的位很长，这点延迟无关紧要。到了数据相位，位时间可能比这段延迟还短。D3 §23.3.1.4 说：如果延迟大于 TSEG1，就会检测到位错误；没有 TDC 时，数据相位的速率上限受发送延迟限制。<span class="ev ds">原厂手册</span></p>
+<p>TDC 的做法是：在每个 FD 帧中，从 FDF 位到 res 位的下降沿开始计时，到 RX 上看到这个下降沿为止，得到实测延迟（单位 mtq）。然后在“实测延迟 + TDCO”处设置一个第二采样点 SSP，专门用于发送方的位错误检查。实际值可以从 <code>PSR.TDCV</code> 读到。</p>
+<p>手册给出的边界条件（D3 第 325 页）：</p>
+<ul>
+<li>实测延迟 + TDCO 必须小于 6 个数据位时间；</li>
+<li>实测延迟 + TDCO 应 ≤ 127 mtq，超过则按 127 处理；</li>
+<li>TDCF 可设置一个最小 SSP 位置，用来过滤 FDF 位内的显性毛刺；它在 TDCF &gt; TDCO 时生效。</li>
+</ul>
+<div class="worked-example">
+<h3>算例 4：TDC 是否必要 <span class="ev hyp">假想示例</span></h3>
+<p>沿用算例 3：clk_can 40 MHz（mtq = 25 ns），数据相位 2 Mbit/s，采样点在第 15 tq（375 ns）。假设收发器环路加走线总延迟为 150 ns。</p>
+<pre class="calc">不开 TDC：延迟 150 ns &lt; TSEG1 = 14 tq × 25 ns = 350 ns → 可以工作，但余量不大
+数据提速到 5 Mbit/s：每位 8 tq = 200 ns；采样点 75% → TSEG1 = 5 tq = 125 ns
+            150 ns &gt; 125 ns → 不开 TDC 会报位错误
+
+开 TDC（5 Mbit/s）：
+  实测延迟 ≈ 150/25 = 6 mtq
+  TDCO 取数据采样点位置 = (DBRP+1)×(1+DTSEG1+1) = 1×6 = 6 mtq
+  SSP = 6 + 6 = 12 mtq；6 个数据位 = 48 mtq → 12 &lt; 48 ✓；12 ≤ 127 ✓
+  TDCR = TDCO&lt;&lt;8 = 0x00000600（TDCF=0，不启用过滤窗）</pre>
+<p>TDCO 常取“数据采样点在位内的 mtq 位置”，让 SSP 落在回读位的相同相对位置。它的单位是 mtq 而不是 tq，所以 DBRP 不为 0 时要乘上 (DBRP+1)。DBRP 越大，SSP 的量化越粗，所以开 TDC 时数据相位通常倾向于用较小的预分频。实际取值以所用收发器手册给出的环路延迟和网络规范为准。</p>
+</div>
+
+<h2 id="states">八、工作状态、错误与低功耗</h2>
+<h3>8.1 INIT 是一切的起点</h3>
+<p><code>CCCR.INIT</code> 复位后为 1（D2 第 55 页，CCCR 默认值 0x1）。除了软件置位外，还有两种情况会由硬件自动置 1：消息 RAM 中检测到不可纠正的位错误；通道进入总线关闭（Bus Off）。INIT=1 期间，与总线之间的收发停止，TX 输出保持隐性（高），错误计数器不变（D3 §23.3.1.1）。</p>
+<p>Bus Off 之后，软件清 INIT，控制器需要在总线上观察到 128 次“11 个连续隐性位”才能重新参与通信，这是 ISO 11898-1 的规定。驱动里的“总线关闭恢复”策略（立即恢复还是延时恢复、恢复几次）属于上层，不在芯片手册中。</p>
+<p>错误状态由两个计数器决定，这同样是 ISO 11898-1 的通用规则：发送错误计数 TEC 或接收错误计数 REC 超过 127 时，节点进入“错误被动”，此后只能发送隐性的被动错误标志，<code>PSR.EP</code> 置位；TEC 超过 255 时进入 Bus Off，<code>PSR.BO</code> 置位，控制器自动置 INIT。计数器的当前值在 <code>ECR</code> 中。排查时先读这三个量：计数器在涨的是 TEC 还是 REC，状态停在哪一级，最后一次错误码 LEC 是什么。这样就能大致判断问题出在“我发不出去”（TEC 涨，常见 ACK 错误、位错误）还是“我收不好”（REC 涨，常见格式错误、CRC 错误）。</p>
+<h3>8.2 受限模式、监听与测试</h3>
+<ul>
+<li><strong>受限操作模式（ASM）</strong>：能接收、能应答，但不主动发送数据帧和错误帧。适合在自动波特率探测时避免干扰网络。</li>
+<li><strong>总线监听模式（MON）</strong>：只听不应答，适合抓包。</li>
+<li><strong>测试模式</strong>：置 <code>CCCR.TEST</code> 后，可以通过 <code>TEST.TX</code> 让 TX 脚输出采样点信号、固定显性或固定隐性，并通过 <code>TEST.RX</code> 读回 RX 脚电平。外部回环（LBCK）用于自检。手册强调测试模式只用于生产测试或自检，不能在应用中使用（D3 §23.3.1.9）。</li>
+</ul>
+<p>“TX 输出采样点”是检查位时序的好办法：在示波器上同时看 TX 脚和总线，就能直接看到采样点在位内的位置，验证算例 2、3 的设定。这一步需要在实验台上、断开真实网络后进行。<span class="ev todo">待核实</span>（需要授权的板级操作）</p>
+<h3>8.3 低功耗与唤醒</h3>
+<p>CAN 控制器在 DeepSleep 下不工作，但寄存器和消息 RAM 内容保持；Hibernate 下两者都不保持。要关某个通道的时钟，应使用组级的 <code>CANFDx_CTL.STOP_REQ</code>，等待 <code>STATUS.STOP_ACK</code>，而不是用 M_CAN 内部的 CSR/CSA 位（D3 §23.3.1.8）。整组都停下来以后，才能用 <code>MRAM_OFF</code> 关闭消息 RAM 以节省功耗；重新打开后要等一段上电时间（D2 第 37 页）。<span class="ev ds">原厂手册</span></p>
+<p>因此，“CAN 唤醒”在这颗芯片上实际由收发器或 SBC 完成：收发器检测到总线唤醒模式后，拉低它的 RXD 或中断输出，MCU 通过 GPIO 中断（DeepSleep 可用）被叫醒，再重新启动 CAN 通道。</p>
+<h3>8.4 消息 RAM 的 ECC</h3>
+<p>消息 RAM 带 ECC。可纠正错误会报给故障结构；不可纠正错误除了报给故障结构外，还会让读取它的 CAN 通道立即进入 INIT（并产生 BEU 中断），或者让读取它的 CPU 得到总线错误（D3 §23.4.8）。手册还提供了 ECC 错误注入功能，供安全机制自检使用。具体如何与故障结构和 HardFault 处理衔接，见 <a href="c07.html#exceptions">c07 第六节</a>。</p>
+
+<h2 id="regs">九、寄存器入口</h2>
+<p>以下地址以 CAN0 通道 0 为例。通道 y 加 0x200×y；CAN1 把 0x4052xxxx 换成 0x4054xxxx。只做只读讲解。<span class="ev ds">原厂手册</span></p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>寄存器</th><th>地址</th><th>关键位域</th><th>访问</th><th>要点</th></tr></thead><tbody>
+<tr><td>CANFD0_CH0_CCCR</td><td>0x40520018</td><td>INIT[0]、CCE[1]、ASM[2]、MON[5]、TEST[7]、FDOE[8]、BRSE[9]、PXHD[12]</td><td>RW，复位 0x1</td><td>只有 INIT=1 且 CCE=1 时，受保护的寄存器才能写入</td></tr>
+<tr><td>CANFD0_CH0_NBTP</td><td>0x4052001C</td><td>NSJW、NBRP、NTSEG1、NTSEG2</td><td>受保护写入，复位 0x06000A03</td><td>全部“写入值 + 1”</td></tr>
+<tr><td>CANFD0_CH0_DBTP</td><td>0x4052000C</td><td>TDC[23]、DBRP、DTSEG1、DTSEG2、DSJW</td><td>受保护写入，复位 0xA33</td><td>同上</td></tr>
+<tr><td>CANFD0_CH0_TDCR</td><td>0x40520048</td><td>TDCO[14:8]、TDCF[6:0]</td><td>受保护写入</td><td>单位 mtq</td></tr>
+<tr><td>CANFD0_CH0_PSR</td><td>0x40520044</td><td>LEC、ACT、EP、EW、BO、DLEC、TDCV[22:16] 等</td><td>读；部分位读后清零</td><td>读这个寄存器本身会清掉部分错误码，调试器自动刷新也会</td></tr>
+<tr><td>CANFD0_CH0_ECR</td><td>0x40520040</td><td>TEC、REC、RP、CEL</td><td>读</td><td>发送/接收错误计数</td></tr>
+<tr><td>CANFD0_CH0_IR / IE / ILS / ILE</td><td>0x40520050 / 54 / 58 / 5C</td><td>各事件标志、使能、线选择、两条线使能</td><td>IR 写 1 清</td><td>复位后全部事件走 int0</td></tr>
+<tr><td>SIDFC / XIDFC / RXF0C / RXF1C / RXBC / TXBC / RXESC / TXESC</td><td>0x40520084 起</td><td>各区段起始地址、元素数、数据域大小</td><td>受保护写入</td><td>起始地址只用 bit15:2</td></tr>
+<tr><td>CANFD0_CTL</td><td>0x40521000</td><td>STOP_REQ[3:0]（每通道一位）、MRAM_OFF[31]</td><td>RW</td><td>组级时钟停止与消息 RAM 电源</td></tr>
+<tr><td>CANFD0_INTR0_CAUSE / INTR1_CAUSE</td><td>见 D2 第 26 页列表</td><td>各通道的中断原因</td><td>读</td><td>用于合并中断的分发</td></tr>
+</tbody></table></div>
+<div class="warnbox"><strong>调试器陷阱：</strong>PSR 中的 LEC、DLEC 以及若干 FD 标志属于“读后清零”或“读后置位”类型（D2 第 65 页标注为 Set on Read / Reset on Read）。调试器的寄存器窗口每次刷新都会读一次，可能把你想看的错误码“看没了”。排错时最好让软件在错误中断中读一次 PSR 并保存，而不是靠窗口观察。</div>
+
+<h2 id="hb1">十、课堂板：三路 CAN 三种接法</h2>
+<div class="board-card">
+<h3>HB-1 的 CAN 相关连接 <span class="ev board">假想板卡</span></h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>通道</th><th>引脚（64-LQFP）</th><th>外部器件</th><th>模式控制</th><th>系统中断（线 0/线 1）</th></tr></thead><tbody>
+<tr><td>CANA = CAN0_0</td><td>P8.0 TX（21）、P8.1 RX（22），TX 串小电阻</td><td>SBC 内置收发器 → 车身总线 A</td><td>经 SCB4 SPI（片选 0）写 SBC 寄存器</td><td>57 / 61</td></tr>
+<tr><td>CANB = CAN1_0</td><td>P14.0 TX（38）、P14.1 RX（39）</td><td>独立收发器 → 总线 B</td><td>P5.1（8）驱动 STB</td><td>65 / 69</td></tr>
+<tr><td>ICAN = CAN1_2</td><td>P18.6 TX（46，串 33 Ω）、P18.7 RX（47）</td><td>二输入与门 + 两只 1 kΩ，连协处理器 A</td><td>无</td><td>67 / 71</td></tr>
+</tbody></table></div>
+</div>
+
+<figure class="diagram inline-svg" role="img" aria-label="课堂板三路 CAN 拓扑：CANA 经 SBC 收发器到总线 A，CANB 经独立收发器到总线 B 并由 P5.1 控制待机，ICAN 两个 TX 进入与门、输出经 1k 电阻回到两边 RX">
+<svg viewBox="0 0 920 330" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="b8" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#70d5d0"/></marker></defs>
+<g font-size="12" fill="#e2eaf2">
+<rect x="20" y="20" width="200" height="290" rx="10" fill="#16304a" stroke="#70d5d0"/>
+<text x="120" y="44" text-anchor="middle" font-weight="bold" font-size="13">CYT2BL3CAS</text>
+<text x="120" y="80" text-anchor="middle">CAN0_0 P8.0/P8.1</text>
+<text x="120" y="100" text-anchor="middle" fill="#aabbd0">SCB4 SPI CS0</text>
+<text x="120" y="160" text-anchor="middle">CAN1_0 P14.0/P14.1</text>
+<text x="120" y="180" text-anchor="middle" fill="#aabbd0">P5.1 → STB</text>
+<text x="120" y="250" text-anchor="middle">CAN1_2 P18.6 TX</text>
+<text x="120" y="270" text-anchor="middle">CAN1_2 P18.7 RX</text>
+<rect x="320" y="60" width="160" height="60" rx="8" fill="#1a2d45" stroke="#b5c5ea"/>
+<text x="400" y="86" text-anchor="middle">SBC（内置收发器）</text>
+<text x="400" y="106" text-anchor="middle" fill="#aabbd0">模式经 SPI 设置</text>
+<rect x="320" y="140" width="160" height="60" rx="8" fill="#1a2d45" stroke="#b5c5ea"/>
+<text x="400" y="166" text-anchor="middle">独立 CAN 收发器</text>
+<text x="400" y="186" text-anchor="middle" fill="#aabbd0">STB 高/低选模式</text>
+<rect x="330" y="225" width="80" height="60" rx="8" fill="#1a2d45" stroke="#f2c18b"/>
+<text x="370" y="252" text-anchor="middle">与门</text>
+<text x="370" y="272" text-anchor="middle" fill="#aabbd0">Y=A·B</text>
+<rect x="560" y="225" width="150" height="60" rx="8" fill="#13243a" stroke="#4d6a8a"/>
+<text x="635" y="252" text-anchor="middle">协处理器 A</text>
+<text x="635" y="272" text-anchor="middle" fill="#aabbd0">CAN 控制器</text>
+<text x="600" y="92">总线 A（CAN_H/CAN_L）</text>
+<text x="600" y="172">总线 B（CAN_H/CAN_L）</text>
+<text x="460" y="318" fill="#aabbd0">与门输出经 1 kΩ 分别回到两侧 RX</text>
+</g>
+<g stroke="#70d5d0" stroke-width="1.6" fill="none" marker-end="url(#b8)">
+<path d="M220,85 L320,85"/><path d="M220,165 L320,165"/>
+<path d="M480,90 L590,90"/><path d="M480,170 L590,170"/>
+<path d="M220,245 L330,245"/><path d="M560,262 L410,262"/>
+<path d="M410,240 L470,240 L470,300 L230,300 L230,272"/>
+<path d="M470,300 L740,300 L740,262 L710,262"/>
+</g>
+</svg>
+<figcaption>图 4：课堂板三路 CAN 的拓扑（简化图）。<span class="ev board">假想板卡</span>，据原理图改写，元件值保留，型号与身份信息已去除。</figcaption>
+</figure>
+
+<h3>10.1 CANA：收发器藏在 SBC 里</h3>
+<p>CAN0_0 在 64-LQFP 上有两组可选引脚：P2.0/P2.1 和 P8.0/P8.1。HB-1 选了 P8 组，原因在原理图上一眼就能看出来：P2.0 是调试口的 TRSTN，P2.1 是 SBC 的中断输入。这是“同一外设功能多组引脚可选”的典型用法，引脚表要和原理图一起看。<span class="ev ds">原厂手册</span><span class="ev board">假想板卡</span></p>
+<p>SBC 内置收发器的模式（正常、仅接收、待机、休眠）通过 SPI 设置，SBC 同时负责总线唤醒检测和 MCU 的复位与供电。所以对 CANA 来说，“发不出去”的检查顺序是：SBC 是否已处于允许收发的模式 → MCU 控制器是否已离开 INIT → 位时序是否与网络一致 → 总线上是否有其他节点应答。SBC 的模式寄存器和上电默认状态以该 SBC 的手册为准。<span class="ev todo">待核实</span></p>
+<h3>10.2 CANB：STB 默认电平决定上电后是否“哑”</h3>
+<p>独立收发器常见两个模式：正常模式和待机模式。待机时只保留唤醒检测，不发送。MCU 复位期间以及 Port 初始化之前，P5.1 处于高阻状态。此时收发器处于哪种模式，取决于它的 STB 脚是否有内部上拉或下拉。很多收发器在 STB 内部上拉到“待机”，这样 MCU 未初始化时总线是安静的。这是安全的默认值，但也意味着软件<strong>必须</strong>主动把 STB 拉到正常模式，否则 CANB 一直“发不出去”。这就是第一节第 1 种现象最常见的原因。具体极性和内部上下拉以收发器手册为准。<span class="ev todo">待核实</span></p>
+<p>CANB 的唤醒路径：收发器在待机时检测到总线唤醒，会把 RXD 拉低。P14.1 是 GPIO 端口 14，端口中断为系统中断 35 号（21+14），D1 Table 18 标为 DeepSleep 可用。所以可以把 P14.1 的下降沿配置成唤醒源；唤醒后先切回 CAN 功能，再按收发器手册的顺序切换模式。<span class="ev ds">原厂手册</span></p>
+<h3>10.3 ICAN：用一个与门“模拟”一条总线</h3>
+<p>CAN 的物理层本质是“线与”：任一节点发显性（逻辑 0），总线就是显性；所有节点都发隐性（逻辑 1），总线才是隐性。每个节点都从总线上读回电平，用于仲裁和位错误检查。</p>
+<p>板内两颗芯片之间，不需要差分信号的抗干扰能力，于是 HB-1 用一个二输入与门实现了这个逻辑：Y = TX_MCU · TX_A；Y 经两只 1 kΩ 电阻分别送到两边的 RX。任一方发 0，Y 就为 0，两边都读到 0；两边都发 1，Y 才为 1。仲裁、应答、错误帧都能正常工作。<span class="ev board">假想板卡</span></p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>方面</th><th>优点</th><th>代价与风险</th></tr></thead><tbody>
+<tr><td>成本与面积</td><td>省掉两个收发器和终端电阻</td><td>只适合同一块板、共地、同电源域的芯片</td></tr>
+<tr><td>延迟</td><td>环路延迟只有门延迟加 RC，远小于收发器环路，数据相位可以更快，TDC 也更好配</td><td>1 kΩ 与 RX 输入电容构成 RC，速率很高时边沿变缓，需要核算</td></tr>
+<tr><td>上电与掉电</td><td>—</td><td>一方掉电或处于复位时，其 TX 若被拉低（或经输入保护钳位），Y 恒为 0，总线“卡死”在显性，另一方会进入错误被动乃至 Bus Off</td></tr>
+<tr><td>诊断与唤醒</td><td>—</td><td>没有收发器的唤醒检测、显性超时保护和故障诊断；需要由协议或握手线补足</td></tr>
+<tr><td>调试</td><td>可以直接用逻辑分析仪看 TX、Y、RX 三个点</td><td>普通 CAN 分析仪接不上（没有 CAN_H/CAN_L）</td></tr>
+</tbody></table></div>
+<p>第一节第 2 种现象“提速后报位错误”，在这条总线上通常不是门延迟的问题，而是 RC 使边沿变缓，或者两边的采样点与 SJW 不匹配。先用 TX 输出采样点的测试模式确认采样位置，再在 Y 点和 RX 点分别测边沿。至于“一方复位时总线卡死”，可以在 ICAN 的 Bus Off 处理里加上“等待对方握手线就绪再恢复”的条件，HB-1 上有一对握手线可用。</p>
+
+<h3>10.4 从原理图到配置：逐路核对清单</h3>
+<p>三路 CAN 各需要核对一遍下面的七项。每一项都写明证据来源；任何一项缺少证据，就不能说这一路“已配好”。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>#</th><th>核对项</th><th>CANA</th><th>CANB</th><th>ICAN</th></tr></thead><tbody>
+<tr><td>1</td><td>引脚与复用（ACT#9 列）</td><td>P8.0/P8.1</td><td>P14.0/P14.1</td><td>P18.6/P18.7</td></tr>
+<tr><td>2</td><td>物理组/通道与逻辑控制器编号</td><td>CAN0 通道 0</td><td>CAN1 通道 0</td><td>CAN1 通道 2</td></tr>
+<tr><td>3</td><td>clk_can 来源与频率；CLK_SYS ≥ clk_can</td><td colspan="3">在 Mcu/时钟配置中逐通道确认（c05）</td></tr>
+<tr><td>4</td><td>位时序与 TDC</td><td>按总线 A 的网络规范</td><td>按总线 B 的网络规范</td><td>两端自行约定；环路延迟极小</td></tr>
+<tr><td>5</td><td>消息 RAM 区段</td><td>CAN0 组内单独规划</td><td colspan="2">与同组的另一通道共同规划，不得重叠</td></tr>
+<tr><td>6</td><td>收发器模式控制</td><td>SBC 寄存器（SPI）</td><td>P5.1 → STB</td><td>无</td></tr>
+<tr><td>7</td><td>中断线与 CPU 归属</td><td>57/61</td><td>65/69</td><td>67/71</td></tr>
+</tbody></table></div>
+<p>第 3、5 两项最容易“看起来没问题”：时钟只要差一点，单节点自测仍能收发自己的帧（回环），一接入真实网络就出错；消息 RAM 重叠时，两路单独测试也都正常，只有同时满负荷运行才暴露出来。所以这两项的验证要放在“多路同时工作、接入真实对端”的条件下进行。</p>
+
+<h2 id="autosar">十一、AUTOSAR 关联</h2>
+<p>从芯片往上，CAN 通信在 AUTOSAR 里大致是：<strong>Can</strong>（控制器驱动，属 MCAL）→ <strong>CanIf</strong>（接口层，屏蔽控制器差异）→ <strong>PduR</strong> → <strong>Com</strong> 或诊断、网络管理模块；收发器由 <strong>CanTrcv</strong> 驱动，网络状态由 <strong>CanSM</strong> 管理。完整分层见 <a href="../autosar/a03.html">a03 CAN 通信栈</a>，收发器与网络状态见 <a href="../autosar/a11.html">a11</a>，配置步骤见 <a href="../bringup/b06.html">b06</a>。</p>
+<h3>11.1 Can 驱动里与本章对应的配置</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>本章的硬件概念</th><th>Can 配置中的对应（标准参数名，已对照 R22-11 Can SWS 第 10 章）</th><th>说明</th></tr></thead><tbody>
+<tr><td>组、通道</td><td>CanController（CanControllerId 等）+ 供应商扩展的“物理组/通道”选择</td><td>逻辑编号与物理通道的对应是供应商扩展，最容易配错</td></tr>
+<tr><td>名义位时序</td><td>CanControllerBaudrateConfig：CanControllerBaudRate、CanControllerPropSeg、CanControllerSeg1、CanControllerSeg2、CanControllerSyncJumpWidth</td><td>标准把传播段单独列出；生成器会把 PropSeg+Seg1 合成 NTSEG1</td></tr>
+<tr><td>数据相位与 TDC</td><td>CanControllerFdBaudrateConfig：CanControllerFdBaudRate、CanControllerTxBitRateSwitch、CanControllerSspOffset 等</td><td>CanControllerSspOffset 是发送延迟补偿的二次采样点偏移，单位是最小时间份额（mtq = 1/clk_can），配置了它才启用补偿，不配置则关闭（ECUC_Can_00494，取值 0..127，规范注明 CAN FD 规范建议范围 0..63）</td></tr>
+<tr><td>clk_can</td><td>CanCpuClockRef → Mcu 的时钟参考点</td><td>Can 不配时钟，只引用 Mcu 给出的频率；频率不一致时生成器算出的分频就会错</td></tr>
+<tr><td>消息 RAM 区段</td><td>CanHardwareObject（CanObjectType、CanHandleType、CanHwObjectCount、CanIdType、过滤器）</td><td>硬件对象如何映射到专用缓冲、FIFO 或队列，以及 RAM 怎样排布，由供应商生成器决定</td></tr>
+<tr><td>中断/轮询</td><td>CanRxProcessing、CanTxProcessing、CanBusoffProcessing、CanWakeupProcessing</td><td>轮询时由 Can_MainFunction_Read/Write/BusOff 周期处理；中断时还要在 OS 中配置对应的 ISR（c07）</td></tr>
+</tbody></table></div>
+<p class="source">上表参数名已逐个对照 R22-11 Can SWS 第 10 章核对（其中 CanControllerSspOffset 为本次校订时按原文改正的名称）；控制器与硬件对象怎样映射到消息 RAM 属供应商扩展，仍以所用供应商手册为准。CanIf、CanTrcv、CanSM 的参数见 <a href="../autosar/a03.html">a03</a>、<a href="../autosar/a11.html">a11</a>。</p>
+<h3>11.2 收发器驱动的两种形态</h3>
+<p>HB-1 的两路外部总线正好对应两种常见的 CanTrcv 实现：</p>
+<ul>
+<li><strong>CANB 这类独立收发器</strong>：模式切换就是改几根 GPIO（STB、EN）的电平，所以 CanTrcv 驱动通过 Dio 访问这些引脚。</li>
+<li><strong>CANA 这类 SBC 内置收发器</strong>：模式切换要通过 SPI 写 SBC 寄存器，所以 CanTrcv 驱动通过 Spi 发送序列，还要与 SBC 的看门狗、电源管理驱动协调，共用同一条 SPI 总线和同一颗芯片。</li>
+</ul>
+<p>ICAN 没有收发器，配置里也就没有对应的 CanTrcv 通道。CanSM 对这类控制器的处理要单独确认，例如是否允许没有收发器的网络存在。这同样属于供应商和项目层面的决定。<span class="ev todo">待核实</span></p>
+<h3>11.3 真实项目里常见的坑</h3>
+<ul>
+<li>Mcu 中给 CAN 的时钟参考点频率与实际分频输出不一致，Can 生成器算出的位时序整体偏移。</li>
+<li>CanController 的逻辑编号与物理组/通道对应错误，导致“配的是 CANB，动的却是 ICAN”。</li>
+<li>收发器驱动初始化晚于 Can 控制器启动，前几帧发送失败，计入错误计数。</li>
+<li>把 CAN 中断放在了与高频中断相同的 CPU 中断线上，接收 FIFO 偶发溢出（见 c07 算例 3）。</li>
+</ul>
+
+<h2 id="lab">十二、交互练习：位时序计算器</h2>
+<div class="lab" id="can-lab" hidden>
+<p style="margin-top:4px">输入一组<span class="ev hyp">假想</span>条件，计算器按 D2 的字段范围搜索合法的预分频与分段，给出寄存器值，并检查 TDC 的边界条件。结果只用于练习，不能直接作为产品配置。</p>
+<div class="lab-row">
+<label for="c8-f">clk_can (MHz)</label><input id="c8-f" type="number" min="1" max="100" step="1" value="40" style="width:5em">
+<label for="c8-nb">名义 (kbit/s)</label><input id="c8-nb" type="number" min="10" max="1000" value="500" style="width:6em">
+<label for="c8-nsp">名义采样点 %</label><input id="c8-nsp" type="number" min="50" max="95" value="80" style="width:4.5em">
+</div>
+<div class="lab-row">
+<label for="c8-db">数据 (kbit/s，0 表示不用 FD 提速)</label><input id="c8-db" type="number" min="0" max="8000" value="2000" style="width:6em">
+<label for="c8-dsp">数据采样点 %</label><input id="c8-dsp" type="number" min="50" max="95" value="75" style="width:4.5em">
+<label for="c8-dl">TX→RX 环路延迟 (ns)</label><input id="c8-dl" type="number" min="0" max="1000" value="150" style="width:5em">
+<button type="button" id="c8-go">计算</button>
+</div>
+<output id="c8-out" aria-live="polite"></output>
+</div>
+<noscript><p>脚本关闭时请按第六、七节的算例手算：每位 mtq 数 = clk_can ÷ 速率；选预分频使每位 tq 数为整数且落在字段范围内；采样点前 tq 数 = 1 + TSEG1；TDC 的 SSP = 延迟 mtq + TDCO，需小于 6 个数据位且 ≤127 mtq。</p></noscript>
+
+<h2 id="debug">十三、排障：症状 → 证据 → 下一步</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>症状</th><th>先看的证据</th><th>下一步</th></tr></thead><tbody>
+<tr><td>发送一直重发，TX 脚有波形，总线上没有差分</td><td>收发器模式（STB 电平或 SBC 模式寄存器）</td><td>CANB 查 P5.1 是否已驱动到正常模式；CANA 查 SBC 是否已进入正常模式</td></tr>
+<tr><td>TX 脚完全没有波形</td><td>CCCR.INIT；引脚的 HSIOM 是否为 CAN 功能；clk_can 是否在运行</td><td>INIT=1 时 TX 保持隐性；对照 D1 复用表确认 ACT#9 列</td></tr>
+<tr><td>总线上有帧，但没有应答（ACK 错误）</td><td>PSR.LEC；网络上是否有其他在线节点；位时序是否一致</td><td>只有一个节点时必然没有 ACK；用 TX 输出采样点检查位时序</td></tr>
+<tr><td>提高数据速率后出现位错误</td><td>PSR.DLEC；PSR.TDCV；DBTP.TDC</td><td>按第七节检查是否需要 TDC，TDCO 的单位是否为 mtq</td></tr>
+<tr><td>通道突然进入 INIT，同时故障结构有记录</td><td>故障结构中的地址和主机编号；各区段起止地址</td><td>区段重叠或越界；配置前是否清零了消息 RAM</td></tr>
+<tr><td>收到帧但数据被截断</td><td>RXESC/TXESC 的数据域设置</td><td>与网络上最大的 DLC 对齐</td></tr>
+<tr><td>接收 FIFO 偶发丢帧</td><td>RXF0S 的满/丢失标志；中断时延</td><td>加大 FIFO 或调整 CAN 中断的 CPU 中断线和优先级</td></tr>
+<tr><td>ICAN 一方复位后另一方 Bus Off</td><td>与门输出 Y 的电平</td><td>对方掉电或复位时 TX 被拉低；恢复前先确认对方就绪</td></tr>
+<tr><td>调试器里看到的错误码“一闪而过”</td><td>PSR 的读后清零属性</td><td>由软件在错误中断中读取并保存</td></tr>
+</tbody></table></div>
+
+<h2 id="quiz">十四、自测</h2>
+<div class="quiz">
+<details><summary>1. 64-LQFP 上 CAN1 有 2 路，是哪两个通道？</summary><p>CAN1_0（P14.0/P14.1）和 CAN1_2（P18.6/P18.7），不是通道 0 和 1。</p></details>
+<details><summary>2. NBTP 写 0x06000A03，clk_can 为 8 MHz，速率和采样点各是多少？</summary><p>tq = 125 ns，位长 1+11+4 = 16 tq = 2 µs，即 500 kbit/s；采样点 12/16 = 75%。</p></details>
+<details><summary>3. 两个通道的消息 RAM 区段重叠了，控制器会报配置错误吗？</summary><p>不会。控制器不检查重叠，只会在运行中出现数据被覆盖、ECC 或地址错误。必须自己画地图核对。</p></details>
+<details><summary>4. 为什么 DeepSleep 时 CAN 唤醒要靠收发器或 SBC？</summary><p>CAN 控制器在 DeepSleep 下不工作，只保持内容。唤醒检测在收发器里，收发器通过 RXD 或中断输出拉低一个 GPIO，由 DeepSleep 可用的 GPIO 中断唤醒 MCU。</p></details>
+<details><summary>5. TDCO 为什么常取“数据采样点在位内的 mtq 位置”？</summary><p>SSP = 实测延迟 + TDCO。这样 SSP 落在回读位的相同相对位置，相当于对延迟后的位按正常采样点检查。注意单位是 mtq，DBRP 不为 0 时要乘 (DBRP+1)。</p></details>
+<details><summary>6. 用与门连两个 CAN 控制器，为什么能仲裁？</summary><p>与门实现了“线与”：任一方发 0，输出就是 0；两方都发 1，输出才是 1。两边都从输出读回电平，因此仲裁、应答和错误检测都能工作。</p></details>
+</div>
+
+<h2 id="sources">十五、来源与边界</h2>
+<p class="source"><span class="ev ds">原厂手册</span>Infineon CYT2BL Datasheet 002-28876 Rev. *J：Table 1（第 8 页）、§3.3.6（第 18 页）、Table 12（第 24 页）、第 135 页 MRAM 大小、引脚表（第 36 页）、多路复用表（第 53–68 页）、Table 18（第 72 页）、Table 40（第 175 页）。Body Entry Architecture TRM 002-19314 Rev. *J：第 23 章（第 319–395 页），重点 §23.1–23.3.1.9、§23.4、图 23-17。TVII-B-E-4M Registers TRM 002-29852 Rev. *E：§2.3.1 CANFD_CTL（第 37 页）、§2.3.9.6.3 DBTP（第 52 页）、§2.3.9.6.6 CCCR（第 55 页）、§2.3.9.6.7 NBTP（第 57 页）、PSR/TDCR（第 65–66 页）、RXESC（第 91 页）。Bus Off 恢复条件引自 ISO 11898-1 的通用规定。</p>
+<p class="source"><span class="ev board">假想板卡</span>HB-1 的 CAN 连接据一份原理图改写，元件值保留，外围器件型号与身份信息已删除。<span class="ev hyp">假想示例</span>clk_can、速率、采样点、环路延迟、消息 RAM 分配。<span class="ev todo">待核实</span>供应商 Can 驱动对硬件对象的消息 RAM 映射、收发器 STB 极性与内部上下拉、SBC 模式寄存器、与门方案的 RC 边沿裕量，以及所有板级测量。</p>
+<div class="pager"><a href="c07.html">← 中断与异常</a><a class="nx" href="c09.html">SCB：UART / SPI / I²C →</a></div>
+<section class="v4-reg-card" id="v4-reg-c08">
+  <h3><span class="v4-badge">工位速查卡</span> CAN FD (M_TTCAN) 高频寄存器 <span class="ev ds">原厂手册</span></h3>
+  <p class="v4-lead">上板排障时无需临时翻千页 Registers TRM：先按这张速查卡核对 4 个核心寄存器与第一取证动作。</p>
+  <div class="table-wrap"><table class="regtbl">
+    <thead><tr><th>寄存器</th><th>基址 / 偏移</th><th>关键位域</th><th>正常预期与含义</th><th>异常排障第一动作</th></tr></thead>
+    <tbody>
+<tr><td><code>CANFDx_CHy_CCCR</code></td><td><code>CANFD 基址+0x18</code></td><td>INIT[0] / CCE[1] / FDOE[8] / BRSE[9] / DAR[6]</td><td>配波特率须先置 INIT=1 且 CCE=1；收发时清零</td><td>发不出帧先查 INIT 是否未清或因 BusOff 自动置 1</td></tr>
+<tr><td><code>CANFDx_CHy_NBTP / DBTP</code></td><td><code>CANFD 基址+0x1C/+0x0C</code></td><td>NBRP / NTSEG1 / NTSEG2 / NSJW / TDC[23]</td><td>决定仲裁段与数据段采样点（建议 75%–80%）</td><td>高速 2–5 Mbps 报错帧检查 DBTP.TDC 与 TDCR</td></tr>
+<tr><td><code>CANFDx_CHy_PSR</code></td><td><code>CANFD 基址+0x44</code></td><td>LEC[2:0] / DLEC[10:8] / EP[5] / EW[6] / BO[7]</td><td>BO=1 即 Bus-Off；LEC/DLEC 指出具体错误类型</td><td>先看 LEC=3(ACK错) 还是 5(位0错) 一秒分硬件/软件</td></tr>
+<tr><td><code>CANFDx_CHy_ECR</code></td><td><code>CANFD 基址+0x40</code></td><td>TEC[7:0] / REC[14:8] / RP[15]</td><td>发送/接收错误计数器（TEC≥256 进 Bus-Off）</td><td>观察 TEC 是否 8→16→…→256 单调飙升</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+</main></div></body></html>

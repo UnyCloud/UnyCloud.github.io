@@ -1,0 +1,465 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="驱动、接口层和外部收发器如何配合？"><title>a12 LIN 和其他芯片支持的车载通信 | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="deep.css"><script src="a12.js" defer></script><link rel="stylesheet" href="../shared/v3-stage.css"><script src="../shared/v3-stage.js" defer></script><script src="wave3d-v3.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script></head>
+<body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录"><header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ AUTOSAR 专题</a><a class="home" href="../index.html">⌂ 全书总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell"><aside id="sidebar" aria-label="AUTOSAR 与芯片专题"><div class="vol-h">AUTOSAR 与芯片 · 16 章</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li><li><a href="a00.html"><span class="no">a00</span><span>AUTOSAR 是什么</span></a></li><li><a href="a01.html"><span class="no">a01</span><span>配置与初始化</span></a></li><li><a href="a02.html"><span class="no">a02</span><span>时钟与引脚</span></a></li><li><a href="a03.html"><span class="no">a03</span><span>CAN 通信栈</span></a></li><li><a href="a04.html"><span class="no">a04</span><span>定时、PWM 和模拟输入</span></a></li><li><a href="a05.html"><span class="no">a05</span><span>非易失存储与看门狗</span></a></li><li><a href="a06.html"><span class="no">a06</span><span>诊断与通信</span></a></li><li><a href="a07.html"><span class="no">a07</span><span>密码与 HSM</span></a></li><li><a href="a08.html"><span class="no">a08</span><span>内存分段与 MemMap</span></a></li><li><a href="a09.html"><span class="no">a09</span><span>OS、中断与临界区</span></a></li><li><a href="a10.html"><span class="no">a10</span><span>SPI、串行外设与片选</span></a></li><li><a href="a11.html"><span class="no">a11</span><span>CAN 网络状态与收发器</span></a></li><li><a href="a12.html" class="active" aria-current="page"><span class="no">a12</span><span>LIN 和其他通信</span></a></li><li><a href="a13.html"><span class="no">a13</span><span>诊断、错误与运行监测</span></a></li><li><a href="a14.html"><span class="no">a14</span><span>电源模式、唤醒和看门狗</span></a></li><li><a href="a15.html"><span class="no">a15</span><span>硬件相关扩展与测试</span></a></li></ol><div class="vol-nav"><a href="../index.html">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">AUTOSAR 与芯片 · a12</div>
+<h1>LIN 和其他车载通信：Lin、LinIf、LinSM、LinTrcv，以及“芯片有、本板没用”</h1>
+<p class="lede">AUTOSAR 为 LIN 定义了一整套模块：Lin 驱动操作控制器，LinIf 执行调度表、处理各种帧类型，LinSM 管理通信状态并对接 ComM，LinTrcv 控制收发器。CYT2BL 的 64-LQFP 封装有 7 路可用的 LIN 通道，但课堂板 HB-1 上一路也没接。本章先按 R22-11 的四份 SWS 讲清这套模块各自的职责、状态和接口，再落到 CYT2BL 的 LIN 控制器上；然后从基础软件的角度回答“板上没有 LIN 时，配置里应该有什么、不该有什么，怎样判断一份配置里的 LIN 是不是残留”；最后给出一份“将来加一路 LIN”的假想配置草案和调度表时间预算。</p>
+<div class="notice"><strong>证据范围：</strong>服务签名、Service ID、同步性、状态、帧类型与配置参数取自 AUTOSAR CP R22-11 的 SWS LIN Driver（文档 ID 72，69 页）、SWS LIN Interface（文档 ID 73，198 页）、SWS LIN State Manager（文档 ID 255，54 页）、SWS LIN Transceiver Driver（文档 ID 257，61 页），PDF 页码。芯片侧引用本站 <a href="../chip/c10.html">c10 LIN 与 CXPI</a> 的结论，其原始出处为 Datasheet 002-28876 Rev.*J（D1）与 Architecture TRM 002-19314 Rev.*J（D3）§26。LIN 帧时间公式出自 ISO 17987 / LIN 规范，本站未取得原文，按 <span class="ev todo">待核实</span> 处理。HB-1 没有 LIN 是原理图事实 <span class="ev board">假想板卡</span>；“加一路 LIN”的通道、速率、调度表全部是 <span class="ev hyp">假想示例</span>。</div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#v3-a12-microscope">🔬 00 V3 显微镜：LinSM → LinIf 调度表 → 物理帧头与四层可用性审计</a></li>
+<li><a href="#problem">一份配置里有 LIN，板上却没有</a></li>
+<li><a href="#concept">一句话概念与规范入口</a></li>
+<li><a href="#layers">四个模块怎样分工</a></li>
+<li><a href="#lin">Lin 驱动：帧、状态与睡眠唤醒</a></li>
+<li><a href="#linif">LinIf：帧类型、调度表与主函数</a></li>
+<li><a href="#linsm">LinSM：通信模式、睡眠与超时</a></li>
+<li><a href="#lintrcv">LinTrcv：收发器模式与唤醒</a></li>
+<li><a href="#chip">落到 CYT2BL 的 LIN 控制器</a></li>
+<li><a href="#hb1">课堂板 HB-1：基础软件层怎样判断“没用”</a></li>
+<li><a href="#add">将来加一路 LIN：配置草案</a></li>
+<li><a href="#cxpi">CXPI 和其他接口</a></li>
+<li><a href="#vendor">标准与供应商实现的边界</a></li>
+<li><a href="#lab">动手：调度表时间检查</a></li>
+<li><a href="#calc">纸面算例</a></li>
+<li><a href="#debug">排障：症状、证据、下一步</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#sources">来源与边界</a></li>
+</ol></nav>
+
+
+<h2 id="v3-a12-microscope">零、LIN 调度表显微镜：确定性时隙点名、校验和陷阱与板卡裁剪剧场</h2>
+<div class="v3-hero-badges">
+  <span class="v3-pill">🔬 LinSM→LinIf→Lin 调度显微镜</span>
+  <span class="v3-pill">⚡ 4 套按表点名/时隙撞帧/校验配反/无硬件剧本</span>
+  <span class="v3-pill">📐 UML 图解（可放大）</span>
+  <span class="v3-pill warn">🛡 LIN 调度表逐行审计器</span>
+</div>
+<div class="v3-analogy-grid">
+  <div class="v3-card"><strong>1. 单主多从 = 排课表点名</strong><span>LIN 没有多主抢总线！全靠主节点按 LinIf 调度表定时发 Break+0x55+PID 点名，被点到的从机才准回数据！</span></div>
+  <div class="v3-card"><strong>2. 时隙须留 ≥ 1.4 倍帧长</strong><span>19.2 kbps 发 8B 满帧耗时近 10ms！如果表项延迟只配 5ms，下一帧的 Break 会直接把上一帧砸烂！</span></div>
+  <div class="v3-card"><strong>3. 0x3C/0x3D 强制经典校验</strong><span>普通 LIN 2.x 信号帧用增强校验和(含 PID)，而 0x3C/0x3D 诊断帧在 ISO 17987 中强制经典校验和(不含 PID)！</span></div>
+  <div class="v3-card"><strong>4. 先查板卡四层可用性</strong><span>芯片有 LIN IP ≠ 板上焊了 12V LIN 收发器与 1kΩ 主上拉！像 HB-1 无物理通道时须果断裁剪避免空跑报错！</span></div>
+</div>
+
+<div id="a12-lin-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ① · LinSM → LinIf 调度表 → Lin Drv (Break/0x55/PID) 帧时隙显微镜</h3>
+    <span class="ev ds">ISO 17987 · AUTOSAR R22-11 LinSM / LinIf / Lin SWS</span>
+  </div>
+  <div class="v3-controls">
+    <label for="a12-sc" style="color:#9cb8d4;font-size:.88rem">LIN 调度剧本：</label>
+    <select id="a12-sc">
+      <option value="ok">✅ 正常调度：LinSM 切表 → LinIf 按 15ms 时隙发 Break+0x55+PID → 从机回数据校验通过</option>
+      <option value="slot_short">💥 惨案 1：19.2kbps 8B 帧时隙只配 5ms → 上一帧没传完就被下个 Break 撞烂！</option>
+      <option value="chk_mismatch">💥 惨案 2：诊断帧 0x3C 误勾 Enhanced 校验和 → 收到全字节却因校验算法反了全丢弃！</option>
+      <option value="no_hw">💥 惨案 3：芯片有 LIN IP 但 HB-1 没焊 12V 收发器 → 盲配空跑调度表狂报无响应超时！</option>
+    </select>
+    <button type="button" id="a12-auto" class="v3-btn primary">▶ 自动慢放调度表</button>
+    <button type="button" id="a12-next" class="v3-btn">下一拍 →</button>
+    <button type="button" id="a12-reset" class="v3-btn">重置</button>
+  </div>
+  <div class="v3-svg-stage" aria-label="🔬 实验 ① · LinSM → LinIf 调度表 → Lin Drv (Break/0x55/PID) 帧时隙显微镜">
+    <svg viewBox="0 -8 680 180" width="680" height="180" role="img" aria-label="🔬 实验 ① · LinSM → LinIf 调度表 → Lin Drv (Break/0x55/PID) 帧时隙显微镜">
+      <defs><marker id="a12m-cy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#3DDBD9"/></marker></defs>
+      <path id="w-a12-1" d="M 186 86 L 246 86" fill="none" stroke="#60A5FA" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a12m-cy)"/>
+      <path id="w-a12-2" d="M 436 86 L 494 86" fill="none" stroke="#3DDBD9" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a12m-cy)"/>
+      <path id="w-a12-3" d="M 580 130 L 580 154 L 100 154 L 100 130" fill="none" stroke="#34D399" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a12m-cy)"/>
+      <g id="b-a12-sm"><rect x="14" y="36" width="172" height="94" rx="10" fill="#13253A" stroke="#60A5FA" stroke-width="1.6"/><text x="100" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#93C5FD">LinSM + LinIf</text><text x="100" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">切调度表 · 按时隙点名</text><text x="100" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">Delay ≥ 1.4×T_Nom</text></g>
+      <g id="b-a12-drv"><rect x="248" y="36" width="188" height="94" rx="10" fill="#102C32" stroke="#3DDBD9" stroke-width="1.6"/><text x="342" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#3DDBD9">MCAL Lin Drv</text><text x="342" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">发 13位Break+0x55+PID</text><text x="342" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">经典 vs 增强校验和</text></g>
+      <g id="b-a12-phy"><rect x="496" y="36" width="170" height="94" rx="10" fill="#132F26" stroke="#34D399" stroke-width="1.6"/><text x="581" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#6EE7B7">12V LIN 物理层</text><text x="581" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">1kΩ 主上拉 + 从机响应</text><text x="581" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">先验板卡已焊接!</text></g>
+      <g id="a12-orb" class="v3-orb" style="opacity:0">
+        <rect x="-56" y="-13" width="112" height="26" rx="13" fill="#156B70" stroke="#8FE3C5" stroke-width="2"/>
+        <text id="a12-orb-txt" x="0" y="4" text-anchor="middle" font-size="10.5" font-weight="700" font-family="Consolas,monospace" fill="#FFFFFF">待命</text>
+      </g>
+    </svg>
+    <small id="a12-svg-cap" class="v3-svg-caption">待命</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="a12-m-sm"><small>LinSM / 调度表</small><strong>—</strong></div>
+    <div class="v3-metric" id="a12-m-slot"><small>时隙裕量</small><strong>—</strong></div>
+    <div class="v3-metric" id="a12-m-hdr"><small>帧头/PID</small><strong>—</strong></div>
+    <div class="v3-metric" id="a12-m-chk"><small>校验与硬件</small><strong>—</strong></div>
+  </div>
+  <div id="a12-verdict" class="v3-verdict"></div>
+</div>
+
+<div id="a12-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🛡 实验 ② · LIN 调度表时隙、经典/增强校验与板卡裁剪逐行审计器</h3>
+    <div style="display:flex;gap:.4rem;flex-wrap:wrap">
+      <button type="button" class="v3-btn primary" data-audit-mode="good">✅ 合规标杆配置</button>
+      <button type="button" class="v3-btn danger" data-audit-mode="bad">💥 高危排雷反例</button>
+    </div>
+  </div>
+  <div class="v3-audit-grid">
+    <div class="v3-audit-list" data-audit-list></div>
+    <div class="v3-verdict" data-audit-detail>点击左侧任一行配置/代码，查看逐行工程裁决。</div>
+  </div>
+</div>
+
+<div class="v3-diagram-grid">
+  <figure class="v3-diagram-card">
+    <img src="diagrams/v3-a12-lin-sched.svg" alt="AUTOSAR LinSM → LinIf 确定性调度表与 ISO 17987 帧结构图" loading="lazy">
+    <figcaption>
+      <span><strong>高清 PlantUML 图解：</strong>AUTOSAR LinSM → LinIf 确定性调度表与 ISO 17987 帧结构图</span>
+      <span class="v3-diagram-actions">
+        <button type="button" class="v3-btn primary" data-v3-zoom-src="diagrams/v3-a12-lin-sched.svg" data-v3-zoom-title="AUTOSAR LinSM → LinIf 确定性调度表与 ISO 17987 帧结构图">🔍 180% 放大查看</button>
+        <a class="v3-btn" href="diagrams/v3-a12-lin-sched.puml" download style="text-decoration:none">⬇ .puml 源码</a>
+      </span>
+    </figcaption>
+  </figure>
+</div>
+
+
+<h2 id="problem">一、本篇解决什么问题：一份配置里有 LIN，板上却没有</h2>
+<p><a href="../chip/c10.html#board">c10</a> 已经从硬件角度证明：HB-1 的 64-LQFP 封装上，每一路 LIN 通道至少有一个必需的引脚被 SPI、CAN、调试口或握手线占用，原理图上也没有 LIN 收发器和连接器。<span class="ev board">假想板卡</span>所以 HB-1 不用 LIN，这是硬件事实。</p>
+<p>但在基础软件层，事情没那么简单。真实项目常常从一个“平台工程”派生：平台为了覆盖多种产品，配置里保留了 LIN 驱动、LIN 接口、LIN 状态管理，甚至若干调度表。派生到某块具体板子时，如果没有逐一清理，就会出现“配置里有完整的 LIN 栈，板上却一根 LIN 线都没有”的局面。这种残留有时无害，有时会带来问题：</p>
+<ul>
+<li>EcuM 初始化列表里调用了 <code>Lin_Init</code>，驱动会初始化所有配置过的通道，并按配置打开唤醒检测（SWS_Lin_00171）；</li>
+<li>ComM 里存在一个 LIN 通道，关机流程可能要等这个“网络”进入无通信状态；</li>
+<li>LinIf 的主函数被 SchM 周期调用，白白消耗 CPU；</li>
+<li>将来有人改动 Port 配置，残留的 LIN 引脚设置可能突然“活过来”。</li>
+</ul>
+<p>本章要回答三个问题：这套标准模块各自做什么；在 CYT2BL 上它们落到哪些硬件；以及在一块不用 LIN 的板子上，怎样沿着基础软件的引用链判断一个 LIN 通道是“真的在用”还是“残留”，并决定删还是留。</p>
+
+<h2 id="concept">二、一句话概念与规范入口</h2>
+<p><strong>一句话：</strong>LIN 是一种主从式、单线、低速（1–20 kbps）的车身总线，主节点按调度表依次发出帧头，由指定节点回应。AUTOSAR 把它拆成四层：Lin 驱动负责“发一个帧头、收发一个响应”；LinIf 负责“按调度表在正确的时刻发正确的帧”；LinSM 负责“这个网络现在是否通信”；LinTrcv 负责“收发器处于正常、待机还是睡眠”。</p>
+<p>LSA（页脚第 57 页）把 LIN 通信服务描述为：一个符合 ISO 17987 的通信栈，包含面向主节点的调度表管理、不同 LIN 帧类型的处理、用于诊断的传输协议、唤醒和睡眠接口，以及一个“既可以建立在简单 UART 上、也可以建立在基于帧的 LIN 硬件上”的 LIN 驱动。<span class="ev ds">原厂手册</span>（此处指 AUTOSAR 规范）</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">资料</th><th scope="col">本章用到的部分</th><th scope="col">PDF 页</th></tr></thead><tbody>
+<tr><td>AUTOSAR_SWS_LINDriver（R22-11）</td><td>§7.1 总体要求；§7.3 初始化与状态；§7.6 错误；§8.2 类型；§8.3 服务</td><td>22–26、34、38–53</td></tr>
+<tr><td>AUTOSAR_SWS_LINInterface</td><td>§7.1 帧收发与帧类型；§7.2 调度表；§7.3 主函数；§7.4 节点管理与状态；§8.3 服务；§10 LinIfFrameType 等</td><td>28–47、80–119、160–173</td></tr>
+<tr><td>AUTOSAR_SWS_LINStateManager</td><td>§7.1 状态、睡眠、调度切换、唤醒、超时；§8.3 服务</td><td>20–30、33–40、49</td></tr>
+<tr><td>AUTOSAR_SWS_LINTransceiverDriver</td><td>§7 与 Dio、Icu 的关系；§8.3 服务</td><td>25、28、31–39</td></tr>
+<tr><td>AUTOSAR_EXP_LayeredSoftwareArchitecture</td><td>LIN 通信栈</td><td>页脚 57</td></tr>
+<tr><td>本站芯片卷</td><td>LIN 控制器、分频、帧处理、64-LQFP 引脚占用、回环测试（c10）</td><td><a href="../chip/c10.html">c10</a></td></tr>
+</tbody></table></div>
+<p>先修：<a href="../chip/c10.html">c10 LIN 与 CXPI</a>、<a href="a03.html">a03 CAN 通信栈</a>（PduR、Com 的角色与 LIN 栈相同）、<a href="a11.html">a11 CAN 网络状态与收发器</a>（ComM、BusSM、收发器模式的思路与 LIN 相同）、<a href="a04.html#icu">a04 Icu</a>（LinTrcv 借用 Icu 做唤醒）。</p>
+
+<h2 id="layers">三、四个模块怎样分工</h2>
+<figure class="diagram inline-svg" role="img" aria-label="LIN 通信栈分层：ComM 请求通信模式给 LinSM，LinSM 控制 LinIf 的睡眠唤醒和调度表；Com 与 PduR 经 LinIf 收发数据；LinIf 调用 Lin 驱动和 LinTrcv；Lin 驱动操作 CYT2BL 的 LIN0 通道，LinTrcv 经 Dio 控制收发器使能、经 Icu 检测唤醒">
+<svg viewBox="0 0 760 400" xmlns="http://www.w3.org/2000/svg" width="100%">
+<rect width="760" height="400" fill="#0d1726"/>
+<g font-size="12.5" fill="#cfe3f5">
+<rect x="40" y="16" width="150" height="34" rx="6" fill="#1b2d45" stroke="#8fb3d9"/><text x="115" y="38" text-anchor="middle">ComM</text>
+<rect x="250" y="16" width="150" height="34" rx="6" fill="#1b2d45" stroke="#8fb3d9"/><text x="325" y="38" text-anchor="middle">Com / PduR</text>
+<rect x="460" y="16" width="150" height="34" rx="6" fill="#1b2d45" stroke="#8fb3d9"/><text x="535" y="38" text-anchor="middle">BswM / EcuM</text>
+<rect x="40" y="80" width="150" height="44" rx="6" fill="#203a2c" stroke="#8fe3c5"/><text x="115" y="100" text-anchor="middle">LinSM</text><text x="115" y="116" text-anchor="middle" font-size="11" fill="#b8e8d6">NO_COM / FULL_COM</text>
+<rect x="230" y="80" width="300" height="60" rx="6" fill="#203a2c" stroke="#8fe3c5"/><text x="380" y="100" text-anchor="middle">LinIf（含 LinTp）</text><text x="380" y="118" text-anchor="middle" font-size="11" fill="#b8e8d6">调度表管理、帧类型、主函数</text><text x="380" y="133" text-anchor="middle" font-size="11" fill="#b8e8d6">每通道 LINIF_CHANNEL_OPERATIONAL / SLEEP</text>
+<rect x="230" y="176" width="140" height="44" rx="6" fill="#203a2c" stroke="#8fe3c5"/><text x="300" y="196" text-anchor="middle">Lin 驱动</text><text x="300" y="212" text-anchor="middle" font-size="11" fill="#b8e8d6">帧头 + 响应</text>
+<rect x="400" y="176" width="130" height="44" rx="6" fill="#203a2c" stroke="#8fe3c5"/><text x="465" y="196" text-anchor="middle">LinTrcv</text><text x="465" y="212" text-anchor="middle" font-size="11" fill="#b8e8d6">NORMAL/STANDBY/SLEEP</text>
+<rect x="560" y="176" width="80" height="44" rx="6" fill="#16263a" stroke="#6f8fb3"/><text x="600" y="203" text-anchor="middle">Dio</text>
+<rect x="660" y="176" width="80" height="44" rx="6" fill="#16263a" stroke="#6f8fb3"/><text x="700" y="203" text-anchor="middle">Icu</text>
+<line x1="20" y1="240" x2="740" y2="240" stroke="#3b5776" stroke-dasharray="5 4"/><text x="20" y="258" font-size="11" fill="#f2c18b">CYT2BL 与板级</text>
+<rect x="200" y="270" width="200" height="60" rx="6" fill="#2b2a1d" stroke="#f2c18b"/><text x="300" y="292" text-anchor="middle">LIN0 通道 n</text><text x="300" y="310" text-anchor="middle" font-size="11" fill="#e8d3b0">CTL0 / CMD / STATUS / DATA</text><text x="300" y="324" text-anchor="middle" font-size="11" fill="#e8d3b0">硬件自动发帧头、算校验和</text>
+<rect x="430" y="270" width="160" height="60" rx="6" fill="#2b2a1d" stroke="#f2c18b"/><text x="510" y="292" text-anchor="middle">外部 LIN 收发器</text><text x="510" y="310" text-anchor="middle" font-size="11" fill="#e8d3b0">EN、唤醒、INH</text>
+<rect x="610" y="270" width="130" height="60" rx="6" fill="#2b2a1d" stroke="#f2c18b"/><text x="675" y="292" text-anchor="middle">GPIO 端口中断</text><text x="675" y="310" text-anchor="middle" font-size="11" fill="#e8d3b0">睡眠时检测唤醒</text>
+<rect x="200" y="350" width="390" height="34" rx="6" fill="#2b1d1d" stroke="#ff9f9f"/><text x="395" y="372" text-anchor="middle">HB-1：以上硬件一样都没有（无收发器、无 LIN 引脚复用）</text>
+<line x1="115" y1="50" x2="115" y2="80" stroke="#8fb3d9"/><line x1="325" y1="50" x2="325" y2="80" stroke="#8fb3d9"/><line x1="535" y1="50" x2="470" y2="80" stroke="#8fb3d9"/>
+<line x1="190" y1="102" x2="230" y2="102" stroke="#8fe3c5"/>
+<line x1="300" y1="140" x2="300" y2="176" stroke="#8fe3c5"/><line x1="450" y1="140" x2="465" y2="176" stroke="#8fe3c5"/>
+<line x1="530" y1="198" x2="560" y2="198" stroke="#6f8fb3"/><line x1="530" y1="210" x2="660" y2="210" stroke="#6f8fb3" stroke-dasharray="3 3"/>
+<line x1="300" y1="220" x2="300" y2="270" stroke="#f2c18b"/><line x1="600" y1="220" x2="520" y2="270" stroke="#f2c18b"/><line x1="700" y1="220" x2="680" y2="270" stroke="#f2c18b"/>
+</g></svg>
+<figcaption>图 1：LIN 通信栈与 CYT2BL 硬件。简化图，依据 LSA 页脚第 57 页和四份 SWS 的依赖关系重画；LinTp 并入 LinIf 规范，图中未单列。</figcaption>
+</figure>
+<p>和 CAN 栈相比，LIN 栈有两个不同之处值得先记住：</p>
+<ol>
+<li><strong>时间由 LinIf 掌握。</strong>CAN 的发送时机由上层决定、由总线仲裁决定先后；LIN 的主节点上，每一帧在什么时候出现在总线上，完全由 LinIf 的调度表和主函数决定。Lin 驱动只是“被叫到才发”。</li>
+<li><strong>主从决定了接口。</strong>Lin 驱动的 <code>Lin_SendFrame</code>、<code>Lin_GoToSleep</code>、<code>Lin_GetStatus</code> 只用于主节点（SWS LIN 第 45–52 页的注释）；从节点由驱动在收到帧头时回调 LinIf（<code>LinIf_HeaderIndication</code> 等）。R22-11 的 LinIf 和 LinSM 同时覆盖主、从两种节点。</li>
+</ol>
+<p>如果已经熟悉 <a href="a03.html">a03</a> 和 <a href="a11.html">a11</a> 的 CAN 栈，下面的对照可以帮助快速迁移概念：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">问题</th><th scope="col">CAN 栈</th><th scope="col">LIN 栈</th></tr></thead><tbody>
+<tr><td>谁决定一帧何时上总线</td><td>上层发送请求 + 总线仲裁</td><td>主节点 LinIf 的调度表与主函数</td></tr>
+<tr><td>发送数据怎样交给接口层</td><td>上层调用 <code>CanIf_Transmit</code> 推送</td><td>LinIf 在时隙到来时经 TriggerTransmit 向上层取（无条件帧）</td></tr>
+<tr><td>接收完成怎样知道</td><td>控制器中断后驱动回调接口层</td><td>主节点：LinIf 在主函数里轮询 <code>Lin_GetStatus</code>；从节点：驱动回调</td></tr>
+<tr><td>网络状态管理</td><td>CanSM（含 Bus-Off 恢复）</td><td>LinSM（无 Bus-Off 概念，只有 NO_COM / FULL_COM）</td></tr>
+<tr><td>睡眠怎样传给其他节点</td><td>网络管理报文协调</td><td>主节点发睡眠命令帧；从节点也会因总线静默自行睡眠</td></tr>
+<tr><td>唤醒信号</td><td>总线上的唤醒模式，由收发器检测</td><td>250 µs – 5 ms 的显性脉冲，由驱动或收发器发出、由收发器或控制器检测</td></tr>
+<tr><td>诊断传输</td><td>CanTp</td><td>LinTp，经 MRF/SRF 帧</td></tr>
+</tbody></table></div>
+
+<h2 id="lin">四、Lin 驱动：帧、状态与睡眠唤醒</h2>
+<h3>一帧由谁组成</h3>
+<p>LinIf 每次让驱动处理一帧时，传给它一个 <code>Lin_PduType</code>（SWS LIN 第 39 页），包含五个字段：<code>Pid</code>（受保护标识符）、<code>Cs</code>（校验和模型，<code>LIN_ENHANCED_CS</code> 或 <code>LIN_CLASSIC_CS</code>）、<code>Drc</code>（响应方向，<code>LIN_FRAMERESPONSE_TX</code> / <code>RX</code> / <code>IGNORE</code>）、<code>Dl</code>（数据长度）和 <code>SduPtr</code>（数据指针）。每个 PID 都要关联一种校验和模型和一个响应长度（SWS_Lin_00014/00015）。</p>
+<p>主节点上，<code>Lin_SendFrame</code> 发出帧头（间隔场、同步场、PID），并根据方向发出完整的响应（主节点自己发）或转入接收状态（从节点回应）（SWS_Lin_00192）。接收时，LinIf 要在之后用 <code>Lin_GetStatus</code> 轮询结果（SWS_Lin_00193）。收到的数据放在驱动的影子缓冲或硬件接收缓冲里，由 <code>Lin_GetStatus</code> 的输出参数指向，<strong>只在下一次 <code>Lin_SendFrame</code> 之前有效</strong>（SWS_Lin_00092，第 53 页）。</p>
+<h3>状态</h3>
+<p>驱动有两层状态（第 24–26 页图 7-1）：模块状态 <code>LIN_UNINIT</code> / <code>LIN_INIT</code>；每个通道的状态 <code>LIN_CH_OPERATIONAL</code>、<code>LIN_CH_SLEEP_PENDING</code>（仅主节点）、<code>LIN_CH_SLEEP</code>。几条关键规则：</p>
+<ul>
+<li><code>Lin_Init</code> 之后，<strong>每个通道都处于 LIN_CH_SLEEP</strong>，并在 <code>LinChannelWakeupSupport</code> 打开时启用总线唤醒监测（SWS_Lin_00171）。驱动不会初始化没用到的通道（第 23 页）。</li>
+<li><code>Lin_GoToSleep</code>（主节点）先在总线上发送睡眠命令，再进入 SLEEP_PENDING；下一次 <code>Lin_GetStatus</code> 时直接进入 LIN_CH_SLEEP，即使命令还没发完（SWS_Lin_00263/00264）。</li>
+<li><code>Lin_GoToSleepInternal</code> 不发命令，直接进入 LIN_CH_SLEEP（SWS_Lin_00265），用于从节点或已经收到睡眠命令的场合。</li>
+<li><code>Lin_Wakeup</code> 从 SLEEP 回到 OPERATIONAL，并在总线上发出<strong>持续 250 µs 到 5 ms 的显性唤醒脉冲</strong>（SWS_Lin_00209，第 26 页）；<code>Lin_WakeupInternal</code> 只改状态、不发脉冲。</li>
+<li><code>Lin_GetStatus</code> 的返回值中，LIN_TX_OK、LIN_TX_BUSY、LIN_TX_HEADER_ERROR、LIN_TX_ERROR、LIN_RX_OK、LIN_RX_BUSY、LIN_RX_ERROR、LIN_RX_NO_RESPONSE、LIN_OPERATIONAL 都是 LIN_CH_OPERATIONAL 的子状态（SWS_Lin_00200）；另有 LIN_NOT_OK 和 LIN_CH_SLEEP。</li>
+</ul>
+<p>一条容易被忽略的总体要求：Lin 模块实现所需的 ISR、关闭不用的中断、在 ISR 末尾清标志，但<strong>不配置中断优先级，也不设置向量表项</strong>（SWS_Lin_00155–00157 及其后的说明，第 22 页）。中断的优先级和路由属于 OS 与平台集成，见 <a href="a09.html">a09</a>。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">服务（签名）</th><th scope="col">ID</th><th scope="col">同步性</th><th scope="col">节点</th></tr></thead><tbody>
+<tr><td><code>void Lin_Init(const Lin_ConfigType* Config)</code></td><td>0x00</td><td>同步</td><td>主、从</td></tr>
+<tr><td><code>Std_ReturnType Lin_CheckWakeup(uint8 Channel)</code></td><td>0x0a</td><td>同步</td><td>主、从</td></tr>
+<tr><td><code>Std_ReturnType Lin_SendFrame(uint8 Channel, const Lin_PduType* PduInfoPtr)</code></td><td>0x04</td><td>异步</td><td>仅主</td></tr>
+<tr><td><code>Std_ReturnType Lin_GoToSleep(uint8 Channel)</code></td><td>0x06</td><td>异步</td><td>仅主</td></tr>
+<tr><td><code>Std_ReturnType Lin_GoToSleepInternal(uint8 Channel)</code></td><td>0x09</td><td>同步</td><td>主、从</td></tr>
+<tr><td><code>Std_ReturnType Lin_Wakeup(uint8 Channel)</code></td><td>0x07</td><td>异步</td><td>主、从</td></tr>
+<tr><td><code>Std_ReturnType Lin_WakeupInternal(uint8 Channel)</code></td><td>0x0b</td><td>异步</td><td>主、从</td></tr>
+<tr><td><code>Lin_StatusType Lin_GetStatus(uint8 Channel, const uint8** Lin_SduPtr)</code></td><td>0x08</td><td>同步</td><td>仅主</td></tr>
+</tbody></table></div>
+<p>签名与 ID 取自 SWS LIN §8.3（第 41–53 页），以上服务均标注为不可重入。开发错误：LIN_E_UNINIT（0x00）、LIN_E_INVALID_CHANNEL（0x02）、LIN_E_INVALID_POINTER（0x03）、LIN_E_STATE_TRANSITION（0x04）、LIN_E_PARAM_POINTER（0x05）；硬件超时 LIN_E_TIMEOUT 由 Dem 分配编号；没有运行时错误（第 34 页）。</p>
+
+<h2 id="linif">五、LinIf：帧类型、调度表与主函数</h2>
+<h3>帧类型</h3>
+<p>LinIf 用配置参数 <code>LinIfFrameType</code> 区分帧（ECUC_LinIf_00017，第 160 页）。主节点允许全部类型；从节点只允许无条件帧、MRF、SRF 和事件触发帧：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">取值</th><th scope="col">含义</th><th scope="col">要点</th></tr></thead><tbody>
+<tr><td><code>UNCONDITIONAL</code></td><td>无条件帧</td><td>调度到就发，最常用</td></tr>
+<tr><td><code>EVENT_TRIGGERED</code></td><td>事件触发帧</td><td>多个从节点共享一个时隙，冲突时切换到冲突解决调度表</td></tr>
+<tr><td><code>SPORADIC</code></td><td>偶发时隙</td><td>主节点有更新才发，同一时隙多个候选按 <code>LinIfFramePriority</code> 排序（SWS_LinIf_00014）</td></tr>
+<tr><td><code>MRF</code> / <code>SRF</code></td><td>主请求帧 / 从响应帧</td><td>固定标识符，用于节点配置和传输协议（诊断）；有 TP 数据才发 MRF，SRF 帧头一般总是发（SWS_LinIf_00066/00023）</td></tr>
+<tr><td><code>ASSIGN</code>、<code>ASSIGN_FRAME_ID_RANGE</code>、<code>ASSIGN_NAD</code>、<code>CONDITIONAL</code>、<code>SAVE_CONFIGURATION</code>、<code>UNASSIGN</code>、<code>FREE</code></td><td>节点配置命令与自由格式</td><td>在调度表中作为特殊条目</td></tr>
+</tbody></table></div>
+<h3>调度表</h3>
+<p>调度表是 LIN 通信的基础（SWS LIN Interface §7.2，第 42–44 页），只用于主节点：</p>
+<ul>
+<li>每个通道有一个预定义的 <code>NULL_SCHEDULE</code>，它没有任何条目（SWS_LinIf_00231/00263）。<code>LinIf_Init</code> 和进入睡眠都会把调度表设为 NULL_SCHEDULE。</li>
+<li>两帧之间的间隔 <code>LinIfDelay</code>（单位秒）必须是主函数周期 <code>LinIfMainFunctionPeriod</code> 的整数倍（SWS_LinIf_00261）。</li>
+<li>调度表有两种：<code>RUN_CONTINUOUS</code> 用于正常通信，周而复始；<code>RUN_ONCE</code> 用于一次性请求，例如开始诊断会话、做节点配置、轮询事件触发帧或偶发帧（第 42 页）。</li>
+<li>切换时机：当前是 RUN_CONTINUOUS 时，新表在“下一个可能的时刻”（例如下一个帧时隙开始）生效（SWS_LinIf_00028）；当前是 RUN_ONCE 时，要从第一条执行到最后一条才切换，除非事件触发帧冲突需要切到冲突解决表（SWS_LinIf_00393）。<code>LinIfScheduleChangeNextTimeBase</code> 可以让切换不等当前条目结束（SWS_LinIf_00727）。请求 NULL_SCHEDULE 时在下一个可能时刻立即切换，即使当前是 RUN_ONCE（SWS_LinIf_00444）。</li>
+<li>RUN_ONCE 表执行完后回到原表时，从哪里继续由 <code>LinIfResumePosition</code> 决定：<code>CONTINUE_AT_IT_POINT</code>（从被打断处继续）或 <code>START_FROM_BEGINNING</code>（从头开始）。</li>
+<li>切换完成后调用上层的 <code>&lt;User&gt;_ScheduleRequestConfirmation</code>（SWS_LinIf_00495）。</li>
+</ul>
+<h3>主节点上一帧是怎样发出去和收回来的</h3>
+<p>发送帧（主节点出响应）：调度到该条目时，LinIf 先调用上层的 <code>&lt;User_TriggerTransmit&gt;</code> 取数据（SWS_LinIf_00225），返回 E_OK 后再调用 <code>Lin_SendFrame</code> 把数据指针交给驱动（SWS_LinIf_00226）；若上层返回 E_NOT_OK，这个时隙就不发这一帧（SWS_LinIf_00706，第 37 页）。也就是说，无条件帧的数据是“到点去取”的，而不是“有新数据就推”。</p>
+<p>接收帧（从节点出响应）：调度到时 LinIf 调用 <code>Lin_SendFrame</code> 只发帧头，驱动随后自动进入接收（SWS_LinIf_00419，第 32 页）。LinIf 稍后读状态：若为 LIN_RX_BUSY、LIN_RX_ERROR 或 LIN_RX_NO_RESPONSE，就认为这一帧丢了，对无条件帧向 Det 报运行时错误 LINIF_E_RESPONSE（SWS_LinIf_00254/00466，第 34 页）。帧头本身发不出去（总线受干扰）时，按 ISO 17987 的思路<strong>不向上层报告</strong>（第 34 页说明）。这意味着上层看到的只是“某帧一段时间没更新”，要靠自己的超时判断。</p>
+<h3>事件触发帧与冲突解决</h3>
+<p>事件触发帧让多个从节点共享一个时隙，只有有数据要报的从节点才回应，适合不讲实时性的偶发信息。若两个从节点同时回应就会冲突，回应的从节点检测到后撤出。主节点的 LinIf 检测到冲突后，在当前时隙结束时切换到配置的冲突解决调度表（<code>LinIfCollisionResolvingRef</code>，SWS_LinIf_00588/00176/00519，第 29 页），在那张表里逐个轮询各从节点对应的无条件帧。冲突解决表是 RUN_ONCE 性质的，执行完后回到原表。设计事件触发帧时，要把冲突解决表的时长也算进最坏的信息延迟里。</p>
+<h3>从节点：被帧头驱动</h3>
+<p>R22-11 的 LinIf 支持把 ECU 作为从节点。从节点不知道主节点的调度，只对收到的帧头做出反应：驱动收到帧头后调用 <code>LinIf_HeaderIndication</code>，LinIf 在回调返回前根据 PID 决定方向——属于本节点要收的帧，就填好校验和模型、长度并把 <code>Drc</code> 设为 LIN_FRAMERESPONSE_RX（SWS_LinIf_00733）；与本节点无关的帧设为 LIN_FRAMERESPONSE_IGNORE（SWS_LinIf_00748，第 41 页）。之后驱动用 <code>LinIf_RxIndication</code>、<code>LinIf_TxConfirmation</code> 或 <code>LinIf_LinErrorIndication</code> 报告结果。从节点的响应错误要通过一个“response_error”信号在下一次回应时告诉主节点（第 35、40 页）。这一套回调对中断延迟很敏感：帧头之后到响应开始之间只有很短的间隔，<code>LinIf_HeaderIndication</code> 必须在这个间隔内返回。</p>
+<h3>LinTp：诊断走 MRF 和 SRF</h3>
+<p>LIN 上的诊断和节点配置通过固定标识符的主请求帧（MRF）和从响应帧（SRF）传输，传输协议 LinTp 的服务定义在 LinIf 规范里（<code>LinTp_Init</code>、<code>LinTp_Transmit</code>、<code>LinTp_ChangeParameter</code> 等，第 97–101 页）。节点配置还有一个 N_As 超时（<code>LinIfNasTimeout</code>，第 60 页），用于在收不到 SRF 帧头时中止挂起的响应。诊断请求最终要映射到调度表里的 MRF/SRF 条目，所以诊断会话期间通常要切到一张包含它们的 RUN_ONCE 或专用表。</p>
+<h3>主函数和状态检查</h3>
+<p><code>LinIf_MainFunction_&lt;LinIfChannel.ShortName&gt;</code> 是 LinIf 的核心，由 SchM 按 <code>LinIfMainFunctionPeriod</code> 周期调用（第 44 页）。主节点上它推进调度表、调用 <code>Lin_SendFrame</code>、与上下层交互。对接收帧，LinIf 要在“最大帧长之后、下一个调度条目到来之前”调用 <code>Lin_GetStatus</code> 确认结果（SWS_LinIf_00030，第 32 页）。这条要求直接约束了时隙长度：<strong>时隙必须容得下最长的帧，加上主函数的检查延迟</strong>，否则还没收完就被下一帧覆盖。算例 1 会用到它。</p>
+<h3>状态</h3>
+<p>LinIf 有模块状态 <code>LINIF_UNINIT</code> / <code>LINIF_INIT</code>，每个通道有子状态 <code>LINIF_CHANNEL_OPERATIONAL</code> / <code>LINIF_CHANNEL_SLEEP</code>（第 44–46 页）。<code>LinIf_Init</code> 把每个通道直接置为 SLEEP，<strong>不发睡眠命令</strong>（SWS_LinIf_00507）；规范的注释说，外部从节点会在总线静默 4–10 s 后自行进入睡眠，AUTOSAR 从节点则以睡眠状态初始化。只有在 OPERATIONAL 状态才收发帧（SWS_LinIf_00189）。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">LinIf 服务（节选）</th><th scope="col">ID</th><th scope="col">同步性</th><th scope="col">说明</th></tr></thead><tbody>
+<tr><td><code>void LinIf_Init(const LinIf_ConfigType* ConfigPtr)</code></td><td>0x01</td><td>同步</td><td>所有通道进入 SLEEP，调度表为 NULL_SCHEDULE</td></tr>
+<tr><td><code>Std_ReturnType LinIf_Transmit(PduIdType TxPduId, const PduInfoType* PduInfoPtr)</code></td><td>0x49</td><td>同步</td><td>只把偶发帧（主节点）或事件触发帧（从节点）标记为待发，其他帧类型忽略但仍返回 E_OK（SWS_LinIf_00341/00700）；无条件帧的数据在时隙到来时经 <code>&lt;User_TriggerTransmit&gt;</code> 向上层取</td></tr>
+<tr><td><code>Std_ReturnType LinIf_ScheduleRequest(NetworkHandleType Channel, LinIf_SchHandleType ScheduleTableIdx)</code></td><td>0x05</td><td>异步</td><td>请求切换调度表</td></tr>
+<tr><td><code>Std_ReturnType LinIf_GotoSleep(NetworkHandleType Channel)</code> / <code>LinIf_Wakeup</code></td><td>0x06 / 0x07</td><td>异步</td><td>由 LinSM 调用</td></tr>
+<tr><td><code>LinIf_SetTrcvMode</code> / <code>LinIf_GetTrcvMode</code> / <code>LinIf_GetTrcvWakeupReason</code> / <code>LinIf_SetTrcvWakeupMode</code></td><td>0x08–0x0b</td><td>同步</td><td>转发给 LinTrcv</td></tr>
+<tr><td><code>Std_ReturnType LinIf_CheckWakeup(EcuM_WakeupSourceType WakeupSource)</code></td><td>0x60</td><td>同步</td><td>EcuM 确认唤醒源</td></tr>
+<tr><td><code>LinIf_HeaderIndication</code> / <code>LinIf_RxIndication</code> / <code>LinIf_TxConfirmation</code> / <code>LinIf_LinErrorIndication</code></td><td>0x78–0x7b</td><td>同步</td><td>从节点时由 Lin 驱动回调</td></tr>
+<tr><td><code>void LinIf_MainFunction_&lt;LinIfChannel.ShortName&gt;(void)</code></td><td>0x80</td><td>—</td><td>每通道一个，SchM 周期调用</td></tr>
+</tbody></table></div>
+<p>出处：SWS LIN Interface §8.3–8.5（第 80–119 页）。传输协议 LinTp 的服务（<code>LinTp_Transmit</code> 等）也定义在同一份规范里。</p>
+
+<h2 id="linsm">六、LinSM：通信模式、睡眠与超时</h2>
+<p>LinSM 的职责只有四件（SWS LinSM §7，第 20 页）：控制每个 LIN 网络的通信状态（无通信或全通信）；处理调度表切换请求（仅主节点）；处理通信模式请求；把状态变化通知上层。它通过 ComM 的网络句柄识别网络，自己不实现 LIN 协议细节。</p>
+<ul>
+<li><strong>状态</strong>：模块状态 <code>LINSM_UNINIT</code> / <code>LINSM_INIT</code>；每个网络在 INIT 下有子状态 <code>LINSM_NO_COM</code> / <code>LINSM_FULL_COM</code>（SWS_LinSM_00020/00021）。<code>LinSM_Init</code> 把所有网络置为 NO_COM，并为每个主节点通道设 NULL_SCHEDULE（SWS_LinSM_00152/00216），但初始化时<strong>不</strong>通知 ComM 和 BswM（SWS_LinSM_00166），因为 ComM 可能还没初始化。</li>
+<li><strong>通知</strong>：进入 NO_COM 时调用 <code>ComM_BusSM_ModeIndication(..., COMM_NO_COMMUNICATION)</code> 和 <code>BswM_LinSM_CurrentState(..., LINSM_NO_COM)</code>；进入 FULL_COM 时对应 FULL_COMMUNICATION 和 LINSM_FULL_COM（第 24–25 页）。</li>
+<li><strong>收发器</strong>：若配置了 <code>LinSMTransceiverPassiveMode</code>，进入 NO_COM 时把收发器设为 STANDBY（参数为真）或 SLEEP（参数为假），进入 FULL_COM 时设为正常（SWS_LinSM_00203/00205）。</li>
+<li><strong>睡眠（主节点）</strong>：ComM 请求无通信时，LinSM 立即（不等主函数）调用 <code>LinIf_GotoSleep</code> 发送睡眠命令（SWS_LinSM_00036）；返回 E_NOT_OK 时 <code>LinSM_RequestComMode</code> 也返回 E_NOT_OK（SWS_LinSM_00177）。</li>
+<li><strong>睡眠（从节点）</strong>：ComM 请求无通信时只记下请求、返回 E_OK；真正睡眠要等 LinIf 指示总线睡眠事件（收到睡眠命令或检测到总线空闲）（SWS_LinSM_00230/00231）。</li>
+<li><strong>唤醒</strong>：由 ComM 请求全通信触发 <code>LinIf_Wakeup</code>；来自总线的唤醒由 EcuM 处理，最后也表现为 ComM 请求全通信（第 27 页）。规范说明从节点在通信未开始时最多重复发送三次唤醒，之后至少等待一段时间再重启唤醒过程（第 28 页），这段时间由 <code>LinSMSilenceAfterWakeupTimeout</code> 配置。</li>
+<li><strong>超时</strong>：调用 <code>LinIf_GotoSleep</code>、<code>LinIf_Wakeup</code> 或 <code>LinIf_ScheduleRequest</code> 后，LinSM 等待确认；超过 <code>LinSMConfirmationTimeout</code> 视为超时，报 LINSM_E_CONFIRMATION_TIMEOUT（SWS_LinSM_00101）；该参数为 0 时不启用计时（SWS_LinSM_00103）。规范特别指出，主节点上确认丢失只可能是软件问题（第 28 页）。</li>
+</ul>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">LinSM 服务</th><th scope="col">ID</th><th scope="col">同步性</th></tr></thead><tbody>
+<tr><td><code>void LinSM_Init(const LinSM_ConfigType* ConfigPtr)</code></td><td>0x01</td><td>同步</td></tr>
+<tr><td><code>Std_ReturnType LinSM_ScheduleRequest(NetworkHandleType network, LinIf_SchHandleType ScheduleTableIdx)</code></td><td>0x10</td><td>异步</td></tr>
+<tr><td><code>Std_ReturnType LinSM_GetCurrentComMode(NetworkHandleType network, ComM_ModeType* mode)</code></td><td>0x11</td><td>同步</td></tr>
+<tr><td><code>Std_ReturnType LinSM_RequestComMode(NetworkHandleType network, ComM_ModeType mode)</code></td><td>0x12</td><td>异步</td></tr>
+<tr><td><code>void LinSM_MainFunction(void)</code></td><td>0x30</td><td>周期，<code>LinSMMainProcessingPeriod</code></td></tr>
+<tr><td>回调：<code>LinSM_ScheduleRequestConfirmation</code>（0x20）、<code>LinSM_GotoSleepIndication</code>（0x03）、<code>LinSM_GotoSleepConfirmation</code>（0x22）、<code>LinSM_WakeupConfirmation</code>（0x21）</td><td>—</td><td>同步，由 LinIf 调用</td></tr>
+</tbody></table></div>
+<p>出处：SWS LinSM §8.3–8.5（第 33–40 页）。</p>
+
+<h2 id="lintrcv">七、LinTrcv：收发器模式与唤醒</h2>
+<p>LinTrcv 是 ECU 抽象层的收发器驱动，管理外部 LIN 收发器的三种模式：<code>LINTRCV_TRCV_MODE_NORMAL</code>、<code>LINTRCV_TRCV_MODE_STANDBY</code>、<code>LINTRCV_TRCV_MODE_SLEEP</code>（SWS LinTrcv 第 31–39 页）。它本身不碰 MCU 外设寄存器，而是<strong>通过 Dio 控制收发器的使能脚、通过 Icu 检测唤醒</strong>：规范把 Dio 的类型列为导入类型（第 28 页），并要求收发器进入待机时打开对应的 Icu 通道通知（SWS_LinTrcv_00162，第 25 页）。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">LinTrcv 服务</th><th scope="col">ID</th></tr></thead><tbody>
+<tr><td><code>void LinTrcv_Init(const LinTrcv_ConfigType* ConfigPtr)</code></td><td>0x00</td></tr>
+<tr><td><code>Std_ReturnType LinTrcv_SetOpMode(uint8 LinNetwork, LinTrcv_TrcvModeType OpMode)</code></td><td>0x01</td></tr>
+<tr><td><code>Std_ReturnType LinTrcv_GetOpMode(uint8 LinNetwork, LinTrcv_TrcvModeType* OpMode)</code></td><td>0x02</td></tr>
+<tr><td><code>LinTrcv_GetBusWuReason</code></td><td>0x03</td></tr>
+<tr><td><code>Std_ReturnType LinTrcv_SetWakeupMode(uint8 LINNetwork, LinTrcv_TrcvWakeupModeType TrcvWakupMode)</code></td><td>0x05</td></tr>
+<tr><td><code>Std_ReturnType LinTrcv_CheckWakeup(uint8 LinNetwork)</code></td><td>0x07</td></tr>
+</tbody></table></div>
+<p>签名照录 SWS 原文，其中 <code>LINNetwork</code> 与 <code>TrcvWakupMode</code> 的大小写和拼写在原文中就是如此。是否使用 LinTrcv 取决于收发器类型：简单的收发器只有一个使能脚，有时直接由 Lin 驱动借助 LIN 控制器的 EN 输出自动控制；带多种模式的收发器才需要 LinTrcv。</p>
+
+<h2 id="chip">八、落到 CYT2BL 的 LIN 控制器</h2>
+<p><a href="../chip/c10.html#lin-hw">c10</a> 讲过 CYT2BL 的 LIN 控制器硬件。下表把标准模块的概念对到这些硬件机制上：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">标准概念</th><th scope="col">CYT2BL 上的落点</th><th scope="col">注意</th></tr></thead><tbody>
+<tr><td>Lin 通道</td><td>LIN0 的一个通道，有独立的 CTL0、CMD、STATUS、数据缓冲和中断线</td><td>64-LQFP 上 LIN0 有 7 个通道，TX/RX 都引出的实例为 0/1/2/3/4/7/9（D1 Table 1/2，c10）</td></tr>
+<tr><td><code>LinChannelBaudRate</code></td><td>外设分频器：CLK_DIV = f_CLK_PERI ÷ (16 × 位速率)，16 倍过采样固定</td><td>主节点速率误差上限 ±0.5%（c10 引 TRM 第 534–535 页）；BR_NOM 1–20 kbps（SID250）</td></tr>
+<tr><td><code>Lin_SendFrame</code>（主节点）</td><td>写 CMD.TX_HEADER，硬件自动发间隔场、同步场和 PID；再按方向写 TX_RESPONSE 或 RX_RESPONSE</td><td>“主”或“从”由命令组合决定，没有专门的模式位</td></tr>
+<tr><td><code>Lin_PduType.Cs</code></td><td>CTL1.CHECKSUM_ENHANCED</td><td>诊断帧（0x3C/0x3D）规定用经典校验和</td></tr>
+<tr><td><code>Lin_GetStatus</code> 的错误子状态</td><td>STATUS 与 INTR 中的超时、位错误、帧错误、校验和错误标志</td><td>噪声检测 RX_NOISE_DETECT 只置标志不中止帧，可做总线质量统计</td></tr>
+<tr><td>唤醒检测（<code>LinChannelWakeupSupport</code>）</td><td>Active/Sleep 下由 LIN 通道检测；DeepSleep 下 LIN 单元检测不到唤醒</td><td>睡眠期间需要 GPIO 端口中断，通常经 Icu 实现（c10 AUTOSAR 关联）</td></tr>
+<tr><td>收发器使能</td><td>LINx_EN 引脚（硬件自动控制）或普通 GPIO（Dio / LinTrcv）</td><td>64-LQFP 上部分通道的 EN 没有引出</td></tr>
+<tr><td>中断</td><td>LIN0 通道 0–11 对应中断号 73–84（c10，标待核实）</td><td>Lin 驱动不设置中断优先级（SWS LIN 第 22 页）</td></tr>
+</tbody></table></div>
+<p>LIN 控制器把帧处理做进了硬件，这使 Lin 驱动的实现相对薄：一帧只需要两三次寄存器写和一次完成中断。这也解释了为什么规范里 <code>Lin_GetStatus</code> 是轮询式的：在支持帧级硬件的芯片上，LinIf 在下一个主函数里读一次状态即可，不需要逐字节中断。</p>
+
+<h2 id="hb1">九、课堂板 HB-1：基础软件层怎样判断“没用”</h2>
+<div class="board-card">
+<p><a href="../chip/c10.html#judge">c10 的证据阶梯</a>从硬件角度给了五层判断：器件与封装、原理图、引脚复用、模块配置与构建、运行观测。HB-1 在第二层（原理图没有收发器和连接器）就已经断了。<span class="ev board">假想板卡</span>本节补上第四层：在 AUTOSAR 配置里，一个 LIN 通道要“真正工作”，需要沿着下面这条引用链每一环都成立。只要有一环断开，它就是不工作的残留配置。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">环节</th><th scope="col">要找的证据</th><th scope="col">HB-1 上应有的结论</th></tr></thead><tbody>
+<tr><td>1. Port</td><td>是否有引脚的 HSIOM 选到 LIN 列（ACT#8）</td><td>没有：所有 LIN 候选引脚都被 SPI、CAN、调试口或 GPIO 占用</td></tr>
+<tr><td>2. Lin 驱动</td><td><code>LinChannel</code> 是否存在、<code>LinChannelWakeupSupport</code> 是否打开、是否在 EcuM 初始化列表中调用 <code>Lin_Init</code></td><td>不应存在；若存在则是残留</td></tr>
+<tr><td>3. LinTrcv / Dio</td><td>是否有收发器配置、是否有为 EN 脚配置的 Dio 通道</td><td>不应存在；若有 Dio 通道指向测试点引脚，应删除或改为输入</td></tr>
+<tr><td>4. LinIf</td><td><code>LinIfChannel</code> 引用了哪个 Lin 通道；调度表数量与内容；主函数是否被 SchM 调度</td><td>不应存在</td></tr>
+<tr><td>5. LinSM / ComM</td><td><code>LinSMChannel</code> 是否引用 ComM 通道；ComM 是否有总线类型为 LIN 的通道</td><td>不应存在；残留的 ComM 通道会参与通信模式决策</td></tr>
+<tr><td>6. PduR / Com</td><td>是否有经 LinIf 的路由路径和 I-PDU</td><td>不应存在</td></tr>
+<tr><td>7. EcuM / BswM</td><td>唤醒源里是否有 LIN；BswM 规则是否引用 LinSM 状态或调度表</td><td>不应存在</td></tr>
+</tbody></table></div>
+<h3>残留配置为什么要处理</h3>
+<p>即使引脚没有复用成 LIN，残留的上层配置也可能带来实际影响：</p>
+<ol>
+<li><strong>启动时间和 CPU：</strong><code>Lin_Init</code>、<code>LinIf_Init</code>、<code>LinSM_Init</code> 都会执行，<code>LinIf_MainFunction_&lt;通道&gt;</code> 与 <code>LinSM_MainFunction</code> 会被周期调用。单次开销不大，但没有任何收益。</li>
+<li><strong>通信模式决策：</strong>一个残留的 ComM LIN 通道，若被某个用户请求了全通信，LinSM 会调用 <code>LinIf_Wakeup</code>，驱动会尝试发唤醒脉冲。没有引脚，脉冲发不出去；但确认若迟迟不来，就会触发 LinSM 的超时错误，或让关机流程等待这个网络。</li>
+<li><strong>唤醒源：</strong>若 EcuM 把一个 LIN 唤醒源列入了“需要验证”的集合，又永远等不到它，会影响唤醒验证的结论。</li>
+<li><strong>将来的意外：</strong>c10 已经指出，Port 一旦被改动，残留的驱动配置就可能突然驱动引脚。</li>
+</ol>
+<h3>处置原则</h3>
+<p>“要么删除，要么写明为什么保留”。若平台策略要求保留（例如同一软件包要支持另一种带 LIN 的板），至少做到：不在 EcuM 初始化列表中调用 <code>Lin_Init</code>；ComM 里不创建 LIN 通道（或不被任何用户请求）；不调度 LinIf 和 LinSM 的主函数；Dio 不驱动任何 LIN 相关引脚。更好的做法是用配置变体，把“带 LIN 的板”和“不带 LIN 的板”分开，在启动时按硬件识别选择。</p>
+</div>
+
+<h2 id="add">十、将来加一路 LIN：配置草案</h2>
+<p>c10 评估过在不换封装的前提下加一路 LIN 的五种路线，认为改动最小的是方案 A：用 LIN7（P5.0 作 RX、P5.1 作 TX），把现在占用 P5.1 的 CANB_STB 迁到另一个空闲 GPIO，收发器使能用一个空闲 GPIO 由软件控制（64-LQFP 上 LIN7 没有引出 EN）。<span class="ev hyp">假想示例</span>下面在这个假设下写出基础软件层需要新增的配置，作为“改板之前先把软件影响列清楚”的练习。速率、周期、帧和调度表都是为讲解构造的。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">模块</th><th scope="col">新增内容</th><th scope="col">假想取值与理由</th></tr></thead><tbody>
+<tr><td>Port</td><td>P5.0 → LIN7_RX（ACT#8），P5.1 → LIN7_TX（ACT#8）；新 GPIO 作收发器使能输出；CANB_STB 迁到新引脚</td><td>引脚改动要同步修改 CanTrcv 的 Dio 引用（见 <a href="a11.html">a11</a>）</td></tr>
+<tr><td>Lin</td><td>一个 <code>LinChannel</code>，<code>LinNodeType</code> = MASTER，<code>LinChannelBaudRate</code> = 10 417，<code>LinChannelWakeupSupport</code> = TRUE，引用一个 EcuM 唤醒源</td><td>10.4 kbps 是车身 LIN 的常见速率之一</td></tr>
+<tr><td>LinTrcv</td><td>一个收发器通道，经 Dio 控制使能脚，经 Icu 检测唤醒</td><td>收发器在 NO_COM 时进入待机（<code>LinSMTransceiverPassiveMode</code> = TRUE）</td></tr>
+<tr><td>Icu</td><td>一个边沿检测通道，用于睡眠期间在 RX 引脚上检测下降沿</td><td>CYT2BL 只要引脚数字输入缓冲保持使能，复用为 LIN 时 <code>GPIO_PRTx_IN</code> 与 GPIO 端口中断仍可监测物理引脚边沿<span class="ev ds">原厂手册</span>（DeepSleep 有效）</td></tr>
+<tr><td>LinIf</td><td><code>LinIfMainFunctionPeriod</code> = 5 ms；RUN_CONTINUOUS 表“Normal”两条；RUN_ONCE 表“Diag”两条（MRF、SRF）</td><td>见下文时间预算</td></tr>
+<tr><td>LinSM</td><td>一个 <code>LinSMChannel</code> 引用 ComM 通道；<code>LinSMConfirmationTimeout</code> = 0.2 s；<code>LinSMMainProcessingPeriod</code> = 5 ms</td><td>超时取值要大于最长的确认路径（睡眠命令一帧 + 若干主函数周期）</td></tr>
+<tr><td>ComM / PduR / Com</td><td>一个 LIN 通道；两个 I-PDU（开关状态、背光亮度）</td><td>与 CAN 栈的配置方式相同</td></tr>
+<tr><td>EcuM / BswM</td><td>新增 LIN 唤醒源；BswM 规则在进入运行态时请求 Normal 调度表</td><td>LinSM 初始化后调度表是 NULL_SCHEDULE，必须有人请求正常表</td></tr>
+</tbody></table></div>
+<h3>调度表的时间预算</h3>
+<p>按 <strong>ISO 17987 / LIN 2.2A</strong> 规范：标称帧时间 = <code>(34 + 10 × (N + 1)) × T_bit</code>（34 位帧头 = 14 位同步间隔 + 10 位同步字节 + 10 位 PID，每字节 10 位含起止位，+1 为校验和），最大帧时间 = <strong>标称值的 1.4 倍</strong>（留出 40% 字节间/响应间隙与从节点时钟容差），N 为数据字节数<span class="ev ds">公开标准</span>。10.4 kbps 时位时间约 96.0 µs：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">条目</th><th scope="col">帧</th><th scope="col">数据字节</th><th scope="col">标称 / 最大帧时间</th><th scope="col">LinIfDelay</th></tr></thead><tbody>
+<tr><td>Normal #1</td><td>开关状态（从 → 主）</td><td>2</td><td>6.14 / 8.60 ms</td><td>15 ms</td></tr>
+<tr><td>Normal #2</td><td>背光亮度（主 → 从）</td><td>4</td><td>8.06 / 11.29 ms</td><td>15 ms</td></tr>
+<tr><td>Diag #1</td><td>MRF</td><td>8</td><td>11.90 / 16.67 ms</td><td>25 ms</td></tr>
+<tr><td>Diag #2</td><td>SRF</td><td>8</td><td>11.90 / 16.67 ms</td><td>25 ms</td></tr>
+</tbody></table></div>
+<p>检查三件事：每个 LinIfDelay 都是 5 ms 的整数倍（SWS_LinIf_00261）；每个时隙都不短于该帧的最大帧时间，这样 LinIf 能在“最大帧长之后、下一条目之前”检查状态（SWS_LinIf_00030）；Normal 表一轮 30 ms，开关和背光都每 30 ms 更新一次。诊断时请求 Diag 表（RUN_ONCE），执行完两条后按 <code>LinIfResumePosition</code> 回到 Normal 表。</p>
+<h3>上电到第一帧：谁先谁后</h3>
+<p>把上面的配置放进启动流程（参照 <a href="a01.html">a01</a>），从上电到总线上出现第一个帧头，大致要经过下面几步，任何一步缺失，总线都会保持安静：</p>
+<ol>
+<li>EcuM 初始化阶段：Mcu（LIN 通道时钟分频器）、Port（P5.0/P5.1 切到 LIN 列、使能脚为输出）、Dio、Icu、Lin_Init（通道进入 LIN_CH_SLEEP）、LinTrcv_Init。</li>
+<li>OS 启动后：LinIf_Init（通道 LINIF_CHANNEL_SLEEP、NULL_SCHEDULE）、LinSM_Init（网络 NO_COM，不通知 ComM 和 BswM）、ComM_Init。</li>
+<li>某个用户向 ComM 请求该 LIN 网络的全通信 → ComM 调用 <code>LinSM_RequestComMode(FULL)</code> → LinSM 调用 <code>LinIf_Wakeup</code> → 驱动发唤醒脉冲，通道进入 OPERATIONAL。</li>
+<li>LinIf 确认唤醒后，LinSM 进入 FULL_COM，通知 ComM 和 BswM；收发器被设为正常模式。</li>
+<li>BswM 根据 LINSM_FULL_COM 状态请求 Normal 调度表 → <code>LinSM_ScheduleRequest</code> → <code>LinIf_ScheduleRequest</code> → 下一个主函数开始执行 Normal 表，第一帧头出现在总线上。</li>
+</ol>
+<p>第 5 步最容易遗漏：LinSM 进入全通信并不会自动选择一张非空的调度表，NULL_SCHEDULE 下总线是安静的。排障表的第一行就是这种情况。</p>
+<h3>改板前就能做的验证</h3>
+<p>c10 介绍过 LIN 单元的回环测试：完全断开模式下，两个通道在 LIN 单元内部直接相连，不经过任何引脚（TRM §26.8.2）。这让上表中的 Lin 驱动、LinIf 调度表和校验和设置可以在现有 HB-1 上先跑通，物理层（收发器、唤醒）等改板后再测。回环需要的是 LIN 单元的测试寄存器，标准 Lin 驱动没有对应服务，只能用供应商扩展或测试代码完成；而且未引出引脚的通道在芯片内部能否使用，c10 已标为待核实。</p>
+
+<h2 id="cxpi">十一、CXPI 和其他接口</h2>
+<p>CYT2BL 还有 CXPI 控制器（时钟扩展外设接口，一种带时钟调制的 12 V 单线总线），64-LQFP 上有 2 个通道，可用实例为 0 和 1（c10 引 D1 Table 1/2）。在 HB-1 上，CXPI0 的引脚（P7.0–P7.2）是调试串口和测试点，CXPI1 的引脚（P13.0–P13.2）是协处理器 B 的链路，同样没有 CXPI 收发器。<span class="ev board">假想板卡</span></p>
+<p>标准层面：本章查阅的 R22-11 资料（四份 LIN 相关 SWS 与 LSA）中没有出现 CXPI。AUTOSAR 是否在某个版本中为 CXPI 定义了标准模块、名称和接口如何，需要查对应版本的规范目录。<span class="ev todo">待核实</span>在确认之前，应把 CXPI 视为“需要供应商驱动或复杂设备驱动”的接口，不要套用 LIN 模块的接口和参数。</p>
+<p>其他芯片支持但 HB-1 用不到的车载接口，处理原则相同：先在 D1 Table 1/2 里确认该封装的可用实例，再查原理图是否有物理层，最后才看软件配置。计划里明确不按外设名称盲目扩写芯片未证实支持的控制器（例如以太网、FlexRay）；CYT2BL 的 Datasheet 没有列出这些控制器，本章不涉及。</p>
+
+<h2 id="vendor">十二、标准与供应商实现的边界</h2>
+<ol>
+<li><strong>通道映射：</strong>Lin 通道编号对应 LIN0 的哪个物理通道；从节点模式是否支持。</li>
+<li><strong>收发器使能：</strong>使用 LINx_EN 的硬件自动控制，还是 Dio；与 LinTrcv 是否配合。</li>
+<li><strong>唤醒：</strong>Active/Sleep 与 DeepSleep 下分别由什么检测唤醒；是否要求额外的 Icu 通道或端口中断配置。</li>
+<li><strong>中断：</strong>LIN 中断归哪个核、优先级多少（Lin 驱动不负责）。</li>
+<li><strong>错误映射：</strong>硬件的噪声、位错误、超时等标志如何映射到 <code>Lin_StatusType</code> 和 Dem 事件。</li>
+<li><strong>测试功能：</strong>回环测试、错误注入是否通过扩展接口提供。</li>
+<li><strong>CXPI：</strong>是否提供驱动、是否遵循某个标准接口。</li>
+</ol>
+<h3>拿到一份 LIN 配置时的核对清单</h3>
+<ol>
+<li>先回答“这块板有没有 LIN”：看原理图上的收发器、连接器和电池供电，再看 Port 有没有引脚选到 LIN 列。两者都没有，后面的检查改为“清理残留”。</li>
+<li>每个 Lin 通道：节点类型、位速率与时钟分频的误差、是否打开唤醒支持、引用的唤醒源是否在 EcuM 中存在。</li>
+<li>每张调度表：类型（连续或一次）、每个条目的延迟是否为主函数周期整数倍、是否容得下最大帧时间、一轮总长是否满足信号的更新要求。</li>
+<li>每个帧：类型、方向、校验和模型是否与从节点一致；诊断帧是否只用经典校验和。</li>
+<li>状态管理：LinSM 的确认超时是否大于最长确认路径；BswM 是否在进入全通信后请求了非空调度表；关机时谁请求无通信。</li>
+<li>收发器：模式切换由谁做、使能脚由谁驱动、睡眠期间由谁检测唤醒。</li>
+</ol>
+
+<h2 id="lab">十三、动手：调度表时间检查</h2>
+<div class="lab" id="a12-lab">
+<p>输入位速率、LinIf 主函数周期和最多四个调度条目（数据字节数与 LinIfDelay），检查每个条目是否满足“延迟是主函数周期的整数倍”和“时隙不短于最大帧时间”，并给出一轮的长度和总线占用率。帧时间按 34 + 10 × (N + 1) 位、最大取 1.4 倍估算（公式待核实）。数值为假想。</p>
+<div class="lab-row">
+<label for="a12-br">位速率（bps）</label><select id="a12-br"><option>2400</option><option>9600</option><option selected>10417</option><option>19200</option></select>
+<label for="a12-mf">主函数周期（ms）</label><select id="a12-mf"><option>1</option><option>2</option><option selected>5</option><option>10</option></select>
+</div>
+<div class="lab-row">
+<label for="a12-n1">条目 1 字节</label><input id="a12-n1" type="number" min="0" max="8" value="2" style="width:4em"><label for="a12-d1">延迟 ms</label><input id="a12-d1" type="number" min="0" max="200" value="15" style="width:4.5em">
+<label for="a12-n2">条目 2 字节</label><input id="a12-n2" type="number" min="0" max="8" value="4" style="width:4em"><label for="a12-d2">延迟 ms</label><input id="a12-d2" type="number" min="0" max="200" value="15" style="width:4.5em">
+</div>
+<div class="lab-row">
+<label for="a12-n3">条目 3 字节</label><input id="a12-n3" type="number" min="0" max="8" value="8" style="width:4em"><label for="a12-d3">延迟 ms</label><input id="a12-d3" type="number" min="0" max="200" value="12" style="width:4.5em">
+<label for="a12-n4">条目 4 字节</label><input id="a12-n4" type="number" min="0" max="8" value="0" style="width:4em"><label for="a12-d4">延迟 ms（0 表示不用）</label><input id="a12-d4" type="number" min="0" max="200" value="0" style="width:4.5em">
+</div>
+<output id="a12-out" class="lab-out" aria-live="polite">（需要启用 JavaScript；纸面版见下）</output>
+<noscript><div class="calc">纸面版：10 417 bps，主函数 5 ms
+位时间 = 1 ÷ 10 417 ≈ 96.0 µs
+条目 1：2 字节 → 64 位 → 6.14 ms，最大 8.60 ms；延迟 15 ms：是 5 的倍数，≥ 8.60 → 通过
+条目 2：4 字节 → 84 位 → 8.06 ms，最大 11.29 ms；延迟 15 ms → 通过
+条目 3：8 字节 → 124 位 → 11.90 ms，最大 16.67 ms；延迟 12 ms → 不是 5 的倍数，且短于最大帧时间 → 不通过，至少取 20 ms
+一轮 = 15 + 15 + 12 = 42 ms（修正后 50 ms）</div></noscript>
+</div>
+
+<h2 id="calc">十四、纸面算例</h2>
+<h3>算例 1：时隙要多长</h3>
+<div class="calc">位速率 10 417 bps，位时间 96.0 µs，LinIfMainFunctionPeriod = 5 ms
+8 字节帧：标称 (34 + 90) × 96.0 µs = 11.90 ms，最大 × 1.4 = 16.67 ms
+LinIfDelay 必须是 5 ms 的倍数且 ≥ 16.67 ms → 最小 20 ms；本章草案取 25 ms 留余量
+若主函数周期改为 10 ms：最小 20 ms 仍可；但 2 字节帧（最大 8.60 ms）的时隙也只能是 10 ms 的倍数
+结论：主函数周期越粗，短帧的时隙浪费越多</div>
+<h3>算例 2：10.4 kbps 的分频</h3>
+<p>设 CLK_PERI = 80 MHz（与 c09、c11 的假想时钟一致）。<span class="ev hyp">假想示例</span></p>
+<div class="calc">CLK_DIV = 80 000 000 ÷ (16 × 10 417) = 479.98 → 取整数 480
+实际位速率 = 80 000 000 ÷ (16 × 480) = 10 416.7 bps
+偏差 = (10 416.7 − 10 417) ÷ 10 417 ≈ −0.003% → 远小于主节点 ±0.5% 的要求
+同一时钟下 9 600 bps：80 000 000 ÷ (16 × 9 600) = 520.83 → 521 → 9 596.9 bps，−0.03%</div>
+<h3>算例 3：睡眠与唤醒的时间</h3>
+<div class="calc">主节点睡眠：LinSM 立即调用 LinIf_GotoSleep → 下一个可能时刻发睡眠命令（一帧 MRF，最大约 16.7 ms）
+LinSMConfirmationTimeout = 0.2 s 远大于这条路径，正常不会超时
+唤醒脉冲：Lin_Wakeup 驱动总线显性 250 µs – 5 ms（SWS_Lin_00209）
+外部从节点：总线静默 4 – 10 s 后自行睡眠（SWS LIN Interface 第 45 页注释）
+所以 LinIf_Init 后不发睡眠命令也没关系：从节点迟早自己睡</div>
+<h3>算例 4：残留配置的开销</h3>
+<div class="calc">假设残留 LinIf 主函数周期 5 ms，每次空跑 3 µs（假想）；LinSM 主函数 5 ms，每次 2 µs
+每秒 200 × (3 + 2) = 1 000 µs = 1 ms → CPU 负载约 0.1%
+数字不大，但它是“没有任何收益”的 0.1%，并且会出现在每一次启动时间和时序分析里</div>
+
+<h2 id="debug">十五、排障：症状、证据、下一步</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">症状</th><th scope="col">先看的证据</th><th scope="col">下一步</th></tr></thead><tbody>
+<tr><td>上电后 LIN 总线完全没有帧头</td><td>LinSM 状态是否进入 FULL_COM；当前调度表是否仍是 NULL_SCHEDULE</td><td>LinSM_Init 后是 NULL_SCHEDULE，必须有人（通常是 BswM）请求正常表</td></tr>
+<tr><td>有帧头，从节点不回应</td><td>收发器模式；从节点是否在睡眠；PID 与校验和模型</td><td>经典/增强校验和不一致是常见原因（c10）；先发唤醒</td></tr>
+<tr><td>接收帧偶尔报 LIN_RX_NO_RESPONSE</td><td>时隙长度与最大帧时间；主函数实际调用间隔</td><td>按算例 1 检查时隙；确认主函数没有被高优先级任务推迟</td></tr>
+<tr><td>LinSM 报 LINSM_E_CONFIRMATION_TIMEOUT</td><td>LinIf 是否在运行（主函数是否被调度）；确认回调是否接上</td><td>主节点上确认丢失只可能是软件问题（SWS LinSM 第 28 页）</td></tr>
+<tr><td>睡眠后被 LIN 唤醒不了</td><td>芯片是否在 DeepSleep；唤醒是否经 Icu / 端口中断；LinTrcv 是否在待机</td><td>DeepSleep 中 LIN 单元检测不到唤醒（c10）</td></tr>
+<tr><td>板上没有 LIN，关机却在等 LIN 网络</td><td>ComM 里是否有 LIN 通道及其用户请求</td><td>按第九节引用链清理残留配置</td></tr>
+<tr><td>Dio 在一个“只接测试点”的引脚上输出电平</td><td>该 Dio 通道被谁引用（LinTrcv 残留）</td><td>删除或改为输入，避免意外驱动</td></tr>
+<tr><td>上层调用 <code>LinIf_Transmit</code> 返回 E_OK，帧内容却没更新</td><td>该帧的类型</td><td>对无条件帧，<code>LinIf_Transmit</code> 被忽略（SWS_LinIf_00341/00700），数据要在时隙到来时经 TriggerTransmit 提供</td></tr>
+</tbody></table></div>
+
+<h2 id="quiz">十六、自测</h2>
+<div class="quiz">
+<details><summary>1. <code>Lin_Init</code> 之后通道处于什么状态？<code>LinIf_Init</code> 呢？</summary><p><code>Lin_Init</code> 后每个通道为 LIN_CH_SLEEP，并按配置打开唤醒监测（SWS_Lin_00171）。<code>LinIf_Init</code> 后每个通道为 LINIF_CHANNEL_SLEEP，不发睡眠命令，调度表为 NULL_SCHEDULE（SWS_LinIf_00507）。</p></details>
+<details><summary>2. LinIfDelay 能否取 12 ms，若主函数周期是 5 ms？</summary><p>不能。延迟必须是主函数周期的整数倍（SWS_LinIf_00261），应取 10 或 15 ms，并且还要不短于该帧的最大帧时间。</p></details>
+<details><summary>3. 为什么调用 <code>LinIf_Transmit</code> 对无条件帧“没用”？</summary><p>它只把偶发帧（主节点）或事件触发帧（从节点）标记为待发，其他类型忽略但返回 E_OK（SWS_LinIf_00341/00700）。无条件帧在调度到时由 LinIf 向上层取数据。</p></details>
+<details><summary>4. Lin 驱动负责配置 LIN 中断的优先级吗？</summary><p>不负责。SWS LIN 第 22 页明确说 Lin 模块不配置中断（例如优先级），也不设置向量表项，这属于 OS 与平台集成。</p></details>
+<details><summary>5. HB-1 的 ComM 里有一个 LIN 通道，但 Port 没有任何 LIN 引脚，这说明什么？该怎么办？</summary><p>说明引用链在 Port 这一环断开，这是残留配置，不会在总线上产生任何东西。但它仍参与通信模式决策，可能引发 LinSM 超时或让关机等待。应删除，或写明保留理由并确保不被请求、不被初始化。</p></details>
+<details><summary>6. LinTrcv 怎样控制收发器、怎样检测唤醒？</summary><p>通过 Dio 控制收发器的使能等引脚，通过 Icu 检测唤醒：收发器进入待机时打开对应 Icu 通道的通知（SWS_LinTrcv_00162）。它本身不访问 MCU 外设寄存器。</p></details>
+</div>
+
+<h2 id="sources">十七、来源与边界</h2>
+<ul class="source">
+<li>AUTOSAR CP R22-11 <a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_LINDriver.pdf">SWS LIN Driver</a>：§7.1 第 22 页，§7.3 第 23–26 页，§7.6 第 34 页，§8.2 第 38–40 页，§8.3 第 41–53 页。</li>
+<li><a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_LINInterface.pdf">SWS LIN Interface</a>：§7.1 第 28–41 页（帧收发与帧类型），§7.2 第 42–44 页（调度表），§7.3–7.4 第 44–47 页（主函数与状态），§8.3–8.5 第 80–119 页（服务与回调），§10 第 160–173 页（LinIfFrameType、LinIfDelay 等）。</li>
+<li><a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_LINStateManager.pdf">SWS LIN State Manager</a>：§7.1 第 20–30 页，§8.3–8.5 第 33–40 页，§10 第 49 页。</li>
+<li><a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_LINTransceiverDriver.pdf">SWS LIN Transceiver Driver</a>：第 25、28 页（与 Icu、Dio 的关系），§8.3 第 31–39 页。</li>
+<li><a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_EXP_LayeredSoftwareArchitecture.pdf">EXP Layered Software Architecture</a>：页脚第 57 页（LIN 通信栈）。</li>
+<li>芯片侧：本站 <a href="../chip/c10.html">c10 LIN 与 CXPI</a>（出处 D1 Table 1/2/39/41、D3 §26）。</li>
+</ul>
+<p><strong>假想的内容：</strong>“加一路 LIN”的路线、速率、主函数周期、调度表、超时取值、CLK_PERI 与所有算例数值。<strong>待核实：</strong>LIN 帧时间公式（ISO 17987 原文）；引脚复用为 LIN 时 GPIO 端口中断能否检测该引脚；CXPI 在 AUTOSAR 中的标准化状况；LIN0 中断号（PDF 表格错行）；未引出引脚的通道能否用于内部回环。本章不涉及任何实板测量。</p>
+
+<div class="pager"><a href="a11.html">← CAN 网络状态与收发器</a><a class="nx" href="a13.html">诊断、错误与运行监测 →</a></div></main></div></body></html>

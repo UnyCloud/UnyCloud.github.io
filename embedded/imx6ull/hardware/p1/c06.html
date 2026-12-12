@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>1.6 二极管家族：整流、肖特基、齐纳、TVS、LED | 第一篇 · 电学与器件基础 | i.MX6ULL 学习手册</title>
+<meta name="description" content="从 PN 结与 Vf 讲到肖特基、齐纳、TVS、LED 的选型与计算，用板上 SS34 防反接、SMBJ5.0A TVS、R8 蓝光 LED 的真实数值算一遍。">
+<link rel="stylesheet" href="../../assets/style.css">
+<link rel="stylesheet" href="../../assets/book.css">
+<link rel="stylesheet" href="../../assets/mobile.css">
+</head><body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+  <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+  <div class="spacer"></div>
+  <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home" href="../../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+
+<div class="shell">
+  <aside id="sidebar"><div class="vol-h">第一篇 · 电学与器件基础</div><ol id="sideList"></ol><div class="vol-nav" id="volNav"></div></aside>
+  <main class="doc book">
+    <div class="ch-meta"><span class="lv">第一篇 · 电学基础</span><span class="sep">/</span>第 6 章<span class="sep">/</span>约 55 分钟</div>
+    <h1>二极管家族：整流、肖特基、齐纳、TVS、LED</h1>
+    <p class="lede">它们外形几乎一样，都是一端带条线的黑色小方块，但干的事完全不同：<b>整流</b>（只让电流单向走）、<b>防反接</b>（接反了也不炸）、<b>钳位</b>（把电压摁住）、<b>稳压</b>（用一个反向击穿换稳定电压）、<b>发光</b>。选错的后果从「效率低一点」到「整板冒烟」。这一章用本板 SS34、SMBJ5.0A、R8 蓝光 LED 把每个家族的账算清楚。</p>
+
+    <div class="goals">
+      <h4>读完这一章，你应该能</h4>
+      <ol>
+        <li>解释 V<sub>f</sub> 从 0.2V 到 3V 的差别来自什么（材料、结构、颜色）</li>
+        <li>用恒压模型算整流/防反接的压降与损耗，并判断该不该换 MOS 理想二极管</li>
+        <li>读懂 TVS 的 V<sub>RWM</sub>/V<sub>BR</sub>/V<sub>C</sub>/I<sub>PP</sub>/结电容，知道它该放在哪</li>
+        <li>算出 LED 限流电阻，并解释为什么 3.3V 驱动蓝光 LED 只有 0.3mA</li>
+        <li>用万用表二极管档在板上判断好坏，避开「在路测量」的陷阱</li>
+      </ol>
+    </div>
+
+    <h2><span class="n">1.6.1</span>PN 结：为什么硅是 0.7V、肖特基是 0.3V</h2>
+    <p>二极管的全部行为来自一个 PN 结：P 区多空穴、N 区多电子，交界处形成<b>耗尽层</b>与内建电场。加正压时耗尽层变薄、载流子越过势垒 → 导通；加反压时耗尽层变厚 → 只有极小的漏电流。</p>
+    <p>这个「势垒高度」就是正向压降 V<sub>f</sub>：</p>
+    <ul>
+      <li><b>硅 PN 结</b>：约 0.6–0.7V（小信号 1N4148 ≈0.7V）；</li>
+      <li><b>肖特基（金属-半导体结）</b>：0.2–0.4V，因为势垒更低，这也是它效率高的原因；</li>
+      <li><b>LED</b>：1.8–3.4V，取决于材料带隙（红 1.8–2.0、绿 2.0–2.4、蓝/白 2.8–3.4）；</li>
+      <li><b>齐纳</b>：正向也是 0.7V，但反向在 V<sub>z</sub> 处「击穿」并稳定工作。</li>
+    </ul>
+    <p>温度会改变 V<sub>f</sub>：硅二极管约 <b>−2mV/°C</b>（温度升高，V<sub>f</sub> 降低）。肖特基也类似。这个系数在做「用二极管做温度传感器」时是优点，在用二极管做基准时是缺点。</p>
+
+    <h2><span class="n">1.6.2</span>三种模型：从理想开关到指数曲线</h2>
+    <p>工程计算不需要每次都解指数方程，按精度选模型：</p>
+    <table>
+      <thead><tr><th>模型</th><th>假设</th><th>适用</th><th>误差</th></tr></thead>
+      <tbody>
+        <tr><td class="nm">理想开关</td><td>导通 0V、截止断路</td><td>只看逻辑方向、粗略估电流</td><td>压降全忽略，小电压电路误差大</td></tr>
+        <tr><td class="nm">恒压降</td><td>导通固定 V<sub>f</sub>（硅 0.7、肖 0.3）</td><td>电源、限流、防反接</td><td>小电流时偏大，大电流时偏小</td></tr>
+        <tr><td class="nm">指数（Shockley）</td><td>I = I<sub>s</sub>(e<sup>V/nV<sub>T</sub></sup> − 1)</td><td>精密、仿真、对数电路</td><td>需要 I<sub>s</sub>、n 参数</td></tr>
+      </tbody>
+    </table>
+    <p>V<sub>T</sub> = kT/q ≈ 26mV（室温）。这个 26mV 很重要：它决定了「V<sub>f</sub> 每变 60mV，电流变 10 倍」——所以二极管两端电压的小变化会引起电流的巨大变化，这也是为什么<b>二极管不能直接并接在电源上</b>。</p>
+
+    <h2><span class="n">1.6.3</span>防反接：SS34 的真实代价</h2>
+    <figure class="fig">
+      <img src="../../assets/img/sch/mini_p4_ss34.png" alt="MINI V2.2 第 4 页 DC 输入与 SS34 防反接" loading="lazy">
+      <figcaption><b>图 1-7</b>　MINI V2.2 第 4 页原图：<b>DC_IN1 经 SS34（肖特基，3A/40V）到 VM</b>，后面是 C32 47µF/25V + C34 104，再送 U6（DC JW5060T_6）降到 VBIN。SS34 的作用就是「插反了不炸」——反接时它截止，整板不工作但不会烧。代价是常态压降。<a class="zoom" href="../../assets/img/sch/mini_p4_ss34.png" target="_blank" rel="noopener">原图 ↗</a></figcaption>
+    </figure>
+    <p>SS34 在 1A 时 V<sub>f</sub> 约 0.4–0.45V，于是：</p>
+    <p style="text-align:center">P<sub>loss</sub> = V<sub>f</sub> × I = 0.45 × 1 = <b>0.45W</b>；若整板 2A：0.5×2 = <b>1W</b></p>
+    <p>1W 在 SMA 封装（θ<sub>JA</sub> 约 100–150°C/W）里温升 100–150°C——所以这种板子在大电流时不用二极管防反接，而用 <b>PMOS 理想二极管</b>：导通时 R<sub>ds(on)</sub> 只有几十 mΩ，2A 下损耗 0.4²×0.05 ≈ 8mW，比二极管低两个量级。</p>
+    <p>判据：<b>电流 &lt; 0.5A 用肖特基就行；&gt;1A 且在意效率/发热，就上理想二极管或 PMOS 反接保护。</b></p>
+
+    <h2><span class="n">1.6.4</span>肖特基 / 快恢复 / 普通整流：三张牌</h3>
+    <table>
+      <thead><tr><th>类型</th><th>V<sub>f</sub></th><th>反向恢复 t<sub>rr</sub></th><th>反向漏电</th><th>典型用途</th></tr></thead>
+      <tbody>
+        <tr><td class="nm">普通整流（1N4007/M7）</td><td>0.9–1.0V</td><td>~30µs（很慢）</td><td>小</td><td>50/60Hz 整流、防反接（低频）</td></tr>
+        <tr><td class="nm">快恢复（ES1J/F1K）</td><td>0.9–1.3V</td><td>150–500ns</td><td>小</td><td>开关电源、续流、高频整流</td></tr>
+        <tr><td class="nm">肖特基（SS34/MBR0520）</td><td>0.3–0.55V</td><td>几乎无（多数载流子）</td><td><b>较大，随温度上升</b></td><td>Buck 续流、防反接、低压整流</td></tr>
+      </tbody>
+    </table>
+    <p>关键取舍：肖特基压降低、速度快，但<b>反向漏电大</b>（µA–mA 级，高温更糟）。所以高压、高温场合反而不选肖特基；而 Buck 的低压续流非它不可（用普通二极管 t<sub>rr</sub> 太慢，损耗巨大）。</p>
+
+    <h2><span class="n">1.6.5</span>TVS：把电压「摁住」的那道闸</h2>
+    <p>TVS 是「专门用来被击穿」的二极管。正常时它截止（只有漏电）；电压超过击穿点，它瞬间导通，把能量引到地，把电压钳在一个安全值。板上两颗：<b>D1 = SMBJ5.0A（单向，5V 系统）、D2 = SMBJ3.3A（单向，3.3V 系统）</b>。</p>
+    <p>读 TVS 规格只看五个数：</p>
+    <ul>
+      <li><b>V<sub>RWM</sub></b>（反向工作电压）：正常能扛的最高电压。SMBJ5.0A 是 5.0V，所以它接在 5V 轨上刚好。</li>
+      <li><b>V<sub>BR</sub></b>（击穿电压）：开始导通的电压，通常 V<sub>RWM</sub> 的 1.1–1.3 倍。</li>
+      <li><b>V<sub>C</sub></b>（钳位电压）：在指定 I<sub>PP</sub> 下的最高电压——<b>这个值必须低于后级器件的绝对最大耐压</b>。</li>
+      <li><b>I<sub>PP</sub></b>（峰值脉冲电流）：能承受多大的浪涌（配合波形 10/1000µs）。</li>
+      <li><b>C<sub>j</sub></b>（结电容）：高速线（USB、以太网）上大结电容会伤信号，要选低容 TVS 或 ESD 阵列。</li>
+    </ul>
+    <p>放置原则：<b>越靠近接口越有效</b>（先钳位再进板），且 TVS 与受保护器件之间不要串长走线/大电阻，否则钳位能量还会耦合进去。另外 TVS 只能「扛一下」，长期过压它会烧——它不是稳压器。</p>
+
+    <h2><span class="n">1.6.6</span>LED：为什么 3.3V 点蓝光只有 0.3mA</h2>
+    <p>LED 的 V<sub>f</sub> 由材料带隙决定：红 1.8–2.0V、绿 2.0–2.4V、蓝/白 2.8–3.4V。板上 PWR 指示灯就是蓝光：<b>R8 = 1K，串在 3.3V 与 LED 之间</b>。代入：</p>
+    <p style="text-align:center">I = (3.3 − 3.0)/1k ≈ <b>0.3mA</b>，P<sub>R8</sub> ≈ 0.09mW</p>
+    <p>0.3mA 对蓝光 LED 是「微亮」——这是设计者刻意压低的待机指示亮度，也说明 <b>3.3V 驱动蓝光 LED 余量很小（只剩 0.3V）</b>。如果换成 5V 供电、同样 1K：I=(5−3)/1k=2mA，亮度明显提升；若想 10mA，就要 R=(3.3−3.0)/10mA=30Ω（且要注意 LED 的 V<sub>f</sub> 离散性，可能一批亮一批不亮）。</p>
+    <p>这就是「红光好驱动、蓝光难驱动」的工程原因：不是电阻问题，是 V<sub>f</sub> 与电源电压太接近，工作点极不稳定。</p>
+
+    <h2><span class="n">1.6.7</span>齐纳：用一个「可控击穿」做稳压</h2>
+    <p>齐纳二极管工作在反向击穿区：电压到 V<sub>z</sub> 就基本不再上升，多余的电压由串联电阻承担。设计两条：</p>
+    <p style="text-align:center">R = (V<sub>in</sub> − V<sub>z</sub>)/(I<sub>z</sub> + I<sub>load</sub>)</p>
+    <ul>
+      <li><b>I<sub>z</sub> 不能太小</b>（否则不稳、噪声大），典型取 1–5mA；</li>
+      <li><b>I<sub>z</sub> 不能太大</b>（否则功耗超限），要满足 P<sub>z</sub> = V<sub>z</sub>×I<sub>z</sub> &lt; 额定。</li>
+    </ul>
+    <p>算例：12V 输入、5.1V 齐纳、负载 10mA、取 I<sub>z</sub>=5mA：R=(12−5.1)/15mA=460Ω（取 470Ω）。此时齐纳功耗 5.1×5mA≈26mW，1/4W 器件完全够。<b>但输入变到 24V 时，I<sub>z</sub> 会涨到 (24−5.1)/470=40mA，齐纳功耗 204mW，接近极限</b>——所以齐纳稳压只适合「输入变化不大、负载很轻」的场合。板上这种场合已经被 LDO 取代。</p>
+
+    <h2><span class="n">1.6.8</span>小信号二极管：钳位与防倒灌</h2>
+    <p>板上还有几颗「不显眼但关键」的小二极管：<b>D3/D4（RB521S-30，肖特基 30V/200mA）</b>用在 USB OTG 的 VBUS 路径上，做<b>防倒灌</b>——防止外部 5V 反灌进板内电源；<b>BAT43WS</b> 用作快速钳位。它们的共同特点：V<sub>f</sub> 低（0.3V 级）、结电容小、封装极小（SOD-323/SOT-23）。</p>
+    <p>在信号线上，这类二极管常做两件事：</p>
+    <ul>
+      <li><b>钳位</b>：信号超过 V<sub>DD</sub>+0.3V 时导通到电源轨（配合 TVS/ESD 阵列），保护芯片输入；</li>
+      <li><b>防倒灌</b>：两个电源域之间只允许单向供电。</li>
+    </ul>
+
+    <h2><span class="n">1.6.9</span>怎么测：二极管档与三个陷阱</h2>
+    <ol class="steps">
+      <li><b>二极管档</b>：红笔正、黑笔负 → 显示 0.4–0.7V（硅）或 0.15–0.3V（肖特基）；反过来显示 OL。两个方向都通 = 击穿短路；两个方向都不通 = 开路。</li>
+      <li><b>在路测量会被并联路径骗</b>：板上二极管常与其他元件并联，正反向都可能「通」。判断要拆一端，或结合电路分析。</li>
+      <li><b>看压降判断型号</strong>：0.5V 左右多半是硅，0.2V 左右是肖特基；但同封装不同型号压降可能只差 50mV，不能作为唯一判据，最终要看丝印/料号。</li>
+    </ol>
+
+    <div class="box pit">
+      <h5>两条最常见的错误</h5>
+      <p>① <b>把 TVS 当稳压用</b>：TVS 的击穿电压容差很大（±5%~±10%），且长期工作在击穿区会烧，不能替代 LDO/齐纳。</p>
+      <p>② <b>肖特基反向漏电没算</b>：高温下漏电可达 mA 级，反接到电池的场景会慢慢把电耗光；用在「电池防反接」时，要选低漏电型号或改用 PMOS。</p>
+    </div>
+
+    <div class="demo">
+      <div class="dh"><b>二极管/ LED 工作点计算器</b><span>给电源、V<sub>f</sub>、限流电阻，算电流、电阻功耗与 LED 功耗</span></div>
+      <div class="db">
+        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px">
+          <div><div style="font-size:12px;color:#9fb0c7">电源 <b id="vsv" style="color:#5ff1ef">3.3</b> V</div><input id="vs" type="range" min="0.5" max="24" step="0.1" value="3.3" style="width:100%;accent-color:#5ff1ef"></div>
+          <div><div style="font-size:12px;color:#9fb0c7">V<sub>f</sub> <b id="vfv" style="color:#5ff1ef">3.00</b> V</div><input id="vf" type="range" min="0" max="4" step="0.01" value="3" style="width:100%;accent-color:#5ff1ef"></div>
+          <div><div style="font-size:12px;color:#9fb0c7">R <b id="rv" style="color:#5ff1ef">1000</b> Ω</div><input id="r" type="range" min="10" max="5000" step="10" value="1000" style="width:100%;accent-color:#5ff1ef"></div>
+        </div>
+        <div id="dOut" style="margin-top:14px;padding:14px 16px;border-radius:12px;border:1px solid rgba(95,241,239,.3);background:rgba(95,241,239,.06);font-size:13.5px;line-height:2;color:#cfdcf7"></div>
+      </div>
+    </div>
+
+    <h2><span class="n">1.6.10</span>四个选型误区</h2>
+    <ol>
+      <li><b>防反接只看「能不能防」，不看压降损耗。</b>1A 以上就该算损耗，必要时换 PMOS。</li>
+      <li><b>TVS 只看功率，不看钳位电压。</b>V<sub>C</sub> 高于后级耐压等于没保护。</li>
+      <li><b>LED 不按 V<sub>f</sub> 分布设计。</b>蓝光在 3.3V 下工作点极窄，批次差异会让亮度差一倍。</li>
+      <li><b>把肖特基当万能。</b>高压、高温、低漏电场合它并不合适。</li>
+    </ol>
+
+    <h3>练习（答案在折叠里）</h3>
+    <details class="quiz"><summary>1. SS34 在 2A 时损耗多少？温升大概多少？</summary><div class="ans">V<sub>f</sub>≈0.5V，P=1W；SMA 的 θ<sub>JA</sub>≈100–150°C/W，温升 100–150°C，必须换 PMOS 或加散热。</div></details>
+    <details class="quiz"><summary>2. 3.3V 经 1K 点蓝光 LED（V<sub>f</sub>=3.0V），电流多少？</summary><div class="ans">(3.3−3.0)/1k=0.3mA，微亮；若想 5mA，R=(3.3−3.0)/5mA=60Ω。</div></details>
+    <details class="quiz"><summary>3. TVS 的 V<sub>C</sub>=9.2V，后级芯片绝对最大 6V，能用吗？</summary><div class="ans">不能。钳位电压高于后级耐压，浪涌时后级先坏；要选 V<sub>C</sub> 更低（如 5V 级）或加二级保护。</div></details>
+    <details class="quiz"><summary>4. 12V 输入、5.1V 齐纳、负载 10mA、I<sub>z</sub>=5mA，串联电阻取多少？</summary><div class="ans">R=(12−5.1)/15mA≈460Ω，取 470Ω；齐纳功耗约 26mW。</div></details>
+    <details class="quiz"><summary>5. 二极管档两个方向都显示 0.5V，说明什么？</summary><div class="ans">可能已击穿短路（在路时也可能被并联支路干扰，需拆下复测）。</div></details>
+    <details class="quiz"><summary>6. 为什么 Buck 的续流二极管必须用肖特基或同步 MOS？</summary><div class="ans">普通二极管反向恢复慢（µs 级），每个开关周期都会产生大损耗与尖峰；肖特基几乎无 t<sub>rr</sub>，同步 MOS 则直接导通续流。</div></details>
+
+    <div class="ch-nav"><a href="c05.html"><span>上一章</span><b>← 1.5 电感与磁珠</b></a>
+      <a class="nx" id="chNavNext" href="c07.html"><span>下一章</span><b>1.7 三极管与 MOS →</b></a></div>
+  </main>
+</div>
+<script src="../../assets/parts.js"></script><script src="../../assets/part.js"></script>
+<script>
+renderPart('p1','c06.html');
+(function(){
+  function calc(){
+    var vs=+document.getElementById('vs').value, vf=+document.getElementById('vf').value, r=+document.getElementById('r').value;
+    document.getElementById('vsv').textContent=vs.toFixed(1);
+    document.getElementById('vfv').textContent=vf.toFixed(2);
+    document.getElementById('rv').textContent=r;
+    var i=Math.max(0,(vs-vf)/r);
+    var pr=i*i*r, pl=vf*i;
+    document.getElementById('dOut').innerHTML=
+      '<b style="color:#eaf3ff;font-size:15px">电流 '+(i*1000).toFixed(2)+' mA　电阻功耗 '+(pr*1000).toFixed(1)+' mW　LED '+ (pl*1000).toFixed(1)+' mW</b><br>'+
+      '电阻压降 '+(vs-vf).toFixed(2)+' V　'+(i>0?'':'<span style="color:#ff9c9c">电源低于 V<sub>f</sub>，LED 不亮</span>')+'<br>'+
+      '若想让电流到 5mA：R = '+(vs>vf?((vs-vf)/0.005).toFixed(0)+' Ω':'—')+'<br>'+
+      '<span style="color:#6f7f9c;font-size:11.5px">LED 亮度与电流近似成正比，但 V<sub>f</sub> 随电流/温度变化（约 −2mV/°C），工作点窄时要留余量。</span>';
+  }
+  ['vs','vf','r'].forEach(function(id){document.getElementById(id).addEventListener('input',calc)});
+  calc();
+})();
+</script>
+</body></html>

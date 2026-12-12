@@ -1,0 +1,36 @@
+@startuml
+!include _style.puml
+top to bottom direction
+title 图 0-3 · 台架/实车闭环标定全链路（VZC-1 虚构工程）
+
+package "① 上位机（工程师侧）" {
+  rectangle "CANape / pyXCP\n看波形 · 拖滑块 · 配 DAQ" as PC
+  rectangle "A2L 描述文件\n变量名 → 地址/类型/换算" as A2L
+}
+
+package "② 车载总线（传输层，可替换）" {
+  rectangle "CAN-FD 通道 A\n命令 0x7A0 ↓ / 响应 0x7A1 ↑" as BUSA
+  rectangle "CAN-FD 通道 B\nDAQ 流 0x7B0/0x7B1\n或 UDP 5555（以太网）" as BUSB
+}
+
+package "③ VZC-1 · XCP Slave（三核 TC3xx）" {
+  rectangle "命令解析器\nCONNECT / SHORT_UPLOAD\nDOWNLOAD / SET_CAL_PAGE" as CMD
+  rectangle "DAQ 引擎\n6 路 Event（1ms~100ms）\n按周期自主推流" as DAQ
+}
+
+package "④ 控制算法与存储" {
+  rectangle "控制算法任务（5 ms）\nVzcTorqueLim · Kp 等标定量" as ALG
+  rectangle "Overlay RAM 工作页 (Page 1)\n0x80080000 · 64 KB" as RAM
+  rectangle "PFlash 参考页 (Page 0)\n出厂基线 · 掉电保留" as FLASH
+}
+
+PC --> A2L : 查地址
+PC --> BUSA : ① 命令 / 改参
+BUSA --> CMD : XCP CTO
+PC <-- BUSB : ③ DAQ 波形
+BUSB <-- DAQ : XCP DTO
+CMD --> RAM : ② 写工作页
+DAQ --> ALG : 采样信号
+ALG --> RAM : 读标定量
+FLASH --> RAM : 复制 / 切页
+@enduml

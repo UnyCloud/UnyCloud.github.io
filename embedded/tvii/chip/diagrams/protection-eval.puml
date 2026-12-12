@@ -1,0 +1,41 @@
+@startuml
+skinparam backgroundColor white
+skinparam defaultFontName "Microsoft YaHei"
+skinparam defaultFontSize 13
+skinparam ActivityBackgroundColor #EEF6F6
+skinparam ActivityBorderColor #2C7A78
+skinparam ArrowColor #2C5F7A
+title 一次总线访问经过保护单元的判定顺序（简化图，据 Architecture TRM §6.2–6.4）
+start
+:总线主机发起访问\n属性：地址、读/写/取指、用户/特权、\n安全/非安全、保护上下文 PC;
+if (发起者是 CPU？) then (是)
+  :先过本核 MPU\n（CM0+ / CM4 各 8 个区域）;
+  if (MPU 命中且属性不允许？) then (是)
+    #FFE3E3:总线错误\n记录到故障结构\nCPU 进入异常;
+    stop
+  endif
+else (否：DMA / Crypto)
+  :继承“编程它的那次总线访问”的属性\n（DMA、Crypto 没有自己的 MPU）;
+endif
+:SMPU：16 组共享结构对\n从高编号往低编号找第一个命中;
+if (命中且 PC / 权限 / 安全属性任一不满足？) then (是)
+  #FFE3E3:总线错误\n（MPU、SMPU 拦下的访问到不了 PPU）;
+  stop
+endif
+if (目标是外设寄存器？) then (是)
+  :PPU：主结构 > 可编程从结构 > 固定从结构;
+  if (属性不满足？) then (是)
+    #FFE3E3:访问被拦下并上报故障\n（写缓冲打开时 CPU 可能看不到总线错误）;
+    stop
+  endif
+endif
+if (目标是 Flash 写 / eFuse 读写？) then (是)
+  :SWPU 在系统调用里检查\n（Flash 写保护 / eFuse 读写保护）;
+endif
+#E3F5E3:访问到达目标;
+stop
+note right
+没有任何结构命中时 = 允许访问。
+“默认放行”意味着漏配比错配更危险。
+end note
+@enduml

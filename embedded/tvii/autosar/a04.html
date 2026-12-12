@@ -1,0 +1,524 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Gpt、Pwm、Icu、Adc 这类驱动怎样映射外设？"><title>a04 定时、PWM 和模拟输入 | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="deep.css"><script src="a04.js" defer></script><link rel="stylesheet" href="../shared/v3-stage.css"><script src="../shared/v3-stage.js" defer></script><script src="wave3b-v3.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script></head>
+<body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录"><header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ AUTOSAR 专题</a><a class="home" href="../index.html">⌂ 全书总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell"><aside id="sidebar" aria-label="AUTOSAR 与芯片专题"><div class="vol-h">AUTOSAR 与芯片 · 16 章</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li><li><a href="a00.html"><span class="no">a00</span><span>AUTOSAR 是什么</span></a></li><li><a href="a01.html"><span class="no">a01</span><span>配置与初始化</span></a></li><li><a href="a02.html"><span class="no">a02</span><span>时钟与引脚</span></a></li><li><a href="a03.html"><span class="no">a03</span><span>CAN 通信栈</span></a></li><li><a href="a04.html" class="active" aria-current="page"><span class="no">a04</span><span>定时、PWM 和模拟输入</span></a></li><li><a href="a05.html"><span class="no">a05</span><span>非易失存储与看门狗</span></a></li><li><a href="a06.html"><span class="no">a06</span><span>诊断与通信</span></a></li><li><a href="a07.html"><span class="no">a07</span><span>密码与 HSM</span></a></li><li><a href="a08.html"><span class="no">a08</span><span>内存分段与 MemMap</span></a></li><li><a href="a09.html"><span class="no">a09</span><span>OS、中断与临界区</span></a></li><li><a href="a10.html"><span class="no">a10</span><span>SPI、串行外设与片选</span></a></li><li><a href="a11.html"><span class="no">a11</span><span>CAN 网络状态与收发器</span></a></li><li><a href="a12.html"><span class="no">a12</span><span>LIN 和其他通信</span></a></li><li><a href="a13.html"><span class="no">a13</span><span>诊断、错误与运行监测</span></a></li><li><a href="a14.html"><span class="no">a14</span><span>电源模式、唤醒和看门狗</span></a></li><li><a href="a15.html"><span class="no">a15</span><span>硬件相关扩展与测试</span></a></li></ol><div class="vol-nav"><a href="../index.html">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">AUTOSAR 与芯片 · a04</div>
+<h1>定时、PWM 和模拟输入：Gpt、Pwm、Icu、Adc 怎样落到 TCPWM 和 SAR</h1>
+<p class="lede">同一个 TCPWM 计数器，可以被 Gpt 当成“到点叫我”的定时器，被 Pwm 当成波形发生器，也可以被 Icu 当成边沿测量仪；SAR ADC 则由 Adc 驱动按“组”来调度。四个标准驱动各有自己的状态机、通知方式和“读一次就清零”之类的细节。本章逐条对照 AUTOSAR CP R22-11 的四份 SWS，把它们落到 CYT2BL 的 TCPWM 和 SAR 上，并用课堂板 HB-1 的协处理器心跳和电池电压两个任务走完从原理图到调用序列的全过程。</p>
+<div class="notice"><strong>证据范围：</strong>服务签名、Service ID、同步性、可重入性、状态与错误码取自 AUTOSAR CP R22-11 的 SWS GPT Driver（文档 ID 30，76 页）、SWS PWM Driver（文档 ID 37，72 页）、SWS ICU Driver（文档 ID 23，119 页）、SWS ADC Driver（文档 ID 010，114 页），页码均为 PDF 页码。芯片侧结论引用本站 <a href="../chip/c11.html">c11 TCPWM</a> 和 <a href="../chip/c12.html">c12 SAR ADC</a>，其原始出处为 Datasheet 002-28876 Rev.*J（D1）和 Architecture TRM 002-19314 Rev.*J（D3）。HB-1 的计数器分配、时钟、分压电阻、采样周期等全部是<span class="ev hyp">假想示例</span>；供应商驱动如何把标准通道映射到具体计数器，一律按“供应商实现”处理。</div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#v3-a04-microscope">🔬 00 V3 显微镜：Gpt/Pwm/Icu/Adc 协同与 TCPWM 通道防撞车剧场</a></li>
+<li><a href="#problem">两件小事：心跳还在不在，电池电压多少</a></li>
+<li><a href="#concept">一句话概念与规范入口</a></li>
+<li><a href="#layers">四个驱动在分层里的位置</a></li>
+<li><a href="#gpt">Gpt：通道状态、两种模式与预定义定时器</a></li>
+<li><a href="#pwm">Pwm：通道类别、占空比刻度与空闲态</a></li>
+<li><a href="#icu">Icu：四种测量模式与“读过即清零”</a></li>
+<li><a href="#adc">Adc：组、触发、访问模式与结果缓冲</a></li>
+<li><a href="#common">四个驱动的共同规则</a></li>
+<li><a href="#chip">落到 CYT2BL：TCPWM 与 SAR</a></li>
+<li><a href="#hb1">课堂板 HB-1：心跳测量与电池电压</a></li>
+<li><a href="#vendor">标准与供应商实现的边界</a></li>
+<li><a href="#lab">动手：结果缓冲布局与测量模式选择</a></li>
+<li><a href="#calc">纸面算例</a></li>
+<li><a href="#debug">排障：症状、证据、下一步</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#sources">来源与边界</a></li>
+</ol></nav>
+
+
+<h2 id="v3-a04-microscope">零、定时与模拟显微镜：四驱动资源账本、TR_MUX 硬件触发与防撞车剧场</h2>
+<div class="v3-hero-badges">
+  <span class="v3-pill">🔬 Gpt/Pwm/Icu/Adc 协同显微镜</span>
+  <span class="v3-pill">⚡ 4 套零抖动触发/TCPWM撞车/漏绑缓冲/16位溢出剧本</span>
+  <span class="v3-pill">📐 UML 图解（可放大）</span>
+  <span class="v3-pill warn">🛡 四驱动配置逐行审计器</span>
+</div>
+<div class="v3-analogy-grid">
+  <div class="v3-card"><strong>1. 三家分抢同一块 TCPWM</strong><span>Gpt(定时)、Pwm(发波)、Icu(测脉宽) 在 CYT2BL 上全落到 TCPWM！必须建唯一资源账本严防撞通道！</span></div>
+  <div class="v3-card"><strong>2. PWM 影子缓冲无毛刺</strong><span>Pwm_SetDutyCycle 写入 CC0_BUFF 影子寄存器，等周期结束自动切换，绝不会半路切出诡异窄脉冲！</span></div>
+  <div class="v3-card"><strong>3. 硬件 TR_MUX 触发 ADC</strong><span>PWM 边沿经片内触发矩阵直接拍醒 SAR ADC 采样，0 中断延迟、0 CPU 干预，精度稳如泰山！</span></div>
+  <div class="v3-card"><strong>4. ADC 必先绑结果数组</strong><span>首次调用 Adc_StartGroupConversion 前必须先调 Adc_SetupResultBuffer，否则立刻触发 Det 报错！</span></div>
+</div>
+
+<div id="a04-timer-adc-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ① · Gpt / Pwm / Icu / Adc → TCPWM / TR_MUX / SAR ADC 资源与触发显微镜</h3>
+    <span class="ev ds">AUTOSAR R22-11 Gpt/Pwm/Icu/Adc SWS · CYT2BL</span>
+  </div>
+  <div class="v3-controls">
+    <label for="a04-sc" style="color:#9cb8d4;font-size:.88rem">硬件协同剧本：</label>
+    <select id="a04-sc">
+      <option value="ok">✅ 正常协同：四驱动独占通道 → PWM 经 TR_MUX 零抖动触发 SAR ADC → 安全读组结果</option>
+      <option value="tcpwm_clash">💥 惨案 1：Gpt 与 Pwm 误配同一个 TCPWM0_GRP0_CNT0 → 后初始化者盖死前者，定时全乱！</option>
+      <option value="adc_nobuf">💥 惨案 2：直接 Adc_StartGroupConversion 漏调 Adc_SetupResultBuffer → 报错/写飞！</option>
+      <option value="gpt_16bit">💥 惨案 3：给 16 位 TCPWM 喂超过 65535 的 tick → 高位静默截断，定时周期疯跑！</option>
+    </select>
+    <button type="button" id="a04-auto" class="v3-btn primary">▶ 自动慢放四驱动</button>
+    <button type="button" id="a04-next" class="v3-btn">下一拍 →</button>
+    <button type="button" id="a04-reset" class="v3-btn">重置</button>
+  </div>
+  <div class="v3-svg-stage" aria-label="🔬 实验 ① · Gpt / Pwm / Icu / Adc → TCPWM / TR_MUX / SAR ADC 资源与触发显微镜">
+    <svg viewBox="0 -8 680 180" width="680" height="180" role="img" aria-label="🔬 实验 ① · Gpt / Pwm / Icu / Adc → TCPWM / TR_MUX / SAR ADC 资源与触发显微镜">
+      <defs><marker id="a04m-cy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#3DDBD9"/></marker></defs>
+      <path id="w-a4-1" d="M 186 86 L 246 86" fill="none" stroke="#60A5FA" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a04m-cy)"/>
+      <path id="w-a4-2" d="M 436 86 L 494 86" fill="none" stroke="#3DDBD9" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a04m-cy)"/>
+      <path id="w-a4-3" d="M 580 130 L 580 154 L 340 154 L 340 130" fill="none" stroke="#34D399" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a04m-cy)"/>
+      <g id="b-a4-mcal"><rect x="14" y="36" width="172" height="94" rx="10" fill="#13253A" stroke="#60A5FA" stroke-width="1.6"/><text x="100" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#93C5FD">Gpt / Pwm / Icu</text><text x="100" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">定时 · 占空比 · 捕获</text><text x="100" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">独占 TCPWM 通道!</text></g>
+      <g id="b-a4-trig"><rect x="248" y="36" width="188" height="94" rx="10" fill="#102C32" stroke="#3DDBD9" stroke-width="1.6"/><text x="342" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#3DDBD9">TR_MUX 触发矩阵</text><text x="342" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">片内纯硬件连线</text><text x="342" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">0 CPU 介入 · 0 抖动</text></g>
+      <g id="b-a4-hw"><rect x="496" y="36" width="170" height="94" rx="10" fill="#132F26" stroke="#34D399" stroke-width="1.6"/><text x="581" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#6EE7B7">Adc (SAR0)</text><text x="581" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">SetupResultBuffer</text><text x="581" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">成组采样 → RAM</text></g>
+      <g id="a04-orb" class="v3-orb" style="opacity:0">
+        <rect x="-56" y="-13" width="112" height="26" rx="13" fill="#156B70" stroke="#8FE3C5" stroke-width="2"/>
+        <text id="a04-orb-txt" x="0" y="4" text-anchor="middle" font-size="10.5" font-weight="700" font-family="Consolas,monospace" fill="#FFFFFF">待命</text>
+      </g>
+    </svg>
+    <small id="a04-svg-cap" class="v3-svg-caption">待命</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="a04-m-mod"><small>涉事驱动</small><strong>—</strong></div>
+    <div class="v3-metric" id="a04-m-tcpwm"><small>TCPWM / 位宽</small><strong>—</strong></div>
+    <div class="v3-metric" id="a04-m-trig"><small>触发 / 缓冲</small><strong>—</strong></div>
+    <div class="v3-metric" id="a04-m-res"><small>物理输出</small><strong>—</strong></div>
+  </div>
+  <div id="a04-verdict" class="v3-verdict"></div>
+</div>
+
+<div id="a04-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🛡 实验 ② · Gpt / Pwm / Icu / Adc 资源冲突与 API 顺序审计器</h3>
+    <div style="display:flex;gap:.4rem;flex-wrap:wrap">
+      <button type="button" class="v3-btn primary" data-audit-mode="good">✅ 合规标杆配置</button>
+      <button type="button" class="v3-btn danger" data-audit-mode="bad">💥 高危排雷反例</button>
+    </div>
+  </div>
+  <div class="v3-audit-grid">
+    <div class="v3-audit-list" data-audit-list></div>
+    <div class="v3-verdict" data-audit-detail>点击左侧任一行配置/代码，查看逐行工程裁决。</div>
+  </div>
+</div>
+
+<div class="v3-diagram-grid">
+  <figure class="v3-diagram-card">
+    <img src="diagrams/v3-a04-timer-adc.svg" alt="CYT2BL 上 Gpt/Pwm/Icu/Adc 硬件独占账本与 TR_MUX 零抖动采样图" loading="lazy">
+    <figcaption>
+      <span><strong>高清 PlantUML 图解：</strong>CYT2BL 上 Gpt/Pwm/Icu/Adc 硬件独占账本与 TR_MUX 零抖动采样图</span>
+      <span class="v3-diagram-actions">
+        <button type="button" class="v3-btn primary" data-v3-zoom-src="diagrams/v3-a04-timer-adc.svg" data-v3-zoom-title="CYT2BL 上 Gpt/Pwm/Icu/Adc 硬件独占账本与 TR_MUX 零抖动采样图">🔍 180% 放大查看</button>
+        <a class="v3-btn" href="diagrams/v3-a04-timer-adc.puml" download style="text-decoration:none">⬇ .puml 源码</a>
+      </span>
+    </figcaption>
+  </figure>
+</div>
+
+
+<h2 id="problem">一、本篇解决什么问题：两件小事，四个驱动</h2>
+<p>课堂板 HB-1 上有两件看起来很小的事。<span class="ev board">假想板卡</span>第一件：射频协处理器 A 通过一根心跳线 COPA_ALIVE 接到 MCU 的 P14.2（第 40 脚），按约定周期性地输出脉冲，MCU 要判断“它还活着吗、处在正常还是降级状态”。第二件：电池电压经电阻分压后接到 P18.1（第 42 脚，信号 AI_VBAT，引脚处有 1 nF 滤波电容），MCU 要周期性地读出电池电压，供欠压、过压判断使用。</p>
+<p>在没有 AUTOSAR 的裸机程序里，这两件事分别是“配一个 TCPWM 计数器做捕获”和“写 SAR 的触发命令再读结果寄存器”，各自几十行代码。放进 AUTOSAR Classic 之后，它们却牵出四个标准驱动：</p>
+<ul>
+<li>测心跳的脉宽和周期，用 <strong>Icu</strong>（输入捕获单元驱动）的信号测量模式；</li>
+<li>判断心跳“彻底丢了”，需要一个超时，可以用 <strong>Gpt</strong>（通用定时器驱动）的单次通道，也可以利用 Icu 自己的“读过即清零”规则在周期任务里判断；</li>
+<li>电池电压由 <strong>Adc</strong> 驱动按“组”转换，结果写进应用提供的结果缓冲；</li>
+<li>HB-1 上没有需要 PWM 的负载，但同一类计数器资源也被 <strong>Pwm</strong> 驱动使用。规划计数器时必须把它算进来，否则将来加一个蜂鸣器或背光就会撞车。</li>
+</ul>
+<p>真实项目里，这四个驱动最常见的问题不在于“函数不会调”，而在几个不太显眼的规则上：Icu 的测量值读过一次就返回 0；Gpt 连续模式的周期是“目标值加 1”拍；Adc 的流式缓冲是按通道而不是按轮次排列的；硬件触发的 Adc 组不能是连续模式。本章把这些规则逐条从 SWS 里找出来，再说明它们在 CYT2BL 上意味着什么。</p>
+
+<h2 id="concept">二、一句话概念与规范入口</h2>
+<p><strong>一句话：</strong>Gpt、Pwm、Icu、Adc 是 MCAL 中的四个标准驱动。前三个通常共享同一类定时器硬件（在 CYT2BL 上是 TCPWM），分别负责“到时间通知”“输出波形”“测量输入”；Adc 负责模数转换。四者都只提供以“通道”或“组”为单位的标准服务，<strong>通道到具体计数器、引脚、触发线的映射完全由供应商配置决定</strong>。</p>
+<p>分层说明文档（LSA，页脚第 38 页）把它们归在 MCAL 的两个驱动组里：GPT 驱动属于“微控制器驱动”，ADC、PWM、ICU 驱动属于“I/O 驱动”，同组还有 OCU（输出比较）驱动。<span class="ev ds">原厂手册</span>（此处指 AUTOSAR 规范）</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">资料</th><th scope="col">本章用到的部分</th><th scope="col">PDF 页</th></tr></thead><tbody>
+<tr><td>AUTOSAR_SWS_GPTDriver（R22-11）</td><td>§7.1 通道状态与两种模式；§7.2 预定义定时器；§7.4 错误；§8.3 全部服务；§8.5 通知</td><td>22–28、31–48、52</td></tr>
+<tr><td>AUTOSAR_SWS_PWMDriver</td><td>§7.3 电源状态；§7.4 占空比刻度；§8.3 服务</td><td>21–23、30–49</td></tr>
+<tr><td>AUTOSAR_SWS_ICUDriver</td><td>§7 模式、测量模式、唤醒；§8.2 类型；§8.3 服务；§10 IcuSignalMeasurementProperty</td><td>26–32、34–70、113</td></tr>
+<tr><td>AUTOSAR_SWS_ADCDriver</td><td>§7.1 转换模式、触发源、访问模式、优先级；§7.1.3 结果缓冲示例；§8.2 类型；§8.3 服务</td><td>12、23–30、47–48、53–80</td></tr>
+<tr><td>AUTOSAR_EXP_LayeredSoftwareArchitecture</td><td>MCAL 驱动分组</td><td>页脚 38</td></tr>
+<tr><td>本站芯片卷</td><td>TCPWM 计数器组、模式、触发（c11）；SAR 单元、逻辑通道、采样时间、触发与 DMA（c12）</td><td><a href="../chip/c11.html">c11</a>、<a href="../chip/c12.html">c12</a></td></tr>
+</tbody></table></div>
+<p>先修：<a href="../chip/c11.html#modes">c11 七种工作模式</a>、<a href="../chip/c12.html#channels">c12 逻辑通道与物理通道</a>、<a href="a02.html">a02 时钟与引脚</a>（Port 和 Mcu 必须先把引脚和外设时钟准备好）、<a href="a01.html">a01 配置与初始化</a>（这些驱动的 Init 在 EcuM 的哪个阶段调用）。</p>
+
+<h2 id="layers">三、四个驱动在分层里的位置</h2>
+<p>四个驱动的调用者通常不是应用软件组件本身，而是 I/O 硬件抽象（IoHwAb）或复杂设备驱动（CDD）。IoHwAb 负责把“Icu 通道 3 的高电平拍数”换算成“协处理器处于降级状态”，把“Adc 组 1 的码值 2596”换算成“电池 13.5 V”，再经 RTE 交给应用。各驱动的通知函数名在 SWS 里也写成 IoHwAb 前缀的形式，例如 ADC 的组通知 <code>IoHwAb_AdcNotification&lt;#groupID&gt;</code>（SWS ADC 第 79 页），说明标准默认的上层就是 IoHwAb。</p>
+<figure class="diagram inline-svg" role="img" aria-label="Gpt、Pwm、Icu、Adc 在 AUTOSAR 分层中的位置及其与 CYT2BL 硬件的对应：应用经 RTE 调用 IoHwAb，IoHwAb 调用四个 MCAL 驱动，Gpt、Pwm、Icu 落到 TCPWM 的计数器，Adc 落到 SAR 单元；Port 与 Mcu 在旁边准备引脚和时钟">
+<svg viewBox="0 0 760 400" xmlns="http://www.w3.org/2000/svg" width="100%">
+<rect width="760" height="400" fill="#0d1726"/>
+<g font-size="13" fill="#cfe3f5">
+<rect x="230" y="14" width="300" height="34" rx="6" fill="#1b2d45" stroke="#6f8fb3"/><text x="380" y="36" text-anchor="middle">应用 SWC（心跳监控、电源监控）</text>
+<rect x="230" y="60" width="300" height="28" rx="6" fill="#16263a" stroke="#6f8fb3"/><text x="380" y="79" text-anchor="middle">RTE</text>
+<rect x="150" y="100" width="460" height="40" rx="6" fill="#1f3550" stroke="#8fb3d9"/><text x="380" y="118" text-anchor="middle">IoHwAb（或 CDD）：拍数→时间，码值→电压，判据</text><text x="380" y="134" text-anchor="middle" font-size="11" fill="#9fb8d2">接收 Gpt/Icu/Adc 的通知回调</text>
+<g>
+<rect x="40" y="170" width="140" height="44" rx="6" fill="#203a2c" stroke="#8fe3c5"/><text x="110" y="190" text-anchor="middle">Gpt</text><text x="110" y="206" text-anchor="middle" font-size="11" fill="#b8e8d6">到时通知、计时</text>
+<rect x="210" y="170" width="140" height="44" rx="6" fill="#203a2c" stroke="#8fe3c5"/><text x="280" y="190" text-anchor="middle">Pwm</text><text x="280" y="206" text-anchor="middle" font-size="11" fill="#b8e8d6">输出波形</text>
+<rect x="380" y="170" width="140" height="44" rx="6" fill="#203a2c" stroke="#8fe3c5"/><text x="450" y="190" text-anchor="middle">Icu</text><text x="450" y="206" text-anchor="middle" font-size="11" fill="#b8e8d6">测量输入</text>
+<rect x="580" y="170" width="140" height="44" rx="6" fill="#203a2c" stroke="#8fe3c5"/><text x="650" y="190" text-anchor="middle">Adc</text><text x="650" y="206" text-anchor="middle" font-size="11" fill="#b8e8d6">按组转换</text>
+</g>
+<text x="20" y="160" font-size="11" fill="#8fe3c5">MCAL</text>
+<line x1="20" y1="226" x2="740" y2="226" stroke="#3b5776" stroke-dasharray="5 4"/>
+<text x="20" y="244" font-size="11" fill="#f2c18b">CYT2BL 硬件</text>
+<rect x="40" y="254" width="480" height="70" rx="6" fill="#2b2a1d" stroke="#f2c18b"/>
+<text x="280" y="274" text-anchor="middle">TCPWM：组 0（63×16 位）组 1（12×16 位）组 2（8×32 位）</text>
+<text x="280" y="294" text-anchor="middle" font-size="12" fill="#e8d3b0">定时模式 ← Gpt　PWM 模式 ← Pwm　捕获/定时 ← Icu</text>
+<text x="280" y="313" text-anchor="middle" font-size="11" fill="#c9b48f">同一计数器同一时刻只能归一个驱动</text>
+<rect x="580" y="254" width="140" height="70" rx="6" fill="#2b2a1d" stroke="#f2c18b"/>
+<text x="650" y="276" text-anchor="middle">SAR0 / 1 / 2</text><text x="650" y="296" text-anchor="middle" font-size="11" fill="#e8d3b0">逻辑通道、组</text><text x="650" y="312" text-anchor="middle" font-size="11" fill="#e8d3b0">触发、DMA</text>
+<line x1="110" y1="214" x2="150" y2="254" stroke="#8fe3c5"/><line x1="280" y1="214" x2="280" y2="254" stroke="#8fe3c5"/><line x1="450" y1="214" x2="410" y2="254" stroke="#8fe3c5"/><line x1="650" y1="214" x2="650" y2="254" stroke="#8fe3c5"/>
+<line x1="520" y1="300" x2="580" y2="300" stroke="#f2c18b" stroke-dasharray="4 3"/><text x="550" y="292" text-anchor="middle" font-size="10" fill="#f2c18b">硬件触发</text>
+<rect x="40" y="340" width="300" height="44" rx="6" fill="#16263a" stroke="#6f8fb3"/><text x="190" y="360" text-anchor="middle">Port：HSIOM 选 TC 触发列 / 模拟</text><text x="190" y="376" text-anchor="middle" font-size="11" fill="#9fb8d2">见 a02、c06</text>
+<rect x="420" y="340" width="300" height="44" rx="6" fill="#16263a" stroke="#6f8fb3"/><text x="570" y="360" text-anchor="middle">Mcu / 时钟：外设分频器</text><text x="570" y="376" text-anchor="middle" font-size="11" fill="#9fb8d2">计数时钟、ADC 时钟，见 c05</text>
+<line x1="380" y1="88" x2="380" y2="100" stroke="#6f8fb3"/><line x1="380" y1="48" x2="380" y2="60" stroke="#6f8fb3"/>
+<line x1="250" y1="140" x2="110" y2="170" stroke="#8fb3d9"/><line x1="330" y1="140" x2="280" y2="170" stroke="#8fb3d9"/><line x1="430" y1="140" x2="450" y2="170" stroke="#8fb3d9"/><line x1="510" y1="140" x2="650" y2="170" stroke="#8fb3d9"/>
+</g></svg>
+<figcaption>图 1：四个驱动的分层位置与硬件落点。简化图；虚线以下为芯片硬件，通道到计数器的绑定属于供应商配置。</figcaption>
+</figure>
+<p>这张图里有三条容易忽略的边界：</p>
+<ol>
+<li><strong>引脚不归这四个驱动管。</strong>P14.2 要选成 TCPWM 的触发输入列、P18.1 要设成模拟高阻，这些都由 Port 驱动在初始化时完成。Icu 或 Adc 初始化时不会去改 HSIOM；如果 Port 配置错了，驱动照样“初始化成功”，只是永远测不到东西。</li>
+<li><strong>计数时钟也不归它们管。</strong>TCPWM 计数器的输入时钟来自外设时钟分频器，ADC 的时钟同样来自分频器。分频器的分配通常在 Mcu 模块或供应商的时钟配置里完成，驱动只是假设“我的通道拍频是配置值 X”。Gpt 的标准参数 <code>GptChannelTickFrequency</code> 只是一个声明，写错了不会报错，只会让所有时间换算整体偏一个比例。</li>
+<li><strong>同一个计数器同一时刻只能归一个驱动。</strong>标准没有定义“计数器所有权”的检查，冲突通常要等到运行时才暴露：一个驱动改了另一个驱动正在用的周期寄存器。</li>
+</ol>
+
+<h2 id="gpt">四、Gpt：通道状态、两种模式与预定义定时器</h2>
+<h3>通道的四个状态</h3>
+<p>SWS GPT 第 22 页的状态图只有四个状态：<strong>initialized</strong>（初始化后从未启动）、<strong>running</strong>、<strong>stopped</strong>、<strong>expired</strong>（仅单次模式）。<code>Gpt_StartTimer</code> 从任何非运行状态进入 running；<code>Gpt_StopTimer</code> 或切到睡眠模式使其进入 stopped；单次通道到达目标值后自动进入 expired。<span class="ev ds">原厂手册</span>（AUTOSAR SWS，下同）</p>
+<p>有四条规则决定了 Gpt 的“时间”到底怎么算：</p>
+<ul>
+<li>通道总是<strong>从 0 开始计数</strong>（SWS_Gpt_00329）。</li>
+<li>单次模式：计到目标值时停住并保持该值，状态变为 expired（SWS_Gpt_00185，第 22–23 页）。</li>
+<li>连续模式：计到目标值后，<strong>下一拍</strong>回到 0 继续计数，所以周期是“目标值 + 1”拍。规范特别说明这个间隔不受中断延迟影响（SWS_Gpt_00186，第 23 页）。</li>
+<li>连续模式下若把目标值设成计数器能表示的最大值 2<sup>n</sup>−1，并且硬件支持，就得到一个自由运行的计数器（SWS_Gpt_00330）。</li>
+</ul>
+<p>“目标值 + 1”是最容易出错的地方。若拍频 1 MHz，想要 10 ms 的周期通知，连续模式应该写 9 999，而不是 10 000；写成 10 000，周期就是 10.001 ms，一小时会累积约 0.36 s 的偏差。单次模式则相反：目标值 10 000 就是 10 000 拍后到期。</p>
+<h3>读取剩余和已过时间</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">通道状态</th><th scope="col">Gpt_GetTimeElapsed 返回</th><th scope="col">Gpt_GetTimeRemaining 返回</th></tr></thead><tbody>
+<tr><td>initialized（从未启动）</td><td>0（SWS_Gpt_00295）</td><td>0（SWS_Gpt_00301）</td></tr>
+<tr><td>running</td><td>已计拍数；连续模式下相对最近一次回零（SWS_Gpt_00361）</td><td>目标值 − 已计拍数（SWS_Gpt_00083）</td></tr>
+<tr><td>stopped</td><td>停止时刻的值（SWS_Gpt_00297）</td><td>停止时刻的剩余值（SWS_Gpt_00303）</td></tr>
+<tr><td>expired（仅单次）</td><td>目标值（SWS_Gpt_00299）</td><td>0（SWS_Gpt_00305）</td></tr>
+</tbody></table></div>
+<p>出处为 SWS GPT 第 36–37 页的表 3 和相关要求。注意 <code>Gpt_GetTimeElapsed</code> 被规定为“完全可重入，即使对同一通道”（SWS_Gpt_00113），因此可以在任务和中断里同时读同一个通道。</p>
+<h3>服务一览</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">服务（签名）</th><th scope="col">ID</th><th scope="col">同步性 / 可重入</th><th scope="col">要点</th></tr></thead><tbody>
+<tr><td><code>void Gpt_Init(const Gpt_ConfigType* ConfigPtr)</code></td><td>0x01</td><td>同步 / 不可重入</td><td>初始化后驱动处于普通模式，所有通道为 initialized，通知全部关闭</td></tr>
+<tr><td><code>void Gpt_DeInit(void)</code></td><td>0x02</td><td>同步 / 不可重入</td><td>有通道在运行时报运行时错误 GPT_E_BUSY</td></tr>
+<tr><td><code>Gpt_ValueType Gpt_GetTimeElapsed(Gpt_ChannelType Channel)</code></td><td>0x03</td><td>同步 / 可重入</td><td>见上表</td></tr>
+<tr><td><code>Gpt_ValueType Gpt_GetTimeRemaining(Gpt_ChannelType Channel)</code></td><td>0x04</td><td>同步 / 可重入</td><td>见上表</td></tr>
+<tr><td><code>void Gpt_StartTimer(Gpt_ChannelType Channel, Gpt_ValueType Value)</code></td><td>0x05</td><td>同步 / 对不同通道可重入</td><td>Value 为 0 或超出范围报 GPT_E_PARAM_VALUE；通道正在运行报 GPT_E_BUSY（第 39 页）</td></tr>
+<tr><td><code>void Gpt_StopTimer(Gpt_ChannelType Channel)</code></td><td>0x06</td><td>同步 / 对不同通道可重入</td><td>进入 stopped，保留当前值</td></tr>
+<tr><td><code>void Gpt_EnableNotification(Gpt_ChannelType Channel)</code> / <code>Gpt_DisableNotification</code></td><td>0x07 / 0x08</td><td>同步 / 对不同通道可重入</td><td>到期回调 <code>Gpt_Notification_&lt;channel&gt;</code>，无参数</td></tr>
+<tr><td><code>void Gpt_SetMode(Gpt_ModeType Mode)</code></td><td>0x09</td><td>同步 / 不可重入</td><td>GPT_MODE_NORMAL / GPT_MODE_SLEEP</td></tr>
+<tr><td><code>void Gpt_EnableWakeup(Gpt_ChannelType Channel)</code> / <code>Gpt_DisableWakeup</code></td><td>0x0b / 0x0a</td><td>同步 / 对不同通道可重入</td><td>只在睡眠模式下起作用</td></tr>
+<tr><td><code>void Gpt_CheckWakeup(EcuM_WakeupSourceType WakeupSource)</code></td><td>0x0c</td><td>同步 / 可重入</td><td>由 EcuM 调用以确认唤醒源</td></tr>
+<tr><td><code>Std_ReturnType Gpt_GetPredefTimerValue(Gpt_PredefTimerType PredefTimer, uint32* TimeValuePtr)</code></td><td>0x0d</td><td>同步 / 可重入</td><td>读取预定义定时器</td></tr>
+</tbody></table></div>
+<p>签名与 ID 逐条取自 SWS GPT §8.3（第 31–48 页）。标准开发错误码（SWS_Gpt §7.4）为：<code>GPT_E_UNINIT</code>（<code>0x0A</code>）、<code>GPT_E_ALREADY_INITIALIZED</code>（<code>0x0D</code>）、<code>GPT_E_INIT_FAILED</code>（<code>0x0E</code>）、<code>GPT_E_PARAM_CHANNEL</code>（<code>0x14</code>）、<code>GPT_E_PARAM_VALUE</code>（<code>0x15</code>）、<code>GPT_E_PARAM_POINTER</code>（<code>0x16</code>）、<code>GPT_E_PARAM_PREDEF_TIMER</code>（<code>0x17</code>）、<code>GPT_E_PARAM_MODE</code>（<code>0x1F</code>）；运行时错误为 <code>GPT_E_BUSY</code>（<code>0x0B</code>）与 <code>GPT_E_MODE</code>（<code>0x0C</code>）<span class="ev ds">AUTOSAR 规范</span>。</p>
+<h3>普通模式、睡眠模式与唤醒</h3>
+<p>Gpt 只有两种驱动模式：<code>GPT_MODE_NORMAL</code> 和 <code>GPT_MODE_SLEEP</code>（第 25 页图 5）。初始化后处于普通模式；通道的唤醒中断只有在切到睡眠模式后才会产生（SWS_Gpt_00127 之后的说明）。也就是说，“用 Gpt 定时把 ECU 从低功耗叫醒”至少要满足四个条件：通道配置为唤醒能力（<code>GptEnableWakeup</code>），引用了一个 EcuM 唤醒源（<code>GptWakeupSourceRef</code>），运行期调用过 <code>Gpt_EnableWakeup</code>，并且在进入低功耗之前调用了 <code>Gpt_SetMode(GPT_MODE_SLEEP)</code>。反过来，切到睡眠模式时，所有正在运行、但没有配置或没有使能唤醒的通道都会被停止，状态变为 stopped（SWS_Gpt_00164，第 44 页），预定义定时器也一并停止（SWS_Gpt_00393）。所以“睡前顺手切 Gpt 模式”会让还依赖这些通道的模块失去时基，切模式的时机应由 EcuM/BswM 统一安排。硬件能否在对应电源模式下继续计数，是芯片的事：在 CYT2BL 上 TCPWM 只在 Active 和 Sleep 电源模式下工作（<a href="../chip/c11.html#params">c11 关键参数</a>），DeepSleep 里要靠 MCWDT 或 RTC 这类低功耗外设，这已经超出 Gpt 的标准能力，详见 <a href="../chip/c14.html">c14</a> 和 a14。</p>
+<h3>预定义定时器：给“只想要个时间戳”的模块用</h3>
+<p>预定义定时器是一组固定拍长、自由运行、对外只读的计数器（SWS GPT §7.2，第 25–27 页）。规范定义了四种：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">名称</th><th scope="col">拍长</th><th scope="col">位数</th><th scope="col">约回绕周期</th></tr></thead><tbody>
+<tr><td><code>GPT_PREDEF_TIMER_1US_16BIT</code></td><td>1 µs</td><td>16</td><td>65 ms</td></tr>
+<tr><td><code>GPT_PREDEF_TIMER_1US_24BIT</code></td><td>1 µs</td><td>24</td><td>16 s</td></tr>
+<tr><td><code>GPT_PREDEF_TIMER_1US_32BIT</code></td><td>1 µs</td><td>32</td><td>71 分钟</td></tr>
+<tr><td><code>GPT_PREDEF_TIMER_100US_32BIT</code></td><td>100 µs</td><td>32</td><td>4.9 天</td></tr>
+</tbody></table></div>
+<p>它们在 <code>Gpt_Init</code> 或切回普通模式后运行，在 <code>Gpt_DeInit</code> 或切到睡眠模式后停止（第 27 页），容差为 ±1 拍（SWS_Gpt_00384）。启用某个预定义定时器时，同拍长、位数更低的也必须启用（SWS_Gpt_00386）。规范建议给每种拍长准备一个硬件计数器，并让计数器的输入时钟正好是 1/拍长，这样读计数器时不需要换算（第 26 页）。在 CYT2BL 上，组 2 的 32 位计数器适合做 1 µs/32 位的预定义定时器：只要给它分配一个 1 MHz 的计数时钟。<span class="ev hyp">假想示例</span></p>
+<p>常见用户是需要测量“某段代码用了多少微秒”的模块，例如运行时间测量、看门狗管理里的时间检查、诊断里的时间戳。它们只读不写，不占用通道，也不会和 Icu、Pwm 争计数器（因为在配置阶段就已经独占了一个）。</p>
+
+<h2 id="pwm">五、Pwm：通道类别、占空比刻度与空闲态</h2>
+<p>Pwm 驱动的接口很少，但每个都有一个“如果你没读规范就会猜错”的细节。</p>
+<h3>占空比刻度：0x8000 是 100%</h3>
+<p>占空比参数是 16 位，<strong>0x0000 表示 0%，0x8000 表示 100%</strong>（SWS_Pwm_00058/00059，第 23 页）。选 0x8000 而不是 0xFFFF，是为了让 100% 也能用 16 位精确表示，同时换算只需一次移位。规范给出的实现参考是：</p>
+<div class="calc">AbsoluteDutyCycle = ((uint32)AbsolutePeriodTime * RelativeDutyCycle) &gt;&gt; 15;</div>
+<p>例如周期 4 000 拍、占空比参数 0x2000（25%）：4 000 × 8 192 ÷ 32 768 = 1 000 拍高电平（按极性计）。<span class="ev hyp">假想示例</span></p>
+<h3>0% 和 100% 不是“极短的脉冲”</h3>
+<p>SWS_Pwm_00014（第 33 页）规定：请求 0% 时输出为配置极性的反相，请求 100% 时输出等于配置极性，此时输出是稳定电平而不是调制波形。只有在 0% 与 100% 之间时才按周期调制（SWS_Pwm_00016）。规范还要求驱动“禁止输出毛刺”（SWS_Pwm_00018），并在支持且配置了 <code>PwmDutycycleUpdatedEndperiod</code> 时，在当前周期结束才更新占空比（SWS_Pwm_00017）。在 TCPWM 上，这对应 PWM 模式的“比较/周期缓冲寄存器 + 在溢出或下溢时交换”机制（<a href="../chip/c11.html#modes">c11</a>）。</p>
+<h3>三种通道类别</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">Pwm_ChannelClassType</th><th scope="col">值</th><th scope="col">含义（第 28–29 页）</th></tr></thead><tbody>
+<tr><td><code>PWM_VARIABLE_PERIOD</code></td><td>0x00</td><td>周期与占空比都可改；只有这一类可以调用 <code>Pwm_SetPeriodAndDuty</code>，否则报 PWM_E_PERIOD_UNCHANGEABLE</td></tr>
+<tr><td><code>PWM_FIXED_PERIOD</code></td><td>0x01</td><td>周期固定，只改占空比</td></tr>
+<tr><td><code>PWM_FIXED_PERIOD_SHIFTED</code></td><td>0x02</td><td>周期固定且带相移，仅在硬件支持时可用</td></tr>
+</tbody></table></div>
+<h3>空闲态与重新启动</h3>
+<p><code>Pwm_SetOutputToIdle</code> 立即把输出置为配置的空闲电平 <code>PwmIdleState</code>（SWS_Pwm_00021）。之后要重新出波形：固定周期通道只能用 <code>Pwm_SetDutyCycle</code>，沿用原周期；可变周期通道用 <code>Pwm_SetPeriodAndDuty</code> 带新周期（SWS_Pwm_00119、SWS_Pwm_10086，第 36 页）。若把周期设为 0，占空比无意义，输出为 0% 对应的电平（SWS_Pwm_00150）。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">服务</th><th scope="col">ID</th><th scope="col">同步性</th><th scope="col">要点</th></tr></thead><tbody>
+<tr><td><code>void Pwm_Init(const Pwm_ConfigType* ConfigPtr)</code> / <code>void Pwm_DeInit(void)</code></td><td>0x00 / 0x01</td><td>同步</td><td>DeInit 后输出回到空闲态</td></tr>
+<tr><td><code>void Pwm_SetDutyCycle(Pwm_ChannelType ChannelNumber, uint16 DutyCycle)</code></td><td>0x02</td><td>异步</td><td>0x0000–0x8000</td></tr>
+<tr><td><code>void Pwm_SetPeriodAndDuty(Pwm_ChannelType ChannelNumber, Pwm_PeriodType Period, uint16 DutyCycle)</code></td><td>0x03</td><td>异步</td><td>仅可变周期类</td></tr>
+<tr><td><code>void Pwm_SetOutputToIdle(Pwm_ChannelType ChannelNumber)</code></td><td>0x04</td><td>异步</td><td>立即生效</td></tr>
+<tr><td><code>Pwm_OutputStateType Pwm_GetOutputState(Pwm_ChannelType ChannelNumber)</code></td><td>0x05</td><td>同步</td><td>读外设内部输出状态（PWM_HIGH / PWM_LOW），不是读引脚</td></tr>
+<tr><td><code>void Pwm_EnableNotification(Pwm_ChannelType ChannelNumber, Pwm_EdgeNotificationType Notification)</code> / <code>Pwm_DisableNotification</code></td><td>0x07 / 0x06</td><td>异步</td><td>PWM_RISING_EDGE / PWM_FALLING_EDGE / PWM_BOTH_EDGES；使能时清除挂起中断（SWS_Pwm_00081）</td></tr>
+<tr><td><code>Pwm_SetPowerState</code>、<code>Pwm_GetCurrentPowerState</code>、<code>Pwm_GetTargetPowerState</code>、<code>Pwm_PreparePowerState</code></td><td>0x09–0x0c</td><td>同步</td><td>仅当 <code>PwmLowPowerStatesSupport</code> 为 TRUE；必须先 Prepare 再 Set（SWS_Pwm_00159）</td></tr>
+</tbody></table></div>
+<p>表中“异步”是 SWS 原文的标注（第 33–39 页）：调用返回不代表引脚已经变化，新值可能要等到周期结束才生效。<code>Pwm_GetOutputState</code> 读的是 PWM 单元的内部输出状态，规范图示明确它位于端口逻辑之前（第 37 页）；如果 Port 没有把引脚切到 PWM 列，读到的状态和引脚实际电平可以完全不同。</p>
+<p>HB-1 没有 PWM 负载。<span class="ev board">假想板卡</span>但 c11 的复用表提醒过：P14.2 的 ACT#0、ACT#1、ACT#4 列都是 PWM 输出，一旦 Port 把这个心跳输入脚误配成 PWM 输出，就会和协处理器 A 对驱。所以即使项目不启用 Pwm 驱动，评审 Port 配置时也要检查“输入脚没有选到任何 PWM 列”。</p>
+
+<h2 id="icu">六、Icu：四种测量模式与“读过即清零”</h2>
+<p>Icu 的每个通道在配置时选定一种测量模式（<code>IcuMeasurementMode</code>），运行期不能改。模式决定了哪些服务对这个通道有效，对错模式调用服务会在开发错误检测打开时报 ICU_E_PARAM_CHANNEL。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">Icu_MeasurementModeType</th><th scope="col">回答的问题</th><th scope="col">相关服务</th><th scope="col">通知</th></tr></thead><tbody>
+<tr><td><code>ICU_MODE_SIGNAL_EDGE_DETECT</code></td><td>“有没有来过一个指定的沿？”</td><td><code>Icu_SetActivationCondition</code>、<code>Icu_EnableEdgeDetection</code>、<code>Icu_GetInputState</code></td><td><code>Icu_SignalNotification_&lt;Channel&gt;</code>，每个沿一次</td></tr>
+<tr><td><code>ICU_MODE_SIGNAL_MEASUREMENT</code></td><td>“高电平多长、低电平多长、周期多长、占空比多少？”</td><td><code>Icu_StartSignalMeasurement</code>、<code>Icu_GetTimeElapsed</code>、<code>Icu_GetDutyCycleValues</code>、<code>Icu_GetInputState</code></td><td>规范不为该模式定义专用通知；用 GetInputState 或周期读取</td></tr>
+<tr><td><code>ICU_MODE_TIMESTAMP</code></td><td>“每个沿发生在什么时刻？”</td><td><code>Icu_StartTimestamp</code>、<code>Icu_GetTimestampIndex</code>、<code>Icu_StopTimestamp</code></td><td><code>Icu_TimestampNotification_&lt;Channel&gt;</code>，每 NotifyInterval 个事件一次</td></tr>
+<tr><td><code>ICU_MODE_EDGE_COUNTER</code></td><td>“一共来了多少个沿？”</td><td><code>Icu_ResetEdgeCount</code>、<code>Icu_EnableEdgeCount</code>、<code>Icu_GetEdgeNumbers</code></td><td>无</td></tr>
+</tbody></table></div>
+<p>信号测量模式还要再选一个属性 <code>IcuSignalMeasurementProperty</code>（SWS ICU 第 113 页）：<code>ICU_LOW_TIME</code>、<code>ICU_HIGH_TIME</code>、<code>ICU_PERIOD_TIME</code> 或 <code>ICU_DUTY_CYCLE</code>。前三种用 <code>Icu_GetTimeElapsed</code> 读一个数；最后一种用 <code>Icu_GetDutyCycleValues</code> 读一对“相干”的值：同一个周期里的有效时间 <code>ActiveTime</code> 和周期 <code>PeriodTime</code>（<code>Icu_DutyCycleType</code>，第 32 页）。“相干”很重要：如果分别读高电平和周期，两次读取之间可能跨了一个新周期，算出来的占空比就是两个不同周期拼起来的。</p>
+<h3>“读过即清零”：最常见的误解</h3>
+<p><code>Icu_GetTimeElapsed</code> 在三种情况下返回 0（SWS ICU 第 63 页）：还没有捕获到任何结果（SWS_Icu_00136）；正在捕获、尚未完成（SWS_Icu_00339）；<strong>同一个结果已经被这个服务返回过一次，再次调用</strong>（SWS_Icu_00340）。<code>Icu_GetDutyCycleValues</code> 对一对值有完全相同的三条规则（SWS_Icu_00137、00343、00344，第 64–65 页）。</p>
+<p>这意味着两个模块不能“各读各的”同一个 Icu 通道：先读的拿到数，后读的拿到 0。也意味着“读到 0”有三种含义，调用者要自己区分。好的一面是，这条规则天然提供了一个“有没有新数据”的标志：在周期任务里读，若连续几次都是 0，就说明这几个周期里没有完成过一次新的测量。下文 HB-1 的心跳丢失判断就利用了这一点。</p>
+<p>还有一个文字上的小陷阱：<code>Icu_GetTimeElapsed</code> 服务表的 Description 一栏写的是“读取给定通道的 Signal Low Time”（第 62 页），但紧接着的 SWS_Icu_00081/00082/00083 规定它按配置的属性分别返回低电平、高电平或周期时间。阅读时以具体要求为准，不要被服务表的一句描述误导。</p>
+<h3>输入状态与激活条件</h3>
+<p><code>Icu_GetInputState</code> 返回 <code>ICU_ACTIVE</code> 或 <code>ICU_IDLE</code>。边沿检测通道在检测到激活沿后为 ACTIVE（SWS_Icu_00031）；信号测量通道在一次测量<strong>完成并能给出有用信息</strong>后才置 ACTIVE（SWS_Icu_00314）。一旦返回过 ACTIVE，存储的状态就复位为 IDLE，直到下一个事件（SWS_Icu_00032，第 47 页）。<code>Icu_SetActivationCondition</code>（选 <code>ICU_RISING_EDGE</code>、<code>ICU_FALLING_EDGE</code> 或 <code>ICU_BOTH_EDGES</code>）和 <code>Icu_StartSignalMeasurement</code> 都会把通道状态复位为 IDLE（SWS_Icu_00139、00146）。信号测量从调用之后第一次出现的“默认起始沿”开始（SWS_Icu_00140），这个起始沿由 <code>IcuDefaultStartEdge</code> 配置。</p>
+<h3>时间戳模式的缓冲</h3>
+<p><code>Icu_StartTimestamp(Channel, BufferPtr, BufferSize, NotifyInterval)</code> 是异步服务（ID 0x09）：调用后每个沿的计数值写进应用提供的缓冲，从缓冲开头写起（SWS_Icu_00317）。缓冲可以配置为线性（写满即停）或环形（写满回绕），类型为 <code>ICU_LINEAR_BUFFER</code> / <code>ICU_CIRCULAR_BUFFER</code>。每写入 NotifyInterval 个值调用一次时间戳通知；NotifyInterval 为 0 是错误。<code>Icu_GetTimestampIndex</code> 返回“下一个要写的位置”，在启动之前调用返回 0（SWS_Icu_00071、00135，第 52 页）。注意缓冲元素是 <code>Icu_ValueType</code>，即计数器的原始值；16 位计数器回绕后，相邻两个时间戳相减要按模 65 536 处理，超过一个回绕周期的间隔则无法从时间戳本身判断。</p>
+<h3>服务与模式</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">服务</th><th scope="col">ID</th><th scope="col">同步性</th><th scope="col">适用模式</th></tr></thead><tbody>
+<tr><td><code>void Icu_Init(const Icu_ConfigType* ConfigPtr)</code> / <code>void Icu_DeInit(void)</code></td><td>0x00 / 0x01</td><td>同步</td><td>全部</td></tr>
+<tr><td><code>void Icu_SetMode(Icu_ModeType Mode)</code></td><td>0x02</td><td>同步</td><td>ICU_MODE_NORMAL / ICU_MODE_SLEEP；有操作进行中时报 ICU_E_BUSY_OPERATION</td></tr>
+<tr><td><code>Icu_DisableWakeup</code> / <code>Icu_EnableWakeup(Icu_ChannelType Channel)</code></td><td>0x03 / 0x04</td><td>同步</td><td>唤醒能力通道</td></tr>
+<tr><td><code>void Icu_CheckWakeup(EcuM_WakeupSourceType WakeupSource)</code></td><td>0x15</td><td>同步</td><td>EcuM 调用</td></tr>
+<tr><td><code>void Icu_SetActivationCondition(Icu_ChannelType Channel, Icu_ActivationType Activation)</code></td><td>0x05</td><td>同步</td><td>边沿检测、时间戳、边沿计数</td></tr>
+<tr><td><code>Icu_DisableNotification</code> / <code>Icu_EnableNotification(Icu_ChannelType Channel)</code></td><td>0x06 / 0x07</td><td>同步</td><td>边沿检测、时间戳</td></tr>
+<tr><td><code>Icu_InputStateType Icu_GetInputState(Icu_ChannelType Channel)</code></td><td>0x08</td><td>同步</td><td>边沿检测、信号测量</td></tr>
+<tr><td><code>Icu_StartTimestamp</code> / <code>Icu_StopTimestamp</code> / <code>Icu_GetTimestampIndex</code></td><td>0x09 / 0x0a / 0x0b</td><td>异步 / 同步 / 同步</td><td>时间戳</td></tr>
+<tr><td><code>Icu_ResetEdgeCount</code> / <code>Icu_EnableEdgeCount</code> / <code>Icu_DisableEdgeCount</code> / <code>Icu_GetEdgeNumbers</code></td><td>0x0c / 0x0d / 0x0e / 0x0f</td><td>同步</td><td>边沿计数</td></tr>
+<tr><td><code>Icu_EnableEdgeDetection</code> / <code>Icu_DisableEdgeDetection</code></td><td>0x16 / 0x17</td><td>同步</td><td>边沿检测</td></tr>
+<tr><td><code>void Icu_StartSignalMeasurement(Icu_ChannelType Channel)</code> / <code>Icu_StopSignalMeasurement</code></td><td>0x13 / 0x14</td><td>异步 / 同步</td><td>信号测量</td></tr>
+<tr><td><code>Icu_ValueType Icu_GetTimeElapsed(Icu_ChannelType Channel)</code></td><td>0x10</td><td>同步</td><td>信号测量（低/高/周期）</td></tr>
+<tr><td><code>void Icu_GetDutyCycleValues(Icu_ChannelType Channel, Icu_DutyCycleType* DutyCycleValues)</code></td><td>0x11</td><td>同步</td><td>信号测量（占空比）</td></tr>
+<tr><td><code>Icu_DisableNotificationAsync</code> / <code>Icu_EnableNotificationAsync(Icu_ChannelType Channel)</code></td><td>0x18 / 0x19</td><td>异步</td><td>与同步版本功能相同，生效时机不保证在返回前</td></tr>
+</tbody></table></div>
+<p>签名与 ID 取自 SWS ICU §8.3（第 34–67 页）。<code>Icu_EnableNotificationAsync</code> 在标准中明确为“Reentrant (limited according to <code>SWS_Icu_00050</code>)”——即<strong>针对不同通道号可重入</strong>，同一通道不可并发重入（规范局部表格中的“Non Reentrant”为历史编辑残留，以 <code>ICU050</code> 为准）<span class="ev ds">AUTOSAR 规范</span>。</p>
+<p>睡眠模式下只有配置为唤醒能力、并已用 <code>Icu_EnableWakeup</code> 使能的通道还能产生事件（SWS_Icu_00012，第 26 页）。唤醒中断里，驱动在 <code>IcuReportWakeupSource</code> 打开、处于睡眠模式、且事件发生在唤醒能力通道上这三个条件同时满足时，调用 <code>EcuM_CheckWakeup</code>（SWS_Icu_00055–00057、00228，第 68 页）。</p>
+
+<h2 id="adc">七、Adc：组、触发、访问模式与结果缓冲</h2>
+<p>Adc 驱动的调度单位是<strong>组（group）</strong>：一组需要一起转换的通道。每个组在配置时确定五件事，它们组合起来决定了组的状态机和结果缓冲的形状：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">属性</th><th scope="col">取值</th><th scope="col">约束（SWS ADC）</th></tr></thead><tbody>
+<tr><td>转换模式</td><td><code>ADC_CONV_MODE_ONESHOT</code> / <code>ADC_CONV_MODE_CONTINUOUS</code></td><td>连续模式只允许软件触发（SWS_Adc_00381；类型定义第 48 页）</td></tr>
+<tr><td>触发源</td><td><code>ADC_TRIGG_SRC_SW</code> / <code>ADC_TRIGG_SRC_HW</code></td><td>每组恰好一个触发源（SWS_Adc_00279）；硬件触发只用于单次模式（SWS_Adc_00357）</td></tr>
+<tr><td>访问模式</td><td><code>ADC_ACCESS_MODE_SINGLE</code> / <code>ADC_ACCESS_MODE_STREAMING</code></td><td>单次访问等同于样本数为 1 的流式访问（第 23 页注释）</td></tr>
+<tr><td>流式缓冲模式</td><td><code>ADC_STREAM_BUFFER_LINEAR</code> / <code>ADC_STREAM_BUFFER_CIRCULAR</code></td><td>线性：填满即停；环形：回绕覆盖</td></tr>
+<tr><td>优先级与替换</td><td>0–255，0 最低；<code>ADC_GROUP_REPL_ABORT_RESTART</code> / <code>ADC_GROUP_REPL_SUSPEND_RESUME</code></td><td>中止重启或挂起恢复，由组配置选择（SWS_Adc_00288、00310、00345、00430）</td></tr>
+</tbody></table></div>
+<h3>状态机</h3>
+<p><code>Adc_StatusType</code> 有四个值（第 47 页）：<code>ADC_IDLE</code>（未启动）、<code>ADC_BUSY</code>（已启动，尚无结果）、<code>ADC_COMPLETED</code>（完成了一轮但不是最后一轮，所有通道各有一个结果）、<code>ADC_STREAM_COMPLETED</code>（结果缓冲已填满，每个通道都有了要求数量的样本）。单次访问的组完成一轮就直接进入 STREAM_COMPLETED。调用 <code>Adc_ReadGroup</code> 或 <code>Adc_GetStreamLastPointer</code> 会推动状态：例如在 COMPLETED 状态调用 <code>Adc_GetStreamLastPointer</code> 会回到 BUSY（SWS_Adc_00328，第 71 页）。</p>
+<figure class="diagram inline-svg" role="img" aria-label="Adc 组状态机：IDLE 经启动或使能硬件触发进入 BUSY，完成一轮进入 COMPLETED，缓冲填满进入 STREAM_COMPLETED；读取结果后单次组回到 IDLE，连续或硬件触发组回到 BUSY；停止转换回到 IDLE">
+<svg viewBox="0 0 760 270" xmlns="http://www.w3.org/2000/svg" width="100%">
+<rect width="760" height="270" fill="#0d1726"/>
+<defs><marker id="a04ar" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#8fb3d9"/></marker></defs>
+<g font-size="13" fill="#cfe3f5">
+<rect x="30" y="100" width="120" height="44" rx="22" fill="#1b2d45" stroke="#8fb3d9"/><text x="90" y="127" text-anchor="middle">ADC_IDLE</text>
+<rect x="230" y="100" width="120" height="44" rx="22" fill="#1b2d45" stroke="#8fb3d9"/><text x="290" y="127" text-anchor="middle">ADC_BUSY</text>
+<rect x="420" y="30" width="150" height="44" rx="22" fill="#1b2d45" stroke="#8fe3c5"/><text x="495" y="57" text-anchor="middle">ADC_COMPLETED</text>
+<rect x="420" y="170" width="190" height="44" rx="22" fill="#1b2d45" stroke="#f2c18b"/><text x="515" y="197" text-anchor="middle">ADC_STREAM_COMPLETED</text>
+<line x1="150" y1="114" x2="228" y2="114" stroke="#8fb3d9" marker-end="url(#a04ar)"/><text x="190" y="96" text-anchor="middle" font-size="11">Start / EnableHwTrigger</text>
+<line x1="330" y1="100" x2="420" y2="62" stroke="#8fb3d9" marker-end="url(#a04ar)"/><text x="350" y="70" font-size="11">一轮完成（非最后）</text>
+<line x1="330" y1="144" x2="420" y2="186" stroke="#8fb3d9" marker-end="url(#a04ar)"/><text x="335" y="180" font-size="11">缓冲填满</text>
+<line x1="470" y1="74" x2="345" y2="104" stroke="#8fe3c5" stroke-dasharray="4 3" marker-end="url(#a04ar)"/><text x="590" y="58" font-size="11" fill="#8fe3c5">读结果 → BUSY</text>
+<path d="M430,214 C300,250 120,240 90,146" fill="none" stroke="#f2c18b" stroke-dasharray="4 3" marker-end="url(#a04ar)"/><text x="160" y="248" font-size="11" fill="#f2c18b">单次组读结果 → IDLE</text>
+<path d="M610,192 C700,150 680,100 575,62" fill="none" stroke="#8fe3c5" stroke-dasharray="4 3" marker-end="url(#a04ar)"/><text x="640" y="130" font-size="11" fill="#8fe3c5">继续转换</text>
+<line x1="230" y1="134" x2="152" y2="134" stroke="#ff9f9f" marker-end="url(#a04ar)"/><text x="190" y="154" text-anchor="middle" font-size="11" fill="#ff9f9f">Stop / DisableHwTrigger</text>
+</g></svg>
+<figcaption>图 2：Adc 组状态机简图。依据 SWS ADC §8.2.9（第 47 页）与第 38、69–71 页的状态要求重画，省略了线性缓冲与环形缓冲在细节上的差异。</figcaption>
+</figure>
+<h3>结果缓冲：应用提供，按通道排列</h3>
+<p>结果缓冲是应用提供的外部数组，每组一个。启动转换之前必须先调用 <code>Adc_SetupResultBuffer</code> 把缓冲地址交给驱动（SWS_Adc_00420/00421，第 55 页），否则在开发错误检测打开时报 ADC_E_BUFFER_UNINIT（SWS_Adc_00424）。组不在 IDLE 状态时调用 <code>Adc_SetupResultBuffer</code> 会报错（SWS_Adc_00433）。规范第 29–30 页的示例给出了缓冲的布局：一个 2 通道、流式 3 样本的组，缓冲里<strong>先放通道 0 的 3 个样本，再放通道 1 的 3 个样本</strong>。也就是说，布局是“按通道分块”的，而不是“按轮次交织”的。缓冲长度等于“通道数 × 样本数”个 <code>Adc_ValueGroupType</code>。</p>
+<p>读取结果有两种方式。<code>Adc_GetStreamLastPointer(Group, &amp;ptr)</code> 让 ptr 指向<strong>最新一轮里第一个通道</strong>的结果，返回值是每个通道的有效样本数；返回 0 表示没有可用结果，ptr 置为 NULL（第 30 页）。拿到 ptr 后，第 k 个通道的最新值在 ptr + k × 样本数 的位置。<code>Adc_ReadGroup(Group, buf)</code> 则把最新一轮所有通道的结果复制到另一个应用缓冲，长度只需“通道数”。若这一组从未完成过转换，<code>Adc_ReadGroup</code> 返回 E_NOT_OK（第 24 页注释）。</p>
+<p>规范要求驱动保证每个完成转换的结果值一致（SWS_Adc_00140），但只要转换还在继续（连续模式或硬件触发），新的结果会覆盖缓冲；在状态为 STREAM_COMPLETED 后、驱动覆盖之前把数据取走，是调用者的责任（第 24 页）。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">服务</th><th scope="col">ID</th><th scope="col">同步性 / 可重入</th><th scope="col">要点</th></tr></thead><tbody>
+<tr><td><code>void Adc_Init(const Adc_ConfigType* ConfigPtr)</code> / <code>void Adc_DeInit(void)</code></td><td>0x00 / 0x01</td><td>同步 / 不可重入</td><td></td></tr>
+<tr><td><code>Std_ReturnType Adc_SetupResultBuffer(Adc_GroupType Group, Adc_ValueGroupType* DataBufferPtr)</code></td><td>0x0c</td><td>表中标为异步 / 可重入</td><td>启动前必须调用</td></tr>
+<tr><td><code>void Adc_StartGroupConversion(Adc_GroupType Group)</code> / <code>void Adc_StopGroupConversion(Adc_GroupType Group)</code></td><td>0x02 / 0x03</td><td>异步 / 同步</td><td>仅软件触发组；对硬件触发组报 ADC_E_WRONG_TRIGG_SRC</td></tr>
+<tr><td><code>void Adc_EnableHardwareTrigger(Adc_GroupType Group)</code> / <code>Adc_DisableHardwareTrigger</code></td><td>0x05 / 0x06</td><td>异步</td><td>仅硬件触发组</td></tr>
+<tr><td><code>Std_ReturnType Adc_ReadGroup(Adc_GroupType Group, Adc_ValueGroupType* DataBufferPtr)</code></td><td>0x04</td><td>同步 / 可重入</td><td>可选 API，<code>AdcReadGroupApi</code></td></tr>
+<tr><td><code>Adc_StreamNumSampleType Adc_GetStreamLastPointer(Adc_GroupType Group, Adc_ValueGroupType** PtrToSamplePtr)</code></td><td>0x0b</td><td>同步 / 可重入</td><td>返回有效样本数</td></tr>
+<tr><td><code>Adc_EnableGroupNotification</code> / <code>Adc_DisableGroupNotification(Adc_GroupType Group)</code></td><td>0x07 / 0x08</td><td>异步</td><td>回调 <code>IoHwAb_AdcNotification&lt;#groupID&gt;</code></td></tr>
+<tr><td><code>Adc_StatusType Adc_GetGroupStatus(Adc_GroupType Group)</code></td><td>0x09</td><td>同步 / 可重入</td><td>四个状态之一</td></tr>
+<tr><td><code>Adc_SetPowerState</code> / <code>Adc_GetCurrentPowerState</code> / <code>Adc_GetTargetPowerState</code> / <code>Adc_PreparePowerState</code></td><td>0x10–0x13</td><td>同步 / 不可重入</td><td>仅当 <code>AdcLowPowerStatesSupport</code> 打开</td></tr>
+</tbody></table></div>
+<p>签名与 ID 取自 SWS ADC §8.3（第 53–80 页）。开发错误包括 ADC_E_UNINIT（0x0A）、ADC_E_BUSY（0x0B）、ADC_E_IDLE（0x0C）、ADC_E_ALREADY_INITIALIZED（0x0D）、ADC_E_PARAM_POINTER（0x14）、ADC_E_PARAM_GROUP（0x15）、ADC_E_WRONG_CONV_MODE（0x16）、ADC_E_WRONG_TRIGG_SRC（0x17）、ADC_E_NOTIF_CAPABILITY（0x18）等。</p>
+<p>标准参数集里和硬件直接相关的只有少数几个：通道的转换时间 <code>AdcChannelConvTime</code>、采样时间 <code>AdcChannelSampTime</code>、分辨率 <code>AdcChannelResolution</code>、参考电压源 <code>AdcChannelRefVoltsrcHigh</code>/<code>Low</code>、范围检查 <code>AdcChannelLimitCheck</code> 等，以及硬件单元的时钟源 <code>AdcClockSource</code> 和预分频 <code>AdcPrescale</code>。物理输入编号、预充电、诊断、DMA 搬运这些 SAR 特有的东西都不在标准集合里（参见 <a href="../chip/c12.html#autosar">c12 AUTOSAR 关联</a>）。</p>
+
+<h2 id="common">八、四个驱动的共同规则</h2>
+<ul>
+<li><strong>初始化只动配置过的资源。</strong>例如 SWS_Gpt_00068 规定 <code>Gpt_Init</code> 只初始化配置中出现的资源，未配置的不碰（第 33 页）。所以“我没配这个计数器，它就不会被驱动改”是成立的；但反过来，配置里残留的通道会被初始化，哪怕板上没用。</li>
+<li><strong>初始化后通知全部关闭。</strong>Gpt 初始化关闭所有中断通知和唤醒中断（SWS_Gpt_00107、00258）；Pwm 去初始化时关闭边沿通知（SWS_Pwm_00012）。要通知，必须在初始化之后显式调用 Enable 系列服务。</li>
+<li><strong>通知函数无参数、无返回值，在中断上下文里被调用。</strong>Icu 明确规定通知函数没有参数和返回值（SWS_Icu_00187），ISR 负责清中断标志后调用通知（SWS_Icu_00119）。在通知里只应做“记录事件、激活任务”这类短操作；具体是二类中断还是一类中断，由 OS 配置决定，见 <a href="a09.html#isr">a09</a>。</li>
+<li><strong>可选 API 由预编译开关控制。</strong>例如 <code>GptTimeElapsedApi</code>、<code>IcuGetDutyCycleValuesApi</code>、<code>AdcReadGroupApi</code>。关掉后函数根本不存在，链接时报“未定义符号”，而不是运行时出错。</li>
+<li><strong>睡眠模式是驱动级的概念。</strong>Gpt 和 Icu 都有 NORMAL/SLEEP 两种模式，切换由 EcuM 在进入低功耗前统一完成；Pwm 和 Adc 则用可选的电源状态 API（Prepare → Set）。</li>
+</ul>
+
+<h2 id="chip">九、落到 CYT2BL：TCPWM 与 SAR</h2>
+<p>标准驱动只说“通道”和“组”，供应商驱动负责把它们映射到 CYT2BL 的硬件。下表把标准概念和 <a href="../chip/c11.html">c11</a>、<a href="../chip/c12.html">c12</a> 讲过的硬件机制逐项对齐，方便拿到一份配置时知道该去哪一章找硬件依据。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">标准概念</th><th scope="col">CYT2BL 上的典型落点</th><th scope="col">需要核对的硬件事实</th></tr></thead><tbody>
+<tr><td>Gpt 通道（连续 / 单次）</td><td>TCPWM 计数器的定时模式，PERIOD = 目标值，ONE_SHOT 位选择单次</td><td>向上计数时周期为 PERIOD + 1 拍，与 Gpt“目标值 + 1”一致（c11 引 TRM Table 25-13）；单次到期后计数器值是否保持为目标值，取决于驱动实现 <span class="ev todo">待核实</span></td></tr>
+<tr><td>Gpt 拍频 <code>GptChannelTickFrequency</code></td><td>外设时钟分频器输出 ÷ 计数器内预分频（1–128）</td><td>分频器归 Mcu 或供应商时钟配置；声明值与实际不一致时不会报错</td></tr>
+<tr><td>Gpt 预定义定时器</td><td>组 2 的 32 位计数器，计数时钟 1 MHz 或 10 kHz</td><td>32 位计数器只有 8 个，且可能也被 OS 节拍使用</td></tr>
+<tr><td>Pwm 通道</td><td>TCPWM 的 PWM / PWM_DT / PWM_PR 模式，比较与周期带缓冲交换</td><td>能否引到引脚取决于 64-LQFP 的复用表；死区只在 PWM_DT 模式</td></tr>
+<tr><td>Icu 信号测量</td><td>TCPWM 捕获模式，CC0/CC0_BUFF 双缓冲，捕获沿可选单沿或双沿</td><td>输入要经一对一触发（引脚的 TCx_y_TRz 列）或通用触发复用器到达计数器</td></tr>
+<tr><td>Icu 边沿检测</td><td>可能用 TCPWM 捕获事件，也可能用 GPIO 端口中断</td><td>由供应商决定；能否把 GPIO 中断当 Icu 通道用 <span class="ev todo">待核实</span></td></tr>
+<tr><td>Icu 边沿计数</td><td>TCPWM 定时模式，COUNT 触发选外部输入</td><td>计数器位宽决定最大计数，16 位时 65 535 后回绕</td></tr>
+<tr><td>Adc 组</td><td>SAR 单元内一组连续编号的逻辑通道，首通道的 TR_CTL 定义触发与优先级，末通道标 GROUP_END</td><td>SAR0/1/2 逻辑通道分别为 24/32/8；64-LQFP 外部输入 27 个（c12）</td></tr>
+<tr><td>Adc 组优先级</td><td>SAR 的 8 级组优先级与抢占方式（恢复 / 重新开始 / 取消 / 完成）</td><td>标准优先级 0–255 要映射到硬件 8 级；软件优先级与硬件优先级的组合方式由 <code>AdcPriorityImplementation</code> 选择</td></tr>
+<tr><td>Adc 硬件触发</td><td>TCPWM 计数器经一对一连线或通用触发组到 SAR 逻辑通道</td><td>例如组 1 计数器 5 直连 SAR2 逻辑通道 1（c12 引 Table 22）</td></tr>
+<tr><td>Adc 结果缓冲</td><td>RESULT 寄存器 → 中断里拷贝，或经 P-DMA0 搬运</td><td>是否用 DMA 是供应商扩展；SAR2 通道 1 完成可触发 PDMA0_TR_IN[85]（c12）</td></tr>
+</tbody></table></div>
+<p>表里最值得注意的是最后一列反复出现的“由供应商决定”。标准只规定了服务的行为，没有规定“Icu 通道 3 是 TCPWM 组 0 计数器 50”这种映射。这种映射属于供应商扩展参数，名称和结构因供应商而异。阅读一份配置时，先找到这个映射，再回到 c11/c12 查硬件约束，比反过来从硬件猜配置可靠得多。</p>
+<h3>计数器所有权：一张表比十条规则有用</h3>
+<p>c11 已经建议在分配计数器前先列一张占用表。从 AUTOSAR 角度看，这张表还要多一列“归哪个标准模块或扩展”：OS 节拍（若不用内核 SysTick）、Gpt 通道、Gpt 预定义定时器、Icu 通道、Pwm 通道、Adc 硬件触发源、供应商 LIN/CXPI 驱动的定时需要、复杂驱动。任何一个计数器只能出现在一行。由于一对一触发线把“引脚 → 计数器编号”固定死了（P14.2 只能到组 0 计数器 49 或 50），<strong>由引脚决定编号的计数器应该最先分配</strong>，其余可自由选择的再往后排。</p>
+
+<h2 id="hb1">十、课堂板 HB-1：心跳测量与电池电压</h2>
+<div class="board-card">
+<h3>案例 A：用 Icu 判断协处理器 A 的心跳</h3>
+<p><strong>硬件链</strong> <span class="ev board">假想板卡</span>：COPA_ALIVE → 第 40 脚 P14.2 → HSIOM 选 ACT#2（TC0_50_TR0）→ TCPWM 组 0 计数器 50 的触发输入 2。P14.2 没有 TRIG_IN 功能，只能走这一条（或 ACT#3 到计数器 49）一对一路径（<a href="../chip/c11.html#board">c11 HB-1 一节</a>）。</p>
+<p><strong>约定与时钟</strong> <span class="ev hyp">假想示例</span>：沿用 c11 的假设，心跳周期 100 ms（±10%），高电平 5 ms 表示正常、20 ms 表示降级；计数时钟 500 kHz（每拍 2 µs），16 位计数器一个回绕 131.072 ms，大于最长周期 110 ms 对应的 55 000 拍，测量不会歧义。</p>
+<p><strong>配置</strong>（标准参数，取值为假想）：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">参数</th><th scope="col">取值</th><th scope="col">理由</th></tr></thead><tbody>
+<tr><td><code>IcuMeasurementMode</code></td><td><code>ICU_MODE_SIGNAL_MEASUREMENT</code></td><td>要的是脉宽和周期，而不是单个沿</td></tr>
+<tr><td><code>IcuSignalMeasurementProperty</code></td><td><code>ICU_DUTY_CYCLE</code></td><td>一次拿到同一周期内相干的高电平时间和周期</td></tr>
+<tr><td><code>IcuDefaultStartEdge</code></td><td><code>ICU_RISING_EDGE</code></td><td>心跳是高有效脉冲，从上升沿开始量，ActiveTime 即高电平</td></tr>
+<tr><td><code>IcuWakeupCapability</code></td><td>FALSE</td><td>心跳只在运行期监控，不作为唤醒源</td></tr>
+<tr><td>通道到计数器 50、触发输入 2、双沿捕获的映射</td><td>供应商扩展参数</td><td>名称因供应商而异，本页不写</td></tr>
+</tbody></table></div>
+<p><strong>调用序列</strong>：EcuM 初始化阶段依次完成 Mcu（分频器）、Port（P14.2 的 HSIOM）、Icu_Init；IoHwAb 初始化时调用一次 <code>Icu_StartSignalMeasurement(心跳通道)</code>。之后由一个周期为 50 ms 的任务调用 <code>Icu_GetDutyCycleValues</code>。<span class="ev hyp">假想示例</span></p>
+<p><strong>判据</strong>：每次读回的 ActiveTime 和 PeriodTime 都以拍为单位。PeriodTime 在 45 000–55 000 拍（90–110 ms）之间且 ActiveTime 在 2 000–3 000 拍（4–6 ms）判为正常；ActiveTime 在 9 000–11 000 拍（18–22 ms）判为降级；周期正常但脉宽落在别处判为格式异常。两者都为 0 时，按“读过即清零”规则，只说明自上次读取后没有完成新的测量，计入一次“无新数据”。</p>
+<p><strong>丢失判断</strong>：测量每 100 ms（最多 110 ms）完成一次，任务每 50 ms 读一次，所以正常情况下最多连续 2 次读到 0（110 ÷ 50 向下取整）。设门限为连续 3 次读到 0，就能把“偶尔没赶上”和“真的丢了”分开；丢失后的最长发现延迟约为 110 + 3 × 50 = 260 ms。这个方案不需要 Gpt 通道，也不需要 Icu 通知，完全靠标准规定的返回值语义完成。</p>
+<p><strong>标准表达不了的部分</strong>：c11 的方案二（用计数器 49 的重载触发做“硬件看门狗”，心跳按时到来就永远不中断）在硬件上更省 CPU，但它既不是 Gpt 的单次通道（Gpt 没有“外部沿重启”的标准服务），也不是 Icu 的任何一种测量模式。要用它，只能靠供应商扩展或复杂驱动。这是“芯片能做的”多于“标准驱动能表达的”的典型例子。</p>
+<p><strong>线卡死在高或低怎么区分</strong>：信号测量在没有沿时一直返回 0，无法区分卡高和卡低。若需要区分，可以在判定丢失后读一次该引脚的输入电平。在 CYT2BL 上，只要该引脚的数字输入缓冲开启（Input Buffer Enable），即使通过 HSIOM 复用为 TCPWM 输入，<code>GPIO_PRTx_IN</code> 仍实时反映物理引脚电平<span class="ev ds">原厂手册</span>；至于 AUTOSAR <code>Dio_ReadChannel</code> 是否允许读取非 GPIO 模式的引脚，取决于供应商 Dio 实现 <span class="ev todo">待核实</span>（参见 <a href="a02.html#dio-api">a02 Dio</a>）。</p>
+</div>
+<div class="board-card">
+<h3>案例 B：用 Adc 读电池电压</h3>
+<p><strong>硬件链</strong> <span class="ev board">假想板卡</span>：AI_VBAT → 第 42 脚 P18.1 → SAR2 物理输入 AN1；Port 把 P18.1 配成模拟高阻、HSIOM 选 GPIO、关闭数字输入缓冲（<a href="../chip/c12.html#board">c12 HB-1 一节</a>）。SAR2 在 HB-1 上只有这一个模拟输入在用，不存在组间抢占。</p>
+<p><strong>采样时间</strong>：c12 算过，在 120 kΩ / 22 kΩ 分压加 1 nF 外部电容的假想条件下，按保守公式需要约 170 µs，即 ADC 时钟 13.33 MHz 下约 2 262 个周期（SAR 的采样时间字段上限 4 095）。标准参数 <code>AdcChannelSampTime</code> 的类型 <code>Adc_SamplingTimeType</code> 以“时钟周期数”为单位（SWS ADC 第 47 页），正好可以表达；但供应商可能用自己的扩展参数代替它，要以供应商手册为准。<span class="ev hyp">假想示例</span></p>
+<p><strong>两种组设计</strong>：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">设计</th><th scope="col">组属性</th><th scope="col">调用</th><th scope="col">优缺点</th></tr></thead><tbody>
+<tr><td>B1：软件触发单次</td><td>1 个通道；ONESHOT；SW；SINGLE；缓冲 1 个元素</td><td>10 ms 任务里：若状态为 STREAM_COMPLETED 则 <code>Adc_ReadGroup</code> 取上一次结果，再 <code>Adc_StartGroupConversion</code> 启动下一次</td><td>最简单；结果总是滞后一个任务周期；任务抖动直接成为采样抖动</td></tr>
+<tr><td>B2：硬件触发流式</td><td>1 个通道；ONESHOT；HW（TCPWM 组 1 计数器 5 每 2.5 ms 一个触发）；STREAMING 4 样本；CIRCULAR</td><td>初始化时 <code>Adc_SetupResultBuffer</code>、<code>Adc_EnableHardwareTrigger</code>；10 ms 任务里 <code>Adc_GetStreamLastPointer</code> 取 4 个样本求平均</td><td>采样间隔由硬件决定，不受任务抖动影响；4 次平均降低噪声；多占一个计数器</td></tr>
+</tbody></table></div>
+<p>B2 里那个“每 2.5 ms 一个触发”的计数器不归 Gpt 或 Pwm 管，它属于 Adc 的硬件触发源。标准为此提供了 <code>Adc_HwTriggerSignalType</code>、<code>Adc_HwTriggerTimerType</code> 这两个类型（SWS ADC §8.2）和对应的组配置参数 <code>AdcHwTrigSignal</code>、<code>AdcHwTrigTimer</code>，但“哪一个计数器、怎么连到 SAR2 通道 1”仍然是供应商的事。务必把它登记进计数器占用表。<span class="ev hyp">假想示例</span></p>
+<p><strong>换算</strong>：结果码值交给 IoHwAb，由它乘以分压比和满量程换算成电池电压，标定系数放在 IoHwAb 而不是 Adc 驱动里（c12 的建议）。例如 13.5 V 电池 → 引脚 13.5 × 22 ÷ 142 ≈ 2.092 V → 12 位码值 ≈ 2.092 ÷ 3.3 × 4 096 ≈ 2 596。</p>
+</div>
+
+<h2 id="vendor">十一、标准与供应商实现的边界</h2>
+<p>这四个驱动的标准部分（服务、类型、状态、错误、大部分配置参数）相对稳定；真正让项目之间差异很大的，是下面这些标准没有规定、由供应商决定的内容。拿到一个 MCAL 包时，应逐项在它的用户手册里找到答案：</p>
+<ol>
+<li><strong>通道到硬件的映射</strong>：Gpt/Pwm/Icu 通道绑定哪个 TCPWM 组、哪个计数器；Adc 组用哪个 SAR、哪些逻辑通道、对应哪个物理输入。</li>
+<li><strong>触发与路由</strong>：Icu 输入经一对一触发还是通用触发复用器；Adc 硬件触发源怎么选；触发复用器由谁配置（可能是 Icu/Adc 自己，也可能是单独的供应商模块）。</li>
+<li><strong>时钟</strong>：计数器和 SAR 的外设分频器由哪个模块分配，驱动是否检查声明的拍频与实际一致。</li>
+<li><strong>中断与通知的上下文</strong>：ISR 是二类还是一类、在哪个核上、多个计数器是否共用一个中断入口。</li>
+<li><strong>可选能力</strong>：Gpt 是否支持预定义定时器、支持哪几种；Icu 边沿检测是否能用 GPIO 中断实现；Pwm 是否支持 FIXED_PERIOD_SHIFTED；Adc 是否支持优先级、排队、范围检查、电源状态 API。</li>
+<li><strong>额外的 SAR 功能</strong>：预充电、断线诊断、平均、范围检测、DMA 搬运、校准，这些都是 SAR 特有的，通常以供应商扩展参数出现。</li>
+<li><strong>计数器之外的定时需求</strong>：例如通信驱动或时间同步模块是否需要占用定时器资源。</li>
+</ol>
+<p>真实项目里常见的一个现象是：某些标准驱动根本没有启用。比如项目里没有任何需要 PWM 的负载，Pwm 模块就不出现；唯一的模拟量由 SBC 测量后经 SPI 上报，Adc 模块也可能不出现。不要因为芯片有 SAR、计划里有 a04 这一章，就假定配置里一定有 Adc。判断方法和 <a href="../chip/c10.html#judge">c10 的“芯片有、本板没用”证据阶梯</a>相同。</p>
+
+<h2 id="lab">十二、动手：结果缓冲布局与测量模式选择</h2>
+<div class="lab" id="a04-lab-adc">
+<h3>实验一：Adc 流式结果缓冲长什么样</h3>
+<p>设定组的通道数、样本数、缓冲模式和已经完成的转换轮数，看结果缓冲里每个位置放的是哪个通道的第几次结果，以及 <code>Adc_GetGroupStatus</code>、<code>Adc_GetStreamLastPointer</code> 此刻会返回什么。布局按 SWS ADC 第 29–30 页的示例规则：按通道分块。</p>
+<div class="lab-row">
+<label for="a04-ch">通道数</label><select id="a04-ch"><option>1</option><option selected>2</option><option>3</option><option>4</option></select>
+<label for="a04-ns">每通道样本数</label><select id="a04-ns"><option value="1">1（单次访问）</option><option value="2">2</option><option value="3" selected>3</option><option value="4">4</option><option value="6">6</option></select>
+<label for="a04-bm">缓冲模式</label><select id="a04-bm"><option value="linear">线性</option><option value="circular" selected>环形</option></select>
+<label for="a04-rd">已完成轮数</label><input id="a04-rd" type="number" min="0" max="40" value="5" style="width:5em">
+</div>
+<output id="a04-adc-out" class="lab-out" aria-live="polite">（需要启用 JavaScript；纸面版见下）</output>
+<noscript><div class="calc">纸面版：2 通道 × 3 样本、环形缓冲、已完成 5 轮
+缓冲长度 = 2 × 3 = 6 个 Adc_ValueGroupType
+下标 0..2 = CH0 的样本槽 0..2，下标 3..5 = CH1 的样本槽 0..2
+第 r 轮（从 1 计）写入样本槽 (r−1) mod 3：第 4 轮写槽 0，第 5 轮写槽 1
+最新一轮在槽 1 → Adc_GetStreamLastPointer 让指针指向下标 1（CH0 最新值）
+CH1 最新值在 下标 1 + 3 = 4；返回值 = min(5, 3) = 3；状态 ADC_STREAM_COMPLETED</div></noscript>
+</div>
+<div class="lab" id="a04-lab-icu">
+<h3>实验二：我该用哪种 Icu 模式</h3>
+<p>先选你想回答的问题，再填计数时钟和预期的最长时间，工具给出测量模式、属性、要调用的服务，以及 16 位计数器会不会回绕。</p>
+<div class="lab-row">
+<label for="a04-q">问题</label><select id="a04-q">
+<option value="duty" selected>同一周期的脉宽和周期</option>
+<option value="high">只要高电平宽度</option>
+<option value="period">只要周期</option>
+<option value="edge">有没有来过一个下降沿</option>
+<option value="count">一段时间内来了多少个沿</option>
+<option value="ts">每个沿的发生时刻</option>
+</select>
+<label for="a04-f">计数时钟（kHz）</label><input id="a04-f" type="number" min="1" max="100000" value="500" style="width:6em">
+<label for="a04-t">最长时间（ms）</label><input id="a04-t" type="number" min="0.001" step="0.1" value="110" style="width:6em">
+</div>
+<output id="a04-icu-out" class="lab-out" aria-live="polite">（需要启用 JavaScript；纸面版见下）</output>
+<noscript><div class="calc">纸面版：同一周期的脉宽和周期，计数时钟 500 kHz，最长 110 ms
+模式 ICU_MODE_SIGNAL_MEASUREMENT，属性 ICU_DUTY_CYCLE
+服务 Icu_StartSignalMeasurement → 周期性 Icu_GetDutyCycleValues
+110 ms × 500 kHz = 55 000 拍 ≤ 65 535，16 位计数器不回绕，分辨率 2 µs
+注意：读过一次的结果再读返回 0</div></noscript>
+</div>
+
+<h2 id="calc">十三、纸面算例</h2>
+<h3>算例 1：Gpt 连续模式的目标值</h3>
+<p>拍频 1 MHz，要 10 ms 周期通知。<span class="ev hyp">假想示例</span></p>
+<div class="calc">连续模式周期 = 目标值 + 1 拍（SWS_Gpt_00186）
+目标值 = 10 ms × 1 MHz − 1 = 9 999
+若误写为 10 000：周期 10.001 ms，误差 100 ppm
+一小时累计：3 600 s × 100 ppm = 0.36 s
+单次模式：10 ms 到期则目标值写 10 000（从 0 计到 10 000 停住）</div>
+<h3>算例 2：Pwm 占空比参数</h3>
+<p>固定周期通道，周期 4 000 拍，要 30% 占空比。<span class="ev hyp">假想示例</span></p>
+<div class="calc">DutyCycle = 0.30 × 0x8000 = 0.30 × 32 768 = 9 830.4 → 取 9 830（0x2666）
+绝对比较值 = (4 000 × 9 830) &gt;&gt; 15 = 39 320 000 ÷ 32 768 = 1 199.95 → 1 199 拍
+实际占空比 = 1 199 ÷ 4 000 = 29.975%
+误差来自两次截断；周期越短（拍数越少），量化误差越大</div>
+<h3>算例 3：Icu 读数换算</h3>
+<p>案例 A 的一次读数：<code>ActiveTime</code> = 2 500，<code>PeriodTime</code> = 50 000，计数时钟 500 kHz。<span class="ev hyp">假想示例</span></p>
+<div class="calc">高电平 = 2 500 × 2 µs = 5 ms → 落在 4–6 ms，判为“正常”
+周期   = 50 000 × 2 µs = 100 ms → 落在 90–110 ms
+占空比 = 2 500 ÷ 50 000 = 5%
+若改用 1 MHz 计数时钟：110 ms = 110 000 拍 &gt; 65 535 → 16 位计数器回绕，周期测量出错
+结论：计数时钟的选择受“最长要测的时间”约束，见 c11 算例</div>
+<h3>算例 4：心跳丢失的发现延迟</h3>
+<div class="calc">测量完成间隔 ≤ 110 ms；读取周期 50 ms
+正常时最多连续读到 0 的次数 = ⌊110 ÷ 50⌋ = 2
+门限取连续 3 次为 0
+最坏发现延迟 ≈ 最后一次完成后的最长周期 110 ms + 3 × 50 ms = 260 ms
+若把读取周期改成 100 ms：正常时最多连续 1 次为 0，门限取 2，延迟约 110 + 200 = 310 ms</div>
+<h3>算例 5：Adc 设计 B2 的缓冲与时间</h3>
+<div class="calc">缓冲长度 = 1 通道 × 4 样本 = 4 个 Adc_ValueGroupType（假设 16 位）= 8 字节
+硬件触发间隔 2.5 ms → 4 个样本覆盖 10 ms，正好一个任务周期
+每次转换占用 SAR2：约 170 µs 采样 + 转换时间，占空约 7%
+10 ms 任务读到的 4 个样本中，最新样本最多已过 2.5 ms
+GetStreamLastPointer 返回 4 时缓冲已满；环形模式下继续覆盖，最老的样本先被覆盖</div>
+
+<h2 id="debug">十四、排障：症状、证据、下一步</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th scope="col">症状</th><th scope="col">先看的证据</th><th scope="col">下一步</th></tr></thead><tbody>
+<tr><td>Icu 读数时有时无，一半是 0</td><td>是否有两个模块读同一通道；读取周期与信号周期之比</td><td>按“读过即清零”规则，只保留一个读者；或者由一个模块读后发布结果</td></tr>
+<tr><td>Icu 一直返回 0</td><td>引脚 HSIOM 是否选到 TC 触发列；计数器是否使能；是否调用过 <code>Icu_StartSignalMeasurement</code></td><td>示波器确认引脚有沿；读 TCPWM 的 STATUS 和 COUNTER（只读）看是否在计数</td></tr>
+<tr><td>Icu 测得的周期是真实值的整数分之一</td><td>计数时钟与 16 位回绕：最长周期是否超过 65 535 拍</td><td>降低计数时钟或改用 32 位计数器；见算例 3</td></tr>
+<tr><td>Gpt 周期通知慢慢漂移</td><td>连续模式目标值是否多写了 1；<code>GptChannelTickFrequency</code> 与实际分频是否一致</td><td>用预定义定时器对比测量；核对分频器配置</td></tr>
+<tr><td>Gpt 通知在睡前还在、醒来后没了</td><td>睡前是否切了 <code>GPT_MODE_SLEEP</code></td><td>非唤醒通道在睡眠模式下被停止（SWS_Gpt_00164）；醒来后要重新 Start</td></tr>
+<tr><td><code>Gpt_StartTimer</code> 报 GPT_E_BUSY</td><td>通道是否仍在运行</td><td>先 Stop 再 Start；或改用连续模式</td></tr>
+<tr><td>Pwm 设了 0% 引脚却是高电平</td><td>极性 <code>PwmPolarity</code> 配置</td><td>0% 输出为极性的反相（SWS_Pwm_00014）；低有效负载要相应选极性</td></tr>
+<tr><td><code>Pwm_GetOutputState</code> 与示波器不一致</td><td>Port 是否把引脚切到 PWM 列</td><td>该服务读的是 PWM 单元内部状态，不是引脚</td></tr>
+<tr><td><code>Adc_StartGroupConversion</code> 报 ADC_E_WRONG_TRIGG_SRC</td><td>组是否配置为硬件触发</td><td>硬件触发组用 <code>Adc_EnableHardwareTrigger</code></td></tr>
+<tr><td>Adc 第一次读结果是随机值</td><td>启动前是否调用 <code>Adc_SetupResultBuffer</code>；是否在完成前读取</td><td>先查组状态，再读；<code>Adc_ReadGroup</code> 返回 E_NOT_OK 时不能用缓冲内容</td></tr>
+<tr><td>流式缓冲里的数“对不上通道”</td><td>是否按轮次交织去解析</td><td>布局按通道分块：第 k 通道的样本在 k × 样本数 开始的连续位置</td></tr>
+<tr><td>Adc 读数比预期偏低 10–20 LSB</td><td>采样时间与外部电容</td><td>见 c12 电荷分享算例；加长采样时间或调整电容</td></tr>
+</tbody></table></div>
+
+<h2 id="quiz">十五、自测</h2>
+<div class="quiz">
+<details><summary>1. 拍频 2 MHz 的 Gpt 连续通道要得到 5 ms 周期，目标值写多少？</summary><p>5 ms × 2 MHz = 10 000 拍，连续模式周期为目标值 + 1，所以写 9 999（SWS_Gpt_00186）。单次模式则写 10 000。</p></details>
+<details><summary>2. 两个软件组件都周期性调用 <code>Icu_GetDutyCycleValues</code> 读同一个通道，会发生什么？</summary><p>同一个结果只会返回一次，再读返回 0（SWS_Icu_00344）。两个读者会把结果“分着拿”，各自看到一半是 0。应只让一个模块读，再把结果发布给其他模块。</p></details>
+<details><summary>3. <code>Pwm_SetDutyCycle(ch, 0x8000)</code> 之后引脚是什么波形？</summary><p>不是窄脉冲，而是稳定电平，等于配置的极性（SWS_Pwm_00014）。0x0000 则是极性的反相电平。</p></details>
+<details><summary>4. 一个 3 通道、流式 4 样本的 Adc 组，缓冲多长？第 2 个通道（下标从 0 计为 1）的最新值在哪里？</summary><p>长度 3 × 4 = 12。设 <code>Adc_GetStreamLastPointer</code> 让指针指向下标 p（通道 0 的最新值，0 ≤ p &lt; 4），则通道 1 的最新值在 p + 4。布局按通道分块（SWS ADC 第 30 页）。</p></details>
+<details><summary>5. 为什么 HB-1 的心跳丢失判断可以不用 Gpt？</summary><p>因为 Icu 信号测量在没有新测量时返回 0，这本身就是“自上次读取以来没有新周期”的标志。用固定周期的任务读取并统计连续 0 的次数，即可判断丢失，不需要再占一个定时器通道。</p></details>
+<details><summary>6. 能不能把 Adc 组配成“硬件触发 + 连续转换”？</summary><p>不能。连续模式只允许软件触发（SWS_Adc_00381，类型定义第 48 页），硬件触发只用于单次模式（SWS_Adc_00357）。要周期采样，用硬件触发单次 + 流式缓冲，或软件触发单次由任务驱动。</p></details>
+</div>
+
+<h2 id="sources">十六、来源与边界</h2>
+<ul class="source">
+<li>AUTOSAR CP R22-11 <a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_GPTDriver.pdf">SWS GPT Driver</a>：§7.1 第 22–25 页（状态、模式、唤醒），§7.2 第 25–27 页（预定义定时器），§7.4 第 27–28 页（错误），§8.3 第 31–48 页（服务）。</li>
+<li><a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_PWMDriver.pdf">SWS PWM Driver</a>：§7.3–7.4 第 21–23 页（电源状态、占空比刻度），§8.2.5 第 28–29 页（通道类别），§8.3 第 30–49 页。</li>
+<li><a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_ICUDriver.pdf">SWS ICU Driver</a>：第 26 页（模式），第 27–28 页（错误），第 32–34 页（类型），§8.3 第 34–67 页，第 68–70 页（唤醒与通知），第 113–114 页（配置参数）。</li>
+<li><a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_ADCDriver.pdf">SWS ADC Driver</a>：第 12、23–24 页（模式、触发、访问、优先级），第 29–30 页（结果缓冲示例），第 47–49 页（类型），§8.3 第 53–80 页。</li>
+<li><a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_EXP_LayeredSoftwareArchitecture.pdf">EXP Layered Software Architecture</a>：页脚第 38 页（MCAL 驱动分组）。</li>
+<li>芯片侧：本站 <a href="../chip/c11.html">c11</a>（TCPWM，出处 D1 Table 1/23、D3 §25）、<a href="../chip/c12.html">c12</a>（SAR，出处 D1 Table 1/14/22/33、D3 §31）。</li>
+</ul>
+<p><strong>假想的内容：</strong>HB-1 的计数时钟、心跳约定、判据、任务周期、分压电阻、采样设计、硬件触发间隔，以及所有算例数值。<strong>待核实：</strong>单次 Gpt 到期后计数器值是否由硬件保持；Icu 边沿检测能否用 GPIO 中断实现；供应商 Dio 是否允许读复用引脚；供应商对各可选 API 与扩展参数的支持（GPT 错误码、<code>Icu_EnableNotificationAsync</code> 通道级重入及 CYT2BL 输入缓冲回读规则已核实）。本章不涉及任何实板测量。</p>
+
+<div class="pager"><a href="a03.html">← CAN 通信栈</a><a class="nx" href="a05.html">非易失存储与看门狗 →</a></div></main></div></body></html>

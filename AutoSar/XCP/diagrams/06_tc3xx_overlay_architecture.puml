@@ -1,0 +1,43 @@
+@startuml
+!include _style.puml
+top to bottom direction
+title 图 6-1 · TC3xx 硬件 Overlay (OVC) 总线地址重定向架构
+
+package "1. 发起端" {
+  rectangle "CPU0/1/2 应用算法\n读 const 标定量\n0x8008_1020 / 0xA008_1020" as APP
+  rectangle "CPUx 本地 D-Cache\nCached 段先查缓存\nHit 则绕过 OVC" as DC
+  rectangle "DMA / 指令取指\n绕过 DMI 数据重映射\nOVC 永远不拦截!" as BYPASS #3a1f28
+}
+
+package "2. 每核 DMI 硬件 OVC (32 块)" {
+  rectangle "CPUx_OSEL (0x0FB00)\nSHWEN[31:0] 块使能掩码" as OSEL
+  rectangle "BLK[k].OTAR / OMASK / RABR\n比较 Addr[27:5] 与 TBASE\n单周期替换高位为 OMEM+OBASE" as BLK
+}
+
+package "3. SCU 全局控制 (0xF003_6000)" {
+  rectangle "SCU_OVCENABLE (0x01E0)\nSV, SE, P0 (需解 Safety Endinit)" as OVCEN #3a2c12
+  rectangle "SCU_OVCCON (0x01E4)\nSV, P0 (无需 SE)\nCSEL0..5|OVSTRT|OVSTP|DCINVAL" as OVCCON #173a3a
+}
+
+package "4. 底层物理存储器" {
+  database "PFlash (Page 0)\n0x8008_0000\n出厂常量 (50.0 Nm)" as PFL
+  database "EMEM[ED] / LMU[PD] (Page 1)\n0xB900_0000(9h) / 0xB004_0000(8h)\nXCP 写非缓存镜像" as RAM
+}
+
+APP -down-> DC : 数据读
+DC -down-> BLK : Cache Miss / NC
+OVCEN -[hidden]down-> OVCCON
+OVCEN -down-> OSEL : 总开关
+OVCCON -down-> OSEL : 原子切页+DCINVAL
+OSEL -down-> BLK : 锁存 OVEN[31]
+
+BLK -down-> PFL : 未命中 / Page 0
+BLK -down-> RAM : 命中 / Page 1\n-> 0xB900_1020
+BYPASS -down-> PFL : 直读原 Flash
+
+note bottom of RAM
+  硬约束：1) OVC 仅拦截 CPU 数据访问(不含 DMA/取指)
+  2) EMEM(9h) 仅 ED 仿真芯片有，量产改用 LMU(8h)
+  3) 切页须配 DCINVAL 清缓存或走 0xA... 非缓存段
+end note
+@enduml

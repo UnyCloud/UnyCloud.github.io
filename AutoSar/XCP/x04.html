@@ -1,0 +1,1314 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta name="robots" content="noindex, nofollow">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>x04 · 在线测量：Polling vs DAQ vs STIM | XCP 从零到大神</title>
+  <link rel="stylesheet" href="assets/xcp.css">
+  <script src="assets/xcp-stage.js"></script>
+  <script src="assets/xcp-labs.js"></script>
+  <script src="assets/xcp-nav.js" defer></script>
+</head>
+<body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+  <div class="brand"><span class="dot"></span>XCP 从零到大神</div>
+  <div class="spacer"></div>
+  <button type="button" class="top-btn" data-open-search>🔍 搜索 (/)</button>
+  <label for="navChk" class="nav-btn">☰ 目录</label>
+  <a class="top-btn" href="index.html">⌂ 总目录</a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+  <aside id="sidebar" aria-label="XCP 教程目录">
+    <div class="vol-h">XCP 从零到大神 · 15 章</div>
+    <ol>
+      <li><a href="index.html"><span class="no">目录</span><span>全书总目录与学习路线</span></a></li>
+      <li><a href="x00.html"><span class="no">x00</span><span>XCP 是什么：3 分钟直觉入门</span></a></li>
+      <li><a href="x01.html"><span class="no">x01</span><span>汽车标定与测量全景</span></a></li>
+      <li><a href="x02.html"><span class="no">x02</span><span>XCP 协议基石与报文帧解剖</span></a></li>
+      <li><a href="x03.html"><span class="no">x03</span><span>主从握手、连接与保护解锁</span></a></li>
+      <li><a href="x04.html" class="active" aria-current="page"><span class="no">x04</span><span>在线测量：Polling vs DAQ vs STIM</span></a></li>
+      <li><a href="x05.html"><span class="no">x05</span><span>在线标定与页切换 CAL / PAG</span></a></li>
+      <li><a href="x06.html"><span class="no">x06</span><span>硬件 Overlay 原理与实战</span></a></li>
+      <li><a href="x07.html"><span class="no">x07</span><span>ECU 刷写 PGM 与内存布局</span></a></li>
+      <li><a href="x08.html"><span class="no">x08</span><span>A2L 描述文件深度解析</span></a></li>
+      <li><a href="x09.html"><span class="no">x09</span><span>传输层详解：CAN/CAN-FD 与以太网</span></a></li>
+      <li><a href="x10.html"><span class="no">x10</span><span>AUTOSAR BSW 中的 XCP 栈</span></a></li>
+      <li><a href="x11.html"><span class="no">x11</span><span>上位机实战：CANape 与自建客户端</span></a></li>
+      <li><a href="x12.html"><span class="no">x12</span><span>高频踩坑、故障诊断与量产边界</span></a></li>
+      <li><a href="x13.html"><span class="no">x13</span><span>参考资料与官网索引</span></a></li>
+      <li><a href="x14.html"><span class="no">x14</span><span>XCP 命令大字典（全 62 条）</span></a></li>
+    </ol>
+  </aside>
+  <main class="doc">
+    <div class="doc-kicker">x04 · 测量核心机制</div>
+    <h1>在线测量：<em>Polling vs DAQ vs STIM</em></h1>
+    <div class="doc-meta">
+      <span class="meta-pill">先修：x03</span>
+      <span class="meta-pill">依据：ASAM MCD-1 XCP §7.5.4 [R1]</span>
+      <span class="meta-pill">精通级：字节级配置 · DTO 解剖 · 回绕与带宽计算 · Slave C 实现</span>
+      <span class="meta-pill">含交互实验 L05 / L05-B</span>
+    </div>
+    <p class="lede">
+      用 XCP 录 50 个电机信号，为什么上位机点“测量”时 CAN 总线突然先发了一串配置包，之后 ECU 就源源不断按 5ms 吐波形？这一章不满足于“知道 DAQ 是什么”，而是要让你<strong>能手算每一位、能手解每一帧、能自己写出 Slave 端 Xcp_Event</strong>：从三种数据流的本质差异，到 <code>DAQ_PROPERTIES = 0x93</code> 的逐位含义，从动态 DAQ 的字节级配置序列，到 3 帧 DTO 还原成物理值，再到时间戳回绕、CAN/CAN-FD 带宽预算与 15 条以上故障排障矩阵。
+    </p>
+
+    <div class="callout ref">
+      <div class="callout-title">本章统一使用的教学工程：VZC-1</div>
+      <div>
+        全章所有数字均来自教学工程 <strong>VZC-1</strong>：从站收发 CAN ID <code>0x7A0</code>（Master→Slave，CMD/STIM）与 <code>0x7A1</code>（Slave→Master，RES/ERR/EV/DAQ）；<code>XcpMaxDaq = 32</code>；动态内存池 <code>DYNAMIC_AREA_SIZE = 6144 B</code>；共 6 路 Event：<code>0:5ms(CPU1)</code>、<code>1:10ms</code>、<code>2:20ms</code>、<code>3:50ms</code>、<code>4:100ms</code>、<code>5:1s(CPU0)</code>。总线默认 500 kbit/s 经典 CAN，CAN-FD 场景为 500 kbit/s 仲裁相 + 2 Mbit/s 数据相。
+      </div>
+    </div>
+
+    <h2 id="roadmap">本章地图与学习目标</h2>
+    <p>读完这一章，你应当能独立回答下面六个问题，每一个都对应后文一个小节，并且都能用纸笔算出确定的数字：</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>#</th><th>问题</th><th>对应小节</th><th>你将得到的“硬指标”</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td>Polling、DAQ、STIM 各自适合什么，50 个信号各要占多少总线？</td><td>§1</td><td>Polling 一圈 9340 bit ≈ 18.68 ms；DAQ 2211 bit ≈ 4.42 ms</td></tr>
+          <tr><td>2</td><td>ECU 能做多少 DAQ？分辨率、事件、时间戳怎么问？</td><td>§2</td><td><code>0x93</code> 逐位、<code>FF 93 20 00 06 00 00 00</code> 逐字节</td></tr>
+          <tr><td>3</td><td>动态 DAQ 的每条命令长什么样，什么时候会返回什么错误？</td><td>§3</td><td>完整 24 条字节序列 + 5 个关键错误码</td></tr>
+          <tr><td>4</td><td>一帧 DTO 怎么拆成物理值？</td><td>§4</td><td>3 帧手算：3250 rpm、-85.3 A、125.5 Nm …</td></tr>
+          <tr><td>5</td><td>300 个信号在 CAN / CAN-FD 上要几个 ODT、多少毫秒？时间戳多久回绕？</td><td>§5–§6</td><td>300 ODT ≈ 52.2 ms vs 21 ODT；71.58 min / 65.536 ms / 4.295 s</td></tr>
+          <tr><td>6</td><td>Slave 端怎么实现、出问题怎么查？</td><td>§7–§11</td><td>C 实现 + Python 解码 + 15+ 行排障矩阵</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="three-modes">§1 三种数据流模式一眼看懂</h2>
+    <figure class="puml-fig">
+      <div class="fig-head">
+        <span>图 4-1 · Polling、DAQ、STIM 通信时序对比</span>
+        <span>diagrams/03_polling_vs_daq_vs_stim.svg</span>
+      </div>
+      <div class="fig-scroll">
+        <img src="diagrams/03_polling_vs_daq_vs_stim.svg" alt="Polling vs DAQ vs STIM 时序图">
+      </div>
+      <figcaption>Polling 像“一问一答点名”，DAQ 像“配好快递单后 ECU 定时发整车货”，STIM 则是上位机反向喂数做旁路控制。</figcaption>
+    </figure>
+
+    <ul>
+      <li><strong>Polling（轮询，<a href="x14.html#cmd-SHORT_UPLOAD">SHORT_UPLOAD</a> / <a href="x14.html#cmd-UPLOAD">UPLOAD</a>）</strong>：上位机每隔比如 100ms 问一次“给我读 <code>0x70001000</code> 的 4 字节”。优点是不占 ECU DAQ 资源、不需要任何配置阶段；缺点是<strong>一问一答浪费一半总线</strong>，且 50 个变量之间没有时间同步性——读第 1 个和第 50 个时差了十几毫秒，信号之间的因果关系在波形上会被“错位”。</li>
+      <li><strong>DAQ（Data Acquisition，同步数据采集）</strong>：上位机只在开始前配置好“清单”，随后 ECU 每当运行到某个任务点（比如 5ms <code>Xcp_Event(0)</code>），在<strong>同一个时间切片里一次性快照全部变量</strong>并打包吐出。无问自发、高密度拼包、带时间戳，所有信号属于同一采样时刻。</li>
+      <li><strong>STIM（Stimulation，同步激励/旁路）</strong>：方向与 DAQ 相反。上位机按周期发 DTO 注入 ECU 缓冲区，ECU 跑到对应 <code>Xcp_Event</code> 时用这组值替换传感器或算法输入，常用于快速控制原型（RCP）与旁路（Bypassing）。</li>
+    </ul>
+
+    <h3>对比总表</h3>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>维度</th><th>Polling</th><th>DAQ</th><th>STIM</th></tr></thead>
+        <tbody>
+          <tr><td>数据方向</td><td>Slave→Master（上位机拉）</td><td>Slave→Master（ECU 推）</td><td>Master→Slave（上位机推）</td></tr>
+          <tr><td>触发者</td><td>上位机定时器</td><td>ECU 的 Event Channel</td><td>上位机定时器 + ECU Event 消费</td></tr>
+          <tr><td>报文类型</td><td>CMD + RES（每信号 2 帧）</td><td>仅 DTO（PID 0x00..0xFB）</td><td>仅 DTO（PID 同样为 ODT 编号）</td></tr>
+          <tr><td>时间同步性</td><td>无（逐信号错位）</td><td>同一 Event 内同一时刻</td><td>在 ECU Event 点生效</td></tr>
+          <tr><td>时间戳</td><td>无（只有上位机接收时间）</td><td>ODT0 可带 1/2/4 字节硬件时间戳</td><td>DTO 不带时间戳字段</td></tr>
+          <tr><td>ECU 资源</td><td>几乎为零（仅命令解析）</td><td>DAQ 控制块 + 发送队列 + Event 钩子</td><td>DAQ 控制块 + 接收缓冲 + 超时监控</td></tr>
+          <tr><td>配置阶段</td><td>无</td><td>FREE/ALLOC/WRITE… 约 10–350 条命令</td><td>同 DAQ，另需 <code>SET_DAQ_LIST_MODE</code> 的 DIRECTION 位</td></tr>
+          <tr><td>典型周期</td><td>≥ 50–100 ms</td><td>1 ms ~ 1 s</td><td>1 ms ~ 20 ms</td></tr>
+          <tr><td>典型用途</td><td>慢速状态、调试期少量量</td><td>波形录制、闭环分析</td><td>RCP、HIL 激励、旁路控制</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 id="mixed50">50 信号混合场景手算：Polling 一圈 vs DAQ 一拍</h3>
+    <p>设想要采 50 个信号：20 个 4B（<code>float32</code>/<code>uint32</code>）、20 个 2B（<code>uint16</code>/<code>int16</code>）、10 个 1B（状态/标志）。有效数据总量：</p>
+    <div class="formula-box">
+      20 × 4 B + 20 × 2 B + 10 × 1 B = 80 + 40 + 10 = <strong>130 B</strong>
+    </div>
+    <p>总线为 500 kbit/s 经典 CAN，11 位标准 ID，不考虑位填充时一帧的比特数为 <code>47 + 8 × DLC</code>（47 位 = SOF 1 + ID 11 + RTR 1 + IDE 1 + r0 1 + DLC 4 + CRC 15 + CRC界定 1 + ACK 2 + EOF 7 + 帧间隔 IFS 3）。</p>
+    <p><strong>Polling 一圈</strong>：每个信号一次 <code>SHORT_UPLOAD</code>，请求帧固定 8 字节（<code>F4 n 00 ext addr32</code>，111 bit），应答帧为 <code>FF + n 字节数据</code>：</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>信号类别</th><th>个数</th><th>请求帧</th><th>应答帧（DLC=1+n）</th><th>小计</th></tr></thead>
+        <tbody>
+          <tr><td>4B 信号</td><td>20</td><td>20 × 111 = 2220 bit</td><td>20 × (47+8×5) = 20 × 87 = 1740 bit</td><td>3960 bit</td></tr>
+          <tr><td>2B 信号</td><td>20</td><td>20 × 111 = 2220 bit</td><td>20 × (47+8×3) = 20 × 71 = 1420 bit</td><td>3640 bit</td></tr>
+          <tr><td>1B 信号</td><td>10</td><td>10 × 111 = 1110 bit</td><td>10 × (47+8×2) = 10 × 63 = 630 bit</td><td>1740 bit</td></tr>
+          <tr><td><strong>合计</strong></td><td>50</td><td><strong>5550 bit</strong></td><td><strong>3790 bit</strong></td><td><strong>9340 bit</strong></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="formula-box">
+      9340 bit ÷ 500 kbit/s = <strong>18.68 ms</strong>（仅总线时间，还没算 ECU 逐条应答的处理延迟，也没算位填充）
+    </div>
+    <p>也就是说，仅仅把 50 个信号“轮一圈”就要 18.68 ms，<strong>采样率上限不到 53 Hz</strong>；而且 5550 bit 的请求帧纯粹是“问话”，占了总开销 59%。更糟的是第 1 个信号与第 50 个信号的采样时刻相差 18 ms 以上，若信号 A 是转速、信号 B 是电流，它们的相位关系完全不可信。</p>
+    <p><strong>DAQ 一拍</strong>：采用 2 字节时间戳，ODT0 净荷 <code>8 − 1 − 2 = 5 B</code>，其余 ODT 净荷 <code>8 − 1 = 7 B</code>；信号不允许跨 ODT 拆分。经过装箱（4B 与 2B 信号优先填满，1B 信号做缝隙补齐）最少需要 <strong>21 个 ODT</strong>。总字节：<code>130 + 21 × PID(1B) + 2 × TS = 153 B</code>，总比特：</p>
+    <div class="formula-box">
+      21 × 47 + 8 × 153 = 987 + 1224 = <strong>2211 bit</strong> ⇒ 2211 ÷ 500 000 = <strong>4.422 ms</strong>
+    </div>
+    <p>若 Event 周期为 5 ms，则占用率 <code>4.422 / 5 = 88.4 %</code>。此数字仅为“理想无填充”下限：CAN 的位填充最坏情况可增加约 <code>(34 + 8×DLC − 1) / 4</code> 位（每帧约 +20%），计入后总线需求超过 100%，ECU 发送队列会堆积，进而触发 <code>EV_DAQ_OVERLOAD</code>（§7）。结论：<strong>同样 50 个信号，DAQ 比 Polling 快 4.2 倍，且信号同时刻；但并不意味着可以无脑放在 5ms 上</strong>——还要继续做容量核算（§5）。</p>
+    <div class="callout ref">
+      <div class="callout-title">什么时候仍然要用 Polling？</div>
+      <div>(1) ECU 的 DAQ 资源被占满或固件根本没有实现 DAQ（极少数诊断专用固件）；(2) 只需要读一次性常量，如读版本号、读标定量当前值（<a href="x14.html#cmd-SHORT_UPLOAD">SHORT_UPLOAD</a> 一次即可）；(3) 校验 DAQ 数据是否可信时做“旁证”读取；(4) 需要读取不在任何 Event 里的静态变量。除这些情形外，实时波形都应走 DAQ。</div>
+    </div>
+
+    <h2 id="daq-hierarchy">§2 DAQ 对象模型：四级架构与能力查询</h2>
+    <p>初学者最容易被 <code>Event</code>、<code>DAQ List</code>、<code>ODT</code>、<code>ODT Entry</code> 四个词绕晕。记住这个“快递货车”比喻：</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>层级</th><th>XCP 术语</th><th>生活比喻</th><th>工程职责</th></tr></thead>
+        <tbody>
+          <tr><td><strong>1</strong></td><td><code>Event Channel</code>（事件通道）</td><td><strong>发车时刻表</strong>（如每 5ms 一班）</td><td>固件中固定写死的采样触发点，如 VZC-1 的 Event 0 = 5ms @CPU1、Event 5 = 1s @CPU0</td></tr>
+          <tr><td><strong>2</strong></td><td><code>DAQ List</code>（DAQ 列表）</td><td><strong>一辆快递货车</strong></td><td>绑定到某个 Event，决定方向（DAQ 或 STIM）、优先级、分频、是否带时间戳</td></tr>
+          <tr><td><strong>3</strong></td><td><code>ODT</code>（Object Descriptor Table）</td><td><strong>货车里的一个个标准快递箱</strong></td><td><strong>1 个 ODT = 1 帧 CAN/ETH 报文（DTO）</strong>。每箱除 1B PID（与首箱可选时间戳）外，尽量塞满信号</td></tr>
+          <tr><td><strong>4</strong></td><td><code>ODT Entry</code>（ODT 条目）</td><td><strong>箱子里的单件商品</strong></td><td>指向 1 个具体变量：<code>(AddrExt, 32 位地址, 字节长度, 可选 BIT_OFFSET)</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>四级之间是严格的树：Event 与 DAQ List 是<strong>多对一/一对多的“绑定”关系</strong>（一个 Event 上可挂多个 DAQ List，如 5ms 事件上同时挂“电机列表”与“逆变器列表”；一个 DAQ List 只能绑定一个 Event），DAQ→ODT→Entry 则是严格的包含关系。主机在<strong>真正配置之前</strong>，一定要先问清 Slave 的能力边界，否则申请 33 个 DAQ 列表就会被 <code>ERR_MEMORY_OVERFLOW(0x30)</code> 拒绝。</p>
+
+    <figure class="puml-fig">
+      <div class="fig-head">
+        <span>图 4-2 · 动态 DAQ 分配、装包与周期采集完整时序（VZC-1）</span>
+        <span>diagrams/04_dynamic_daq_alloc.svg</span>
+      </div>
+      <div class="fig-scroll">
+        <img src="diagrams/04_dynamic_daq_alloc.svg" alt="动态 DAQ 分配完整时序图">
+      </div>
+      <figcaption>严格遵守 FREE_DAQ → ALLOC_DAQ → ALLOC_ODT → ALLOC_ODT_ENTRY → SET_DAQ_PTR/WRITE_DAQ 顺序，跨 ODT 时务必重设指针。</figcaption>
+    </figure>
+
+    <h3 id="daq-processor-info">GET_DAQ_PROCESSOR_INFO：DAQ_PROPERTIES 与 DAQ_KEY_BYTE 逐位解剖</h3>
+    <p>第一条要发的 DAQ 查询是 <a href="x14.html#cmd-GET_DAQ_PROCESSOR_INFO">GET_DAQ_PROCESSOR_INFO</a>（命令码 <code>0xDA</code>）。VZC-1 的完整应答为：</p>
+<pre>Master → Slave (0x7A0):  DA
+Slave  → Master (0x7A1):  FF 93 20 00 06 00 00 00
+                          │  │  └──┬──┘ └──┬──┘ │  └ DAQ_KEY_BYTE      = 0x00
+                          │  │     │       │    └─── MIN_DAQ            = 0   (0 个预定义静态 DAQ)
+                          │  │     │       └──────── MAX_EVENT_CHANNEL  = 0x0006 = 6 路 Event
+                          │  │     └──────────────── MAX_DAQ            = 0x0020 = 32（小端 LSB 在前）
+                          │  └────────────────────── DAQ_PROPERTIES     = 0x93
+                          └───────────────────────── PID = 0xFF (RES)</pre>
+    <p>DAQ_PROPERTIES = <code>0x93 = 1001 0011b</code>，逐位拆解：</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>Bit</th><th>名称</th><th>VZC-1 取值</th><th>含义与影响</th></tr></thead>
+        <tbody>
+          <tr><td>0</td><td>DAQ_CONFIG_TYPE</td><td><strong>1</strong></td><td>1 = 动态 DAQ（需 ALLOC_*），0 = 静态 DAQ</td></tr>
+          <tr><td>1</td><td>PRESCALER_SUPPORTED</td><td><strong>1</strong></td><td>支持 <code>SET_DAQ_LIST_MODE</code> 的 prescaler 分频（1 = 每次事件都采）</td></tr>
+          <tr><td>2</td><td>RESUME_SUPPORTED</td><td>0</td><td>不支持 RESUME（断电保持 DAQ 配置）——§10 专题</td></tr>
+          <tr><td>3</td><td>BIT_STIM_SUPPORTED</td><td>0</td><td>不支持对 STIM 做位级写（BIT_OFFSET 仅用于 DAQ 方向）</td></tr>
+          <tr><td>4</td><td>TIMESTAMP_SUPPORTED</td><td><strong>1</strong></td><td>支持时间戳，需继续用 <code>GET_DAQ_RESOLUTION_INFO</code> 查大小/单位</td></tr>
+          <tr><td>5</td><td>PID_OFF_SUPPORTED</td><td>0</td><td>不支持去 PID（PID_OFF 仅用于特殊高效模式）</td></tr>
+          <tr><td>6</td><td>OVERLOAD_MSB</td><td>0</td><td>与 bit7 组合：00 无指示、01 用 PID 最高位、10 用事件包、11 非法</td></tr>
+          <tr><td>7</td><td>OVERLOAD_EVENT</td><td><strong>1</strong></td><td>（bit7,bit6）= (1,0) ⇒ 过载时发 <code>EV_DAQ_OVERLOAD = FD 06</code> 事件包</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>DAQ_KEY_BYTE（本例 <code>0x00</code>）又是一个三段位域：</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>位段</th><th>字段</th><th>取值与含义</th><th>VZC-1</th></tr></thead>
+        <tbody>
+          <tr><td>[7:6]</td><td>Identification_Field_Type</td><td>00 = 绝对 ODT 号（1B PID）；01 = 相对 ODT + 绝对 DAQ 字节；10 = 相对 ODT + 绝对 DAQ 字（2B）；11 = 相对 ODT + 对齐的 DAQ 字（含 1B 填充，共 4B 头）</td><td>00</td></tr>
+          <tr><td>[5:4]</td><td>Address_Extension</td><td>00 = 同一 ODT 内的 Entry 地址扩展可不同；01 = 同一 ODT 内必须相同；11 = 同一 DAQ 内必须相同</td><td>00</td></tr>
+          <tr><td>[3:0]</td><td>Optimisation_Type</td><td>0000 = 默认；0001/0010/0011 = ODT 各 Entry 长度统一为 2/4/8B；0100 = 要求按 ALIGNMENT 对齐；0101 = 每个 Entry 都是最大尺寸</td><td>0000</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>注意应答中<strong>两个 WORD 采用小端</strong>（CAN 上 XCP 的 BYTE_ORDER 由 CONNECT 应答的 COMM_MODE 决定，VZC-1 为 Intel，也即 LSB 先发）。<code>MAX_DAQ = 0x0020</code> 就对应 <code>XcpMaxDaq = 32</code>。若是静态 DAQ，则 <code>MIN_DAQ</code> 表示固定预定义的 DAQ 数量，这些列表上位机不允许 free 掉。</p>
+
+    <h3 id="daq-resolution-info">GET_DAQ_RESOLUTION_INFO：时间戳是 2 字节还是 4 字节</h3>
+    <p>命令 <a href="x14.html#cmd-GET_DAQ_RESOLUTION_INFO">GET_DAQ_RESOLUTION_INFO</a>（<code>0xD9</code>）返回 7 个字段：<code>GRANULARITY_ODT_ENTRY_SIZE_DAQ</code>、<code>MAX_ODT_ENTRY_SIZE_DAQ</code>、<code>GRANULARITY_ODT_ENTRY_SIZE_STIM</code>、<code>MAX_ODT_ENTRY_SIZE_STIM</code>、<code>TIMESTAMP_MODE</code>、<code>TIMESTAMP_TICKS</code>（WORD）。其中 <code>TIMESTAMP_MODE</code> 的位域为：</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>位段</th><th>字段</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr><td>[2:0]</td><td>TIMESTAMP_SIZE</td><td>0 = 无时间戳；1 = 1B；2 = 2B；4 = 4B</td></tr>
+          <tr><td>[3]</td><td>TIMESTAMP_FIXED</td><td>1 = 时间戳字段强制存在，不能通过 <code>SET_DAQ_LIST_MODE</code> 关闭</td></tr>
+          <tr><td>[7:4]</td><td>TIMESTAMP_UNIT</td><td>0=1ns，1=10ns，2=100ns，3=1μs，4=10μs，5=100μs，6=1ms，7=10ms，8=100ms，9=1s</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>本章的两种典型变体：</p>
+<pre>变体 A（2 字节 @1 μs）：FF 01 08 01 08 32 01 00
+    TIMESTAMP_MODE = 0x32 = 0011 0010b → UNIT=3(1μs)，FIXED=0，SIZE=2
+    TIMESTAMP_TICKS = 0x0001 → 每个 tick = 1 × 1 μs
+    ⇒ 时间戳每 65.536 ms 回绕一次；ODT0 净荷（MAX_DTO=8）= 8-1-2 = 5 B
+
+变体 B（4 字节 @1 μs）：FF 01 08 01 08 34 01 00
+    TIMESTAMP_MODE = 0x34 = 0011 0100b → UNIT=3(1μs)，FIXED=0，SIZE=4
+    ⇒ 时间戳每 4294.967296 s ≈ 71.58 min 回绕；ODT0 净荷（MAX_DTO=8）= 8-1-4 = 3 B ← “3 字节陷阱”</pre>
+    <p>很多初学者以为“时间戳越宽越好”，其实在经典 CAN 上 2B 时间戳 + 上位机展开回绕（§6）才是性价比最优解：每个 ODT0 多放 2 个字节，意味着一个 2B 信号可以和 TS 共享一帧，帧数少一帧、带宽省 87 位。</p>
+
+    <h3 id="daq-event-info">GET_DAQ_EVENT_INFO：6 路 Event 的十六进制应答</h3>
+    <p><a href="x14.html#cmd-GET_DAQ_EVENT_INFO">GET_DAQ_EVENT_INFO</a>（<code>0xD7</code>）的格式：请求 <code>D7 00 evt_lo evt_hi</code>；应答 <code>FF PROPS MAX_DAQ_LIST NAME_LEN CYCLE UNIT PRIORITY</code>。事件名并不在应答里，而是应答后 MTA 被设置到名称字符串，需再发 <a href="x14.html#cmd-UPLOAD">UPLOAD</a> 取 <code>NAME_LEN</code> 字节。VZC-1 全部 6 路 Event：</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>Event</th><th>名称</th><th>请求</th><th>应答（hex）</th><th>解释</th></tr></thead>
+        <tbody>
+          <tr><td>0</td><td>Ctrl5ms（CPU1）</td><td><code>D7 00 00 00</code></td><td><code>FF 04 FF 07 05 06 05</code></td><td>DAQ 允许，不限 DAQ 数；名称 7 字符；周期 5，单位 0x06=1 ms；优先级 5</td></tr>
+          <tr><td>1</td><td>Ctrl10ms</td><td><code>D7 00 01 00</code></td><td><code>FF 04 FF 08 0A 06 04</code></td><td>周期 0x0A = 10 ms</td></tr>
+          <tr><td>2</td><td>Ctrl20ms</td><td><code>D7 00 02 00</code></td><td><code>FF 04 FF 08 14 06 03</code></td><td>周期 0x14 = 20 ms</td></tr>
+          <tr><td>3</td><td>Ctrl50ms</td><td><code>D7 00 03 00</code></td><td><code>FF 04 FF 08 32 06 02</code></td><td>周期 0x32 = 50 ms</td></tr>
+          <tr><td>4</td><td>Ctrl100ms</td><td><code>D7 00 04 00</code></td><td><code>FF 04 FF 09 64 06 01</code></td><td>周期 0x64 = 100 ms</td></tr>
+          <tr><td>5</td><td>Slow1s（CPU0）</td><td><code>D7 00 05 00</code></td><td><code>FF 04 FF 06 01 09 00</code></td><td>周期 1，单位 0x09 = 1 s（因为 1000 ms 超出一个字节，必须换单位）</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>DAQ_EVENT_PROPERTIES 字节 <code>0x04</code> 表示 bit2（DAQ 方向允许）置位；若该 Event 同时允许 STIM，bit3 也置位，即 <code>0x0C</code>（教学设定：§4 的 STIM 例子视 Event 0 为 <code>0x0C</code>）。<code>MAX_DAQ_LIST = 0xFF</code> 表示不限制该 Event 上挂的 DAQ 数；若事件由 CPU0/CPU1 不同核触发，上位机还应在 A2L 的 <code>/begin EVENT</code> 里按 <code>CHANNEL_NUMBER</code> 对齐核号，保证上位机把“CPU1 的变量”挂在 CPU1 的 Event 上，否则变量可能在另一核更新而 Event 在本核触发，产生一致性问题（§7）。</p>
+
+    <h2 id="static-vs-dyn">§3 静态 DAQ vs 动态 DAQ：字节级配置序列</h2>
+    <ul>
+      <li><strong>静态 DAQ</strong>：MCU 编译时提前划好每个 DAQ List 有多少 ODT、每个 ODT 有多少 Entry。上位机直接用 <a href="x14.html#cmd-CLEAR_DAQ_LIST">CLEAR_DAQ_LIST</a>（<code>0xE3</code>）清空旧条目，用 <a href="x14.html#cmd-GET_DAQ_LIST_INFO">GET_DAQ_LIST_INFO</a>（<code>0xD8</code>）问清楚每个列表的容量，直接填入。</li>
+      <li><strong>动态 DAQ（量产最常用，如 VZC-1）</strong>：ECU 划出一块共享内存池（<code>DYNAMIC_AREA_SIZE = 6144 B</code>，<code>XcpMaxDaq = 32</code>），上位机每次测量按需精确申请。</li>
+    </ul>
+    <p>命令顺序必须是：<code>FREE_DAQ → ALLOC_DAQ → ALLOC_ODT → ALLOC_ODT_ENTRY</code>（自顶向下四步申请，中间不得穿插 <code>WRITE_DAQ</code>），之后才是 <code>SET_DAQ_PTR + WRITE_DAQ</code>（装货）、<code>SET_DAQ_LIST_MODE</code>（绑定 Event）、<code>START_STOP_DAQ_LIST</code>（select）、<code>START_STOP_SYNCH</code>（统一发车）。下面以 §4 要解码的 3 帧 DTO 为例，写出<strong>每一条命令的字节</strong>。配置目标：</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>DAQ</th><th>Event</th><th>ODT</th><th>Entry（地址 / 长度 / 换算）</th></tr></thead>
+        <tbody>
+          <tr><td rowspan="2">DAQ 0</td><td rowspan="2">0（5ms）</td><td>ODT0 = abs PID 0（带 TS）</td><td>Spd <code>0x70001000</code> 2B u16（rpm）；Cur <code>0x70001002</code> 2B s16（×0.1 A）</td></tr>
+          <tr><td>ODT1 = abs PID 1</td><td>TrqCmd <code>0x70001010</code> 4B float（Nm）；Volt <code>0x70001014</code> 2B u16（×0.1 V）</td></tr>
+          <tr><td>DAQ 1</td><td>1（10ms）</td><td>ODT0 = abs PID 2（带 TS）</td><td>State <code>0x70001020</code> 1B u8；Temp <code>0x70001022</code> 2B u16（×0.1 − 40 ℃）</td></tr>
+        </tbody>
+      </table>
+    </div>
+<pre>// ===== 阶段 0：先查能力（见 §2）=====
+DA                         → FF 93 20 00 06 00 00 00     GET_DAQ_PROCESSOR_INFO
+D9                         → FF 01 08 01 08 32 01 00     GET_DAQ_RESOLUTION_INFO（2B@1μs）
+
+// ===== 阶段 1：清池 + 自顶向下申请 =====
+D6                         → FF       [FREE_DAQ]            释放整块动态池，所有 DAQ 回到“未分配”
+D5 00 02 00                → FF       [ALLOC_DAQ  count=2]   申请 2 个 DAQ 列表（count 是 WORD，小端）
+D4 00 00 00 02             → FF       [ALLOC_ODT  daq=0, n=2]    DAQ0 配 2 个 ODT
+D4 00 01 00 01             → FF       [ALLOC_ODT  daq=1, n=1]    DAQ1 配 1 个 ODT
+D3 00 00 00 00 02          → FF       [ALLOC_ODT_ENTRY daq=0, odt=0, n=2]
+D3 00 00 00 01 02          → FF       [ALLOC_ODT_ENTRY daq=0, odt=1, n=2]
+D3 00 01 00 00 03          → FF       [ALLOC_ODT_ENTRY daq=1, odt=0, n=3]  （为演示多留 1 个 Entry 余量）
+
+// ===== 阶段 2：装货（SET_DAQ_PTR 定位 + WRITE_DAQ 填值，指针自动 +1 Entry）=====
+E2 00 00 00 00 00          → FF       [SET_DAQ_PTR daq=0 odt=0 entry=0]
+E1 FF 02 00 00 10 00 70    → FF       [WRITE_DAQ  bit=FF size=2 ext=0 addr=0x70001000]  Spd
+E1 FF 02 00 02 10 00 70    → FF       [WRITE_DAQ  size=2 addr=0x70001002]               Cur
+E2 00 00 00 01 00          → FF       [SET_DAQ_PTR daq=0 odt=1 entry=0]                 ← 跨 ODT 必须重设
+E1 FF 04 00 10 10 00 70    → FF       [WRITE_DAQ  size=4 addr=0x70001010]               TrqCmd
+E1 FF 02 00 14 10 00 70    → FF       [WRITE_DAQ  size=2 addr=0x70001014]               Volt
+E2 00 01 00 00 00          → FF       [SET_DAQ_PTR daq=1 odt=0 entry=0]
+E1 FF 01 00 20 10 00 70    → FF       [WRITE_DAQ  size=1 addr=0x70001020]               State
+E1 FF 02 00 22 10 00 70    → FF       [WRITE_DAQ  size=2 addr=0x70001022]               Temp
+
+// ===== 阶段 3：绑定 Event + 时间戳 =====
+E0 10 00 00 00 00 01 00    → FF       [SET_DAQ_LIST_MODE mode=0x10(TS) daq=0 event=0 prescaler=1 prio=0]
+E0 10 01 00 01 00 01 00    → FF       [SET_DAQ_LIST_MODE mode=0x10(TS) daq=1 event=1 prescaler=1 prio=0]
+
+// ===== 阶段 4：选择 + 发车 =====
+DE 02 00 00                → FF 00    [START_STOP_DAQ_LIST mode=2(select) daq=0]  应答 FIRST_PID=0
+DE 02 01 00                → FF 02    [START_STOP_DAQ_LIST mode=2(select) daq=1]  应答 FIRST_PID=2
+DD 01                      → FF       [START_STOP_SYNCH mode=1(start selected)]    之后 ECU 无问自发 DTO</pre>
+    <p>几个必须理解的点：</p>
+    <ol>
+      <li><code>E1 FF …</code> 的第 2 字节 <code>bit_offset = 0xFF</code> 表示“不使用位偏移”（0..31 才是位偏移，见 §10）；第 3 字节为长度；第 4 字节为地址扩展；后 4 字节为小端 32 位地址。</li>
+      <li><code>FIRST_PID</code> 是 ECU <strong>在应答里告诉主机</strong>该列表的首个 ODT 的绝对 PID：DAQ0 有 2 个 ODT（PID 0、1），DAQ1 才从 PID 2 开始。这就是 §4 帧③ 的 <code>PID = 02</code> 的来由——帧③ 属于 DAQ1 的 ODT0，因此它也带时间戳。</li>
+      <li><a href="x14.html#cmd-SET_DAQ_LIST_MODE">SET_DAQ_LIST_MODE</a> 的 mode 位：bit0 ALTERNATING、bit1 DIRECTION（1 = STIM）、bit4 TIMESTAMP（0x10）、bit5 PID_OFF、bit7 RESUME（0x80）。故“DAQ + 时间戳”为 <code>0x10</code>，“STIM”为 <code>0x02</code>。</li>
+      <li><a href="x14.html#cmd-START_STOP_DAQ_LIST">START_STOP_DAQ_LIST</a> 的 mode：0 = 停止，1 = 启动，2 = 选中（Select）；<a href="x14.html#cmd-START_STOP_SYNCH">START_STOP_SYNCH</a> 的 mode：0 = 全部停止，1 = 启动已选，2 = 停止已选，3 = 预启动已选（Prepare，供多设备同步）。<strong>先 Select 再 SYNCH 一次发车</strong>，是为了让多个 DAQ 列表在<strong>同一时刻</strong>一起开始，避免列表间的相位偏差。</li>
+    </ol>
+
+    <h3 id="write-daq-multiple">加速：WRITE_DAQ_MULTIPLE（0xC7）手算</h3>
+    <p>单条 <a href="x14.html#cmd-WRITE_DAQ">WRITE_DAQ</a> 只能填 1 个 Entry。<a href="x14.html#cmd-WRITE_DAQ_MULTIPLE">WRITE_DAQ_MULTIPLE</a> 的帧结构为 <code>C7 N_ELEM</code> 后跟 N 个 8 字节元素 <code>[bit_off][size][addr0..3][ext][dummy]</code>。MAX_CTO = 64（CAN-FD / ETH）时：</p>
+    <div class="formula-box">
+      每条命令最多元素数 = ⌊(64 − 2) ÷ 8⌋ = ⌊7.75⌋ = <strong>7 项</strong>（经典 CAN MAX_CTO=8 时只有 ⌊(8−2)/8⌋ = 0 项，因此经典 CAN 一般不支持该命令）
+    </div>
+    <p>以 300 个信号（CAN-FD、18 个 ODT、3 个 DAQ 列表、平均每 ODT 约 17 个 Entry）为例：</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>命令类别</th><th>逐条方式</th><th>使用 WRITE_DAQ_MULTIPLE</th></tr></thead>
+        <tbody>
+          <tr><td>FREE_DAQ / ALLOC_DAQ / SYNCH</td><td>1 + 1 + 1 = 3</td><td>3</td></tr>
+          <tr><td>ALLOC_ODT / SET_DAQ_LIST_MODE / START_STOP_DAQ_LIST（各 3 个列表）</td><td>3 + 3 + 3 = 9</td><td>9</td></tr>
+          <tr><td>ALLOC_ODT_ENTRY（每 ODT 1 条）</td><td>18</td><td>18</td></tr>
+          <tr><td>SET_DAQ_PTR（每 ODT 1 条）</td><td>18</td><td>18</td></tr>
+          <tr><td>WRITE_DAQ（逐条）/ WRITE_DAQ_MULTIPLE（每 ODT ⌈17/7⌉ = 3 条）</td><td><strong>300</strong></td><td><strong>18 × 3 = 54</strong></td></tr>
+          <tr><td><strong>合计</strong></td><td><strong>348</strong></td><td><strong>102</strong>（实际工具再插入 GET_DAQ_CLOCK 对时、GET_DAQ_LIST_MODE 回读等 ≈ 6 条，约 <strong>108</strong>）</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>命令数从 348 降到约 108，减少 <strong>69 %</strong>。按每条命令往返 1 ms 估算，配置时间从 0.35 s 降到约 0.11 s；在以太网 UDP 或 CAN 总线繁忙（还有别的节点在发）时，节省尤其明显。如果 Slave 不支持（<code>GET_COMM_MODE_INFO</code> 或 A2L 的 <code>OPTIONAL_CMD</code> 中无 <code>0xC7</code>），上位机应自动回退逐条 <code>WRITE_DAQ</code>。</p>
+
+    <h3 id="daq-errors">配置阶段的典型错误码</h3>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>错误码</th><th>名称</th><th>触发场景</th><th>处理办法</th></tr></thead>
+        <tbody>
+          <tr><td><code>0x30</code></td><td>ERR_MEMORY_OVERFLOW</td><td>动态池 6144 B 不够：ALLOC_ODT_ENTRY 申请的总条目数超过剩余空间，或 DAQ 数 &gt; <code>XcpMaxDaq=32</code></td><td>减少信号数/ODT 数；分多次测量；增大 <code>DYNAMIC_AREA_SIZE</code></td></tr>
+          <tr><td><code>0x29</code></td><td>ERR_SEQUENCE</td><td>违反顺序：没 FREE_DAQ 就 ALLOC_ODT，或已有 ODT 又重复 ALLOC_DAQ，或 ALLOC 之后插入了 WRITE_DAQ 再继续 ALLOC</td><td>严格按 FREE → ALLOC_DAQ → ALLOC_ODT → ALLOC_ODT_ENTRY；出错一律从 FREE_DAQ 重来</td></tr>
+          <tr><td><code>0x22</code></td><td>ERR_OUT_OF_RANGE</td><td>DAQ/ODT/Entry 号越界；size 不在粒度允许范围；prescaler 为 0；event 号 ≥ 6</td><td>对照 <code>GET_DAQ_PROCESSOR_INFO</code> 与 <code>GET_DAQ_RESOLUTION_INFO</code> 校验参数</td></tr>
+          <tr><td><code>0x2A</code></td><td>ERR_DAQ_CONFIG</td><td>启动时配置不合法：ODT 总长超过 MAX_DTO；某列表没绑定 Event；Entry 没写完（<code>WRITE_DAQ</code> 条数 &lt; 申请数）</td><td>用 <code>GET_DAQ_LIST_MODE</code>/<code>READ_DAQ</code> 回读核查；补写缺失 Entry</td></tr>
+          <tr><td><code>0x11</code></td><td>ERR_DAQ_ACTIVE</td><td>DAQ 正在运行时试图 FREE_DAQ / ALLOC_* / WRITE_DAQ</td><td>先 <code>START_STOP_SYNCH(0)</code> 停止全部，再重新配置</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>特别提醒：这些错误码都以 <code>FE &lt;code&gt;</code>（PID = 0xFE ERR）形式返回，如 <code>FE 30</code>。上位机必须<strong>读 ERR 而不是只等 RES</strong>，并在重试前先清理（FREE_DAQ）。更多命令的全字段格式见 <a href="x14.html#cmd-ALLOC_DAQ">ALLOC_DAQ</a>、<a href="x14.html#cmd-ALLOC_ODT">ALLOC_ODT</a>、<a href="x14.html#cmd-ALLOC_ODT_ENTRY">ALLOC_ODT_ENTRY</a>、<a href="x14.html#cmd-SET_DAQ_PTR">SET_DAQ_PTR</a>、<a href="x14.html#cmd-FREE_DAQ">FREE_DAQ</a>。</p>
+
+    <h2 id="dto-anatomy">§4 DTO 帧解剖：Identification Field、时间戳与 3 帧手算</h2>
+    <p>配置完成并 <code>START_STOP_SYNCH</code> 之后，ECU 在每个 Event 到来时发出 DTO（Data Transfer Object）。一帧 DTO 就是一个 ODT 的“快照”，布局为：<code>[Identification Field][Timestamp（仅 ODT0）][Data … ]</code>。</p>
+    <figure class="puml-fig">
+      <div class="fig-head">
+        <span>图 4-3 · DTO 帧布局：PID、ODT0 时间戳与数据区</span>
+        <span>diagrams/x04_dto_layout.svg</span>
+      </div>
+      <div class="fig-scroll">
+        <img src="diagrams/x04_dto_layout.svg" alt="DTO 帧布局图">
+      </div>
+      <figcaption>只有每个 DAQ 列表的 ODT0 带时间戳；其他 ODT 全部净荷用于数据。同一 DAQ 的所有 ODT 共用 ODT0 的时间戳。</figcaption>
+    </figure>
+
+    <h3 id="id-field">四种 Identification Field（由 DAQ_KEY_BYTE[7:6] 决定）</h3>
+    <p>以“DAQ 1 的第 2 号 ODT（ODT=2, DAQ=1）”为例，MAX_DTO = 8，ODT0 带 2B 时间戳：</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>类型</th><th>头部字节</th><th>示例（ODT=2, DAQ=1）</th><th>头长</th><th>ODT0 净荷 / 其余 ODT 净荷（8B, 2B TS）</th></tr></thead>
+        <tbody>
+          <tr><td>00 绝对 ODT 号</td><td>[PID]</td><td><code>05</code>（全局第 5 个 ODT）</td><td>1</td><td>5 / 7</td></tr>
+          <tr><td>01 相对 ODT + 绝对 DAQ（字节）</td><td>[ODT][DAQ]</td><td><code>02 01</code></td><td>2</td><td>4 / 6</td></tr>
+          <tr><td>10 相对 ODT + 绝对 DAQ（字）</td><td>[ODT][DAQ_lo][DAQ_hi]</td><td><code>02 01 00</code></td><td>3</td><td>3 / 5</td></tr>
+          <tr><td>11 相对 ODT + 绝对 DAQ（字，对齐）</td><td>[ODT][fill][DAQ_lo][DAQ_hi]</td><td><code>02 00 01 00</code></td><td>4</td><td>2 / 4</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>绝对 PID 的取值范围是 <code>0x00..0xFB</code>（共 252 个，<code>0xFC..0xFF</code> 保留给 SERV/EV/ERR/RES 四类包），所以<strong>全 ECU 同时运行的 ODT 总数 ≤ 252</strong>；超出则必须用相对 ODT + 绝对 DAQ 的头部（此时单列表 ODT ≤ 256 且 DAQ 可达 65535）。CAN-FD/以太网头部多占几字节占比很小，是首选；而经典 CAN 上每多 1 字节头部就丢掉 1/7 净荷，应优先选绝对 PID。</p>
+
+    <h3 id="three-byte-trap">ODT0 的“3 字节陷阱”再看一次</h3>
+    <div class="formula-box">
+      ODT0 净荷 = MAX_DTO − 头长 − TS 长；ODTn 净荷 = MAX_DTO − 头长<br>
+      经典 CAN、绝对 PID、4B TS：ODT0 = 8 − 1 − 4 = <strong>3 B</strong>，放不下 float32；改 2B TS ⇒ 5 B，可放 1 个 float32 + 1 B 或 2 个 u16
+    </div>
+    <p>另一个不易察觉的点：<strong>时间戳不是“每帧一个”而是“每个 DAQ 每次触发一个”</strong>。一个 DAQ 有 N 个 ODT 时，这 N 帧共享 ODT0 里的时间戳，上位机只能把后续 ODT 的采样时刻都解释为 ODT0 的时刻，这也是为什么 <strong>ODT 间一致性</strong>（§7）至关重要——否则 ODT1 的信号可能在 ODT0 之后若干 μs 才被抓取，却被标成同一时刻。</p>
+
+    <h3 id="decode-frames">3 帧 DTO 的物理值还原手算</h3>
+    <p>在 §3 配置的目标上，CAN ID <code>0x7A1</code> 实际收到的三帧：</p>
+<pre>帧①  ID=0x7A1  DLC=7   00 98 3A B2 0C AB FC     // DAQ0 ODT0（PID 0，带 TS）
+帧②  ID=0x7A1  DLC=7   01 00 00 FB 42 93 0F     // DAQ0 ODT1（PID 1，无 TS）
+帧③  ID=0x7A1  DLC=6   02 80 3E 02 1D 04        // DAQ1 ODT0（PID 2，带 TS）
+
+—— 帧① 逐字节 ——
+00        PID = 0 → DAQ0 的 ODT0（FIRST_PID=0）
+98 3A     TS（2B 小端）= 0x3A98 = 15000 → 15000 μs
+B2 0C     Spd（u16 小端）= 0x0CB2 = 3250 → 3250 rpm
+AB FC     Cur（s16 小端）= 0xFCAB = 64683 → 64683−65536 = −853 → ×0.1 = −85.3 A
+
+—— 帧② 逐字节 ——
+01        PID = 1 → DAQ0 的 ODT1（无 TS）
+00 00 FB 42   TrqCmd（float32 小端）：字节序反转得 0x42FB0000
+              符号 0；指数 0x85 = 133 → 2^(133−127) = 64；
+              尾数 0x7B0000/0x800000 = 0.9609375 → (1+0.9609375)×64 = 125.5 Nm
+93 0F     Volt（u16）= 0x0F93 = 3987 → ×0.1 = 398.7 V
+
+—— 帧③ 逐字节 ——
+02        PID = 2 → DAQ1 的 ODT0（带 TS）
+80 3E     TS = 0x3E80 = 16000 → 16000 μs
+02        State（u8）= 2
+1D 04     Temp（u16）= 0x041D = 1053 → 1053×0.1 − 40 = 65.3 ℃</pre>
+    <p>几点工程经验：(1) 帧② 没有时间戳，要查<strong>同一 DAQ 最近一次 ODT0 的 TS</strong>——上位机必须按 PID 顺序做“帧组装”，而丢了 ODT0 时整组数据只能作废；(2) 帧① 的有效负载只有 4B，ODT0 仍有 1B 空闲（DLC=7 而不是 8），ECU 不填充，这正是“DLC 按实际长度”的做法；(3) 浮点数<strong>字节序要与 CONNECT 应答的 BYTE_ORDER 一致</strong>，否则 125.5 会被还原成 ≈ 8.6e-37 之类的垃圾值；(4) 有符号 s16 的 0xFCAB 必须先按补码扩展，漏掉就会得到 +6468.3 A 这类夸张数据，这是新手最常见的 CSV 异常点来源。</p>
+
+    <h3 id="stim-dto">STIM 方向 DTO：上位机往 ECU 灌数据</h3>
+    <p>要启用旁路，需再建一个 DAQ 2（direction = STIM），绑定 Event 0，装入 2 个 Entry：<code>TrqOvr</code>（float32，<code>0x70002000</code>）与 <code>OvrEn</code>（u16，<code>0x70002004</code>）。因为 DAQ0 有 2 个 ODT（PID 0,1）、DAQ1 有 1 个（PID 2），所以 DAQ2 的 FIRST_PID = 3。配置要点与发出的 DTO：</p>
+<pre>D5 00 03 00                      ALLOC_DAQ  count=3（比 §3 多 1 个）
+D4 00 02 00 01                   ALLOC_ODT  daq=2, n=1
+D3 00 02 00 00 02                ALLOC_ODT_ENTRY daq=2, odt=0, n=2
+E2 00 02 00 00 00                SET_DAQ_PTR daq=2 odt=0 entry=0
+E1 FF 04 00 00 20 00 70          WRITE_DAQ  size=4 addr=0x70002000  TrqOvr
+E1 FF 02 00 04 20 00 70          WRITE_DAQ  size=2 addr=0x70002004  OvrEn
+E0 02 02 00 00 00 01 00          SET_DAQ_LIST_MODE mode=0x02(DIRECTION=STIM) daq=2 event=0 presc=1 prio=0
+
+Master → Slave (ID 0x7A0)  每 5 ms 一帧 STIM DTO：
+ 03 00 00 C8 42 01 00     PID=3；TrqOvr = 0x42C80000 = 100.0 Nm；OvrEn = 1</pre>
+    <p>注意三点：(1) <strong>STIM DTO 不带时间戳</strong>（<code>mode</code> 中 TIMESTAMP 位对 STIM 无意义）；(2) Event 0 必须声明允许 STIM（DAQ_EVENT_PROPERTIES = <code>0x0C</code>），否则 <code>SET_DAQ_LIST_MODE</code> 返回 <code>ERR_OUT_OF_RANGE</code>；(3) ECU 在 <code>Xcp_Event(0)</code> <strong>开头先把最近一包 STIM 数据复制到目标变量</strong>，随后再运行控制算法，并在算法末尾再做 DAQ 采集。若 STIM 包超时没到，应触发 <code>EV_STIM_TIMEOUT (0xFD 0x09)</code> 并让控制器回到原始传感器输入，防止旁路喂空数据造成失控。STIM 的多一层危险在于“<strong>写入的是实时控制输入</strong>”，量产前必须由 x03 的保护解锁与 x12 的安全边界共同限制。</p>
+
+    <h2 id="capacity-math">§5 工程师必算的容量公式、CAN vs CAN-FD 预算</h2>
+    <p>
+      在经典 CAN（<code>MAX_DTO = 8</code>）上，很多新人算错 ODT 数量导致 <code>ERR_DAQ_CONFIG</code> 或信号拆包失败，原因就在 <strong>ODT 0 的时间戳开销</strong>：
+    </p>
+    <div class="formula-box">
+      ODT 0 最大有效信号字节 = MAX_DTO − PID(1B) − Timestamp(0 / 2 / 4B)<br>
+      ODT ≥ 1 最大有效信号字节 = MAX_DTO − PID(1B) &nbsp;&nbsp;（仅 ODT 0 带时间戳！）<br>
+      ODT 数下限（允许跨 ODT 拆分）= 1 + ⌈ max(0, 总字节 − ODT0 净荷) ÷ ODTn 净荷 ⌉
+    </div>
+    <p>代入经典 CAN 加 4 字节时间戳：<strong>ODT 0 只剩 3 字节</strong>；加 2 字节则为 5 字节。若总线算爆，ECU 上一轮还没发完新一轮又来，就会触发 <code>EV_DAQ_OVERLOAD (0xFD 0x06)</code>。</p>
+
+    <h3>300 信号的完整预算（教学场景）</h3>
+    <p>信号组成：<strong>50 × 8B + 200 × 4B + 30 × 2B + 20 × 1B = 300 个信号，共 1280 B</strong>。2B 时间戳，绝对 PID。</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>场景</th><th>ODT 净荷（ODT0 / ODTn）</th><th>ODT 数</th><th>总线时间</th><th>周期占用</th></tr></thead>
+        <tbody>
+          <tr><td>CAN 8B，“每信号独占 1 个 ODT”（最差，不拆信号，教学近似 DLC=5：87 bit）</td><td>5 / 7</td><td><strong>300</strong></td><td>300 × 87 = 26100 bit ÷ 500k = <strong>52.2 ms</strong></td><td>100 ms 周期 52.2 %；20 ms 周期 261 %（必炸）</td></tr>
+          <tr><td>CAN 8B，字节级理想装箱（允许信号间无缝，实际 8B 信号要拆）</td><td>5 / 7</td><td>1 + ⌈(1280−5)/7⌉ = <strong>184</strong></td><td>184 × 111 = 20424 bit ÷ 500k ≈ <strong>40.8 ms</strong></td><td>100 ms 周期 40.8 %（位填充后约 49 %）</td></tr>
+          <tr><td>CAN-FD 64B，500k/2M</td><td>61 / 63</td><td>1 + ⌈(1280−61)/63⌉ = 1 + ⌈19.35⌉ = <strong>21</strong></td><td>≈ 332.5 μs × 21 ≈ <strong>7.0 ms</strong>（上界，每帧按 64B 计）</td><td>10 ms 周期 70 %；20 ms 周期 35 %；100 ms 周期 7 %</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>CAN-FD 单帧时间的推导：仲裁相（SOF + ID11 + RRS + IDE + FDF + res + BRS + ESI = 18 bit）与帧尾（CRC 界定 + ACK 2 + EOF 7 + IFS 3 = 13 bit）共 31 bit 跑在 500 kbit/s，即 62 μs；数据相（DLC 4 + 数据 512 + 固定填充计数 4 + CRC21 = 541 bit）跑在 2 Mbit/s，即 270.5 μs；合计 ≈ <strong>332.5 μs</strong>。注意 CAN-FD 数据相使用固定位填充，所以比经典 CAN 的“按最坏情况 +20%”更好估算。</p>
+    <p>结论：<strong>300 个信号在经典 CAN 上即使最理想也要 ≈ 41 ms，不能放在 10~20 ms 事件上；放到 100 ms 事件或拆成多路慢速 Event 才安全</strong>；在 CAN-FD 上，同样数据只需约 7 ms，可挂在 10 ms 事件上（70 %）。再次提醒：以上只算 DAQ 本身，总线上还有周期应用报文、诊断报文，真实预算建议留 30 % 余量，即 DAQ 占用 ≤ 50 %。</p>
+
+    <h3>动态池占用与 x10 教学控制块假设对齐</h3>
+    <p>x10 在讲 BSW 栈时用以下<strong>教学假设</strong>估算 RAM：DAQ 控制块 <strong>16 B</strong>、ODT 描述符 <strong>12 B</strong>、ODT Entry <strong>8 B</strong>（地址 4B + 扩展 1B + 长度 1B + 位偏移 1B + 对齐 1B）。把 300 信号的两种方案代入 <code>DYNAMIC_AREA_SIZE = 6144 B</code>：</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>方案</th><th>DAQ × 16</th><th>ODT × 12</th><th>Entry × 8</th><th>合计</th><th>是否 ≤ 6144 B</th></tr></thead>
+        <tbody>
+          <tr><td>CAN-FD：1 DAQ / 21 ODT / 300 Entry</td><td>16</td><td>252</td><td>2400</td><td><strong>2668 B</strong></td><td>是（43.4 %）</td></tr>
+          <tr><td>CAN 8B 每信号独占 ODT：1 DAQ / 300 ODT / 300 Entry</td><td>16</td><td>3600</td><td>2400</td><td><strong>6016 B</strong></td><td>是，但仅余 128 B（97.9 %）</td></tr>
+          <tr><td>CAN 8B 再追加 11 个 ODT/Entry</td><td>16</td><td>3732</td><td>2488</td><td>6236 B</td><td><strong>否 → <code>ERR_MEMORY_OVERFLOW 0x30</code></strong></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>这说明容量有<strong>两道墙</strong>：一是总线时间（本节），二是 ECU 内存池（动态池 + 发送队列）。动态池还未包含发送队列（每帧 8 B 数据 + 元数据，通常 16 B/槽），在 CAN-FD 下队列深度需 ≥ 一个 Event 的 ODT 数（本例 21）。队列的跨核设计见 <a href="x10.html">x10 · AUTOSAR BSW 中的 XCP 栈</a>。</p>
+
+    <h2 id="lab-l05">交互实验室 L05：DAQ ODT 装箱与总线负载计算器</h2>
+    <section class="v3-stage" aria-label="L05 DAQ ODT 装箱与总线负载计算器">
+      <div class="v3-stage-head">
+        <h3 class="v3-stage-title">L05 · 实时演练信号装箱、时间戳挤压与 CAN 负载核算</h3>
+        <span class="v3-stage-badge">工程计算器</span>
+      </div>
+      <p class="v3-stage-lead">勾选要同时采集的信号，切换经典 CAN vs CAN-FD 与时间戳长度，亲眼看 ODT 0 的“3 字节陷阱”是如何被 CAN-FD 化解的。</p>
+      <div class="v3-controls">
+        <label>总线 MAX_DTO：
+          <select id="l05Dto">
+            <option value="8">Classic CAN (MAX_DTO = 8 B @500 kbps)</option>
+            <option value="64">CAN-FD (MAX_DTO = 64 B @2 Mbps data)</option>
+          </select>
+        </label>
+        <label>时间戳长度：
+          <select id="l05Ts">
+            <option value="4">4 字节 (32-bit 常用)</option>
+            <option value="2">2 字节 (16-bit)</option>
+            <option value="0">0 字节 (关闭时间戳)</option>
+          </select>
+        </label>
+        <label>Event 周期：
+          <select id="l05Period">
+            <option value="5">5 ms (200 Hz)</option>
+            <option value="1">1 ms (1000 Hz 高频)</option>
+            <option value="10">10 ms (100 Hz)</option>
+            <option value="20">20 ms (50 Hz)</option>
+          </select>
+        </label>
+      </div>
+      <div class="v3-chip-row" id="l05Signals"></div>
+      <div id="l05Bins" style="display:flex;flex-direction:column;gap:8px;margin:12px 0;"></div>
+      <div class="v3-telemetry">
+        <div class="v3-metric"><small>选中信号总字节</small><strong id="l05SigBytes">0 B</strong></div>
+        <div class="v3-metric"><small>所需 ODT 帧数</small><strong id="l05OdtCnt">0 帧/周期</strong></div>
+        <div class="v3-metric" id="l05LoadMetric"><small>估算总线负载率</small><strong id="l05LoadPct">0%</strong></div>
+      </div>
+      <div class="v3-verdict" id="l05Verdict"></div>
+    </section>
+
+    <h2 id="lab-l05b">交互实验室 L05-B：时间戳回绕与 CAN/CAN-FD 带宽预算计算器</h2>
+    <section class="v3-stage" aria-label="L05-B 时间戳回绕与带宽预算计算器">
+      <div class="v3-stage-head">
+        <h3 class="v3-stage-title">L05-B · 输入信号规模，一次算出回绕周期、ODT 数、帧时间与总线占用</h3>
+        <span class="v3-stage-badge">预算计算器</span>
+      </div>
+      <p class="v3-stage-lead">按“字节级理想装箱”下限估算（允许信号跨 ODT 拆分，每帧按满 DLC 计）。经典 CAN 取 <code>47 + 8×DLC</code> 位并可勾选最坏位填充；CAN-FD 取 500k 仲裁 + 2M 数据相。默认值即 §5 的 300 信号场景。</p>
+      <div class="v3-controls">
+        <label>信号个数：<input id="l05bN" type="number" value="300" min="1" max="5000" style="width:90px"></label>
+        <label>平均字节/信号：<input id="l05bAvg" type="number" value="4.27" min="1" max="16" step="0.01" style="width:90px"></label>
+        <label>时间戳：
+          <select id="l05bTs"><option value="2">2 B</option><option value="4">4 B</option><option value="1">1 B</option><option value="0">无</option></select>
+        </label>
+        <label>时间戳单位：
+          <select id="l05bUnit"><option value="1000">1 μs</option><option value="1">1 ns</option><option value="10000">10 μs</option><option value="1000000">1 ms</option></select>
+        </label>
+        <label>总线：
+          <select id="l05bBus"><option value="can">经典 CAN 8B @500k</option><option value="fd">CAN-FD 64B @500k/2M</option></select>
+        </label>
+        <label>Event 周期(ms)：<input id="l05bPer" type="number" value="10" min="1" max="1000" style="width:80px"></label>
+        <label><input id="l05bStuff" type="checkbox"> 经典 CAN 计最坏位填充 (+20%)</label>
+      </div>
+      <div class="v3-telemetry">
+        <div class="v3-metric"><small>时间戳回绕周期</small><strong id="l05bWrap">-</strong></div>
+        <div class="v3-metric"><small>ODT 数（下限）</small><strong id="l05bOdt">-</strong></div>
+        <div class="v3-metric"><small>单拍总线时间</small><strong id="l05bTime">-</strong></div>
+        <div class="v3-metric" id="l05bLoadBox"><small>周期占用率</small><strong id="l05bLoad">-</strong></div>
+      </div>
+      <div class="v3-verdict" id="l05bVerdict"></div>
+    </section>
+
+    <h2 id="timestamp-wrap">§6 时间戳回绕：手算、GET_DAQ_CLOCK 与 Python 展开</h2>
+    <p>时间戳是一个<strong>固定位宽的自由计数器</strong>：计满后回到 0，这就是回绕（wrap-around）。位宽 × 分辨率决定回绕周期，而上位机能否正确“展开”回绕，直接决定了长时间录制的波形时间轴是否连续。</p>
+    <div class="formula-box">
+      回绕周期 T<sub>wrap</sub> = 2<sup>8×SIZE</sup> × 单位时间
+    </div>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>配置</th><th>计数范围</th><th>回绕周期</th><th>工程含义</th></tr></thead>
+        <tbody>
+          <tr><td>4 B @ 1 μs</td><td>2<sup>32</sup> = 4 294 967 296</td><td><strong>4294.967 s ≈ 71.58 min</strong></td><td>1 小时录制至少回绕 1 次；上位机必须展开</td></tr>
+          <tr><td>2 B @ 1 μs</td><td>2<sup>16</sup> = 65 536</td><td><strong>65.536 ms</strong></td><td>只要相邻两个 DTO 间隔 &lt; 65.536 ms 就能无歧义展开；10 ms 事件可，100 ms/1 s 事件不可（需 GET_DAQ_CLOCK 辅助）</td></tr>
+          <tr><td>4 B @ 1 ns</td><td>2<sup>32</sup></td><td><strong>4.295 s</strong></td><td>高精度同步（以太网 PTP）常用，更需展开</td></tr>
+          <tr><td>2 B @ 10 μs</td><td>65 536</td><td>655.36 ms</td><td>折中：10 μs 分辨率 + 可容 100 ms 事件</td></tr>
+          <tr><td>1 B @ 1 ms</td><td>256</td><td>256 ms</td><td>极省带宽，仅用于慢速状态量</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p><strong>展开的充要条件</strong>：对同一 DAQ，相邻两次 ODT0 的真实时间差必须 <strong>&lt; T<sub>wrap</sub></strong>（更严格地说，要小于 T<sub>wrap</sub>/2 才能容忍乱序）。典型反例：把 2B@1μs 时间戳的 DAQ 绑在 1 s 事件上，相邻帧差 1 000 000 μs，对 65 536 取模后看起来是 16 960 μs——上位机无法知道中间到底回绕了多少圈，只能得到<strong>错误但“看起来合理”</strong>的时间。解决办法有三：换 4B 时间戳；换 10 μs/100 μs 的单位；或定期用 <a href="x14.html#cmd-GET_DAQ_CLOCK">GET_DAQ_CLOCK</a>（<code>0xDC</code>）读 Slave 的绝对时钟，让上位机每秒钟“对表”。</p>
+
+    <h3 id="daq-clock">GET_DAQ_CLOCK：与 Slave 对时</h3>
+<pre>Master → Slave:  DC
+Slave  → Master: FF 00 00 00 40 42 0F 00      // 4B 时钟 0x000F4240 = 1 000 000 μs = 1.000000 s
+                 │  └──┬──┘ └─────┬─────┘
+                 │   reserved     TIMESTAMP (LSB first)
+                 └ PID = RES
+上位机：t_master_rx − RTT/2 ≈ Slave 时钟值 → 建立 “Slave 时钟 ↔ 主机 PC 时钟” 的线性映射</pre>
+    <p>实用上建议“<strong>开机一次 + 每 N 分钟一次</strong>”：开始测量前先读一次，得到 <code>(t_pc0, t_ecu0)</code>；录制中每 30 s 左右再读一次得到 <code>(t_pc1, t_ecu1)</code>，两点之差用于估计晶振漂移（典型 ±50 ppm，即每 1000 s 偏 50 ms），并在后处理中按线性插值修正，这是多 ECU 同步测量时波形对不齐问题的根本解法。</p>
+
+    <h3 id="python-unwrap">Python：回绕展开解码</h3>
+<pre># unwrap.py —— DTO 时间戳展开 + 物理值还原（可直接运行）
+import struct
+
+class TsUnwrapper:
+    """把固定位宽的原始 tick 展开为单调递增的绝对 tick。"""
+    def __init__(self, ts_bytes: int):
+        self.mod = 1 << (8 * ts_bytes)
+        self.last_raw = None
+        self.epoch = 0
+
+    def feed(self, raw: int) -> int:
+        if self.last_raw is not None:
+            # 若新值比上一个小很多（超过半周期），视为回绕了一圈
+            if raw + self.mod // 2 < self.last_raw:
+                self.epoch += 1
+        self.last_raw = raw
+        return self.epoch * self.mod + raw
+
+def decode_frame(data: bytes, unwrapper: TsUnwrapper, ts_bytes=2):
+    pid = data[0]
+    out = {"pid": pid}
+    if pid == 0:        # DAQ0 / ODT0（带 TS）
+        raw_ts = int.from_bytes(data[1:1 + ts_bytes], "little")
+        out["ts_us"] = unwrapper.feed(raw_ts)
+        p = 1 + ts_bytes
+        out["spd_rpm"] = struct.unpack_from("&lt;H", data, p)[0]
+        out["cur_a"]   = struct.unpack_from("&lt;h", data, p + 2)[0] * 0.1
+    elif pid == 1:      # DAQ0 / ODT1（无 TS）
+        out["trq_nm"]  = struct.unpack_from("&lt;f", data, 1)[0]
+        out["volt_v"]  = struct.unpack_from("&lt;H", data, 5)[0] * 0.1
+    elif pid == 2:      # DAQ1 / ODT0（带 TS）
+        raw_ts = int.from_bytes(data[1:1 + ts_bytes], "little")
+        out["ts_us"] = unwrapper.feed(raw_ts)
+        p = 1 + ts_bytes
+        out["state"]   = data[p]
+        out["temp_c"]  = struct.unpack_from("&lt;H", data, p + 1)[0] * 0.1 - 40.0
+    return out
+
+if __name__ == "__main__":
+    u0, u1 = TsUnwrapper(2), TsUnwrapper(2)
+    f1 = bytes.fromhex("00983AB20CABFC")
+    f2 = bytes.fromhex("010000FB42930F")
+    f3 = bytes.fromhex("02803E021D04")
+    print(decode_frame(f1, u0))   # ts_us=15000, spd_rpm=3250, cur_a≈-85.3
+    print(decode_frame(f2, u0))   # trq_nm=125.5, volt_v≈398.7
+    print(decode_frame(f3, u1))   # ts_us=16000, state=2, temp_c≈65.3
+
+    # 回绕演示：10ms 事件、2B@1μs，每 6.5 帧回绕一次
+    u = TsUnwrapper(2)
+    raws = [(i * 10_000) % 65_536 for i in range(20)]
+    print([u.feed(r) for r in raws][-3:])   # [170000, 180000, 190000]，保持单调</pre>
+    <p>算法要点：<strong>“新值比旧值小得多”才算回绕</strong>，用半周期作为阈值是为了抵抗 DTO 乱序（以太网 UDP 可能），否则一个轻微乱序就会被误判为回绕，使时间轴向前跳一整圈。每个 DAQ 列表（乃至每个 Event）要<strong>独立</strong>维护一个展开器，因为不同列表的 ODT0 到达间隔不同；若多个 DAQ 共用同一个时钟，则可以共用一个展开器，但必须按到达顺序喂入。</p>
+
+    <h2 id="consistency">§7 三级一致性、过载检测与 Event 节拍</h2>
+    <p>“同一时刻采样”并非免费午餐，XCP 规范把一致性分成三个粒度，它们由 Slave 固件在 <code>Xcp_Event</code> 里用不同代价实现：</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>级别</th><th>保证范围</th><th>实现手段</th><th>代价</th><th>失效现象</th></tr></thead>
+        <tbody>
+          <tr><td><strong>ODT 一致</strong></td><td>单个 ODT（单帧）内所有 Entry 同一时刻</td><td>逐个 ODT 拷贝时关中断/锁，拷完入队</td><td>极小：每帧一次锁</td><td>跨 ODT 的相位混乱（电流 A 与电压 B 来自不同拍）</td></tr>
+          <tr><td><strong>DAQ 一致</strong></td><td>同一 DAQ 的全部 ODT 同一时刻</td><td>Event 开头一次性把所有 ODT 数据拷到“快照缓冲”，再逐帧发送</td><td>中等：需要额外 RAM（≈ DAQ 全部数据量）和一次较长的临界区</td><td>同一 DAQ 内 ODT 间相位错位</td></tr>
+          <tr><td><strong>Event 一致</strong></td><td>同一 Event 上全部 DAQ 同一时刻</td><td>Event 开头一次性快照该 Event 上所有 DAQ</td><td>最大：临界区最长，影响实时性</td><td>同一 Event 的不同列表之间错位</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>A2L 里用 <code>/begin DAQ</code> 之下的 <code>OVERLOAD_INDICATION</code>、<code>CONSISTENCY</code>（如 <code>DAQ</code>/<code>EVENT</code>）声明本 ECU 实现的一致性级别，上位机据此决定如何分组：想要“电流环 A/B/C 相严格同拍”，就必须挂在同一个 DAQ 的 ODT0..n 里，且 ECU 至少实现 DAQ 一致。<strong>在多核场景下</strong>（Event 0 在 CPU1、Event 5 在 CPU0），跨核变量没有任何一致性保证，因为两核的 Event 本来就不是同一时刻触发；此时必须靠“把相关信号都放到同一核同一 Event”解决。</p>
+
+    <figure class="puml-fig">
+      <div class="fig-head">
+        <span>图 4-4 · DAQ 列表完整生命周期与过载检测状态机</span>
+        <span>diagrams/15_event_timing_and_daq_state.svg</span>
+      </div>
+      <div class="fig-scroll">
+        <img src="diagrams/15_event_timing_and_daq_state.svg" alt="DAQ 生命周期与过载状态机图">
+      </div>
+      <figcaption>运行中若上一拍 ODT 尚未通过 CanIf 发完、新的一拍 Xcp_Event 又到了，ECU 会立即触发过载标志（PID 最高位或 0xFD 0x06 EV_DAQ_OVERLOAD）。</figcaption>
+    </figure>
+
+    <h3 id="overload">过载检测的两种形态</h3>
+    <ul>
+      <li><strong>DAQ_PROPERTIES bit7/6 = (1,0)：独立事件包</strong>（VZC-1）：ECU 发出 <code>FD 06</code>（2 字节 EV 包，PID = 0xFD，<code>EV_DAQ_OVERLOAD</code> = 0x06）。上位机收到后在波形上打“数据丢失”标记，但<strong>DAQ 仍在运行</strong>。</li>
+      <li><strong>bit7/6 = (0,1)：PID 最高位</strong>：每个 DTO 的 PID 最高位（bit7）置 1 表示“此前有丢包”。此时绝对 PID 只能用 0x00..0x7B，ODT 总数上限降到 124，换来不用额外占用一帧发 EV。</li>
+    </ul>
+    <p>过载<strong>从不会</strong>是“DAQ 自己的 bug”，它只反映“发送速率 &gt; 总线/队列吞吐”。判断公式：</p>
+    <div class="formula-box">
+      过载条件：Σ(各 Event 上各 DAQ 的帧时间 / 周期 / prescaler) &gt; 可用带宽 − 其他报文负载，或队列深度 &lt; 同一拍内产生的 ODT 数
+    </div>
+    <p>五种缓解办法，按优先级：<strong>① 加 prescaler</strong>（<a href="x14.html#cmd-SET_DAQ_LIST_MODE">SET_DAQ_LIST_MODE</a> 的 prescaler 参数，把 5 ms 降成 10/20 ms）；<strong>② 减信号</strong>（慢变量挪到 100 ms 列表）；<strong>③ 合包</strong>（用 2B 时间戳、关掉非 ODT0 的 TS，合并 1B 小信号到缝隙）；<strong>④ 切 CAN-FD / 以太网</strong>；<strong>⑤ 加大队列深度</strong>以平滑尖峰（只能解决突发，不能解决持续超载）。</p>
+
+    <h3>绝对 PID vs 相对 ODT 编号：多 DAQ 列表时上位机怎么分清谁是谁？</h3>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>ID Field 模式</th><th>包头格式</th><th>适用场景</th><th>限制</th></tr></thead>
+        <tbody>
+          <tr><td><strong>Absolute ODT Number（VZC-1 默认）</strong></td><td><code>[PID: 1B]</code>（全 ECU 所有 DAQ 列表共享 <code>0x00..0xFB</code> 连续编号）</td><td>经典 CAN 省 1~2 字节头部，效率最高</td><td>全 ECU 所有运行 DAQ 的总 ODT 数 ≤ 252（若用 PID 最高位过载指示则 ≤ 124）</td></tr>
+          <tr><td><strong>Relative ODT + Absolute DAQ (1B/2B)</strong></td><td><code>[ODT: 1B][DAQ: 1B/2B]</code></td><td>CAN-FD (64B) / 以太网超大通道采集（数千 ODT）</td><td>每帧多占 1~2 字节包头，在经典 8B CAN 上极不划算</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Event 周期错配算例：为什么 7ms 任务绝对不要配给 5ms 主函数去排空？</h3>
+    <p>
+      在 VZC-1 中，6 路 Event 周期分别设为 <strong>5ms / 10ms / 20ms / 50ms / 100ms / 1s</strong>——全都是 <code>Xcp_MainFunction</code>（5ms）的<strong>整数倍</strong>。假如某人硬加一个 7ms 事件且依赖 5ms 主函数发包：在第 0、7、14、21ms 触发采样，但主函数只在 5、10、15、20ms 排空，结果每隔一拍延迟就在 <code>1ms ~ 4ms</code> 之间拍频抖动，波形横轴变成锯齿。正确做法：① 尽量让 Event 周期为基频整数倍；② 采样点要精确，必须在对应算法任务末尾直接调用 <code>Xcp_Event(ev)</code> 拷贝快照并打时间戳，而<strong>不是</strong>让主函数代采——主函数只负责“把队列里的 DTO 发出去”。
+    </p>
+
+    <h2 id="slave-c">§8 Slave 侧完整 C 实现：DAQ 控制块、Xcp_Event、过载处理</h2>
+    <p>理解协议的最好方式是亲手写一遍 Slave。以下是一份精简但完整的教学实现（C99，单核；多核见 x10 的无锁队列图），覆盖：动态池分配、<code>WRITE_DAQ</code> 记录条目、<code>Xcp_Event</code> 快照+时间戳+入队、<code>MainFunction</code> 排空、过载处理。</p>
+<pre>/* xcp_daq.c —— VZC-1 教学版 Slave DAQ 引擎 */
+#include &lt;stdint.h&gt;
+#include &lt;string.h&gt;
+
+#define XCP_MAX_DAQ        32u
+#define XCP_MAX_EVENT       6u
+#define XCP_MAX_DTO         8u
+#define XCP_TS_SIZE         2u            /* 2B @ 1 μs */
+#define POOL_SIZE        6144u            /* DYNAMIC_AREA_SIZE */
+#define TXQ_DEPTH          32u
+
+/* ---- 教学控制块：与 x10 的 16/12/8B 假设一致 ---- */
+typedef struct { uint32_t addr; uint8_t ext, len, bit_off, rsv; } OdtEntry;   /*  8 B */
+typedef struct { OdtEntry *entries; uint8_t n_entry; uint8_t rsv[3]; uint32_t used_len; } Odt; /* 12 B(32 位) */
+typedef struct {
+    Odt     *odts;                 /* 指向池中 ODT 数组          */
+    uint8_t  n_odt;                /* ODT 个数                   */
+    uint8_t  mode;                 /* SET_DAQ_LIST_MODE 的 mode  */
+    uint8_t  event;                /* 绑定 Event 号              */
+    uint8_t  prescaler;            /* 分频系数 ≥ 1               */
+    uint8_t  prio;
+    uint8_t  state;                /* 0=FREE 1=CFG 2=SELECTED 3=RUN */
+    uint8_t  first_pid;            /* ← 应答 START_STOP_DAQ_LIST 的 FIRST_PID */
+    uint8_t  presc_cnt;            /* 运行时分频计数器           */
+} DaqList;                          /* 教学上视为 16 B            */
+
+static uint8_t  g_pool[POOL_SIZE] __attribute__((aligned(4)));
+static uint16_t g_pool_used;
+static DaqList  g_daq[XCP_MAX_DAQ];
+static uint8_t  g_daq_cnt;
+static uint8_t  g_overload;                  /* 过载挂起标志 */
+
+typedef struct { uint8_t len; uint8_t d[XCP_MAX_DTO]; } Dto;
+static Dto      g_txq[TXQ_DEPTH];
+static volatile uint8_t g_wr, g_rd;           /* 单生产者/单消费者环形队列 */
+
+extern uint32_t Xcp_GetTimestampUs(void);    /* 来自硬件定时器，1 μs 分辨率 */
+extern void     Xcp_SendEvPacket(uint8_t code);
+extern int      CanIf_TransmitDto(const uint8_t *d, uint8_t len); /* 0 = OK */
+extern uint8_t  Xcp_SafeRead(uint8_t *dst, uint32_t addr, uint8_t ext, uint8_t len);
+
+/* ---- 动态池分配器（对齐 4B，溢出返回 0x30）---- */
+static void *pool_alloc(uint16_t bytes) {
+    uint16_t need = (uint16_t)((bytes + 3u) &amp; ~3u);
+    if ((uint32_t)g_pool_used + need &gt; POOL_SIZE) return 0;
+    void *p = &amp;g_pool[g_pool_used];
+    g_pool_used += need;
+    return p;
+}
+
+uint8_t Xcp_FreeDaq(void) {                         /* 0xD6 */
+    if (Xcp_AnyDaqRunning()) return 0x11;            /* ERR_DAQ_ACTIVE */
+    memset(g_daq, 0, sizeof g_daq);
+    g_daq_cnt = 0; g_pool_used = 0; g_wr = g_rd = 0;
+    return 0x00;
+}
+uint8_t Xcp_AllocDaq(uint16_t n) {                  /* 0xD5 */
+    if (g_daq_cnt != 0) return 0x29;                 /* ERR_SEQUENCE：未 FREE 就重复分配 */
+    if (n &gt; XCP_MAX_DAQ) return 0x30;                /* ERR_MEMORY_OVERFLOW */
+    g_daq_cnt = (uint8_t)n;
+    return 0x00;
+}
+uint8_t Xcp_AllocOdt(uint16_t daq, uint8_t n) {     /* 0xD4 */
+    if (daq &gt;= g_daq_cnt) return 0x22;               /* ERR_OUT_OF_RANGE */
+    if (g_daq[daq].odts) return 0x29;                /* 已分配过，顺序错 */
+    g_daq[daq].odts = (Odt *)pool_alloc((uint16_t)(n * sizeof(Odt)));
+    if (!g_daq[daq].odts) return 0x30;
+    g_daq[daq].n_odt = n;
+    return 0x00;
+}
+uint8_t Xcp_AllocOdtEntry(uint16_t daq, uint8_t odt, uint8_t n) {   /* 0xD3 */
+    if (daq &gt;= g_daq_cnt || odt &gt;= g_daq[daq].n_odt) return 0x22;
+    Odt *o = &amp;g_daq[daq].odts[odt];
+    if (o-&gt;entries) return 0x29;
+    o-&gt;entries = (OdtEntry *)pool_alloc((uint16_t)(n * sizeof(OdtEntry)));
+    if (!o-&gt;entries) return 0x30;
+    o-&gt;n_entry = n;
+    return 0x00;
+}
+
+/* ---- 当前写指针：SET_DAQ_PTR 设置，WRITE_DAQ 自动 +1 ---- */
+static struct { uint16_t daq; uint8_t odt, entry; } g_ptr;
+uint8_t Xcp_SetDaqPtr(uint16_t d, uint8_t o, uint8_t e) {           /* 0xE2 */
+    if (d &gt;= g_daq_cnt || o &gt;= g_daq[d].n_odt || e &gt;= g_daq[d].odts[o].n_entry) return 0x22;
+    g_ptr.daq = d; g_ptr.odt = o; g_ptr.entry = e; return 0x00;
+}
+uint8_t Xcp_WriteDaq(uint8_t bit, uint8_t len, uint8_t ext, uint32_t addr) {   /* 0xE1 */
+    Odt *o = &amp;g_daq[g_ptr.daq].odts[g_ptr.odt];
+    if (g_ptr.entry &gt;= o-&gt;n_entry) return 0x22;
+    OdtEntry *e = &amp;o-&gt;entries[g_ptr.entry++];
+    e-&gt;addr = addr; e-&gt;ext = ext; e-&gt;len = len; e-&gt;bit_off = bit;
+    return 0x00;
+}
+
+/* ---- 启动：校验 + 分配 FIRST_PID ---- */
+uint8_t Xcp_StartSynch(uint8_t mode) {                              /* 0xDD */
+    uint8_t pid = 0;
+    for (uint8_t d = 0; d &lt; g_daq_cnt; d++) {
+        DaqList *L = &amp;g_daq[d];
+        L-&gt;first_pid = pid; pid += L-&gt;n_odt;
+        uint8_t ts = (L-&gt;mode &amp; 0x10u) ? XCP_TS_SIZE : 0u;
+        for (uint8_t i = 0; i &lt; L-&gt;n_odt; i++) {
+            uint8_t cap = (uint8_t)(XCP_MAX_DTO - 1u - (i == 0 ? ts : 0u));
+            uint8_t sum = 0;
+            for (uint8_t k = 0; k &lt; L-&gt;odts[i].n_entry; k++) sum += L-&gt;odts[i].entries[k].len;
+            if (sum &gt; cap) return 0x2A;                 /* ERR_DAQ_CONFIG：ODT 装不下 */
+        }
+        if (mode == 1 &amp;&amp; L-&gt;state == 2) L-&gt;state = 3;    /* SELECTED → RUN */
+        if (mode == 0) L-&gt;state = 1;
+    }
+    return 0x00;
+}
+
+/* ---- 核心：Event 钩子，由实时任务在采样点调用 ---- */
+void Xcp_Event(uint8_t ev) {
+    uint32_t ts = Xcp_GetTimestampUs();             /* ① 先打时间戳，保证最接近采样点 */
+    for (uint8_t d = 0; d &lt; g_daq_cnt; d++) {
+        DaqList *L = &amp;g_daq[d];
+        if (L-&gt;state != 3 || L-&gt;event != ev) continue;
+        if (++L-&gt;presc_cnt &lt; L-&gt;prescaler) continue;   /* ② 分频 */
+        L-&gt;presc_cnt = 0;
+
+        for (uint8_t i = 0; i &lt; L-&gt;n_odt; i++) {
+            uint8_t next = (uint8_t)((g_wr + 1u) % TXQ_DEPTH);
+            if (next == g_rd) {                      /* ③ 队列满 ⇒ 过载 */
+                g_overload = 1;
+                return;                               /* 丢弃本拍剩余数据 */
+            }
+            Dto *t = &amp;g_txq[g_wr];
+            uint8_t p = 0;
+            t-&gt;d[p++] = (uint8_t)(L-&gt;first_pid + i);   /* 绝对 PID */
+            if (i == 0 &amp;&amp; (L-&gt;mode &amp; 0x10u)) {      /* ODT0 带 TS */
+                t-&gt;d[p++] = (uint8_t)(ts &amp; 0xFF);
+                t-&gt;d[p++] = (uint8_t)((ts &gt;&gt; 8) &amp; 0xFF);
+            }
+            Odt *o = &amp;L-&gt;odts[i];
+            for (uint8_t k = 0; k &lt; o-&gt;n_entry; k++) {   /* ④ 快照：逐 Entry 拷贝 */
+                OdtEntry *e = &amp;o-&gt;entries[k];
+                Xcp_SafeRead(&amp;t-&gt;d[p], e-&gt;addr, e-&gt;ext, e-&gt;len);
+                p += e-&gt;len;
+            }
+            t-&gt;len = p;
+            g_wr = next;                              /* ⑤ 入队（最后更新写指针） */
+        }
+    }
+}
+
+/* ---- 5 ms 主函数：只负责发送，不负责采样 ---- */
+void Xcp_MainFunction(void) {
+    if (g_overload) {                                 /* 过载事件先于数据发出 */
+        Xcp_SendEvPacket(0x06);                       /* FD 06 = EV_DAQ_OVERLOAD */
+        g_overload = 0;
+    }
+    while (g_rd != g_wr) {
+        if (CanIf_TransmitDto(g_txq[g_rd].d, g_txq[g_rd].len) != 0) break; /* 底层忙，下次再发 */
+        g_rd = (uint8_t)((g_rd + 1u) % TXQ_DEPTH);
+    }
+}</pre>
+    <p>代码里有 5 个值得拍黑板的工程细节：</p>
+    <ol>
+      <li><strong>时间戳先于拷贝</strong>：打戳到真正读到数据之间的时间差越小越好；若把读时钟放在循环后，临界区较长时波形会有可见的时间偏移。</li>
+      <li><strong>先写数据，最后更新 <code>g_wr</code></strong>：保证消费者（MainFunction/CAN 中断）看到的指针更新是“完整帧已就绪”的信号；多核需要内存屏障（<code>__DSB()</code>/<code>__sync_synchronize()</code>）。</li>
+      <li><strong>过载只置标志，不在 Event 内发 EV</strong>：Event 在 5 ms 实时任务中运行，不能阻塞 CAN 驱动；所以把 EV 包的发送推迟到 MainFunction。</li>
+      <li><strong>地址读取必须走 <code>Xcp_SafeRead</code></strong>：A2L 给出的地址可能因 Overlay、MPU 或非法扩展地址触发 Trap；量产版本需要先校验地址落在允许范围，避免“上位机一次写错地址让 ECU 复位”。</li>
+      <li><strong>队列深度 ≥ 单拍产生的最大 ODT 数</strong>：本例 32 &gt; 21，保证最大单拍能一次装下；若某 Event 同时发出 40 个 ODT，则队列必溢出，过载机制就会如预期触发。</li>
+    </ol>
+
+    <h2 id="python-dto">§9 上位机：Python DTO 重组与 pyXCP 示例</h2>
+    <p>前面 §6 的 <code>decode_frame</code> 解决了“单帧→物理值”，真实录制还需要<strong>帧重组</strong>：把属于同一 DAQ 同一拍的 ODT0..n 合并为一条记录，并据 PID 范围自动选择解析器。</p>
+<pre># assemble.py —— 按 FIRST_PID 区间重组 + CSV 输出
+import csv, struct
+from collections import defaultdict
+
+DAQ_MAP = {  # FIRST_PID 区间由 START_STOP_DAQ_LIST 的应答得到
+    0: {"pids": [0, 1], "ts_bytes": 2},
+    1: {"pids": [2],    "ts_bytes": 2},
+}
+PID2DAQ = {p: d for d, cfg in DAQ_MAP.items() for p in cfg["pids"]}
+
+class Assembler:
+    def __init__(self):
+        self.cur = defaultdict(dict)        # daq → 正在拼装的记录
+        self.unw = {d: TsUnwrapper(c["ts_bytes"]) for d, c in DAQ_MAP.items()}
+        self.rows = []
+
+    def on_dto(self, data: bytes):
+        pid = data[0] &amp; 0x7F                 # 若用 PID bit7 做过载指示，必须屏蔽
+        overload = bool(data[0] &amp; 0x80) if False else False   # 本例用 FD 06，不用 bit7
+        daq = PID2DAQ[pid]
+        rec = decode_frame(bytes([pid]) + data[1:], self.unw[daq])
+        rec.pop("pid")
+        self.cur[daq].update(rec)
+        # 最后一个 ODT 到达 ⇒ 本拍完整，落盘
+        if pid == DAQ_MAP[daq]["pids"][-1]:
+            self.rows.append({"daq": daq, **self.cur.pop(daq)})
+
+    def dump(self, path):
+        with open(path, "w", newline="") as f:
+            keys = sorted({k for r in self.rows for k in r})
+            w = csv.DictWriter(f, fieldnames=keys); w.writeheader(); w.writerows(self.rows)</pre>
+    <p>真实项目里更推荐直接使用开源库 <strong>pyXCP</strong> 完成连接、DAQ 配置与录制。下面示例采用 <strong>snake_case</strong> 参数名（pyXCP 的 Python 接口使用 <code>snake_case</code>，而配置文件 TOML/JSON 里有 camelCase 的历史写法，混写会静默被忽略）：</p>
+<pre># pyxcp_demo.py —— VZC-1：连接 → 动态 DAQ 配置 → 录制 5 s
+from pyxcp.cmdline import ArgumentParser
+from pyxcp.daq_stim import DaqList, DaqRecorder
+
+ap = ArgumentParser(description="VZC-1 DAQ demo")
+
+# 每个 DaqList = (名称, event_number, prescaler, 信号清单)
+daq0 = DaqList(
+    "motor_5ms",
+    event_num=0,               # 对应 Event 0 = 5ms CPU1
+    stim=False,                # False = DAQ 方向，True = STIM
+    enable_timestamps=True,
+    measurements=[
+        ("spd_rpm",  0x70001000, 0, "U16"),
+        ("cur_a",    0x70001002, 0, "S16"),
+        ("trq_cmd",  0x70001010, 0, "F32"),
+        ("volt_v",   0x70001014, 0, "U16"),
+    ],
+    priority=0,
+    prescaler=1,
+)
+
+with ap.run(policy=None) as x:
+    x.connect()
+    # 若 Slave 声明 SEED&amp;KEY，需要先解锁（见 x03）
+    x.unlock_resource("DAQ")           # 若无保护则可略
+    daq_parser = daq0                   # 单列表演示
+    x.cond_unlock("DAQ")
+    recorder = DaqRecorder(daq_lists=[daq0], file_name="vzc1_run", file_format="csv")
+    x.daq_start_stop_synch(1)
+    import time; time.sleep(5.0)
+    x.daq_start_stop_synch(0)          # 停止全部
+    x.free_daq()                        # 清理动态池，便于下次重新配置
+    x.disconnect()</pre>
+    <p>注意 pyXCP 的版本变化较快，<code>DaqList</code> 的构造参数可能随版本略有调整，上机时务必按 <code>pip show pyxcp</code> 的版本对照官方文档；若遇到“<code>unexpected keyword argument</code>”，十有八九是 camelCase/snake_case 混用。更详细的上位机工程化见 <a href="x11.html">x11 · 上位机实战：CANape 与自建客户端</a>。</p>
+
+    <h2 id="expert-topics">§10 专家专题：BIT_OFFSET、PACKED_MODE、RESUME 冷启动测量</h2>
+
+    <h3 id="bit-offset">① BIT_OFFSET：把 1 个位当 1 个信号</h3>
+    <p><code>WRITE_DAQ</code> 的第 2 字节 <code>bit_offset</code>：<code>0xFF</code> 表示不用；<code>0..31</code> 表示从该<strong>位</strong>开始取。且仅当 Slave 声明 <code>DAQ_PROPERTIES.BIT_STIM_SUPPORTED</code>（bit3）才允许 STIM 方向使用，DAQ 方向则无条件支持。例如要测量标志字 <code>0x70001030</code>（u16）中的第 5 位 <code>InvEnable</code>：</p>
+<pre>E1 05 01 00 30 10 00 70        WRITE_DAQ bit_offset=5 size=1 ext=0 addr=0x70001030
+// 注意 size 在位模式下含义变为“取多少位的字节宽度基数”，规范中 size=1 表示按 1B 的位容器处理，
+// ECU 在 Xcp_Event 里：val = (word &gt;&gt; 5) &amp; 1，再占用 DTO 中的 1B（高 7 位为 0）</pre>
+<p>坑点：位信号<strong>仍然占用一个完整字节</strong>，不会自动 8 合 1，所以“一个 ODT 里测 8 个标志位”仍然要 8 字节。若要压缩，应在 ECU 里主动合并到一个 8 位状态字再测量。</p>
+
+    <h3 id="packed-mode">② PACKED_MODE：同一 ODT 内拼更多样本</h3>
+    <p>XCP 1.3 引入 <code>PACKED_MODE</code>（<a href="x14.html#cmd-SET_DAQ_PACKED_MODE">SET_DAQ_PACKED_MODE</a>，<code>0xC0 0x01</code>）：一个 DAQ 在一个 Event 周期内可以携带<strong>多个样本</strong>（如 1 ms 事件打包 10 个 样本放进一个 10 ms 的 DTO 发出）。两种模式：</p>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>模式</th><th>数据布局</th><th>适用</th><th>优势/劣势</th></tr></thead>
+        <tbody>
+          <tr><td><strong>ELEMENT_GROUPED</strong></td><td>同一信号的多个样本相邻：[a0 a1 a2 …][b0 b1 b2 …]</td><td>FFT/频谱分析，要求每信号连续</td><td>上位机解析方便；每帧时间戳只需 1 个</td></tr>
+          <tr><td><strong>EVENT_GROUPED</strong></td><td>同一时刻的全部信号相邻：[a0 b0][a1 b1]…</td><td>与普通 DAQ 一致，只是多拍合发</td><td>与非 packed 的解码逻辑相近</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>效果：把 1 ms 的高频采样“累积 10 拍再发一次”，每个样本的 PID 与头部开销被摊薄 10 倍，经典 CAN 上带宽效率可提高 25~40%；代价是<strong>延迟增加到累积窗口长度</strong>，不能用于实时旁路。若 Slave 不支持（<code>GET_DAQ_PROCESSOR_INFO</code> 无该能力），上位机会返回 <code>ERR_CMD_UNKNOWN</code>。</p>
+
+    <h3 id="resume">③ RESUME：冷启动测量（断电后自动继续）</h3>
+    <p>需求场景：整车冷启动阶段 <strong>ECU 初始化过程的头 500 ms</strong>——上位机还没连上，XCP 栈还没启动，但你想看启动期间的变量变化。解决方式是 <code>RESUME</code> 模式：</p>
+    <ol>
+      <li>先正常配置 DAQ，用 <code>SET_DAQ_LIST_MODE</code> 的 <code>mode</code> 带 <code>RESUME = 0x80</code>（例如 <code>0x90</code> = TS + RESUME）；</li>
+      <li>发 <a href="x14.html#cmd-GET_DAQ_LIST_MODE">GET_DAQ_LIST_MODE</a> 确认 bit7 已置位；</li>
+      <li>发 <a href="x14.html#cmd-START_STOP_DAQ_LIST">START_STOP_DAQ_LIST</a> 与 <a href="x14.html#cmd-START_STOP_SYNCH">START_STOP_SYNCH</a> 正常启动，随后发送 <a href="x14.html#cmd-SET_REQUEST">SET_REQUEST</a>（<code>0xF9</code>）<code>mode = STORE_DAQ_REQ (bit2)</code> 或 <code>STORE_DAQ_NO_RESUME</code>，把整份 DAQ 配置固化到 ECU 的 NVM/RAM-retention；</li>
+      <li>下次上电，Slave 启动后读取 NVM，<strong>无需上位机</strong>直接发出 DAQ 数据；上位机晚连上后用 <a href="x14.html#cmd-GET_DAQ_CLOCK">GET_DAQ_CLOCK</a> 对时，并读 <a href="x14.html#cmd-GET_STATUS">GET_STATUS</a> 的 <code>SESSION_STATUS.RESUME = 1</code> 确认仍在“续传”状态，再用 <a href="x14.html#cmd-CONNECT">CONNECT</a> 的 <code>mode = 0x01</code>（user defined）或 <code>CONNECT</code> 后读取配置接管。</li>
+    </ol>
+    <div class="callout ref">
+      <div class="callout-title">RESUME 的三道安全红线</div>
+      <div>(1) NVM 配置里的<strong>地址必须在软件更新后仍然有效</strong>——一旦刷了新固件，必须通过 <code>FREE_DAQ</code> 强制失效旧配置，否则 ECU 会用旧地址读到垃圾；(2) 冷启动期间 CAN 栈可能尚未“Normal”，DTO 发送必须等待 <code>EcuM_RUN</code>；(3) 量产车严禁带 RESUME 出厂，否则每次上电都在向总线广播内部变量，属于数据泄露面。</div>
+    </div>
+
+    <h3 id="other-expert">④ 其他“精通必看”的三个点</h3>
+    <ul>
+      <li><strong>ALTERNATING 模式</strong>：<code>SET_DAQ_LIST_MODE</code> 的 mode bit0，指示“相邻两次事件交替发送列表内的 ODT”，用于把一个很大的 DAQ 摊到多个周期，进一步压低峰值负载（<a href="x14.html#cmd-SET_DAQ_LIST_MODE">SET_DAQ_LIST_MODE</a>）。</li>
+      <li><strong>PID_OFF 模式</strong>：<code>mode bit5</code>，去掉 PID 以节省 1 字节，只有在单 DAQ、单 ODT 且 Slave 声明 <code>PID_OFF_SUPPORTED</code> 时可用，实际工程里几乎不用。</li>
+      <li><strong>READ_DAQ（<code>0xDB</code>）</strong>：用于调试性“回读”当前指针所指的 Entry，等价 <code>WRITE_DAQ</code> 的逆操作，是排查 <code>ERR_DAQ_CONFIG</code> 最好用的工具（<a href="x14.html#cmd-READ_DAQ">READ_DAQ</a>）。</li>
+    </ul>
+
+    <h2 id="troubleshoot">§11 DAQ 故障排障全矩阵（≥ 15 条）</h2>
+    <div class="table-wrap">
+      <table class="regtbl">
+        <thead><tr><th>#</th><th>现象</th><th>根因</th><th>定位方法</th><th>修复</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td><code>ALLOC_ODT_ENTRY</code> 返回 <code>FE 30</code></td><td>动态池 6144 B 耗尽或超过 XcpMaxDaq=32</td><td>按 16/12/8B 估算总占用（§5）</td><td>减少 ODT/Entry 数；分多次测量；增大池</td></tr>
+          <tr><td>2</td><td><code>ALLOC_ODT</code> 返回 <code>FE 29</code></td><td>没有 <code>FREE_DAQ</code>/<code>ALLOC_DAQ</code>，或重复分配</td><td>抓包看命令顺序</td><td>总是先 <a href="x14.html#cmd-FREE_DAQ">FREE_DAQ</a> 再按自顶向下顺序</td></tr>
+          <tr><td>3</td><td><code>WRITE_DAQ</code> 返回 <code>FE 22</code></td><td>指针越界或 size 不符合 GRANULARITY</td><td>读 <code>GET_DAQ_RESOLUTION_INFO</code></td><td>修正 size 与对齐；跨 ODT 重设 <code>SET_DAQ_PTR</code></td></tr>
+          <tr><td>4</td><td><code>START_STOP_SYNCH</code> 返回 <code>FE 2A</code></td><td>ODT 总长超过 MAX_DTO 或列表未绑定 Event</td><td><code>READ_DAQ</code> 回读；<code>GET_DAQ_LIST_MODE</code></td><td>拆分信号到新 ODT；补 <code>SET_DAQ_LIST_MODE</code></td></tr>
+          <tr><td>5</td><td>运行中重新配置返回 <code>FE 11</code></td><td>DAQ 仍在运行</td><td>GET_STATUS 的 DAQ_RUNNING 位</td><td>先 <code>START_STOP_SYNCH(0)</code></td></tr>
+          <tr><td>6</td><td>总线上完全没有 DTO</td><td>列表没 Select，或 SYNCH 参数错；Event 未被调用</td><td>CANoe 看 0x7A1；ECU 端打断点</td><td>补 <code>START_STOP_DAQ_LIST(select)</code> 再 <code>START_STOP_SYNCH(1)</code>；确认任务里真的调用了 <code>Xcp_Event</code></td></tr>
+          <tr><td>7</td><td>收到 <code>FD 06</code> EV_DAQ_OVERLOAD</td><td>发送速率 &gt; 总线/队列吞吐（§7）</td><td>算 Σ(帧时间/周期)；查队列水位</td><td>prescaler/减信号/切 CAN-FD/加队列</td></tr>
+          <tr><td>8</td><td>波形时间轴出现 65.536 ms 的“跳跃”</td><td>2B@1μs 时间戳回绕未展开</td><td>查看跳点间隔是否恰为 65 536 μs 的整数倍</td><td>上位机展开；或改 4B/10 μs</td></tr>
+          <tr><td>9</td><td>多 ECU 波形永远对不齐</td><td>各 ECU 时钟独立，未对时/漂移</td><td>比较 GET_DAQ_CLOCK 读数斜率</td><td>启动时 + 周期对时；高精度场景用 PTP</td></tr>
+          <tr><td>10</td><td>float 值是 8.6e-37 级别垃圾</td><td>字节序与 CONNECT 的 BYTE_ORDER 不一致</td><td>对比帧② 手算（125.5 Nm）</td><td>按 BYTE_ORDER 设置解析器</td></tr>
+          <tr><td>11</td><td>s16 电流出现 +6468.3 A 异常点</td><td>把补码按无符号解析</td><td>检查 0xFCAB 类数值</td><td>按 A2L <code>RECORD_LAYOUT</code> 的有符号类型解</td></tr>
+          <tr><td>12</td><td>某 DAQ 的数据全 0 或恒定</td><td>地址扩展/Overlay 页未指向 RAM；变量被优化掉</td><td>用 <a href="x14.html#cmd-SHORT_UPLOAD">SHORT_UPLOAD</a> 单独读该地址对比</td><td>修正 A2L 地址；编译保留 volatile；确认页</td></tr>
+          <tr><td>13</td><td>同一 DAQ 内 ODT 相位错位</td><td>只实现 ODT 一致性，ODT0 与 ODT1 在不同时刻拷贝</td><td>注入已知相位关系的测试信号</td><td>固件改为 DAQ 一致（快照缓冲）</td></tr>
+          <tr><td>14</td><td>采样时刻抖动 1~4 ms 呈锯齿</td><td>Event 不是主函数整数倍，且采样被放在主函数里</td><td>对比 Event 时间戳间隔直方图</td><td>在算法任务末尾直接 <code>Xcp_Event</code>（§7）</td></tr>
+          <tr><td>15</td><td>CPU1 的变量更新慢于 Event 0</td><td>变量实际由 CPU0 更新，Event 0 在 CPU1 触发（跨核不一致）</td><td>核对 A2L 的 Event 与变量所属核</td><td>把变量与 Event 挂到同一核；或加核间缓存</td></tr>
+          <tr><td>16</td><td>开启 STIM 后控制器突然跑飞</td><td>STIM 超时没有回退，或 OvrEn 初始为 1</td><td>捕获 <code>FD 09</code>（EV_STIM_TIMEOUT）</td><td>超时回退到传感器输入；上电 OvrEn=0</td></tr>
+          <tr><td>17</td><td>丢 ODT0 导致整组数据无法对齐</td><td>CAN 接收缓冲溢出（USB-CAN 驱动队列太小）</td><td>对比 PID 连续性；看接口统计</td><td>增大驱动队列；降低 DAQ 带宽</td></tr>
+          <tr><td>18</td><td>Polling 值与 DAQ 值总差一个周期</td><td>DAQ 值是 Event 快照，Polling 是读取瞬时内存</td><td>在同一时刻对比</td><td>用 DAQ 作为真值，Polling 仅作参考</td></tr>
+          <tr><td>19</td><td>CAN-FD 上 DTO 丢包，而经典 CAN 正常</td><td>BRS 位未启用/收发器 SIC 配置不一致，高速相误码</td><td>查错误帧计数</td><td>统一 bit timing；检查终端与采样点</td></tr>
+          <tr><td>20</td><td>RESUME 启动后读到旧地址数据</td><td>固件更新后 NVM 配置未失效</td><td>对比 NVM 中的配置签名</td><td>刷写流程强制 <code>FREE_DAQ</code> 并清除 NVM</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>排障的通用三步：(1) <strong>抓包</strong>：CANalyzer/Wireshark，分别过滤 <code>0x7A0</code>（命令）和 <code>0x7A1</code>（应答/DTO），先判断是“命令阶段失败”还是“运行阶段异常”；(2) <strong>回读</strong>：用 <code>READ_DAQ</code>/<code>GET_DAQ_LIST_MODE</code> 看 ECU 里的配置是否与上位机预期一致；(3) <strong>最小化</strong>：只留 1 个 DAQ、1 个信号，逐步加回，二分查找问题信号。更系统的诊断方法论见 <a href="x12.html">x12 · 高频踩坑、故障诊断与量产边界</a>。</p>
+
+    <div class="callout ref" style="margin-top:20px;">
+      <div class="callout-title">一句话总结与权威参考</div>
+      <div>
+        <strong>核心记住一句话</strong>：DAQ 的本质是“提前配好快递装箱单（Event → DAQ → ODT → Entry），运行中 ECU 到点自动打包+打时间戳吐出”，规划通道时务必先算清 ODT0 时间戳挤压、动态内存池、总线占用率与时间戳回绕四笔账。<br>
+        参考来源：<strong>[R1]</strong> <a href="https://www.asam.net/standards/detail/mcd-1-xcp/" target="_blank" rel="noopener">ASAM MCD-1 XCP V1.5.0 §7.5.4</a> · 关联命令：<a href="x14.html#cmd-FREE_DAQ">FREE_DAQ</a> · <a href="x14.html#cmd-ALLOC_DAQ">ALLOC_DAQ</a> · <a href="x14.html#cmd-WRITE_DAQ">WRITE_DAQ</a> · <a href="x14.html#cmd-START_STOP_SYNCH">START_STOP_SYNCH</a> · <a href="x14.html#cmd-GET_DAQ_CLOCK">GET_DAQ_CLOCK</a> · <a href="x14.html#cmd-GET_DAQ_PROCESSOR_INFO">GET_DAQ_PROCESSOR_INFO</a>
+      </div>
+    </div>
+
+    <h2 id="quiz">12 题自测</h2>
+    <div class="quiz-box">
+      <div class="quiz-q" data-answer="B">
+        <p>1. 经典 CAN（MAX_DTO=8）开启 4 字节时间戳、绝对 PID 时，ODT 0 最多能放几字节信号？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q1" value="A"> A. 7 字节</label>
+          <label class="quiz-opt"><input type="radio" name="q1" value="B"> B. 3 字节（8 − 1 PID − 4 TS）</label>
+          <label class="quiz-opt"><input type="radio" name="q1" value="C"> C. 4 字节</label>
+          <label class="quiz-opt"><input type="radio" name="q1" value="D"> D. 5 字节</label>
+        </div>
+        <div class="quiz-exp">解析：ODT 0 同时携带 1B PID 与 4B Timestamp，只剩 3 字节；float32 放不进，需改 2B 时间戳（净荷 5 B）或 CAN-FD。</div>
+      </div>
+      <div class="quiz-q" data-answer="C">
+        <p>2. 下列哪组命令序列是标准“动态 DAQ 内存申请”的正确顺序？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q2" value="A"> A. ALLOC_ODT → FREE_DAQ → ALLOC_DAQ</label>
+          <label class="quiz-opt"><input type="radio" name="q2" value="B"> B. START_STOP_SYNCH → ALLOC_DAQ → WRITE_DAQ</label>
+          <label class="quiz-opt"><input type="radio" name="q2" value="C"> C. FREE_DAQ → ALLOC_DAQ → ALLOC_ODT → ALLOC_ODT_ENTRY</label>
+          <label class="quiz-opt"><input type="radio" name="q2" value="D"> D. ALLOC_ODT_ENTRY → ALLOC_ODT → ALLOC_DAQ → FREE_DAQ</label>
+        </div>
+        <div class="quiz-exp">解析：先释放池子，再按“列表 → ODT → Entry”自顶向下逐级申请；乱序返回 ERR_SEQUENCE(0x29)。</div>
+      </div>
+      <div class="quiz-q" data-answer="A">
+        <p>3. VZC-1 收到 <code>FD 06</code> 说明发生了什么？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q3" value="A"> A. EV_DAQ_OVERLOAD：上一拍数据还没发完新一拍又来，已有丢帧</label>
+          <label class="quiz-opt"><input type="radio" name="q3" value="B"> B. Seed&amp;Key 解锁成功</label>
+          <label class="quiz-opt"><input type="radio" name="q3" value="C"> C. Flash 刷写完毕</label>
+          <label class="quiz-opt"><input type="radio" name="q3" value="D"> D. Slave 复位</label>
+        </div>
+        <div class="quiz-exp">解析：0xFD 为 EV 包，0x06 为 EV_DAQ_OVERLOAD；常见解法是 prescaler、减信号、CAN-FD。</div>
+      </div>
+      <div class="quiz-q" data-answer="D">
+        <p>4. <code>DAQ_PROPERTIES = 0x93</code> 的正确解读是？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q4" value="A"> A. 静态 DAQ、不支持时间戳、无过载指示</label>
+          <label class="quiz-opt"><input type="radio" name="q4" value="B"> B. 动态 DAQ、不支持 prescaler、PID 最高位过载指示</label>
+          <label class="quiz-opt"><input type="radio" name="q4" value="C"> C. 静态 DAQ、支持 RESUME、事件包过载指示</label>
+          <label class="quiz-opt"><input type="radio" name="q4" value="D"> D. 动态 DAQ、支持 prescaler、支持时间戳、事件包过载指示</label>
+        </div>
+        <div class="quiz-exp">解析：0x93 = 1001 0011b：bit0 动态=1、bit1 prescaler=1、bit4 时间戳=1、bit7/6=(1,0) 事件包。</div>
+      </div>
+      <div class="quiz-q" data-answer="B">
+        <p>5. 帧① <code>00 98 3A B2 0C AB FC</code> 中的电流 Cur 还原为？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q5" value="A"> A. +6468.3 A</label>
+          <label class="quiz-opt"><input type="radio" name="q5" value="B"> B. −85.3 A</label>
+          <label class="quiz-opt"><input type="radio" name="q5" value="C"> C. +85.3 A</label>
+          <label class="quiz-opt"><input type="radio" name="q5" value="D"> D. −853 A</label>
+        </div>
+        <div class="quiz-exp">解析：AB FC 小端 = 0xFCAB = 64683 → 补码 −853 → ×0.1 = −85.3 A；按无符号解会得到 6468.3 A（经典错误）。</div>
+      </div>
+      <div class="quiz-q" data-answer="C">
+        <p>6. 4 字节时间戳、分辨率 1 μs，回绕周期约为？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q6" value="A"> A. 65.536 ms</label>
+          <label class="quiz-opt"><input type="radio" name="q6" value="B"> B. 4.295 s</label>
+          <label class="quiz-opt"><input type="radio" name="q6" value="C"> C. 71.58 min</label>
+          <label class="quiz-opt"><input type="radio" name="q6" value="D"> D. 49.7 天</label>
+        </div>
+        <div class="quiz-exp">解析：2³² μs = 4294.967 s ≈ 71.58 min。65.536 ms 是 2B@1μs；4.295 s 是 4B@1ns。</div>
+      </div>
+      <div class="quiz-q" data-answer="A">
+        <p>7. 50 信号（130 B）经典 CAN Polling 一圈约 18.68 ms，而 2B 时间戳 DAQ 一拍约 4.42 ms。最核心的原因是？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q7" value="A"> A. Polling 每信号需要 CMD+RES 两帧，帧头开销（47 位）被重复支付 100 次，DAQ 把数据合包仅 21 帧</label>
+          <label class="quiz-opt"><input type="radio" name="q7" value="B"> B. DAQ 使用了更高的波特率</label>
+          <label class="quiz-opt"><input type="radio" name="q7" value="C"> C. DAQ 会压缩数据</label>
+          <label class="quiz-opt"><input type="radio" name="q7" value="D"> D. Polling 的帧用了 29 位扩展 ID</label>
+        </div>
+        <div class="quiz-exp">解析：同样 500 kbit/s，差异纯粹来自“帧数 × 固定开销”：Polling 100 帧 vs DAQ 21 帧。</div>
+      </div>
+      <div class="quiz-q" data-answer="D">
+        <p>8. MAX_CTO=64，<code>WRITE_DAQ_MULTIPLE</code> 每条命令最多携带几个 Entry？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q8" value="A"> A. 4 个</label>
+          <label class="quiz-opt"><input type="radio" name="q8" value="B"> B. 8 个</label>
+          <label class="quiz-opt"><input type="radio" name="q8" value="C"> C. 6 个</label>
+          <label class="quiz-opt"><input type="radio" name="q8" value="D"> D. 7 个（⌊(64−2)/8⌋）</label>
+        </div>
+        <div class="quiz-exp">解析：命令头 2 字节（C7 + N_ELEM），每元素 8 字节，62/8 = 7.75 → 7。</div>
+      </div>
+      <div class="quiz-q" data-answer="B">
+        <p>9. 300 信号（1280 B）在 CAN-FD 64B、2B 时间戳下，字节级理想装箱最少需要几个 ODT？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q9" value="A"> A. 20</label>
+          <label class="quiz-opt"><input type="radio" name="q9" value="B"> B. 21</label>
+          <label class="quiz-opt"><input type="radio" name="q9" value="C"> C. 22</label>
+          <label class="quiz-opt"><input type="radio" name="q9" value="D"> D. 300</label>
+        </div>
+        <div class="quiz-exp">解析：ODT0 净荷 61，其余 63：1 + ⌈(1280−61)/63⌉ = 1 + 20 = 21。</div>
+      </div>
+      <div class="quiz-q" data-answer="C">
+        <p>10. 为什么 2B@1μs 时间戳的 DAQ 不应绑定在 1 s 事件上？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q10" value="A"> A. 1 s 事件不支持时间戳</label>
+          <label class="quiz-opt"><input type="radio" name="q10" value="B"> B. 会触发 ERR_SEQUENCE</label>
+          <label class="quiz-opt"><input type="radio" name="q10" value="C"> C. 相邻样本间隔 1 s ≫ 回绕周期 65.536 ms，上位机无法判断回绕了几圈</label>
+          <label class="quiz-opt"><input type="radio" name="q10" value="D"> D. 1 s 事件的 PID 会冲突</label>
+        </div>
+        <div class="quiz-exp">解析：展开算法要求相邻样本间隔 &lt; 回绕周期（最好 &lt; 半周期）；慢事件应使用 4B 或粗粒度单位，并用 GET_DAQ_CLOCK 对时。</div>
+      </div>
+      <div class="quiz-q" data-answer="A">
+        <p>11. Event 周期 7 ms 却依赖 5 ms 的 <code>Xcp_MainFunction</code> 采样，最直接的后果是？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q11" value="A"> A. 采样时刻在 1~4 ms 之间拍频抖动，波形时间轴出现锯齿</label>
+          <label class="quiz-opt"><input type="radio" name="q11" value="B"> B. DAQ 自动被 ECU 关闭</label>
+          <label class="quiz-opt"><input type="radio" name="q11" value="C"> C. 时间戳变成 4 字节</label>
+          <label class="quiz-opt"><input type="radio" name="q11" value="D"> D. CAN ID 被改成 0x7A2</label>
+        </div>
+        <div class="quiz-exp">解析：采样点应放在对应算法任务末尾直接调用 Xcp_Event，MainFunction 只负责发送队列。</div>
+      </div>
+      <div class="quiz-q" data-answer="D">
+        <p>12. 在 DAQ 正在运行的状态下直接发 <code>FREE_DAQ</code>，Slave 应返回？</p>
+        <div class="quiz-opts">
+          <label class="quiz-opt"><input type="radio" name="q12" value="A"> A. ERR_MEMORY_OVERFLOW (0x30)</label>
+          <label class="quiz-opt"><input type="radio" name="q12" value="B"> B. ERR_SEQUENCE (0x29)</label>
+          <label class="quiz-opt"><input type="radio" name="q12" value="C"> C. ERR_DAQ_CONFIG (0x2A)</label>
+          <label class="quiz-opt"><input type="radio" name="q12" value="D"> D. ERR_DAQ_ACTIVE (0x11)</label>
+        </div>
+        <div class="quiz-exp">解析：运行中的 DAQ 不允许变更配置，必须先 START_STOP_SYNCH(0)，再重新配置。</div>
+      </div>
+      <button type="button" class="v3-btn primary" data-quiz-submit>提交批改</button>
+      <div data-quiz-result style="margin-top:10px;"></div>
+    </div>
+
+    <div class="pager">
+      <a href="x03.html"><small>← 上一章</small><strong>x03 · 主从握手、连接与保护解锁</strong></a>
+      <a href="x05.html"><small>下一章 →</small><strong>x05 · 在线标定与页切换 CAL / PAG</strong></a>
+    </div>
+  </main>
+</div>
+
+<script>
+(function () {
+  var SIGNALS = [
+    { id: 'rpm', name: 'MotorRpm', size: 2, active: true },
+    { id: 'st', name: 'CtrlState', size: 1, active: true },
+    { id: 'trq', name: 'TargetTrq(f32)', size: 4, active: true },
+    { id: 'cur', name: 'PhaseCurA(f32)', size: 4, active: true },
+    { id: 'vdc', name: 'DcBusVolt(u16)', size: 2, active: true },
+    { id: 'tmp', name: 'IgbtTemp(u16)', size: 2, active: true },
+    { id: 'pid', name: 'PidOut(f32)', size: 4, active: false },
+    { id: 'dbg', name: 'DebugU64(u64)', size: 8, active: false }
+  ];
+
+  var sigBox = document.getElementById('l05Signals');
+  var dtoEl = document.getElementById('l05Dto');
+  var tsEl = document.getElementById('l05Ts');
+  var perEl = document.getElementById('l05Period');
+  var binsBox = document.getElementById('l05Bins');
+  var sigBytesEl = document.getElementById('l05SigBytes');
+  var odtCntEl = document.getElementById('l05OdtCnt');
+  var loadEl = document.getElementById('l05LoadPct');
+  var loadMet = document.getElementById('l05LoadMetric');
+  var verdict = document.getElementById('l05Verdict');
+
+  function packODTs() {
+    var maxDto = Number(dtoEl.value);
+    var ts = Number(tsEl.value);
+    var per = Number(perEl.value);
+    var chosen = SIGNALS.filter(function (s) { return s.active; });
+
+    var cap0 = maxDto - 1 - ts;
+    var capN = maxDto - 1;
+    var odts = [{ idx: 0, cap: cap0, used: 0, items: [] }];
+    var unplaceable = [];
+
+    chosen.forEach(function (s) {
+      if (s.size > capN) { unplaceable.push(s); return; }
+      var placed = false;
+      for (var i = 0; i < odts.length; i++) {
+        if (odts[i].used + s.size <= odts[i].cap) {
+          odts[i].items.push(s);
+          odts[i].used += s.size;
+          placed = true;
+          break;
+        }
+      }
+      if (!placed) {
+        odts.push({ idx: odts.length, cap: capN, used: s.size, items: [s] });
+      }
+    });
+
+    binsBox.innerHTML = '';
+    odts.forEach(function (o) {
+      var row = document.createElement('div');
+      row.style.cssText = 'padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:#0a1320;';
+      var head = '<div style="font-size:12.5px;color:var(--muted);margin-bottom:5px;"><strong>ODT ' + o.idx + '</strong>（可用净荷 ' + o.cap + ' B，已用 ' + o.used + ' B）</div>';
+      var cells = '<div class="pkt-row" style="margin:0;">';
+      cells += '<div class="pkt-byte b-pid"><span class="hex">0x' + o.idx.toString(16).toUpperCase().padStart(2, '0') + '</span><span class="lbl">PID (1B)</span></div>';
+      if (o.idx === 0 && ts > 0) {
+        cells += '<div class="pkt-byte b-addr"><span class="hex">TS</span><span class="lbl">' + ts + 'B</span></div>';
+      }
+      o.items.forEach(function (it) {
+        cells += '<div class="pkt-byte b-data"><span class="hex">' + it.name + '</span><span class="lbl">' + it.size + 'B</span></div>';
+      });
+      var left = o.cap - o.used;
+      if (left > 0) {
+        cells += '<div class="pkt-byte b-fill"><span class="hex">空 ' + left + 'B</span><span class="lbl">Padding</span></div>';
+      }
+      cells += '</div>';
+      row.innerHTML = head + cells;
+      binsBox.appendChild(row);
+    });
+
+    var totSig = chosen.reduce(function (a, b) { return a + b.size; }, 0);
+    sigBytesEl.textContent = totSig + ' B';
+    odtCntEl.textContent = odts.length + ' 帧 / ' + per + 'ms';
+
+    var frameUs = (maxDto === 8) ? 260 : 350;
+    var loadPct = (odts.length * frameUs) / (per * 1000) * 100;
+    loadEl.textContent = loadPct.toFixed(1) + '%';
+    var lCls = loadPct > 55 ? 'err' : (loadPct > 30 ? 'warn' : 'ok');
+    loadMet.className = 'v3-metric ' + lCls;
+
+    if (unplaceable.length) {
+      verdict.className = 'v3-verdict danger';
+      verdict.innerHTML = '信号 <code>' + unplaceable.map(function (x) { return x.name; }).join(', ') + '</code> 单体超过单个 ODT 最大净荷（' + capN + ' B），在标准 DAQ 中需拆分或改用 CAN-FD！';
+    } else if (loadPct > 55) {
+      verdict.className = 'v3-verdict danger';
+      verdict.innerHTML = '警告：单靠这一个 DAQ 列表就吃掉 <strong>' + loadPct.toFixed(1) + '%</strong> 总线带宽！极易触发 <code>EV_DAQ_OVERLOAD</code>，建议增大周期或开启 CAN-FD。';
+    } else {
+      verdict.className = 'v3-verdict';
+      verdict.innerHTML = '装箱完成：' + chosen.length + ' 个信号共 ' + totSig + ' B 打包进 <strong>' + odts.length + '</strong> 个 ODT 帧，预计总线占用 ' + loadPct.toFixed(1) + '%。' +
+        (maxDto === 8 && ts === 4 ? ' 注意 ODT 0 因为扣掉 4B 时间戳只剩 3 字节，<code>float32</code> 被迫顺延到 ODT 1！' : '');
+    }
+  }
+
+  function renderChips() {
+    sigBox.innerHTML = '';
+    SIGNALS.forEach(function (s) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'v3-chip' + (s.active ? ' active' : '');
+      b.textContent = s.name + ' (' + s.size + 'B)';
+      b.addEventListener('click', function () {
+        s.active = !s.active;
+        renderChips();
+        packODTs();
+      });
+      sigBox.appendChild(b);
+    });
+  }
+
+  dtoEl.addEventListener('change', packODTs);
+  tsEl.addEventListener('change', packODTs);
+  perEl.addEventListener('change', packODTs);
+  renderChips();
+  packODTs();
+})();
+
+/* ===== L05-B：时间戳回绕与带宽预算 ===== */
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var els = ['l05bN', 'l05bAvg', 'l05bTs', 'l05bUnit', 'l05bBus', 'l05bPer', 'l05bStuff'];
+
+  function fmtTime(sec) {
+    if (!isFinite(sec)) return '∞（无时间戳）';
+    if (sec >= 60) return sec.toFixed(0) + ' s ≈ ' + (sec / 60).toFixed(2) + ' min';
+    if (sec >= 1) return sec.toFixed(3) + ' s';
+    if (sec >= 1e-3) return (sec * 1e3).toFixed(3) + ' ms';
+    return (sec * 1e6).toFixed(1) + ' μs';
+  }
+
+  function calc() {
+    var n = Number($('l05bN').value) || 0;
+    var avg = Number($('l05bAvg').value) || 1;
+    var ts = Number($('l05bTs').value);
+    var unitNs = Number($('l05bUnit').value);   /* 每 tick 多少 ns */
+    var bus = $('l05bBus').value;
+    var per = Number($('l05bPer').value) || 1;
+    var stuff = $('l05bStuff').checked;
+
+    var wrapSec = ts > 0 ? Math.pow(2, 8 * ts) * unitNs * 1e-9 : Infinity;
+    $('l05bWrap').textContent = fmtTime(wrapSec);
+
+    var total = Math.ceil(n * avg);
+    var maxDto = bus === 'can' ? 8 : 64;
+    var cap0 = maxDto - 1 - ts;
+    var capN = maxDto - 1;
+    var odt = 1;
+    if (total > cap0) odt = 1 + Math.ceil((total - cap0) / capN);
+    $('l05bOdt').textContent = odt + ' 个';
+
+    var timeMs;
+    if (bus === 'can') {
+      var bits = odt * (47 + 8 * 8);            /* 按满 DLC=8 计 */
+      if (stuff) bits = bits * 1.2;
+      timeMs = bits / 500;                       /* 500 kbit/s ⇒ bits/500 ms */
+    } else {
+      timeMs = odt * 332.5 / 1000;               /* 31 bit@500k + 541 bit@2M */
+    }
+    $('l05bTime').textContent = timeMs.toFixed(2) + ' ms';
+    var load = timeMs / per * 100;
+    $('l05bLoad').textContent = load.toFixed(1) + '%';
+    $('l05bLoadBox').className = 'v3-metric ' + (load > 100 ? 'err' : (load > 50 ? 'warn' : 'ok'));
+
+    var v = $('l05bVerdict');
+    var msg = '共 ' + total + ' B 信号数据，ODT0 净荷 ' + cap0 + ' B、其余 ' + capN + ' B ⇒ 至少 <strong>' + odt + '</strong> 个 ODT。';
+    if (ts > 0 && wrapSec * 1000 <= per) {
+      msg += ' ⚠ 事件周期 ' + per + ' ms ≥ 回绕周期，时间戳无法无歧义展开！';
+      v.className = 'v3-verdict danger';
+    } else if (ts > 0 && wrapSec * 1000 <= per * 2) {
+      msg += ' ⚠ 回绕周期不足 2 个事件周期，抗乱序能力差。';
+      v.className = 'v3-verdict warn';
+    } else if (load > 100) {
+      msg += ' ⚠ 单拍总线时间大于事件周期，必然持续过载（<code>FD 06</code>）。';
+      v.className = 'v3-verdict danger';
+    } else if (load > 50) {
+      msg += ' 占用 &gt; 50 %，未计其他应用报文，建议增加 prescaler 或换 CAN-FD。';
+      v.className = 'v3-verdict warn';
+    } else {
+      msg += ' 占用 ' + load.toFixed(1) + ' %，余量充足。';
+      v.className = 'v3-verdict';
+    }
+    v.innerHTML = msg;
+  }
+
+  els.forEach(function (id) {
+    var e = $(id);
+    if (!e) return;
+    e.addEventListener('input', calc);
+    e.addEventListener('change', calc);
+  });
+  calc();
+})();
+</script>
+</body>
+</html>

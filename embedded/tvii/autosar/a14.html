@@ -1,0 +1,480 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="EcuM、Mcu、Wdg 等与芯片电源域如何协作？"><title>a14 电源模式、唤醒和看门狗 | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="deep.css"><script src="a14.js" defer></script><link rel="stylesheet" href="../shared/v3-stage.css"><script src="../shared/v3-stage.js" defer></script><script src="wave3d-v3.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script></head>
+<body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录"><header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ AUTOSAR 专题</a><a class="home" href="../index.html">⌂ 全书总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell"><aside id="sidebar" aria-label="AUTOSAR 与芯片专题"><div class="vol-h">AUTOSAR 与芯片 · 16 章</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li><li><a href="a00.html"><span class="no">a00</span><span>AUTOSAR 是什么</span></a></li><li><a href="a01.html"><span class="no">a01</span><span>配置与初始化</span></a></li><li><a href="a02.html"><span class="no">a02</span><span>时钟与引脚</span></a></li><li><a href="a03.html"><span class="no">a03</span><span>CAN 通信栈</span></a></li><li><a href="a04.html"><span class="no">a04</span><span>定时、PWM 和模拟输入</span></a></li><li><a href="a05.html"><span class="no">a05</span><span>非易失存储与看门狗</span></a></li><li><a href="a06.html"><span class="no">a06</span><span>诊断与通信</span></a></li><li><a href="a07.html"><span class="no">a07</span><span>密码与 HSM</span></a></li><li><a href="a08.html"><span class="no">a08</span><span>内存分段与 MemMap</span></a></li><li><a href="a09.html"><span class="no">a09</span><span>OS、中断与临界区</span></a></li><li><a href="a10.html"><span class="no">a10</span><span>SPI、串行外设与片选</span></a></li><li><a href="a11.html"><span class="no">a11</span><span>CAN 网络状态与收发器</span></a></li><li><a href="a12.html"><span class="no">a12</span><span>LIN 和其他通信</span></a></li><li><a href="a13.html"><span class="no">a13</span><span>诊断、错误与运行监测</span></a></li><li><a href="a14.html" class="active" aria-current="page"><span class="no">a14</span><span>电源模式、唤醒和看门狗</span></a></li><li><a href="a15.html"><span class="no">a15</span><span>硬件相关扩展与测试</span></a></li></ol><div class="vol-nav"><a href="../index.html">全书总目录</a></div></aside>
+<main class="doc"><div class="doc-kicker">AUTOSAR 与芯片 · a14</div><h1>电源模式、唤醒和看门狗：进入休眠前先证明还能出来</h1>
+<p class="lede">芯片的 DeepSleep 和 Hibernate 是硬件动作，系统的“睡眠”是一串软件协商的结果：ComM 说没人要通信了，BswM 按规则决定关机目标，EcuM 执行睡前、睡眠、醒来、验证四段流程，Mcu 驱动最后把芯片送进低功耗模式。看门狗在这段时间里既不能误伤，也不能失守。本篇把 EcuM 的睡眠与唤醒流程、Mcu 和 BswM 的接口逐条对照 R22-11 规范，再落到 CYT2BL 的两种低功耗模式和课堂板 HB-1：在这块板上，Hibernate 几乎叫不醒，真正能用的是 DeepSleep 和“让 SBC 断电”。</p>
+<div class="notice"><strong>证据范围：</strong>标准内容以 AUTOSAR CP R22-11 为准：ECU State Manager（文档 ID 78）、MCU Driver（ID 31）、BSW Mode Manager（ID 313）、Communication Manager（ID 79）、Watchdog Manager（ID 80）。API 签名、服务号、同步性照抄各规范第 8 章，页码为规范 PDF 页。芯片事实引用 <a href="../chip/c14.html">c14 电源和低功耗</a>、<a href="../chip/c15.html">c15 看门狗与故障</a> 已核对的 Datasheet 002-28876 与 Architecture TRM 002-19314 页码。课堂板 HB-1 是据真实原理图改写的<span class="ev board">假想板卡</span>；唤醒源编号、验证超时、模式划分全部是<span class="ev hyp">假想示例</span>。SBC 的唤醒与供电行为以所选 SBC 手册为准，标为<span class="ev todo">待核实</span>。</div>
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#v3-a14-microscope">🔬 00 V3 显微镜：EcuM 休眠序列、唤醒两步验证、重锁 PLL 与双看门狗协同</a></li>
+<li><a href="#why">本篇解决什么问题</a></li>
+<li><a href="#concept">一句话概念与资料</a></li>
+<li><a href="#roles">谁提要求、谁做决定、谁动手</a></li>
+<li><a href="#api">接口逐项对照</a></li>
+<li><a href="#phases">EcuM 的阶段与关机目标</a></li>
+<li><a href="#sleep">睡眠流程：GoSleep、Halt / Poll、WakeupRestart</a></li>
+<li><a href="#validate">唤醒源与唤醒验证</a></li>
+<li><a href="#bswm">BswM 与 ComM：仲裁和请求</a></li>
+<li><a href="#chip">落到 CYT2BL：DeepSleep 与 Hibernate</a></li>
+<li><a href="#wdg">睡眠期间的看门狗</a></li>
+<li><a href="#hb1">课堂板 HB-1：三种“睡法”</a></li>
+<li><a href="#vendor">标准与供应商实现的边界</a></li>
+<li><a href="#lab">交互实验：睡眠流程检查器</a></li>
+<li><a href="#debug">排障：症状 → 证据 → 下一步</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#sources">来源与边界</a></li>
+</ol></nav>
+
+
+<h2 id="v3-a14-microscope">零、电源与唤醒显微镜：双核协同深睡、防毛刺唤醒验证与 SBC 协同剧场</h2>
+<div class="v3-hero-badges">
+  <span class="v3-pill">🔬 EcuM/Mcu/SBC 电源唤醒显微镜</span>
+  <span class="v3-pill">⚡ 4 套睡醒闭环/8MHz醒来/SBC拍重启/副核漏18mA剧本</span>
+  <span class="v3-pill">📐 UML 图解（可放大）</span>
+  <span class="v3-pill warn">🛡 休眠唤醒与双狗审计器</span>
+</div>
+<div class="v3-analogy-grid">
+  <div class="v3-card"><strong>1. 休眠顺序：先外设再本芯</strong><span>先停通信+NvM WriteAll → 切收发器 STANDBY → 通知 SBC 进低功耗关狗 → 双核协同进 DeepSleep！</span></div>
+  <div class="v3-card"><strong>2. 唤醒必须做两步真伪验证</strong><span>边沿触发先报 PENDING，等待确认收到真 CAN 帧才置 VALIDATED 开网——路边电磁毛刺绝不把电瓶耗亏！</span></div>
+  <div class="v3-card"><strong>3. DeepSleep 醒来必重锁 PLL</strong><span>CYT2BL 进深睡时硬件自动关闭 PLL，醒来默认跑 8 MHz IMO！漏掉重锁+分发时钟醒后通信全乱码！</span></div>
+  <div class="v3-card"><strong>4. 静态电流必须拔调试器测</strong><span>插着 SWD 调试器会锁住芯片调试电源域，且可能冻结看门狗！只有拔线脱机测微安级电流才算实板证据！</span></div>
+</div>
+
+<div id="a14-power-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ① · EcuM GO SLEEP → 唤醒验证(PENDING/VALIDATED) → 重锁 PLL + SBC 协同显微镜</h3>
+    <span class="ev ds">AUTOSAR R22-11 EcuM / Mcu SWS · CYT2BL + SBC</span>
+  </div>
+  <div class="v3-controls">
+    <label for="a14-sc" style="color:#9cb8d4;font-size:.88rem">睡醒剧本：</label>
+    <select id="a14-sc">
+      <option value="ok">✅ 完整闭环：落盘→SBC 低功耗→双核深睡→唤醒验真→重锁 160M PLL &amp; 恢复双狗</option>
+      <option value="wake_imo">💥 惨案 1：DeepSleep 醒来漏重锁并分发 PLL → 一直跑在 8 MHz IMO，CAN 通信全乱码！</option>
+      <option value="sbc_kill_sleep">💥 惨案 2：MCU 自己先睡了却忘切 SBC 进 Sleep → 100ms 后 SBC 看门狗一巴掌拍重启！</option>
+      <option value="cm0_awake">💥 惨案 3：CM4 睡了但 CM0+ 还在空转 → 整片拒绝降电源域，静态电流暴飙 18 mA！</option>
+    </select>
+    <button type="button" id="a14-auto" class="v3-btn primary">▶ 自动慢放睡与醒</button>
+    <button type="button" id="a14-next" class="v3-btn">下一拍 →</button>
+    <button type="button" id="a14-reset" class="v3-btn">重置</button>
+  </div>
+  <div class="v3-svg-stage" aria-label="🔬 实验 ① · EcuM GO SLEEP → 唤醒验证(PENDING/VALIDATED) → 重锁 PLL + SBC 协同显微镜">
+    <svg viewBox="0 -8 680 180" width="680" height="180" role="img" aria-label="🔬 实验 ① · EcuM GO SLEEP → 唤醒验证(PENDING/VALIDATED) → 重锁 PLL + SBC 协同显微镜">
+      <defs><marker id="a14m-cy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#3DDBD9"/></marker></defs>
+      <path id="w-a14-1" d="M 186 86 L 246 86" fill="none" stroke="#60A5FA" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a14m-cy)"/>
+      <path id="w-a14-2" d="M 436 86 L 494 86" fill="none" stroke="#3DDBD9" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a14m-cy)"/>
+      <path id="w-a14-3" d="M 580 130 L 580 154 L 100 154 L 100 130" fill="none" stroke="#34D399" stroke-width="2.8" class="v3-wire idle" marker-end="url(#a14m-cy)"/>
+      <g id="b-a14-ecum"><rect x="14" y="36" width="172" height="94" rx="10" fill="#13253A" stroke="#60A5FA" stroke-width="1.6"/><text x="100" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#93C5FD">EcuM / BswM</text><text x="100" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">WriteAll → GO SLEEP</text><text x="100" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">先落盘再设唤醒</text></g>
+      <g id="b-a14-mcu"><rect x="248" y="36" width="188" height="94" rx="10" fill="#102C32" stroke="#3DDBD9" stroke-width="1.6"/><text x="342" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#3DDBD9">双核 + 唤醒验真</text><text x="342" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">CM4+CM0+ 协同深睡</text><text x="342" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">醒后必重锁 PLL!</text></g>
+      <g id="b-a14-sbc"><rect x="496" y="36" width="170" height="94" rx="10" fill="#132F26" stroke="#34D399" stroke-width="1.6"/><text x="581" y="64" text-anchor="middle" font-size="13" font-weight="700" fill="#6EE7B7">SBC + 独立看门狗</text><text x="581" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">同步切 Sleep / Normal</text><text x="581" y="110" text-anchor="middle" font-size="10" fill="#F2C18B">拔调试器测 uA!</text></g>
+      <g id="a14-orb" class="v3-orb" style="opacity:0">
+        <rect x="-56" y="-13" width="112" height="26" rx="13" fill="#156B70" stroke="#8FE3C5" stroke-width="2"/>
+        <text id="a14-orb-txt" x="0" y="4" text-anchor="middle" font-size="10.5" font-weight="700" font-family="Consolas,monospace" fill="#FFFFFF">待命</text>
+      </g>
+    </svg>
+    <small id="a14-svg-cap" class="v3-svg-caption">待命</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="a14-m-ecum"><small>EcuM 电源态</small><strong>—</strong></div>
+    <div class="v3-metric" id="a14-m-wake"><small>唤醒验证</small><strong>—</strong></div>
+    <div class="v3-metric" id="a14-m-mcu"><small>双核与 PLL</small><strong>—</strong></div>
+    <div class="v3-metric" id="a14-m-sbc"><small>SBC 与看门狗</small><strong>—</strong></div>
+  </div>
+  <div id="a14-verdict" class="v3-verdict"></div>
+</div>
+
+<div id="a14-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🛡 实验 ② · 休眠序列、唤醒重锁时钟与双看门狗逐行审计器</h3>
+    <div style="display:flex;gap:.4rem;flex-wrap:wrap">
+      <button type="button" class="v3-btn primary" data-audit-mode="good">✅ 合规标杆配置</button>
+      <button type="button" class="v3-btn danger" data-audit-mode="bad">💥 高危排雷反例</button>
+    </div>
+  </div>
+  <div class="v3-audit-grid">
+    <div class="v3-audit-list" data-audit-list></div>
+    <div class="v3-verdict" data-audit-detail>点击左侧任一行配置/代码，查看逐行工程裁决。</div>
+  </div>
+</div>
+
+<div class="v3-diagram-grid">
+  <figure class="v3-diagram-card">
+    <img src="diagrams/v3-a14-power-wake.svg" alt="CYT2BL + SBC 双核休眠、两步唤醒验证与重锁 PLL 状态迁移图" loading="lazy">
+    <figcaption>
+      <span><strong>高清 PlantUML 图解：</strong>CYT2BL + SBC 双核休眠、两步唤醒验证与重锁 PLL 状态迁移图</span>
+      <span class="v3-diagram-actions">
+        <button type="button" class="v3-btn primary" data-v3-zoom-src="diagrams/v3-a14-power-wake.svg" data-v3-zoom-title="CYT2BL + SBC 双核休眠、两步唤醒验证与重锁 PLL 状态迁移图">🔍 180% 放大查看</button>
+        <a class="v3-btn" href="diagrams/v3-a14-power-wake.puml" download style="text-decoration:none">⬇ .puml 源码</a>
+      </span>
+    </figcaption>
+  </figure>
+</div>
+
+
+<h2 id="why">一、本篇解决什么问题</h2>
+<p>课堂板 HB-1 的练习要求是：<span class="ev hyp">假想示例</span></p>
+<ol>
+<li>总线 A、总线 B 都没有通信需求、本地也没有任务时，整板电流降到几百微安以下；</li>
+<li>以下任一事件发生，系统都要在 50 ms 内恢复运行：SBC 报告总线唤醒或本地唤醒（经 SBC_INT_N）、协处理器 A 发出心跳信号；</li>
+<li>每隔一段时间自己醒来一次，检查电池电压，然后继续睡；</li>
+<li>如果唤醒是总线上的干扰引起的，确认无效后要尽快重新入睡，不能一直醒着耗电。</li>
+</ol>
+<p>做这个练习，通常会卡在下面几个问题上，本篇逐一回答：</p>
+<ul>
+<li><strong>“我直接调了 <code>Mcu_SetMode</code>，为什么醒来后 CAN 不通、定时器不准？”</strong><code>Mcu_SetMode</code> 只负责让芯片进出低功耗模式，不管其他驱动。睡前谁该停、醒后谁该重新初始化，是 EcuM 的 GoSleep 和 WakeupRestart 流程决定的（<a href="#sleep">第六节</a>）。</li>
+<li><strong>“唤醒了，可是系统又马上睡回去了。”</strong>唤醒事件要经过验证。没有在验证超时内确认的唤醒会被判为过期，BswM 据此让系统重新入睡（<a href="#validate">第七节</a>）。</li>
+<li><strong>“选了 Hibernate，为什么拉 SBC_INT_N 也叫不醒？”</strong>CYT2BL 的 Hibernate 只能被专用唤醒脚、RTC 和 WDT 唤醒；64-LQFP 上唯一的唤醒脚在 HB-1 上被用作调试口（<a href="#hb1">第十一节</a>）。</li>
+<li><strong>“睡了一会儿，被看门狗复位了。”</strong>CYT2BL 的 WDT 在 DeepSleep 和 Hibernate 里照样计数，SBC 的看门狗也可能还在运行。规范明确把睡眠期间的看门狗处理交给了集成者（<a href="#wdg">第十节</a>）。</li>
+</ul>
+
+<h2 id="concept">二、一句话概念与资料</h2>
+<p><strong>一句话：</strong>ComM 和其他模块提出“还需不需要运行”，BswM 按规则把需求合成为关机目标，EcuM 执行进入和退出睡眠的标准流程并管理唤醒源，Mcu 驱动只负责芯片模式的切换；芯片从低功耗模式出来以后，要先证明唤醒是真的，系统才算“醒了”。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>资料</th><th>版本 / 文档 ID</th><th>本篇用到的章节（PDF 页）</th></tr></thead><tbody>
+<tr><td>Specification of ECU State Manager</td><td>R22-11 / ID 78，221 页</td><td>§7.1 阶段（第 36–40 页），§7.4.2 OffPostOS（第 55 页），§7.5 SLEEP 阶段（第 56–64 页），§7.6 唤醒处理与验证（第 64–73 页），§8.2.3 唤醒源类型（第 109–110 页），§8.3 API（第 112–147 页），§10 配置（第 196–210 页）</td></tr>
+<tr><td>Specification of MCU Driver</td><td>R22-11 / ID 31，54 页</td><td><code>Mcu_SetMode</code>（第 32–33 页），<code>McuModeSettingConf</code>（第 49 页）</td></tr>
+<tr><td>Specification of BSW Mode Manager</td><td>R22-11 / ID 313，153 页</td><td>EcuM / ComM 状态输入接口（第 46–51 页），<code>BswM_RequestMode</code>（第 61 页）</td></tr>
+<tr><td>Specification of Communication Manager</td><td>R22-11 / ID 79，193 页</td><td><code>ComM_RequestComMode</code>（第 100 页），EcuM 唤醒指示（第 124–125 页）</td></tr>
+<tr><td>Specification of Watchdog Manager</td><td>R22-11 / ID 80，166 页</td><td>§7.5.3 睡眠期间的看门狗处理（第 70 页），<code>WdgM_DeInit</code>（第 85 页）</td></tr>
+<tr><td>芯片资料</td><td>c14、c15 已整理</td><td>功耗模式与唤醒源、DeepSleep 进入条件、Hibernate 唤醒脚、WDT 在低功耗下的行为</td></tr>
+</tbody></table></div>
+<p>几个词先对齐：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>词</th><th>在本篇里的意思</th><th>容易混淆的地方</th></tr></thead><tbody>
+<tr><td>SLEEP 阶段</td><td>EcuM 的一个阶段：OS 不关闭，芯片进入某种低功耗模式，醒来后从调用处继续</td><td>不等于芯片的 Sleep 模式；EcuM 的 SLEEP 可以对应 CYT2BL 的 DeepSleep</td></tr>
+<tr><td>关机目标</td><td>EcuM 的去向：SLEEP、RESET、OFF 三种</td><td>OFF 是“断电”，醒来走的是启动流程，不是睡眠流程</td></tr>
+<tr><td>Halt / Poll</td><td>EcuM 实现睡眠的两种方式：CPU 停下等中断，或 CPU 低速运行循环检查唤醒源</td><td>由睡眠模式的 <code>EcuMSleepModeSuspend</code> 参数选择</td></tr>
+<tr><td>待验证 / 已验证 / 已过期</td><td>唤醒源的三种非空状态：PENDING、VALIDATED、EXPIRED</td><td>“检测到唤醒”只是 PENDING</td></tr>
+<tr><td>Mcu 模式</td><td>Mcu 配置里的低功耗模式设置，由 <code>Mcu_SetMode</code> 激活</td><td>具体对应芯片哪种模式、做哪些准备，由供应商实现决定</td></tr>
+</tbody></table></div>
+
+<h2 id="roles">三、谁提要求、谁做决定、谁动手</h2>
+<p>AUTOSAR 把“要不要睡”拆成了三类角色。把它们分开，是为了让每个模块只知道自己该知道的事：ComM 不知道芯片有几种低功耗模式，Mcu 驱动不知道总线上还有没有人在说话。</p>
+<figure class="diagram inline-svg" role="img" aria-label="角色图：上层是提出需求的模块，包括应用通过 ComM 请求通信、ComM 汇报通道模式、NvM 汇报作业状态、EcuM 汇报唤醒源状态；中间是做决定的 BswM，它按规则评估这些模式输入，决定是否调用 EcuM 选择关机目标并进入睡眠；下层是执行者 EcuM，按 GoSleep、Halt 或 Poll、WakeupRestart 流程调用 Mcu_SetMode 和各种唤醒源回调；最底层是 CYT2BL 的 DeepSleep 与 Hibernate，以及 HB-1 上由 SBC 控制的供电。唤醒时箭头反向：驱动调用 EcuM_SetWakeupEvent，EcuM 通知 BswM 和 ComM。">
+<svg viewBox="0 0 900 440" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="m14a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#70d5d0"/></marker><marker id="m14b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#f2c18b"/></marker></defs>
+<g font-size="12.5" fill="#e2eaf2">
+<g font-size="12" fill="#9fb3c8"><text x="14" y="55">提出需求</text><text x="14" y="160">做决定</text><text x="14" y="265">动手执行</text><text x="14" y="385">硬件</text></g>
+<rect x="110" y="25" width="170" height="52" rx="8" fill="#1c2a44" stroke="#b9c8ff"/><text x="195" y="47" text-anchor="middle">应用 / 诊断</text><text x="195" y="65" text-anchor="middle" font-size="11">ComM_RequestComMode</text>
+<rect x="310" y="25" width="150" height="52" rx="8" fill="#16304a" stroke="#70d5d0"/><text x="385" y="47" text-anchor="middle">ComM</text><text x="385" y="65" text-anchor="middle" font-size="11">通道模式</text>
+<rect x="490" y="25" width="150" height="52" rx="8" fill="#16304a" stroke="#70d5d0"/><text x="565" y="47" text-anchor="middle">NvM 等</text><text x="565" y="65" text-anchor="middle" font-size="11">作业状态</text>
+<rect x="670" y="25" width="190" height="52" rx="8" fill="#16304a" stroke="#70d5d0"/><text x="765" y="47" text-anchor="middle">EcuM（唤醒状态）</text><text x="765" y="65" text-anchor="middle" font-size="11">BswM_EcuM_CurrentWakeup</text>
+<rect x="300" y="130" width="300" height="56" rx="8" fill="#1d3a3a" stroke="#8fe3c5"/><text x="450" y="153" text-anchor="middle" font-weight="bold">BswM</text><text x="450" y="172" text-anchor="middle" font-size="11">规则：条件 → 动作列表（选关机目标、去睡眠…）</text>
+<rect x="250" y="235" width="400" height="60" rx="8" fill="#16304a" stroke="#70d5d0"/><text x="450" y="258" text-anchor="middle" font-weight="bold">EcuM</text><text x="450" y="278" text-anchor="middle" font-size="11">GoSleep → Halt / Poll → WakeupRestart → 验证</text>
+<rect x="110" y="235" width="120" height="60" rx="8" fill="#16304a" stroke="#70d5d0"/><text x="170" y="262" text-anchor="middle">Mcu</text><text x="170" y="280" text-anchor="middle" font-size="11">Mcu_SetMode</text>
+<rect x="670" y="235" width="190" height="60" rx="8" fill="#16304a" stroke="#70d5d0"/><text x="765" y="258" text-anchor="middle">有唤醒能力的驱动</text><text x="765" y="276" text-anchor="middle" font-size="11">Icu / CanTrcv / SBC 驱动</text>
+<rect x="110" y="350" width="260" height="60" rx="8" fill="#22324a" stroke="#8fe3c5"/><text x="240" y="374" text-anchor="middle">CYT2BL：DeepSleep / Hibernate</text><text x="240" y="394" text-anchor="middle" font-size="11">见 c14</text>
+<rect x="420" y="350" width="230" height="60" rx="8" fill="#22324a" stroke="#b9c8ff"/><text x="535" y="374" text-anchor="middle">SBC：供电、复位、总线唤醒</text><text x="535" y="394" text-anchor="middle" font-size="11">HB-1，经 SPI4 / SBC_INT_N</text>
+<g stroke="#70d5d0" stroke-width="1.5" fill="none" marker-end="url(#m14a)">
+<path d="M280,51H308"/><path d="M385,77L420,128"/><path d="M565,77L500,128"/><path d="M450,186V233"/><path d="M250,265H232"/><path d="M170,295V348"/><path d="M450,295L520,348"/>
+</g>
+<g stroke="#f2c18b" stroke-width="1.5" fill="none" marker-end="url(#m14b)">
+<path d="M670,265H652"/><path d="M765,348V297"/><path d="M700,235L760,79"/><path d="M640,235L600,186"/>
+</g>
+<text x="660" y="225" font-size="11" fill="#f2c18b">EcuM_SetWakeupEvent</text>
+<text x="770" y="330" font-size="11" fill="#f2c18b">唤醒信号</text>
+</g>
+</svg>
+<figcaption>图 1：睡眠与唤醒中的角色。简化图，依据 EcuM SWS §7.5–7.6、BswM SWS 第 46–51 页的模式输入接口重画；橙色箭头是唤醒方向。规范允许 SW-C 代替 BswM 选择关机目标（EcuM SWS 第 58 页），本图按常见的 BswM 方式画。</figcaption>
+</figure>
+<p>这张图最重要的一点是：<strong>EcuM 不自己决定睡不睡</strong>。EcuM SWS 第 58 页写明，在调用 <code>EcuM_GoDownHaltPoll</code> 之前，必须由另一个模块（通常是 BswM，也可以是某个 SW-C）先选好睡眠类的关机目标。EcuM 负责的是“怎么睡、怎么醒”。</p>
+
+<h2 id="api">四、接口逐项对照</h2>
+<p>下表只列本篇用到的接口。签名、服务号、同步性、可重入性照抄各规范第 8 章；“页”为规范 PDF 页。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>模块</th><th>接口（签名）</th><th>服务号</th><th>同步性 / 可重入</th><th>页</th></tr></thead><tbody>
+<tr><td>EcuM</td><td><code>Std_ReturnType EcuM_SelectShutdownTarget(EcuM_ShutdownTargetType shutdownTarget, EcuM_ShutdownModeType shutdownMode)</code></td><td>0x06</td><td>同步 / 可重入</td><td>118</td></tr>
+<tr><td>EcuM</td><td><code>Std_ReturnType EcuM_GoDownHaltPoll(EcuM_UserType UserID)</code></td><td>0x2c</td><td>同步 / 可重入</td><td>112</td></tr>
+<tr><td>EcuM</td><td><code>void EcuM_SetWakeupEvent(EcuM_WakeupSourceType sources)</code></td><td>0x0c</td><td>同步 / 不可重入、不可中断</td><td>130</td></tr>
+<tr><td>EcuM</td><td><code>void EcuM_ValidateWakeupEvent(EcuM_WakeupSourceType sources)</code></td><td>0x14</td><td>同步 / 可重入</td><td>131</td></tr>
+<tr><td>EcuM</td><td><code>EcuM_WakeupSourceType EcuM_GetPendingWakeupEvents(void)</code></td><td>0x0d</td><td>同步 / 不可重入、不可中断</td><td>122</td></tr>
+<tr><td>EcuM</td><td><code>EcuM_WakeupSourceType EcuM_GetValidatedWakeupEvents(void)</code></td><td>0x15</td><td>同步 / 不可重入、不可中断</td><td>124</td></tr>
+<tr><td>EcuM</td><td><code>EcuM_WakeupSourceType EcuM_GetExpiredWakeupEvents(void)</code></td><td>0x19</td><td>同步 / 不可重入、不可中断</td><td>124</td></tr>
+<tr><td>EcuM</td><td><code>void EcuM_ClearWakeupEvent(EcuM_WakeupSourceType sources)</code></td><td>0x16</td><td>同步 / 不可重入、不可中断</td><td>123</td></tr>
+<tr><td>EcuM</td><td><code>void EcuM_CheckWakeup(EcuM_WakeupSourceType wakeupSource)</code></td><td>0x49</td><td>同步 / 不可重入</td><td>122</td></tr>
+<tr><td>EcuM</td><td><code>void EcuM_MainFunction(void)</code></td><td>0x18</td><td>周期调用</td><td>145</td></tr>
+<tr><td>EcuM 调出</td><td><code>void EcuM_EnableWakeupSources(EcuM_WakeupSourceType wakeupSource)</code></td><td>0x3F</td><td>同步 / 不可重入</td><td>138</td></tr>
+<tr><td>EcuM 调出</td><td><code>void EcuM_GenerateRamHash(void)</code> / <code>uint8 EcuM_CheckRamHash(void)</code></td><td>0x40 / 0x43</td><td>同步 / 不可重入</td><td>138 / 141</td></tr>
+<tr><td>EcuM 调出</td><td><code>void EcuM_SleepActivity(void)</code></td><td>0x41</td><td>同步 / 不可重入</td><td>139</td></tr>
+<tr><td>EcuM 调出</td><td><code>void EcuM_CheckWakeupHook(EcuM_WakeupSourceType wakeupSource)</code></td><td>0x42</td><td>同步 / 不可重入</td><td>140</td></tr>
+<tr><td>EcuM 调出</td><td><code>void EcuM_DisableWakeupSources(EcuM_WakeupSourceType wakeupSource)</code></td><td>0x44</td><td>同步 / 不可重入</td><td>142</td></tr>
+<tr><td>EcuM 调出</td><td><code>void EcuM_AL_DriverRestart(void)</code></td><td>0x45</td><td>同步 / 不可重入</td><td>142</td></tr>
+<tr><td>EcuM 调出</td><td><code>void EcuM_StartWakeupSources(EcuM_WakeupSourceType wakeupSource)</code> / <code>void EcuM_CheckValidation(EcuM_WakeupSourceType wakeupSource)</code> / <code>void EcuM_StopWakeupSources(EcuM_WakeupSourceType wakeupSource)</code></td><td>0x46 / 0x47 / 0x48</td><td>同步 / 不可重入</td><td>143–144</td></tr>
+<tr><td>Mcu</td><td><code>void Mcu_SetMode(Mcu_ModeType McuMode)</code></td><td>0x08</td><td>同步 / 可重入</td><td>32</td></tr>
+<tr><td>BswM</td><td><code>void BswM_EcuM_CurrentWakeup(EcuM_WakeupSourceType source, EcuM_WakeupStatusType state)</code></td><td>0x10</td><td>同步</td><td>51</td></tr>
+<tr><td>BswM</td><td><code>void BswM_ComM_CurrentMode(NetworkHandleType Network, ComM_ModeType RequestedMode)</code></td><td>0x0e</td><td>同步</td><td>46</td></tr>
+<tr><td>BswM</td><td><code>void BswM_RequestMode(BswM_UserType requesting_user, BswM_ModeType requested_mode)</code></td><td>0x02</td><td>同步</td><td>61</td></tr>
+<tr><td>ComM</td><td><code>Std_ReturnType ComM_RequestComMode(ComM_UserHandleType User, ComM_ModeType ComMode)</code></td><td>0x05</td><td>同步 / 可重入</td><td>100</td></tr>
+<tr><td>ComM</td><td><code>void ComM_EcuM_WakeUpIndication(NetworkHandleType Channel)</code></td><td>0x2a</td><td>同步 / 可重入</td><td>124</td></tr>
+<tr><td>WdgM</td><td><code>void WdgM_DeInit(void)</code></td><td>0x01</td><td>同步 / 不可重入</td><td>85</td></tr>
+</tbody></table></div>
+<p>表里标“EcuM 调出”的是 callout：规范规定由 EcuM 调用，但函数体由集成者写。唤醒源怎样使能、怎样判断、RAM 校验用什么算法，都在这些函数里实现。它们是标准流程和具体硬件之间的缝，也是最容易漏写或写错的地方。</p>
+<p>还有一个细节：<code>Mcu_SetMode</code> 在规范里是同步的，SWS_Mcu_00147 写明“CPU 掉电类模式下，函数在唤醒之后才返回”（第 33 页）。也就是说，从调用者的角度看，进入 DeepSleep 和醒来是同一次函数调用的开始和结束；中间芯片停了多久，调用者只能从时间或唤醒源推断。同一页的 SWS_Mcu_00148 还要求只能在 <code>Mcu_Init</code> 之后调用，并提醒调用环境要保证 ECU 已经准备好进入低功耗模式，这句话正是 EcuM GoSleep 流程存在的理由。</p>
+
+<h2 id="phases">五、EcuM 的阶段与关机目标</h2>
+<p>EcuM 把 ECU 的生命周期分成 STARTUP、UP、SHUTDOWN、SLEEP、OFF 五个阶段（§7.1，第 36–40 页）。睡眠相关的选择主要是关机目标：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>关机目标</th><th>OS 是否关闭</th><th>走哪条流程</th><th>醒来 / 重启时从哪里开始</th><th>适合</th></tr></thead><tbody>
+<tr><td><code>ECUM_SHUTDOWN_TARGET_SLEEP</code></td><td>不关闭（SWS_EcuM_02951）</td><td>GoSleep → Halt 或 Poll → WakeupRestart</td><td>从 <code>Mcu_SetMode</code> 返回处继续</td><td>要求快速恢复、RAM 状态可保留</td></tr>
+<tr><td><code>ECUM_SHUTDOWN_TARGET_RESET</code></td><td>关闭</td><td>OffPreOS → OffPostOS → <code>EcuM_AL_Reset</code></td><td>复位向量，完整 STARTUP</td><td>软件更新后重启、监督失败后的受控复位</td></tr>
+<tr><td><code>ECUM_SHUTDOWN_TARGET_OFF</code></td><td>关闭</td><td>OffPreOS → OffPostOS → <code>EcuM_AL_SwitchOff</code></td><td>重新上电，完整 STARTUP</td><td>长时间停放，由外部器件掌管供电</td></tr>
+</tbody></table></div>
+<p>关机目标由 <code>EcuM_SelectShutdownTarget</code> 选择，第二个参数 <code>shutdownMode</code> 只在目标为 SLEEP 或 RESET 时有意义（第 118 页）：SLEEP 时它是睡眠模式编号（对应配置 <code>EcuMSleepModeId</code>），RESET 时它是复位方式（例如经 Mcu、经 WdgM、经 IO）。OFF 的实现在 <code>EcuM_AL_SwitchOff</code> 这个调出函数里，由集成者写：在课堂板上，它就是“经 SPI 让 SBC 关掉 MCU 的供电”。</p>
+<p>CYT2BL 的 Hibernate 在这张表里落在哪一行？它是一种芯片低功耗模式，但醒来时芯片复位，程序从复位向量开始（见 c14）。从 EcuM 的角度看，它更像 OFF：醒来走的是 STARTUP，不是 WakeupRestart。EcuM SWS §7.6.7 讨论过一个类似的情况：由系统芯片控制 MCU 供电时，“SLEEP 在 EcuM 看来就像 OFF”，被动唤醒看起来像上电复位，但唤醒验证仍然需要（第 72–73 页）。这一节是 HB-1 的 SBC 断电方案和 Hibernate 方案的共同依据，第十一节会展开。</p>
+
+<h2 id="sleep">六、睡眠流程：GoSleep、Halt / Poll、WakeupRestart</h2>
+<p>选好 SLEEP 目标后调用 <code>EcuM_GoDownHaltPoll</code>，EcuM 依次执行三段流程（§7.5，第 56–64 页）。下图按规范的时序图合并画出 Halt 方式。</p>
+<figure class="diagram inline-svg" role="img" aria-label="时序图：BswM 先调用 EcuM_SelectShutdownTarget 选择睡眠目标，再调用 EcuM_GoDownHaltPoll。GoSleep 段：EcuM 通知 BswM 唤醒状态为无，对睡眠模式唤醒源掩码中的每个源调用 EcuM_EnableWakeupSources，在多核时占用每核的 EcuM 资源。Halt 段：关闭不需要的中断源，调用 EcuM_GenerateRamHash，调用 Mcu_SetMode 进入低功耗模式，芯片停下；唤醒中断到来，在中断里调用 EcuM_CheckWakeup，驱动确认后调用 EcuM_SetWakeupEvent；Mcu_SetMode 返回后调用 EcuM_CheckRamHash。WakeupRestart 段：恢复正常 Mcu 模式，读取待验证唤醒源，对它们调用 EcuM_DisableWakeupSources，调用 EcuM_AL_DriverRestart 重新初始化驱动，释放资源，此后 EcuM_MainFunction 开始唤醒验证。">
+<svg viewBox="0 0 900 520" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="m14c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#70d5d0"/></marker><marker id="m14d" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#f2c18b"/></marker></defs>
+<g font-size="12" fill="#e2eaf2">
+<g text-anchor="middle" font-weight="bold">
+<rect x="30" y="10" width="110" height="28" rx="6" fill="#1d3a3a" stroke="#8fe3c5"/><text x="85" y="29">BswM</text>
+<rect x="220" y="10" width="110" height="28" rx="6" fill="#16304a" stroke="#70d5d0"/><text x="275" y="29">EcuM</text>
+<rect x="410" y="10" width="140" height="28" rx="6" fill="#1c2a44" stroke="#b9c8ff"/><text x="480" y="29">调出（集成者）</text>
+<rect x="620" y="10" width="110" height="28" rx="6" fill="#16304a" stroke="#70d5d0"/><text x="675" y="29">Mcu</text>
+<rect x="780" y="10" width="100" height="28" rx="6" fill="#16304a" stroke="#70d5d0"/><text x="830" y="29">唤醒驱动</text>
+</g>
+<g stroke="#3b526e" stroke-dasharray="4 4"><path d="M85,38V510"/><path d="M275,38V510"/><path d="M480,38V510"/><path d="M675,38V510"/><path d="M830,38V510"/></g>
+<rect x="150" y="48" width="740" height="16" fill="#18273b"/><text x="160" y="60" fill="#8fe3c5">GoSleep</text>
+<g stroke="#70d5d0" stroke-width="1.4" fill="none" marker-end="url(#m14c)">
+<path d="M85,80H270"/><path d="M85,100H270"/><path d="M270,120H90"/><path d="M275,140H475"/>
+<path d="M275,195H475"/><path d="M275,215H670"/>
+<path d="M275,345H670"/><path d="M275,370H475"/><path d="M275,395H475"/><path d="M275,420H475"/>
+</g>
+<text x="178" y="76" text-anchor="middle">SelectShutdownTarget(SLEEP, 模式)</text>
+<text x="178" y="96" text-anchor="middle">GoDownHaltPoll(用户)</text>
+<text x="178" y="116" text-anchor="middle" font-size="11">CurrentWakeup(源, NONE)</text>
+<text x="375" y="136" text-anchor="middle" font-size="11">EnableWakeupSources(掩码)</text>
+<rect x="150" y="160" width="740" height="16" fill="#18273b"/><text x="160" y="172" fill="#8fe3c5">Halt</text>
+<text x="375" y="191" text-anchor="middle" font-size="11">GenerateRamHash()</text>
+<text x="470" y="211" text-anchor="middle" font-size="11">Mcu_SetMode(睡眠 Mcu 模式)</text>
+<rect x="640" y="222" width="70" height="80" fill="#1a2433" stroke="#5c6f86" stroke-dasharray="4 3"/><text x="675" y="258" text-anchor="middle" font-size="11" fill="#9fb3c8">芯片</text><text x="675" y="274" text-anchor="middle" font-size="11" fill="#9fb3c8">停下</text>
+<g stroke="#f2c18b" stroke-width="1.4" fill="none" marker-end="url(#m14d)">
+<path d="M830,250H280"/><path d="M830,285H280"/>
+</g>
+<text x="560" y="246" text-anchor="middle" font-size="11" fill="#f2c18b">唤醒中断：EcuM_CheckWakeup(源)</text>
+<text x="560" y="281" text-anchor="middle" font-size="11" fill="#f2c18b">驱动确认：EcuM_SetWakeupEvent(源)</text>
+<path d="M670,318H280" stroke="#f2c18b" stroke-width="1.4" fill="none" marker-end="url(#m14d)"/><text x="475" y="314" text-anchor="middle" font-size="11" fill="#f2c18b">Mcu_SetMode 返回；CheckRamHash()</text>
+<rect x="150" y="326" width="740" height="12" fill="#18273b"/><text x="160" y="336" fill="#8fe3c5" font-size="11">WakeupRestart</text>
+<text x="470" y="341" text-anchor="middle" font-size="11">Mcu_SetMode(正常 Mcu 模式)</text>
+<text x="375" y="366" text-anchor="middle" font-size="11">GetPendingWakeupEvents → DisableWakeupSources</text>
+<text x="375" y="391" text-anchor="middle" font-size="11">AL_DriverRestart()</text>
+<text x="375" y="416" text-anchor="middle" font-size="11">释放资源，调度恢复</text>
+<rect x="150" y="440" width="740" height="16" fill="#18273b"/><text x="160" y="452" fill="#8fe3c5">验证（UP 阶段，EcuM_MainFunction）</text>
+<path d="M275,480H90" stroke="#f2c18b" stroke-width="1.4" fill="none" marker-end="url(#m14d)"/><text x="182" y="475" text-anchor="middle" font-size="11" fill="#f2c18b">CurrentWakeup(源, VALIDATED / EXPIRED)</text>
+</g>
+</svg>
+<figcaption>图 2：Halt 方式的睡眠与唤醒。简化图，依据 EcuM SWS 图 7.10–7.14（第 57–63 页）合并重画；省略了多核资源占用和 Poll 方式。“调出”一列是规范规定、由集成者实现的函数。</figcaption>
+</figure>
+<p>三段流程各有几条规范要求，值得逐条对照：</p>
+<ul>
+<li><strong>GoSleep：</strong>对目标睡眠模式唤醒源掩码 <code>EcuMWakeupSourceMask</code> 里的每个源调用 <code>EcuM_EnableWakeupSources</code>（SWS_EcuM_02389，第 58 页）；进入 SLEEP 不关闭 OS，睡眠模式对 OS 透明（SWS_EcuM_02951）。多核时每核占用一个专用资源（SWS_EcuM_03010）。</li>
+<li><strong>Halt：</strong>停 CPU 之前调用 <code>EcuM_GenerateRamHash</code>，返回之后调用 <code>EcuM_CheckRamHash</code>（SWS_EcuM_02863，第 59 页）。规范的理由是“ECU 长时间处于睡眠时 RAM 可能损坏”。CYT2BL 的 DeepSleep 只保持选中的 SRAM 块，未保持的块醒来后内容不可信（c14），所以 RAM 校验在这块芯片上不是摆设。</li>
+<li><strong>Poll：</strong>由 <code>EcuMSleepModeSuspend</code> = false 选择。CPU 不停，在循环里调用 <code>EcuM_SleepActivity</code> 和 <code>EcuM_CheckWakeupHook</code>，直到有待验证或已验证的唤醒（SWS_EcuM_03020，第 60–61 页）。参数的规范描述是：“CPU 在睡眠模式下暂停、停机或断电时置 true；CPU 继续运行时必须置 false”（第 200 页）。</li>
+<li><strong>离开 Halt 或 Poll：</strong>唤醒事件到来时 EcuM 重新获得控制，执行 WakeupRestart（SWS_EcuM_02963）；如果睡眠中发生的是硬件复位或掉电这类“不规则事件”，EcuM 从 STARTUP 重新开始（SWS_EcuM_04001，第 62 页）。</li>
+<li><strong>WakeupRestart：</strong>恢复正常 Mcu 模式（<code>EcuMNormalMcuModeRef</code>），取得待验证的唤醒源，只关闭这些源、其余保持使能以便再次唤醒，调用 <code>EcuM_AL_DriverRestart</code> 重新初始化驱动，再解锁调度（表 7.6，第 62 页）。驱动在重新初始化时要检查自己的唤醒源是否就是这次唤醒的原因，是的话调用唤醒回调，后者再调用 <code>EcuM_SetWakeupEvent</code>。</li>
+<li><strong>又睡回去：</strong>如果所有唤醒源的检查计时器（<code>EcuMCheckWakeupTimeout</code>）都到期而没有唤醒事件，EcuM 回到 GoSleep 重新入睡（SWS_EcuM_04149），并报运行时错误 <code>ECUM_E_WAKEUP_TIMEOUT</code>（SWS_EcuM_04150，第 64 页）。这对应异步检查的唤醒源，例如要经 SPI 读 SBC 才能确认的唤醒。</li>
+</ul>
+
+<h2 id="validate">七、唤醒源与唤醒验证</h2>
+<h3>唤醒源是一张位图</h3>
+<p><code>EcuM_WakeupSourceType</code> 是 32 位位图，每一位代表一个唤醒源（§8.2.3，第 109–110 页）。前 5 位是预定义的：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>位</th><th>值</th><th>名称</th><th>含义</th></tr></thead><tbody>
+<tr><td>0</td><td>0x01</td><td><code>ECUM_WKSOURCE_POWER</code></td><td>上电</td></tr>
+<tr><td>1</td><td>0x02</td><td><code>ECUM_WKSOURCE_RESET</code></td><td>硬件复位；无法判断原因时的默认值（SWS_EcuM_02601）</td></tr>
+<tr><td>2</td><td>0x04</td><td><code>ECUM_WKSOURCE_INTERNAL_RESET</code></td><td>内部复位</td></tr>
+<tr><td>3</td><td>0x08</td><td><code>ECUM_WKSOURCE_INTERNAL_WDG</code></td><td>内部看门狗复位</td></tr>
+<tr><td>4</td><td>0x10</td><td><code>ECUM_WKSOURCE_EXTERNAL_WDG</code></td><td>外部看门狗复位，“若硬件支持检测”</td></tr>
+</tbody></table></div>
+<p>第 5 到 31 位由配置分配给项目自己的唤醒源，位置由 <code>EcuMWakeupSourceId</code> 决定（SWS_EcuM_02165、02166）。这张位图同时表达“为什么启动”和“为什么醒来”：启动时，复位原因经 <code>EcuMResetReasonRef</code> 引用的 Mcu 复位原因配置映射到这些位；规范规定预定义的复位类唤醒源永远不做验证（SWS_EcuM_02625，第 72 页）。</p>
+<h3>四个状态和一个超时</h3>
+<p>每个唤醒源有四种状态：NONE（未检测到）、PENDING（检测到、待验证）、VALIDATED（已验证）、EXPIRED（验证超时）（SWS_EcuM_04091，第 64 页；类型定义第 110 页）。验证的规则（§7.6.4，第 67–71 页）：</p>
+<ul>
+<li>只对配置了验证的源做验证。如果某个源没有配置 <code>EcuMValidationTimeout</code>，那么 <code>EcuM_SetWakeupEvent</code> 就同时意味着 <code>EcuM_ValidateWakeupEvent</code>（SWS_EcuM_02566）。</li>
+<li><code>EcuM_SetWakeupEvent</code> 启动验证计时；同一个源再次上报不会重新开始计时（SWS_EcuM_02709、02712）；<code>EcuM_ValidateWakeupEvent</code> 停止计时（SWS_EcuM_02710）。</li>
+<li>验证期间，EcuM 对待验证源调用 <code>EcuM_StartWakeupSources</code>，然后在主函数里循环调用 <code>EcuM_CheckValidation</code>，直到有源被验证或计时到期，最后调用 <code>EcuM_StopWakeupSources</code>（图 7.16，第 68 页）。以 CAN 为例，规范图中 <code>EcuM_StartWakeupSources</code> 会让 CanSM 启动该网络的唤醒源，以便收发器和控制器进入能收报文的状态。</li>
+<li>验证通过时，<code>EcuM_ValidateWakeupEvent</code> 对配置了 <code>EcuMComMChannelRef</code> 的源调用 <code>ComM_EcuM_WakeUpIndication</code>（SWS_EcuM_02645，第 131 页），并通知 BswM 状态 VALIDATED。</li>
+<li>计时到期时，EcuM 在内部过期位图里置位，并通知 BswM 状态 EXPIRED（SWS_EcuM_04081、04082，第 69 页）。规范说明：只要有一个待验证事件被验证，整次验证就算通过；最后一个计时到期仍没有验证，BswM 应认为验证失败。</li>
+<li>谁来调用 <code>EcuM_ValidateWakeupEvent</code>？规范只要求“由基础软件中某一个合适的模块调用一次”，可以是驱动、接口、处理器或管理器（§7.6.5，第 71 页）。对 CAN 来说，常见的做法是收到第一帧有效报文时由 CanIf 或 CanSM 一侧确认。</li>
+</ul>
+<p>验证超时的大小是一个工程取舍。<span class="ev hyp">假想示例</span> 对总线唤醒，如果网络上的节点在唤醒后最迟 300 ms 内会发出第一帧网络管理报文，验证超时可以取 1.5 s：留出收发器切换、控制器启动和若干帧的余量。取得太短，正常唤醒会被判为过期；取得太长，总线上一次干扰就会让系统白白醒着 1.5 s。按 c14 的电流量级，Active 下约 10 mA、DeepSleep 下约 40 µA，一次 1.5 s 的误唤醒相当于 DeepSleep 下约 6 分钟的电量。</p>
+<h3>由外部芯片管供电的唤醒</h3>
+<p>EcuM SWS §7.6.7（第 72–73 页）专门讨论了“系统芯片控制 MCU 供电”的情况：SLEEP 由系统芯片断电实现，总线唤醒时系统芯片重新给 MCU 上电，MCU 看到的是上电复位，于是从 STARTUP 开始。规范强调此时仍需唤醒验证，并要求系统设计者注意两件事：启动流程要正确识别这次启动其实是一次唤醒；在检查完可能的唤醒源之前，不能让 ECU 又关机——要先调用 <code>EcuM_StartCheckWakeup</code>，检查收发器的唤醒原因，再用 <code>EcuM_SetWakeupEvent</code> 和 <code>EcuM_ClearWakeupEvent</code> 把结果交给 EcuM。课堂板的 SBC 断电方案正是这种情况。</p>
+
+<h2 id="bswm">八、BswM 与 ComM：仲裁和请求</h2>
+<p>BswM 本身不懂“睡眠”，它只执行配置好的规则：每条规则由若干模式条件组成，条件成立时执行一个动作列表（BswM SWS §7.1 模式仲裁、§7.2 模式控制，第 22–34 页）。睡眠相关的模式输入来自 <code>BswM_ComM_CurrentMode</code>（每个通道当前是 FULL、SILENT 还是 NO 通信）、<code>BswM_EcuM_CurrentWakeup</code>（每个唤醒源的状态）、<code>BswM_EcuM_RequestedState</code>，以及 SW-C 经 <code>BswM_RequestMode</code> 送来的请求。课堂板可以用下面三条规则表达“该睡就睡、误醒就回去睡”：<span class="ev hyp">假想示例</span></p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>规则（本站自拟名称）</th><th>条件</th><th>动作列表</th></tr></thead><tbody>
+<tr><td>可以睡了</td><td>两路 CAN 通道都是 NO 通信；应用经 <code>BswM_RequestMode</code> 报告“无本地任务”；NvM 没有挂起的作业</td><td>停止 I-PDU 组 → 切 WdgM 到睡前模式 → 选择 SLEEP 目标 → <code>EcuM_GoDownHaltPoll</code></td></tr>
+<tr><td>唤醒已验证</td><td>任一唤醒源 VALIDATED</td><td>切 WdgM 到运行模式 → 按唤醒源请求相应 ComM 通道 → 启动 I-PDU 组</td></tr>
+<tr><td>误唤醒</td><td>所有待验证唤醒源都 EXPIRED，且没有其他运行请求</td><td>记录一次误唤醒计数 → 回到“可以睡了”的动作列表</td></tr>
+</tbody></table></div>
+<p>ComM 这边的关键是“谁还要通信”。应用用 <code>ComM_RequestComMode(User, COMM_FULL_COMMUNICATION)</code> 表示需要通信，用 <code>COMM_NO_COMMUNICATION</code> 释放；ComM 汇总同一通道上所有用户的请求，只有全部释放、并经过网络管理确认网络上其他节点也释放之后，通道才回到无通信（见 <a href="a11.html#comm">a11</a>）。这就是为什么“应用已经释放了，总线还要过几秒才安静”：BswM 的“可以睡了”规则要等 ComM 汇报的通道模式真正变成 NO 通信。</p>
+<p>反过来，唤醒验证通过后，<code>ComM_EcuM_WakeUpIndication</code> 会让对应通道进入通信，这是“被动唤醒”：不是本地有人要通信，而是总线把 ECU 叫醒了。规范允许按通道配置是否响应被动唤醒，配置细节见 ComM SWS<span class="ev todo">待核实</span>。</p>
+
+<h2 id="chip">九、落到 CYT2BL：DeepSleep 与 Hibernate</h2>
+<h3>Mcu 模式背后的硬件动作</h3>
+<p><code>Mcu_SetMode</code> 的参数是 Mcu 配置里的一个模式（<code>McuModeSettingConf</code>，Mcu SWS 第 49 页）。标准只说“设置 MCU 的功耗模式”，每个模式对应芯片的哪种状态、进入前做哪些准备，全部由供应商实现决定。对照 c14 整理的 CYT2BL 事实，可以列出 DeepSleep 的每个前提由 AUTOSAR 里的谁负责：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>CYT2BL 的前提或行为（TRM §17，见 c14）</th><th>AUTOSAR 里通常由谁保证</th><th>漏掉的后果</th></tr></thead><tbody>
+<tr><td>两个核都设置 SLEEPDEEP 并执行 WFI；只有两核都睡，芯片才进入 DeepSleep</td><td>多核时 EcuM 主核 / 从核睡眠流程（EcuM SWS §7.9.7，第 91–99 页）；单 OS 核时，另一个核由谁送入睡眠需要集成者定义<span class="ev todo">待核实</span></td><td>一个核还在跑，芯片只进入 Sleep，电流降不下来</td></tr>
+<tr><td><code>PWR_CTL.LPM_READY</code> 为 1；否则先进入 Sleep，等其置位再自动转入 DeepSleep</td><td>Mcu 驱动</td><td>刚复位后立即睡，前几毫秒电流偏高</td></tr>
+<tr><td>调试器连接时，DeepSleep 被替换成 Sleep</td><td>无（硬件行为）</td><td>接着调试器测睡眠电流，读数偏大，误判为软件问题</td></tr>
+<tr><td>若 FLL/PLL 以 ECO 为参考，先切到直通或 IMO</td><td>Mcu 驱动（模式切换内部）或 GoSleep 调出<span class="ev todo">待核实</span></td><td>进入失败或醒来时钟异常</td></tr>
+<tr><td>没有未完成的 Flash 写 / 擦（由 CM0+ 确认）</td><td>BswM 规则的条件：NvM、Fee、Fls 空闲</td><td>擦写中断电式进入低功耗，数据状态未知</td></tr>
+<tr><td>没有正在传输的 P-DMA 通道</td><td>各外设驱动在 GoSleep 前停止（Spi、Adc 等），或由调出函数确认</td><td>传输被截断，醒来后状态不一致</td></tr>
+<tr><td>高频时钟关闭；CAN FD、LIN、SAR ADC、P-DMA 不工作</td><td>相关驱动睡前停止，醒后由 <code>EcuM_AL_DriverRestart</code> 重新初始化</td><td>醒来后 CAN 不通、ADC 不转换</td></tr>
+<tr><td>非保持逻辑被复位；SRAM 只保持选中的 32 KB 块</td><td>链接布局把睡眠中要保留的数据集中放置；<code>EcuM_GenerateRamHash</code> / <code>EcuM_CheckRamHash</code> 覆盖这些区域</td><td>醒来后变量内容不可信，却没人发现</td></tr>
+<tr><td>由外设驱动的引脚（CAN、LIN 除外）睡眠中可能变为外设的空闲电平</td><td>Port 驱动在睡前把需要保持电平的脚切回 GPIO（<code>Port_SetPinMode</code>），醒后切回</td><td>SPI 片选在睡眠中误有效，外部器件被意外选中</td></tr>
+<tr><td>唤醒源：GPIO 中断、EVTGEN、SCB0、WDT / MCWDT、RTC 闹钟</td><td>有唤醒能力的驱动（Icu、Port 扩展、Gpt 等）和 <code>EcuM_EnableWakeupSources</code></td><td>选了一个 DeepSleep 下不工作的唤醒源，永远醒不来</td></tr>
+</tbody></table></div>
+<h3>Hibernate 不适合当作 EcuM 的 SLEEP</h3>
+<p>Hibernate 醒来时芯片复位，程序从复位向量开始，SRAM 内容不保留（c14）。这和 <code>Mcu_SetMode</code> 的规范语义冲突：SWS_Mcu_00147 要求函数在唤醒之后返回，EcuM 的 Halt 流程也假定返回后继续执行 WakeupRestart。Hibernate 下函数永远不会返回。因此在 AUTOSAR 里，Hibernate 更合理的位置是 OFF 目标：由 <code>EcuM_AL_SwitchOff</code> 这个调出函数在 OffPostOS 末尾进入 Hibernate，醒来时按 STARTUP 处理，并在启动早期根据复位原因、<code>PWR_HIBERNATE.TOKEN</code> 和 <code>PWR_HIB_DATA</code> 判断这是一次 Hibernate 唤醒，再设置相应的唤醒源位。供应商 Mcu 驱动是否把 Hibernate 作为一个 Mcu 模式提供、提供时怎样处理“不返回”，需要按所用驱动核实<span class="ev todo">待核实</span>。</p>
+<p>另外两个 Hibernate 的硬件特性在软件流程上也要有人负责：醒来后 I/O 保持冻结，直到软件解锁并清除 FREEZE（应放在 Port 初始化附近，否则 <code>Port_Init</code> 写的配置在引脚上不生效）；CYT2BL 在 Registers TRM 中查不到 Hibernate 唤醒原因寄存器，临近进入时到来的唤醒可能被漏掉，进入前要在软件里关中断、复查唤醒条件（c14）。</p>
+<h3>醒得快和睡得深</h3>
+<p>c14 的数量级是：DeepSleep 进入约 2.5 µs、醒来到 Active 约 10–20 µs（需要等 PLL 锁定时约 60 µs），电流几十微安；Hibernate 电流约 5 µA（25 °C），但醒来要经过释放（265 µs）、ROM 引导和 Flash 引导，再跑完整个 STARTUP（Datasheet Table 30，p143–147）。对 EcuM 来说，DeepSleep 醒来后的主要耗时不是芯片，而是 <code>EcuM_AL_DriverRestart</code> 和唤醒验证；Hibernate 醒来后的主要耗时是完整的启动初始化，其中 <code>NvM_ReadAll</code> 可能占大头（见 <a href="a05.html#jobs">a05</a>）。</p>
+
+<h2 id="wdg">十、睡眠期间的看门狗</h2>
+<p>Watchdog Manager SWS §7.5.3（第 70 页）这样描述睡眠：EcuM 进入 SLEEP 时激活睡眠模式并调用 <code>WdgM_DeInit</code>；<code>WdgM_DeInit</code> 先把 WdgM 切换到集成者定义的睡前模式，用新的触发条件让剩余的关机动作不被看门狗复位，再反初始化 WdgM。睡眠中代码不执行，WdgM 也不工作；如果硬件看门狗在睡眠中不能或不应停用，就必然会复位，所以要有人在睡眠期间服务它——规范说，这个责任落在仍在服务的 BSW（例如 BswM 或 EcuM）身上，由集成者配置相应的模式。</p>
+<p>这段话放到 CYT2BL 上，就是三个具体问题：</p>
+<ol>
+<li><strong>WDT 在 DeepSleep 和 Hibernate 中都在计数。</strong>WDT 由 ILO0 计时，ILO0 在低功耗模式下继续运行（c15）。睡眠时间如果超过 WDT 的上限，芯片会被 WDT 复位。可选的做法是：睡前把 WDT 切到长超时（Wdg 慢速模式），并让周期唤醒的间隔小于这个超时；或者把 WDT 的告警中断作为 DeepSleep 唤醒源，醒来服务后再睡。后者每次都会走一遍 WakeupRestart 和 GoSleep，代价要算进平均电流。</li>
+<li><strong>MCWDT 每核一套，DeepSleep 中也工作。</strong>如果用了 MCWDT 做每核监督，睡前同样要处理。MCWDT 复位后默认停用，没用就不用管。</li>
+<li><strong>SBC 看门狗由 SBC 的工作模式决定。</strong>以公开车规 SBC（如 TI TCAN2451-Q1，SLLSFO8C）为例 <span class="ev ds">原厂手册</span>，SBC 支持 Timeout / Window / Q&amp;A 看门狗（经 SPI 寄存器 <code>0x15</code> 喂狗），进入 Sleep 模式时停止窗口监控并支持 CAN WUP、ISO 11898-2 选择性唤醒（WUF）、4 路本地 WAKE、HSS4 周期采样与 SW 数字唤醒（其他料号仍按各自手册核对）。SBC 断电方案下 MCU 不供电，SBC 看门狗自然也不需要服务。</li>
+</ol>
+<p><span class="ev hyp">假想示例</span> 课堂板的周期检查每 2 s 醒一次。WDT 在 DeepSleep 中按 ILO0 计时，ILO0 频率在标称值的 95%–105% 之间（Datasheet SID320）。如果睡前把 WDT 上限设成标称 4 s：</p>
+<div class="calc">ILO0 最快（+5%）时，4 s 的上限实际只有 4 ÷ 1.05 ≈ 3.81 s
+唤醒间隔由 RTC 或 WDT 告警决定；若也由 ILO0 计时，两者同向漂移，间隔仍约为上限的一半
+若唤醒间隔由另一个时钟决定，要按最坏组合：2 s 间隔 ≤ 3.81 s，余量约 1.8 s
+醒来后在 WakeupRestart 中尽早服务 WDT，再进入验证与检查</div>
+<p>醒来以后谁先服务看门狗也要想清楚：WdgM 在 SLEEP 时被反初始化，醒来后要在 <code>EcuM_AL_DriverRestart</code> 或 BswM 的“唤醒已验证”动作里重新初始化或切回运行模式。在这之前的一小段时间，看门狗仍按睡前模式的触发条件运行，这段时间也要算进预算。</p>
+
+<h2 id="hb1">十一、课堂板 HB-1：三种“睡法”</h2>
+<h3>先看哪些信号能叫醒谁</h3>
+<p>c14 对课堂板的唤醒源逐项检查过，这里只摘结论：<span class="ev board">假想板卡</span></p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>候选唤醒源</th><th>引脚</th><th>DeepSleep</th><th>Hibernate</th></tr></thead><tbody>
+<tr><td>SBC 事件（总线唤醒、本地唤醒、看门狗预警等汇总）</td><td>P2.1 SBC_INT_N（6 脚）</td><td>可以（GPIO 中断）</td><td>不行</td></tr>
+<tr><td>CAN 报文（总线 A、B、板内私有 CAN）</td><td>P8.0/8.1、P14.0/14.1、P18.6/18.7</td><td>CAN 控制器不工作，只能借道 SBC 或把 RX 脚临时当 GPIO 中断</td><td>不行</td></tr>
+<tr><td>协处理器心跳与握手</td><td>P14.2、P11.2、P18.5</td><td>可以（GPIO 中断），前提是协处理器睡眠中仍有供电</td><td>不行</td></tr>
+<tr><td>Hibernate 专用唤醒脚</td><td>P23.7（64 脚，兼作调试口 TDI）</td><td>可以（GPIO 中断）</td><td>可以，但现场状态不可控，不适合产品</td></tr>
+<tr><td>WDT、RTC 闹钟</td><td>—</td><td>可以</td><td>可以（板上无 WCO，RTC 只能用 ILO0）</td></tr>
+<tr><td>EVTGEN 周期唤醒</td><td>—</td><td>可以</td><td>不行</td></tr>
+</tbody></table></div>
+<p>由此得出课堂板最重要的一条结论：<strong>在 HB-1 上，Hibernate 只剩定时类唤醒</strong>。64-LQFP 封装上，Datasheet 列出的两个 Hibernate 唤醒脚中，P21.4 不存在，P23.7 是第 64 脚，在 HB-1 上接调试连接器用作 TDI（Datasheet pp.50–51，见 <a href="../chip/c14.html#hib">c14</a>）。练习要求“SBC 报告总线唤醒后 50 ms 内恢复”，Hibernate 方案在这块板上做不到。</p>
+<h3>三种方案对比</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>方案</th><th>芯片状态</th><th>EcuM 目标</th><th>能被什么唤醒</th><th>醒来走哪条流程</th><th>适合</th></tr></thead><tbody>
+<tr><td>A：DeepSleep</td><td>DeepSleep，SBC 保持 MCU 供电</td><td>SLEEP，Halt 方式（<code>EcuMSleepModeSuspend</code> = true）</td><td>SBC_INT_N、协处理器心跳、RTC / WDT 周期唤醒</td><td>WakeupRestart → 验证</td><td>需要快速响应外部事件的日常低功耗</td></tr>
+<tr><td>B：Hibernate</td><td>Hibernate</td><td>OFF，由 <code>EcuM_AL_SwitchOff</code> 进入</td><td>只有 RTC、WDT</td><td>完整 STARTUP，启动早期识别 Hibernate 唤醒</td><td>只需定时自检、不需要外部唤醒的场景；HB-1 上用处有限</td></tr>
+<tr><td>C：SBC 断电</td><td>MCU 无电</td><td>OFF，<code>EcuM_AL_SwitchOff</code> 经 SPI4 命令 SBC 关掉 VCC1</td><td>SBC 自己检测到的总线唤醒、本地唤醒、定时唤醒</td><td>上电复位 → 完整 STARTUP → <code>EcuM_StartCheckWakeup</code> 读 SBC 唤醒原因</td><td>长时间停放、对睡眠电流要求最严</td></tr>
+</tbody></table></div>
+<p>课堂板的选择是：<span class="ev hyp">假想示例</span> 日常用方案 A；连续 12 小时没有任何有效唤醒后，转入方案 C。方案 C 下 MCU 完全不耗电，SBC 自己的静态电流成为主要部分（以 SBC 手册为准<span class="ev todo">待核实</span>）；代价是每次唤醒都要完整启动，响应时间变长。</p>
+<h3>方案 A 的唤醒源配置</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>唤醒源（本站自拟名称）</th><th>位</th><th>硬件</th><th>检测</th><th>验证</th><th>验证后请求的通道</th></tr></thead><tbody>
+<tr><td>SBC 事件</td><td>5</td><td>P2.1 下降沿，GPIO 中断</td><td>中断里只记“需要检查”；经 SPI4 读 SBC 唤醒原因是异步的，<code>EcuMCheckWakeupTimeout</code> = 20 ms</td><td>原因是总线唤醒：验证超时 1.5 s；原因是本地唤醒：不验证</td><td>总线 A 或 B，取决于 SBC 报告的原因</td></tr>
+<tr><td>协处理器 A 心跳</td><td>6</td><td>P14.2 边沿，GPIO 中断</td><td>中断</td><td>不验证</td><td>板内私有 CAN</td></tr>
+<tr><td>周期自检</td><td>7</td><td>RTC 闹钟（ILO0 计时）</td><td>中断</td><td>不验证</td><td>无；检查电池电压后回去睡</td></tr>
+</tbody></table></div>
+<p>SBC 事件这一行体现了 EcuM 异步检查的用法：GPIO 中断只能说明“SBC 有话要说”，具体是总线唤醒、本地唤醒还是看门狗预警，要读 SBC 的寄存器才知道，而读寄存器要等 Spi 驱动恢复（SPI 在 DeepSleep 中不工作）。所以在 WakeupRestart 里重新初始化 Spi 之后，SBC 驱动在检查计时内完成读取，再调用 <code>EcuM_SetWakeupEvent</code>；读不到就按 SWS_EcuM_04149 回去睡，并报 <code>ECUM_E_WAKEUP_TIMEOUT</code>。</p>
+<h3>纸面算例：一次总线唤醒的时间线</h3>
+<p><span class="ev hyp">假想示例</span> 总线 B 上有节点开始通信，SBC 检测到总线唤醒，拉低 SBC_INT_N。按 c14 的数量级和本章的假想配置估算方案 A 的恢复过程：</p>
+<div class="calc">t = 0          SBC_INT_N 下降沿，GPIO 中断把芯片从 DeepSleep 唤醒
+t ≈ 0.06 ms    回到 Active 并等 PLL 锁定（SID63B 约 60 µs）
+t ≈ 0.1 ms     Mcu_SetMode 返回，EcuM_CheckRamHash 校验保持区
+t ≈ 2 ms       WakeupRestart：恢复正常 Mcu 模式，EcuM_AL_DriverRestart 重新初始化 Spi、Can 等（假设 2 ms）
+t ≈ 2.5 ms     SBC 驱动经 SPI4 读到“总线 B 唤醒”，调用 EcuM_SetWakeupEvent，验证计时开始
+t ≈ 3 ms       EcuM_StartWakeupSources：CanSM 让 CANB 收发器和控制器进入可接收状态
+t ≈ 3–300 ms   等到总线上第一帧有效报文，EcuM_ValidateWakeupEvent，BswM 收到 VALIDATED
+t ≈ 1.5 s      若一直等不到有效报文：EXPIRED，BswM 按“误唤醒”规则回去睡</div>
+<p>练习要求的“50 ms 内恢复运行”指的是软件重新开始工作，按这个时间线约 3 ms 就能做到；“确认这是一次真的唤醒”是另一件事，最长要等验证超时。把这两个时间分开写进需求，评审时才不会争论“到底多久算醒了”。</p>
+<h3>方案 A 的睡前清单</h3>
+<ol>
+<li>BswM 确认两路 CAN 通道 NO 通信、NvM 无挂起作业、应用无本地任务。</li>
+<li>WdgM 切到睡前模式（两设备 SLOW，触发条件足以覆盖余下的关机动作）；WDT 上限按上面的算例设置。</li>
+<li>CANB 收发器经 P5.1（CANB_STB）进入待机；5 V 电源经 P18.0（PWR5V_EN）关闭；SBC 经 SPI4 设置为允许总线唤醒、MCU 保持供电的工作模式。</li>
+<li>SPI 片选、协处理器复位线等需要保持电平的引脚切回 GPIO 并写好电平。</li>
+<li>CM0+ 进入睡眠；CM4 上 EcuM 执行 GoSleep：使能 SBC 事件、协处理器心跳、周期自检三个唤醒源；生成 RAM 校验值；<code>Mcu_SetMode</code> 进入 DeepSleep。</li>
+<li>调试时注意：调试器连接期间芯片不会真正进入 DeepSleep，电流测量要断开调试器。</li>
+</ol>
+
+<h2 id="vendor">十二、标准与供应商实现的边界</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>问题</th><th>标准规定了什么</th><th>留给供应商 / 集成者的</th></tr></thead><tbody>
+<tr><td>Mcu 模式对应芯片哪种状态</td><td><code>Mcu_SetMode</code> 设置功耗模式，掉电类模式唤醒后返回</td><td>DeepSleep 的进入前检查、时钟切换、SRAM 保持选择；是否提供 Hibernate 及其处理<span class="ev todo">待核实</span></td></tr>
+<tr><td>唤醒源怎样使能、检查、停止</td><td>调出函数的名称、调用时机和参数</td><td>函数体：调用哪个驱动的哪个接口，怎样把 GPIO 中断映射到唤醒源位</td></tr>
+<tr><td>RAM 校验算法和覆盖范围</td><td>在 Halt 前后调用两个调出函数</td><td>算法、范围、校验失败后的反应（规范有运行时错误 <code>ECUM_E_RAM_CHECK_FAILED</code>）</td></tr>
+<tr><td>谁来验证唤醒</td><td>由某一个合适的模块调用一次 <code>EcuM_ValidateWakeupEvent</code></td><td>具体是驱动、接口还是管理器</td></tr>
+<tr><td>睡眠期间的看门狗</td><td><code>WdgM_DeInit</code> 切到睡前模式；睡眠中由仍在服务的 BSW 负责</td><td>WDT / SBC 看门狗在睡眠中的设置、谁负责服务、醒来后何时恢复监督</td></tr>
+<tr><td>多核睡眠</td><td>EcuM 主核 / 从核睡眠流程与资源</td><td>非 AUTOSAR 核（若有）怎样同步进入睡眠</td></tr>
+<tr><td>由外部芯片管供电</td><td>§7.6.7 的设计要点：仍需验证、先检查唤醒源再允许关机</td><td>SBC 驱动（通常不是 MCAL），唤醒原因寄存器的读取与清除</td></tr>
+</tbody></table></div>
+
+<h2 id="lab">十三、交互实验：睡眠流程检查器</h2>
+<div class="lab" id="a14-lab" hidden>
+<p style="margin-top:4px">选一种睡法、勾选唤醒源和睡前条件，检查器按第九到十一节的规则逐项判断。默认值是课堂板方案 A 的<span class="ev hyp">假想</span>配置；试着改成方案 B，或者勾上“调试器连接中”。</p>
+<div class="lab-row">
+<label for="p-plan">方案</label>
+<select id="p-plan"><option value="A" selected>A：DeepSleep（SLEEP / Halt）</option><option value="B">B：Hibernate（OFF 路径）</option><option value="C">C：SBC 断电（OFF 路径）</option></select>
+<label><input type="checkbox" id="c-ext" checked> 要求总线 / SBC 事件唤醒</label>
+</div>
+<div class="lab-row">
+<span>唤醒源：</span>
+<label><input type="checkbox" id="s-sbc" checked> SBC_INT_N</label>
+<label><input type="checkbox" id="s-copa" checked> 协处理器心跳</label>
+<label><input type="checkbox" id="s-can"> CAN 控制器直接收报文</label>
+<label><input type="checkbox" id="s-p237"> P23.7</label>
+<label><input type="checkbox" id="s-rtc" checked> RTC 闹钟</label>
+<label><input type="checkbox" id="s-wdt"> WDT</label>
+<label><input type="checkbox" id="s-evt"> EVTGEN</label>
+</div>
+<div class="lab-row">
+<span>睡前条件：</span>
+<label><input type="checkbox" id="c-dbg"> 调试器连接中</label>
+<label><input type="checkbox" id="c-cm0" checked> CM0+ 已睡</label>
+<label><input type="checkbox" id="c-nvm" checked> NvM 空闲</label>
+<label><input type="checkbox" id="c-pll" checked> 时钟已切离 ECO 参考</label>
+<label><input type="checkbox" id="c-dma" checked> P-DMA 已停</label>
+<label><input type="checkbox" id="c-cs" checked> 片选等已切回 GPIO</label>
+</div>
+<div class="lab-row">
+<label for="c-wdt">睡眠中 WDT 上限（标称，s）</label><input id="c-wdt" type="number" min="0.1" step="0.1" value="4" style="width:5em">
+<label for="c-int">周期唤醒间隔（s）</label><input id="c-int" type="number" min="0.1" step="0.1" value="2" style="width:5em">
+<button type="button" id="p-go">检查</button>
+</div>
+<output id="p-out" aria-live="polite"></output>
+</div>
+<noscript><p>脚本关闭时请对照第九节的前提表、第十一节的唤醒源表逐项检查：DeepSleep 下 CAN 控制器不能唤醒、调试器连接时不会真正进入 DeepSleep、两核都要睡；Hibernate 在 HB-1 上只能被 RTC、WDT（以及不适合产品的 P23.7）唤醒；无论哪种芯片低功耗模式，WDT 都在计数，周期唤醒间隔要小于 WDT 上限 ÷ 1.05。</p></noscript>
+
+<h2 id="debug">十四、排障：症状 → 证据 → 下一步</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>症状</th><th>先看的证据</th><th>下一步</th></tr></thead><tbody>
+<tr><td>调用了 <code>EcuM_GoDownHaltPoll</code>，返回 <code>E_NOT_OK</code></td><td>是否先选了 SLEEP 类关机目标；调用者是否是允许的用户；DET 记录</td><td>按第五节顺序：先 <code>EcuM_SelectShutdownTarget</code>，再 <code>EcuM_GoDownHaltPoll</code></td></tr>
+<tr><td>睡眠电流和 Sleep 差不多，远大于 DeepSleep</td><td>调试器是否连接；CM0+ 是否在睡；<code>PWR_CTL.LPM_READY</code></td><td>断开调试器重测；确认另一核的睡眠流程</td></tr>
+<tr><td>醒来后 CAN 不通、ADC 不转换</td><td><code>EcuM_AL_DriverRestart</code> 里有没有重新初始化这些驱动；时钟是否恢复</td><td>DeepSleep 会复位非保持逻辑，相关驱动必须重新初始化</td></tr>
+<tr><td>醒来后马上又睡回去</td><td>BswM 收到的是 EXPIRED 还是 VALIDATED；验证超时是否太短；谁负责调用 <code>EcuM_ValidateWakeupEvent</code></td><td>延长验证超时，或确认验证调用确实存在</td></tr>
+<tr><td>拉 SBC_INT_N 叫不醒</td><td>当前是 DeepSleep 还是 Hibernate；该 GPIO 中断是否在 <code>EcuM_EnableWakeupSources</code> 里使能</td><td>Hibernate 下 P2.1 不能唤醒（第十一节）；DeepSleep 下检查调出函数</td></tr>
+<tr><td>唤醒后报 <code>ECUM_E_WAKEUP_TIMEOUT</code></td><td>异步检查的唤醒源（如经 SPI 读 SBC）是否在检查计时内完成</td><td>Spi 是否已在 WakeupRestart 中重新初始化；检查计时是否够</td></tr>
+<tr><td>睡一会儿就复位，复位原因是 WDT</td><td>睡眠中 WDT 上限；周期唤醒间隔；ILO0 偏差</td><td>按第十节算例重算，或让周期唤醒先服务 WDT</td></tr>
+<tr><td>睡一会儿就复位，复位原因是外部复位</td><td>SBC 在睡眠模式下看门狗是否仍在运行（读 SBC 状态）</td><td>按 SBC 手册在睡前设置其工作模式<span class="ev todo">待核实</span></td></tr>
+<tr><td>醒来后部分变量被改写</td><td><code>EcuM_CheckRamHash</code> 结果；变量是否位于未保持的 SRAM 块</td><td>调整链接布局，把睡眠中要保留的数据放进保持的块</td></tr>
+<tr><td>Hibernate 醒来后引脚配置不生效</td><td><code>PWR_HIBERNATE.FREEZE</code> 是否已清除</td><td>在 Port 初始化附近解冻 I/O</td></tr>
+<tr><td>SBC 断电方案醒来后，被当成普通上电</td><td>启动早期是否调用 <code>EcuM_StartCheckWakeup</code> 并读取 SBC 唤醒原因</td><td>按 EcuM SWS §7.6.7 在启动流程中加入唤醒原因检查</td></tr>
+<tr><td>总线一有干扰就醒，平均电流偏高</td><td>误唤醒计数；验证超时</td><td>缩短验证超时，或在 SBC 侧提高唤醒判据（以 SBC 手册为准）</td></tr>
+</tbody></table></div>
+
+<h2 id="quiz">十五、自测</h2>
+<div class="quiz">
+<details><summary>1. 为什么 EcuM 不自己决定什么时候睡？</summary><p>EcuM 只负责“怎么睡、怎么醒”。睡不睡取决于通信需求、存储作业、应用状态等多方面信息，规范要求由另一个模块（通常是 BswM，也可以是 SW-C）先选好睡眠目标，再调用 <code>EcuM_GoDownHaltPoll</code>（EcuM SWS 第 58 页）。</p></details>
+<details><summary>2. <code>Mcu_SetMode</code> 是同步函数，进入 DeepSleep 时它什么时候返回？</summary><p>唤醒以后才返回（SWS_Mcu_00147）。从调用者看，进入和醒来是同一次调用的开始和结束。</p></details>
+<details><summary>3. 唤醒源没有配置验证超时，会发生什么？</summary><p><code>EcuM_SetWakeupEvent</code> 同时意味着 <code>EcuM_ValidateWakeupEvent</code>，事件立即被视为已验证（SWS_EcuM_02566）。适合本地唤醒、定时唤醒这类不会被干扰误触发的源。</p></details>
+<details><summary>4. 为什么本篇建议把 CYT2BL 的 Hibernate 放在 OFF 目标而不是 SLEEP 目标？</summary><p>Hibernate 醒来即复位，<code>Mcu_SetMode</code> 不会返回，与 SLEEP 流程“返回后执行 WakeupRestart”的假设冲突。放在 OFF 路径（<code>EcuM_AL_SwitchOff</code>），醒来按 STARTUP 处理，再根据复位原因和 TOKEN 识别 Hibernate 唤醒，更符合规范的结构。</p></details>
+<details><summary>5. 课堂板上，为什么“总线报文来了 50 ms 内恢复”只能用 DeepSleep 方案？</summary><p>DeepSleep 下 CAN 控制器不工作，但 SBC 能检测总线唤醒并拉低 SBC_INT_N（P2.1），P2.1 的 GPIO 中断可以唤醒 DeepSleep。Hibernate 下 P2.1 不能唤醒，64-LQFP 上唯一的唤醒脚 P23.7 又被用作调试口；SBC 断电方案要完整启动，响应时间更长。</p></details>
+<details><summary>6. 睡眠中 WdgM 被反初始化了，看门狗由谁管？</summary><p>规范把它交给仍在服务的 BSW 和集成者配置（WdgM SWS §7.5.3）。在 CYT2BL 上，WDT 在低功耗模式下继续计数，要么睡前切到长超时并保证周期唤醒间隔小于它（按 ILO0 +5% 算），要么用 WDT 告警唤醒后服务再睡。</p></details>
+</div>
+
+<h2 id="sources">十六、来源与边界</h2>
+<ul class="source">
+<li>AUTOSAR CP R22-11 <a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_ECUStateManager.pdf">Specification of ECU State Manager</a>（ID 78）：阶段第 36–40 页，OffPostOS 第 55 页，SLEEP 阶段与三段流程第 56–64 页，唤醒状态与验证第 64–71 页，复位原因与外部供电控制第 71–73 页，多核睡眠第 91–99 页，唤醒源类型第 109–110 页，API 第 112–147 页，配置第 196–210 页。</li>
+<li>AUTOSAR CP R22-11 <a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_MCUDriver.pdf">Specification of MCU Driver</a>（ID 31）：<code>Mcu_SetMode</code> 第 32–33 页，<code>McuModeSettingConf</code> 第 49 页。</li>
+<li>AUTOSAR CP R22-11 <a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_BSWModeManager.pdf">Specification of BSW Mode Manager</a>（ID 313）：模式仲裁与控制第 22–34 页，EcuM / ComM 模式输入第 46–51 页，<code>BswM_RequestMode</code> 第 61 页。</li>
+<li>AUTOSAR CP R22-11 <a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_COMManager.pdf">Specification of Communication Manager</a>（ID 79）：<code>ComM_RequestComMode</code> 第 100 页，<code>ComM_EcuM_WakeUpIndication</code> 第 124 页。</li>
+<li>AUTOSAR CP R22-11 <a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_WatchdogManager.pdf">Specification of Watchdog Manager</a>（ID 80）：睡眠期间的看门狗处理第 70 页，<code>WdgM_DeInit</code> 第 85 页。</li>
+<li>CYT2BL Datasheet 002-28876 Rev.*J：功耗模式与唤醒源（§3.2.6 p15），Hibernate 唤醒脚与 64-LQFP 引脚（pp.50–51），电流与时间（Table 30 pp.143–147），ILO0 频率 SID320（p194）——均经 <a href="../chip/c14.html">c14</a>、<a href="../chip/c15.html">c15</a> 核对。</li>
+<li>TRAVEO T2G Body Entry Architecture TRM 002-19314 Rev.*J：功耗模式 §17（pp.213–225），WDT §20.3（p260–263）。</li>
+</ul>
+<p><strong>假想内容：</strong>课堂板 HB-1 是据真实原理图改写的假想板卡；唤醒源位号、验证超时、检查计时、WDT 上限、唤醒间隔、BswM 规则、三种方案的切换条件都是本站为练习构造的数值，不代表任何产品。</p>
+<p><strong>待核实：</strong>供应商 Mcu 驱动的模式实现（DeepSleep 前检查、时钟切换、是否提供 Hibernate）；单 OS 核时另一个核的睡眠同步；SBC 的睡眠模式、看门狗行为、唤醒判据与静态电流；ComM 被动唤醒的通道级配置。</p>
+
+<div class="pager"><a href="a13.html">← 诊断、错误与运行监测</a><a class="nx" href="a15.html">硬件相关扩展与测试 →</a></div></main></div></body></html>

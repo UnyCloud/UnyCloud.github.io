@@ -1,0 +1,399 @@
+<!doctype html><html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="三者怎样配合又有什么区别？"><title>s03 芯片 Memory Map、链接布局和 AUTOSAR MemMap | TRAVEO T2G 学习手册</title><link rel="stylesheet" href="../manual/manual.css"><link rel="stylesheet" href="../chip/deep.css"><link rel="stylesheet" href="../shared/v3-stage.css"><link rel="stylesheet" href="memory-lab.css"><script src="../shared/v3-stage.js" defer></script><script src="min-v3.js" defer></script><script src="memory-lab.js" defer></script><link rel="stylesheet" href="../shared/nav.css"><script src="../shared/nav.js" defer></script></head><body style="--acc:#3ddbd9"><input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录"><header id="topbar"><div class="brand"><span class="dot"></span>TRAVEO T2G 学习手册</div><div class="spacer"></div><label for="navChk" class="nav-btn" aria-label="展开目录">☰ 目录</label><a class="home hide-sm" href="index.html">☰ 最小系统目录</a><a class="home" href="../index.html">⌂ 总目录</a></header><label for="navChk" class="nav-mask" aria-hidden="true"></label><div class="shell"><aside id="sidebar" aria-label="最小系统专题 · 7 章"><div class="vol-h">最小系统专题 · 7 章</div><ol><li><a href="index.html"><span class="no">⌂</span><span>本卷目录</span></a></li><li><a href="s00.html"><span class="no">00</span><span>最小系统边界与依赖</span></a></li><li><a href="s01.html"><span class="no">01</span><span>上电、复位和启动链</span></a></li><li><a href="s02.html"><span class="no">02</span><span>时钟树全链路</span></a></li><li><a href="s03.html" class="active" aria-current="page"><span class="no">03</span><span>内存映射与 MemMap</span></a></li><li><a href="s04.html"><span class="no">04</span><span>中断与异常</span></a></li><li><a href="s05.html"><span class="no">05</span><span>最小 AUTOSAR 初始化</span></a></li><li><a href="s06.html"><span class="no">06</span><span>启动与休眠唤醒全过程</span></a></li></ol><div class="vol-nav"><a href="../index.html">全书总目录</a></div></aside><main class="doc">
+<div class="doc-kicker">最小子系统 · 03 | 芯片地址、链接与 AUTOSAR MemMap</div>
+<h1>内存从哪里来，又怎样初始化？<br><em>芯片地址图、链接布局与 MemMap 三张地图</em></h1>
+<p class="lede">一个 C 变量不会凭空出现在 RAM 里：芯片给出可访问的地址，MemMap 给软件对象分类，编译器和链接器决定位置，启动代码再按复位类型准备内存。本篇把这四步串成最小系统必须走通的一条链，并用课堂板 HB-1 说明“哪些地址能放什么、哪种复位之后什么还在”。芯片地址细节见 <a href="../chip/c03.html">c03 内存和地址空间</a>，MemMap 标准细节见 <a href="../autosar/a08.html">a08 内存分段与 MemMap</a>。</p>
+<div class="notice"><strong>证据范围：</strong>地址、容量、复位与保持规则来自英飞凌公开手册，标为 <span class="ev ds">原厂手册</span>；课堂板 HB-1 是据一份真实原理图改写的假想板卡，标为 <span class="ev board">假想板卡</span>；链接片段、变量名和数值是另行构造的教学示意，标为 <span class="ev hyp">假想示例</span>，不对应任何产品的链接布局；还没查到依据的地方标为 <span class="ev todo">待核实</span>。</div>
+
+<nav class="toc-box" aria-label="本章目录"><strong>本章目录</strong><ol>
+<li><a href="#v3-s03-microscope">🔬 00 V3 显微镜：三张地图与冷启 ECC 先写后读剧场</a></li>
+<li><a href="#problem">本篇解决什么问题</a></li>
+<li><a href="#concept">一句话概念与资料</a></li>
+<li><a href="#layers">三张地图：硬件、链接、MemMap</a></li>
+<li><a href="#map">CYT2BL 地址图与硬约束</a></li>
+<li><a href="#retain">复位类型与 SRAM 保持</a></li>
+<li><a href="#sections">变量怎样进入 Flash 和 SRAM</a></li>
+<li><a href="#startup">启动代码做什么</a></li>
+<li><a href="#ecc">SRAM 与 ECC：先写后读</a></li>
+<li><a href="#memmap">AUTOSAR MemMap 是什么</a></li>
+<li><a href="#linker">链接器与 map 文件</a></li>
+<li><a href="#hb1">课堂板 HB-1 实例</a></li>
+<li><a href="#calc">算例：边界、重叠与复位判定</a></li>
+<li><a href="#debug">排障：症状 → 证据 → 下一步</a></li>
+<li><a href="#quiz">自测</a></li>
+<li><a href="#refs">来源与边界</a></li>
+</ol></nav>
+
+<h2 id="v3-s03-microscope">零、内存显微镜：MemMap、链接、物理地址与冷启 ECC 先写后读剧场</h2>
+<div class="v3-hero-badges">
+  <span class="v3-pill">🔬 四重通关管线显微镜 SVG</span>
+  <span class="v3-pill">⚡ SPI NOR 无地址 / XRES 失忆 / 冷启 ECC 炸弹剧本</span>
+  <span class="v3-pill">📐 深色 PlantUML 管线图 (180%放大)</span>
+  <span class="v3-pill warn">🛡 启动与链接逐行审计器</span>
+</div>
+
+<div id="s03-memmap-microscope" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ① · 一个 C 变量的四重通关与冷启 ECC 显微镜</h3>
+    <span class="ev ds">Datasheet 图2 · TRM §10 / 表19-1</span>
+  </div>
+  <div class="v3-controls">
+    <label for="s03-sc" style="color:#9cb8d4;font-size:.88rem">内存剧本：</label>
+    <select id="s03-sc">
+      <option value="ok">✅ 正常通关：MemMap 贴标签 → 链接避前 2KB → 64 位先写清零建 ECC → 搬 .data</option>
+      <option value="spi_ptr">💥 翻车 1：想用 const 指针直读板上 SPI4 外部 NOR → 根本不在 CPU 地址空间！</option>
+      <option value="xres_lost">💥 翻车 2：软件复位保留变量完好，SBC 拉 XRES 变乱码 → 高压复位不保 SRAM！</option>
+      <option value="ecc_cold">💥 翻车 3：冷上电清 .bss 前先读 SRAM 状态字 → 随机数据+ECC 瞬间炸 Fault！</option>
+    </select>
+    <button type="button" id="s03-auto" class="v3-btn primary">▶ 自动慢放四级地图</button>
+    <button type="button" id="s03-next" class="v3-btn">下一关 →</button>
+    <button type="button" id="s03-reset" class="v3-btn">重置</button>
+  </div>
+  <div class="v3-svg-stage" aria-label="MemMap 到链接脚本到物理地址与冷启 ECC 动画">
+    <svg viewBox="0 -6 680 178" width="680" height="178" role="img" aria-label="MemMap 分类、链接脚本、物理地址图与冷启64位先写后读动画">
+      <defs><marker id="s03m-cy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#3DDBD9"/></marker></defs>
+      <path id="w-s3-1" d="M 156 84 L 190 84" fill="none" stroke="#60A5FA" stroke-width="3" class="v3-wire idle" marker-end="url(#s03m-cy)"/>
+      <path id="w-s3-2" d="M 330 84 L 364 84" fill="none" stroke="#A78BFA" stroke-width="3" class="v3-wire idle" marker-end="url(#s03m-cy)"/>
+      <path id="w-s3-3" d="M 502 84 L 536 84" fill="none" stroke="#34D399" stroke-width="3" class="v3-wire idle" marker-end="url(#s03m-cy)"/>
+
+      <rect x="14"  y="38" width="142" height="90" rx="9" fill="#13253A" stroke="#60A5FA" stroke-width="1.6"/>
+      <text x="85"  y="66" text-anchor="middle" font-size="12.5" font-weight="700" fill="#93C5FD">① MemMap 宏</text>
+      <text x="85"  y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">START/STOP_SEC</text>
+      <text x="85"  y="108" text-anchor="middle" font-size="10" fill="#8FE3C5">按策略贴标签</text>
+
+      <rect x="192" y="38" width="138" height="90" rx="9" fill="#1E1736" stroke="#A78BFA" stroke-width="1.6"/>
+      <text x="261" y="66" text-anchor="middle" font-size="12.5" font-weight="700" fill="#C4B5FD">② 链接 + .map</text>
+      <text x="261" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">LMA + VMA</text>
+      <text x="261" y="108" text-anchor="middle" font-size="10" fill="#FF9F9F">避开前 2KB!</text>
+
+      <rect x="366" y="38" width="136" height="90" rx="9" fill="#251E15" stroke="#F2C18B" stroke-width="1.6"/>
+      <text x="434" y="66" text-anchor="middle" font-size="12.5" font-weight="700" fill="#F2C18B">③ 芯片地址图</text>
+      <text x="434" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">0x0800_0800+</text>
+      <text x="434" y="108" text-anchor="middle" font-size="10" fill="#E3D0B8">SPI 无总线映射</text>
+
+      <g id="b-s3-ram"><rect x="538" y="38" width="128" height="90" rx="9" fill="#132F26" stroke="#34D399" stroke-width="1.6"/>
+        <text x="602" y="66" text-anchor="middle" font-size="12.5" font-weight="700" fill="#6EE7B7">④ 启动建 ECC</text>
+        <text x="602" y="88" text-anchor="middle" font-size="11" fill="#EDF6FF">64位先写后读</text>
+        <text x="602" y="108" text-anchor="middle" font-size="10" fill="#8FE3C5">查 RES_CAUSE</text></g>
+
+      <g id="s03-orb" class="v3-orb" style="opacity:0">
+        <rect x="-50" y="-13" width="100" height="26" rx="13" fill="#156B70" stroke="#8FE3C5" stroke-width="2"/>
+        <text id="s03-orb-txt" x="0" y="4" text-anchor="middle" font-size="10.5" font-weight="700" font-family="Consolas,monospace" fill="#FFFFFF">待命</text>
+      </g>
+    </svg>
+    <small id="s03-svg-cap" class="v3-svg-caption">待命</small>
+  </div>
+  <div class="v3-telemetry">
+    <div class="v3-metric" id="s03-m-map"><small>当前关卡</small><strong>—</strong></div>
+    <div class="v3-metric" id="s03-m-addr"><small>地址与映射</small><strong>—</strong></div>
+    <div class="v3-metric" id="s03-m-ecc"><small>ECC / 复位保持</small><strong>—</strong></div>
+    <div class="v3-metric" id="s03-m-ver"><small>结论</small><strong>—</strong></div>
+  </div>
+  <div id="s03-verdict" class="v3-verdict"></div>
+</div>
+
+<div id="s03-audit" class="v3-lab-box lab">
+  <div class="v3-lab-hd">
+    <h3>🔬 实验 ② · 链接脚本与冷启 ECC 初始化逐行审计器</h3>
+    <div class="v3-chip-row" style="margin:0">
+      <button type="button" class="v3-chip danger active" data-audit-mode="broken">❌ 问题原稿（3 大内存坑）</button>
+      <button type="button" class="v3-chip" data-audit-mode="fixed">✅ 安全合规版</button>
+    </div>
+  </div>
+  <div data-audit-list class="v3-audit-list"></div>
+  <div data-audit-detail class="v3-verdict"></div>
+</div>
+
+<div class="v3-diagram-grid">
+  <article class="v3-diagram-card">
+    <header><strong>PlantUML 管线图 · 一个 C 变量的四重通关</strong><small>点击 180% 高清放大</small></header>
+    <button type="button" class="v3-diagram-preview" data-v3-zoom-src="diagrams/s03-three-maps-flow.svg" data-v3-zoom-title="MemMap 到链接脚本到物理地址与冷启 ECC 初始化四级管线图">
+      <img src="diagrams/s03-three-maps-flow.svg" width="940" height="310" alt="MemMap 到链接脚本到物理地址与冷启 ECC 初始化四级管线图">
+      <span class="v3-zoom-hint">🔍 点击 180% 放大预览</span>
+    </button>
+    <div class="v3-diagram-foot">一图彻底理顺 MemMap、链接脚本、硬件地址图与启动清零的分工。<a href="diagrams/s03-three-maps-flow.puml">下载 .puml 源码</a></div>
+  </article>
+</div>
+
+<h2 id="problem">一、本篇解决什么问题</h2>
+<p>课堂板 HB-1 <span class="ev board">假想板卡</span> 的软件团队在 bring-up 时提出了三个看似无关的问题：</p>
+<ol>
+<li>标定表很大，想放进板上 SPI4 总线挂的外部 NOR Flash，再在代码里写一个 <code>const</code> 指针直接读——为什么链接器找不到这块地址？</li>
+<li>想在 SRAM 里记一个“上次复位前在做什么”的变量，软件复位后读得到，SBC 拉复位之后却是一堆乱值——启动代码明明没清它。</li>
+<li>早期启动代码在清零 .bss 之前，先读了一个状态字判断“是不是冷启动”，结果冷上电时偶尔直接进故障处理。</li>
+</ol>
+<p>三个问题分别落在链条的三个环节：第一个是<strong>芯片地址图</strong>（外部 NOR 根本不在 CPU 的地址空间里）；第二个是<strong>复位与保持规则</strong>（SBC 驱动的 XRES 属于高压类复位，SRAM 不保持）；第三个是<strong>启动代码与 ECC</strong>（上电时 SRAM 和 ECC 校验码都是随机的，先读后写会触发 ECC 错误）。读完本篇，你应该能把任何一个变量从源码一路追到它的物理地址和初始化时刻，并说出在哪种复位之后它的值可信。</p>
+
+<h2 id="concept">二、一句话概念与资料</h2>
+<p><strong>一句话：</strong>芯片地址图回答“哪里有存储、有什么限制”，链接布局回答“这次构建把哪个对象放在哪里”，MemMap 回答“源码里这个对象属于哪一类”，启动代码回答“复位之后谁、在什么时候把它变成正确的初值”。四者各管一段，任何一段出错，其他三段都不能自动纠正。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>资源</th><th>通常做什么</th><th>不能直接推断</th></tr></thead><tbody>
+<tr><td>ROM</td><td>原厂启动与系统调用例程</td><td>不是应用可擦写的空间</td></tr>
+<tr><td>Code Flash</td><td>代码、常量、初始化数据的镜像</td><td>有地址不等于可以随意擦写</td></tr>
+<tr><td>Work Flash</td><td>非易失数据，通常由存储栈管理</td><td>不是 RAM；擦除态读取可能触发 ECC</td></tr>
+<tr><td>SRAM</td><td>运行时数据、栈、共享缓冲</td><td>复位后是否有效取决于复位类型、写缓冲和原厂固件</td></tr>
+<tr><td>外设寄存器</td><td>按地址访问的控制与状态</td><td>访问宽度、权限和读写副作用与普通内存不同</td></tr>
+</tbody></table></div>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>资料</th><th>版本</th><th>本篇使用的位置</th></tr></thead><tbody>
+<tr><td>CYT2BL Datasheet（D1）</td><td>002-28876 Rev. *J</td><td>表 1 存储容量（第 8 页）；图 1 框图；图 2 地址图与注释（第 21 页）；表 6–11 Flash 映射（第 22 页）</td></tr>
+<tr><td>Body Entry 架构 TRM（D3）</td><td>002-19314 Rev. *J</td><td>§10 SRAM 控制器、写缓冲、ECC、保持（第 157–163 页）；表 19-1 复位原因分布（第 254 页）及第 255 页注释</td></tr>
+<tr><td>AUTOSAR CP R22-11 SWS Memory Mapping</td><td>R22-11</td><td>关键字语法（第 25–30 页）；表 7.1 初始化策略（第 27–28 页）；SWS_MemMap_00003 五步包裹（第 39 页）；头文件规则（第 41–48 页）</td></tr>
+<tr><td>AUTOSAR CP R22-11 SWS MCU Driver</td><td>R22-11</td><td><code>Mcu_InitRamSection</code>（第 26 页）</td></tr>
+</tbody></table></div>
+
+<h2 id="layers">三、三张地图：硬件、链接、MemMap</h2>
+<figure class="manual-figure"><div class="figure-scroll" tabindex="0" role="region" aria-label="可横向滚动的内存映射关系图"><img class="wide-diagram" src="diagrams/memory-mapping-chain.svg" alt="源码和 MemMap 标记交给编译器形成输入段；链接器分配段；芯片地址和权限提供约束。可写变量的初值可能从镜像复制到 SRAM"></div><figcaption>图 1 · 三层地图与启动初始化的教学关系图；箭头只说明一种常见过程。<a href="diagrams/memory-mapping-chain.svg">打开原图</a><a href="diagrams/memory-mapping-chain.drawio">draw.io 源文件</a></figcaption></figure>
+<p>把图 1 从左往右读。第一步，源码声明变量，用一对 MemMap 标记把它包起来；第二步，映射头文件把标记翻译成编译器的段指令，对象进入某个输入段；第三步，链接器按规则把输入段合并成输出段并分配地址，需要初值的还要在镜像里留一份装载内容；第四步，这个地址必须在该器件、该核、当前权限和电源模式下真实可用；最后，启动代码按工具链生成的复制表和清零表处理它。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>层次</th><th>它回答什么</th><th>证据在哪里</th><th>常见误解</th></tr></thead><tbody>
+<tr><td>芯片地址图</td><td>哪些地址对应哪种存储或外设、有什么保留区和保持规则</td><td>D1 图 2、表 6–11；D3 §10、表 19-1</td><td>有地址就能随便写；外部器件也能映射进来</td></tr>
+<tr><td>链接布局</td><td>输入段怎样组成输出段，运行地址和装载地址在哪里</td><td>链接脚本、map 文件、镜像</td><td>MEMORY 里写了的区域就一定存在</td></tr>
+<tr><td>AUTOSAR MemMap</td><td>按模块、类别、初始化策略、对齐给对象分类</td><td>生成的映射头文件、预处理结果</td><td>一个宏能“创建”一块 RAM</td></tr>
+<tr><td>启动代码</td><td>复位后何时复制、清零、按复位原因保留</td><td>启动源码、复制/清零表、RES_CAUSE</td><td>清零整片 SRAM 就万事大吉</td></tr>
+</tbody></table></div>
+<p>看到源码里有 <code>START_SEC</code>，只能说明写了一个标记；它是否被展开成正确的段指令，要查预处理结果。map 里看到了符号地址，只能说明一次链接的结果；镜像是否装进设备、启动时是否被复制、该区域 ECC 是否有效，还需要别的证据。</p>
+
+<h2 id="map">四、CYT2BL 地址图与硬约束 <span class="ev ds">原厂手册</span></h2>
+<p>D1 表 1（第 8 页）的存储容量对所有封装相同：64-LQFP 少的是引脚和外设实例，不是存储。下面按 D1 图 2（第 21 页）与表 6–11（第 22 页）整理最小系统需要关心的区域：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>区域</th><th>地址与容量</th><th>硬约束</th><th>最小系统用途</th></tr></thead><tbody>
+<tr><td>ROM</td><td>0x0000_0000 起，32 KB</td><td>原厂代码</td><td>复位后 CM0+ 首先执行这里</td></tr>
+<tr><td>SRAM0</td><td>0x0800_0000–0x0803_FFFF，256 KB</td><td>前 2 KB 保留，用户段从 0x0800_0800 起；首个 32 KB 块在 Active 到 DeepSleep 各模式下必须保持上电或保持</td><td>栈、.data、.bss、需要跨低压类复位保持的少量数据</td></tr>
+<tr><td>SRAM1</td><td>0x0804_0000–0x0807_FFFF，256 KB</td><td>DeepSleep 下可整体保持或整体关闭</td><td>大缓冲；若睡眠时关掉，醒来内容全部失效</td></tr>
+<tr><td>SRAM 最后 6 KB</td><td>按 512 KB 推算为 0x0807_E800–0x0807_FFFF</td><td>原厂引导固件会使用，跨复位不保证保持（D3 第 255 页）</td><td>可放普通变量或栈，不放保持数据</td></tr>
+<tr><td>Code Flash（单 bank）</td><td>0x1000_0000 起，4160 KB；126 × 32 KB + 16 × 8 KB</td><td>双 bank 映射 A/B 下两半地址不同</td><td>开头是 CM0+ 镜像（Flash 引导从这里找向量表），其后 CM4 镜像</td></tr>
+<tr><td>Work Flash（单 bank）</td><td>0x1400_0000 起，128 KB；48 × 2 KB + 256 × 128 B</td><td>擦除态读取可能触发 ECC</td><td>由 Fls/Fee 管理，不作普通链接区域</td></tr>
+<tr><td>外设</td><td>0x4000_0000 起</td><td>有地址空洞；宽度与权限查 D2</td><td>寄存器访问，不是内存</td></tr>
+</tbody></table></div>
+<p>另外两条“不在表里”的事实同样重要。第一，<strong>CYT2BL 没有 SMIF 存储映射接口</strong>（D1 图 1 框图中没有），外部 SPI 存储器只能作为 SCB 外设经命令访问；家族手册 D3 第 39 页列出的 SMIF 地址窗口属于其他型号。第二，Flash 映射模式（单 bank、双 bank A/B）改变的是地址对应关系，链接地址必须用运行时实际生效的映射，详见 <a href="../chip/c03.html#hb1">c03 第 05 节</a>和 <a href="../chip/c16.html">c16</a>。</p>
+
+<h2 id="retain">五、复位类型与 SRAM 保持 <span class="ev ds">原厂手册</span></h2>
+<p>“暖复位后 RAM 还在”是软件常有的直觉，但 CYT2BL 把复位分成高压类（HV，监测 VDDD 域）和低压类（LV，监测 VCCD 域）两组，D3 表 19-1（第 254 页）明确给出了每种复位后 SRAM 是否保持：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>类别</th><th>复位原因</th><th>SRAM 保持</th><th>复位到 Active 的路径</th></tr></thead><tbody>
+<tr><td>HV</td><td>POR 上电、XRES_L 外部复位脚、BOD 欠压、OVD 过压、OCD 过流、Hibernate 唤醒、基本 WDT</td><td><strong>否</strong></td><td>Long：经过 OFF 状态（XRES 还要经过 XRES 状态）</td></tr>
+<tr><td>LV</td><td>MCWDT、AIRCR.SYSRESETREQ 软件复位、CDBGRSTREQ 调试复位、FAULT 故障复位</td><td>是，前提是 RAM 有序关闭（注 i）</td><td>Short：直接 RESET → ACTIVE</td></tr>
+<tr><td>LV</td><td>CSV HF 时钟监控复位</td><td>是，前提是有序关闭且不是 CSV_HF0 触发（注 k）</td><td>Short</td></tr>
+<tr><td>LV</td><td>CSV REF</td><td>否</td><td>Short</td></tr>
+</tbody></table></div>
+<p>“有序关闭”指 SRAM 写缓冲已经排空（D3 §10.4，第 162 页）。只有 8 位或 16 位的部分写会进写缓冲（§10.2），所以要跨复位保持的变量最好一律用 32 位写更新；在主动触发软件复位之前，确认写缓冲为空，否则最后一次字节写可能丢失。表 19-1 还说明了 RES_CAUSE 的清除规则：POR 清掉其他所有原因位；其他 HV 类复位清掉 LV 原因位、保留其他 HV 位；LV 类复位不清任何其他位——这决定了启动代码读 RES_CAUSE 时能看到什么（复位原因的完整位表见 <a href="../autosar/a02.html#reset">a02</a> 与 <a href="../chip/c15.html">c15</a>）。</p>
+<p>把它和 AUTOSAR 的 <code>POWER_ON_CLEARED</code> 策略放在一起：规范的语义是“冷上电或欠压复位时清零，普通热复位（软件、看门狗、外部复位）不覆盖”。在 CYT2BL 上，“外部复位”和“基本 WDT 复位”属于 HV 类，SRAM 本身就不保持——启动代码即使不清这个段，读到的也是不可信的值。<strong>软件策略只能决定“清不清”，决定不了“硬件留没留”。</strong></p>
+<figure class="manual-figure"><div class="figure-scroll" tabindex="0" role="region" aria-label="可横向滚动的保留候选值检查流程"><img class="flow-diagram" src="diagrams/memory-retention.svg" alt="按目标方案准备运行环境、复制初始化段并清零规定段；如果使用保留候选值，先检查复位、供电、ECC、覆盖和完整性，条件不满足时按安全策略处理"></div><figcaption>图 2 · 保留候选值的检查流程；HV 类复位直接走“不可信”分支。<a href="diagrams/memory-retention.svg">打开原图</a><a href="diagrams/memory-retention.puml">PlantUML 源文件</a></figcaption></figure>
+
+<h2 id="sections">六、变量怎样进入 Flash 和 SRAM</h2>
+<p>编译器把每个源文件编成目标文件，里面有代码、常量和变量等输入段；链接器把输入段归入输出段并分配地址。<code>.text</code>、<code>.rodata</code>、<code>.data</code>、<code>.bss</code> 是常见习惯名，不是所有工具链都必须这样叫。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>内容</th><th>典型位置</th><th>启动时要确认</th></tr></thead><tbody>
+<tr><td>代码与常量</td><td>Code Flash，就地执行</td><td>地址、执行权限、该核可见</td></tr>
+<tr><td>有初值的可写变量</td><td>运行地址在 SRAM，初值镜像在 Flash</td><td>复制源、目标、长度、时机</td></tr>
+<tr><td>无初值的静态变量</td><td>SRAM 中的清零段</td><td>清零范围不越界，不覆盖别的核</td></tr>
+<tr><td>跨复位保持的变量</td><td>SRAM0 首个 32 KB 块内的单独段</td><td>只在冷上电时清零；判断依据来自 RES_CAUSE</td></tr>
+<tr><td>栈</td><td>每核各一块 SRAM</td><td>位置、大小、对齐、不重叠；最早的压栈也会触发 ECC 读写</td></tr>
+<tr><td>向量表</td><td>CM0+ 在镜像开头；CM4 的基址须 1024 B 对齐</td><td>对齐、核释放顺序，见 <a href="../chip/c02.html">c02</a>、<a href="../chip/c04.html#vector">c04</a></td></tr>
+</tbody></table></div>
+<p><strong>装载地址与运行地址。</strong>以一个初值为 7 的假想变量为例：镜像里保存 7 的位置在 Flash，是装载地址；CPU 运行时读写它的位置在 SRAM，是运行地址。两者不同，启动代码就必须在第一次使用之前完成复制。有的工具链称为 LMA/VMA，有的用复制表，机制不同但道理一样。C 语言规定静态存储期且没有显式初值的对象在程序开始前为零，这正是清零段存在的原因；局部自动变量则没有这个保证。</p>
+
+<h2 id="startup">七、启动代码做什么</h2>
+<p>下面是 CM4 启动代码的典型依赖顺序，CM0+ 类似但还要负责释放 CM4。完整的“谁在执行、PC 在哪”的逐步动画见 <a href="s06.html#boot">s06 第四节</a>，这里只看内存相关的动作：</p>
+<pre><code>/* 概念顺序示意（不可直接执行） */
+复位入口：SP 已由硬件从向量表第 0 个字装载
+① 读 RES_CAUSE（外设寄存器，不碰 SRAM）→ 判断冷上电 / HV 复位 / LV 复位
+② 若是冷上电或 HV 复位：用 32 位写初始化本核要用的 SRAM（建立 ECC）
+   —— 不碰另一核的区域，不碰原厂保留的前 2 KB
+③ 复制 .data：Flash 镜像 → SRAM 运行地址
+④ 清零 .bss
+⑤ 保持段：冷上电或 HV 复位 → 清零；LV 复位 → 保留，交给应用做版本与校验检查
+⑥ 调用 SystemInit / main → 后续 EcuM_Init</code></pre>
+<p>步骤 ① 必须放在最前面，而且判断依据只能来自 RES_CAUSE 这类硬件寄存器，不能来自 SRAM 里的“魔术字”——这正是第一节问题 3 的根因。步骤 ② 之前连栈都不应该用；若启动代码是 C 写的，第一次函数调用就会压栈，所以这一段通常用汇编或确保栈所在区已被原厂固件或更早的代码初始化 <span class="ev todo">待核实</span>（原厂引导对 SRAM 做了哪些初始化，以目标版本启动说明为准）。</p>
+<h3>7.1 两个核，谁初始化哪块</h3>
+<p>CYT2BL 的 CM0+ 先运行，CM4 由 CM0+ 释放（见 <a href="../chip/c02.html">c02</a>）。两个核共用同一片 SRAM，各自的启动代码只应该处理自己“拥有”的区域，否则后启动的核会清掉先启动的核已经在用的数据。一种清晰的分工是：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>区域</th><th>所有者</th><th>由谁初始化</th><th>注意</th></tr></thead><tbody>
+<tr><td>CM0+ 的栈、.data、.bss</td><td>CM0+</td><td>CM0+ 启动代码</td><td>在释放 CM4 之前完成</td></tr>
+<tr><td>CM4 的栈、.data、.bss</td><td>CM4</td><td>CM4 启动代码</td><td>CM0+ 不要“顺手”清它</td></tr>
+<tr><td>核间共享区</td><td>约定的一方</td><td>只由一方初始化，另一方等待同步标志</td><td>同步标志本身要放在已初始化的区域，见 <a href="../autosar/a09.html">a09</a></td></tr>
+<tr><td>保持段</td><td>约定的一方</td><td>按复位类别处理</td><td>两核对复位原因的判断要一致</td></tr>
+</tbody></table></div>
+<h3>7.2 算例：启动初始化要花多久 <span class="ev hyp">假想示例</span></h3>
+<p>启动代码运行在原厂引导交接的时钟上（见 <a href="s02.html#timeline">s02 第三节</a>），这个频率直接决定启动阶段的耗时。设 CM4 要初始化 64 KB SRAM、复制 8 KB .data、清零 48 KB .bss，用 32 位访问，循环每个字平均 3 个时钟周期（假设值，实际取决于指令与等待周期）：</p>
+<div class="calc">SRAM 初始化 64 KB = 16 384 字 → 16 384 × 3 = 49 152 周期
+复制 .data 8 KB    =  2 048 字 →  2 048 × 3 ×2（读+写）= 12 288 周期
+清零 .bss 48 KB   = 12 288 字 → 12 288 × 3 = 36 864 周期
+合计约 98 304 周期
+交接时钟 8 MHz  → 约 12.3 ms
+交接时钟 50 MHz → 约 2.0 ms</div>
+<p>12 ms 本身不长，但它发生在任何驱动初始化之前。若外部 SBC 的看门狗在上电后有一个初始超时窗口，启动代码、Mcu 初始化和第一次喂狗加起来不能超过它 <span class="ev todo">待核实</span>（SBC 的初始超时以器件手册为准）。这也是为什么启动代码只初始化真正需要的区域，而不是整片 512 KB——仅“整片建立 ECC”一项，按同样的假设就要 131 072 × 3 ÷ 8 MHz ≈ 49 ms。</p>
+<section class="memory-lab" id="memory-lab" aria-labelledby="memory-lab-title">
+<h3 id="memory-lab-title">动手演示：同一个变量在不同复位之后</h3>
+<p>选择复位原因，逐步点击“下一步”或开启自动播放。模型里 Flash 镜像的初值是 7，保持段和“最后 6 KB”中的变量复位前都是 42。规则依据 D3 表 19-1 与第 255 页；它不读取硬件，数值是 <span class="ev hyp">假想示例</span>。</p>
+<div class="memory-controls"><label for="memory-mode">复位原因：
+<select id="memory-mode">
+<option value="por">POR 冷上电（HV）</option>
+<option value="xres">XRES 外部复位，例如 SBC 拉低（HV）</option>
+<option value="wdt">基本 WDT（HV）</option>
+<option value="soft">软件复位 SYSRESETREQ，写缓冲已排空（LV）</option>
+<option value="softwb">软件复位，最后一次字节写仍在写缓冲（LV）</option>
+<option value="mcwdt">MCWDT（LV，有序关闭）</option>
+</select></label></div>
+<div class="memory-controls"><button id="memory-next" type="button">下一步</button><button id="memory-play" type="button" aria-pressed="false">自动播放</button><button id="memory-restart" type="button">重新开始</button></div>
+<ol class="memory-steps" aria-label="模拟启动阶段"><li class="memory-step" data-memory-step="0">① 复位</li><li class="memory-step" id="memory-ecc-node" data-memory-step="1">② 读 RES_CAUSE、准备 SRAM</li><li class="memory-step" data-memory-step="2">③ 复制 .data</li><li class="memory-step" data-memory-step="3">④ 清零 .bss 与保持段判定</li><li class="memory-step" data-memory-step="4">⑤ 进入 main</li></ol>
+<div class="memory-regions">
+<div class="memory-region"><strong>Flash 镜像中的初值</strong><output>7（假想）</output><small>只读，任何复位后都在。</small></div>
+<div class="memory-region"><strong>SRAM：.data 变量</strong><output id="memory-data">待初始化</output><small>第 ③ 步从镜像复制。</small></div>
+<div class="memory-region"><strong>SRAM：.bss 变量</strong><output id="memory-bss">待初始化</output><small>第 ④ 步清零。</small></div>
+<div class="memory-region"><strong>SRAM0 首 32 KB 内的保持段</strong><output id="memory-retained">待判断</output><small>是否保留由复位类别决定。</small></div>
+<div class="memory-region"><strong>SRAM 最后 6 KB 中的变量</strong><output id="memory-last6">待判断</output><small>原厂引导可能改写。</small></div>
+</div>
+<p class="memory-status" id="memory-status" role="status" aria-live="polite" data-step="0">复位后：还没有读复位原因，SRAM 中任何值都不可信。</p>
+<p class="memory-caption">自动播放默认关闭；系统启用“减少动态效果”时取消过渡。模型不演示具体访问宽度和多核分工。</p>
+<noscript><p class="notice">浏览器未启用 JavaScript。纸面结论：POR、XRES、基本 WDT 属于 HV 类，保持段内容不可信，启动代码应清零；软件复位与 MCWDT 属于 LV 类，写缓冲已排空时保持段保留 42，作为待校验候选；写缓冲未排空时最后一次字节写可能丢失；最后 6 KB 中的变量任何复位后都不保证保留。</p></noscript>
+</section>
+
+<h3>7.3 DeepSleep 唤醒不走启动代码</h3>
+<p>从 DeepSleep 醒来不是复位：CPU 从 WFI 的下一条指令继续执行，启动代码不会再跑，.data 不会被重新复制，.bss 也不会被清零（见 <a href="s06.html#wake">s06 第八节</a>）。所以“睡前改过的变量醒来后仍是新值”是正确行为。要注意的只有被关掉的存储：SRAM0 首个 32 KB 块必须保持；SRAM1 可以整体关闭以省电，关掉后其中的内容在醒来时全部失效，软件必须把它当作“需要重建”的缓冲，而不是有初值的变量。Hibernate 唤醒则相当于一次 HV 复位，第七节的全部步骤重新执行。</p>
+
+<h2 id="ecc">八、SRAM 与 ECC：先写后读</h2>
+<p>D3 §10.3（第 159–161 页）说明：上电时 SRAM 内容和 ECC 校验码都未定义；为避免意外的 ECC 错误，应在读取或部分宽度写入之前，先用 32 位写初始化。部分宽度写（8/16 位）在硬件内部是“读出整字 → 合并 → 写回”，读出那一步同样会检查 ECC。由此得到三条规则：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>容易出错的操作</th><th>为什么有风险</th><th>正确做法</th></tr></thead><tbody>
+<tr><td>冷上电后先读一个状态字判断启动类型</td><td>该字的 ECC 未建立，读即触发错误</td><td>用 RES_CAUSE 判断，SRAM 先写后读</td></tr>
+<tr><td>为了建立 ECC 清零整片 SRAM</td><td>覆盖另一核的栈、共享区、需要保持的数据</td><td>每核只初始化自己拥有的区域；保持段按复位类别处理</td></tr>
+<tr><td>冷上电后对未初始化的字做字节写</td><td>部分写会先读出整字</td><td>先 32 位初始化，再做字节写</td></tr>
+<tr><td>把 SRAM ECC 错误当作总线异常来抓</td><td>不可纠正错误经故障结构上报，CPU 可能继续用错数据</td><td>配置并处理故障结构，见 <a href="../chip/c15.html">c15</a>、<a href="../autosar/a15.html">a15</a></td></tr>
+</tbody></table></div>
+<p>本篇不提供 ECC 注入、关闭保护或修改安全相关配置的步骤。</p>
+
+<h2 id="memmap">九、AUTOSAR MemMap 是什么</h2>
+<p>MemMap 定义软件对象的内存分配关键字和集成机制：把模块的代码、常量、变量按段类型、初始化策略、对齐等属性分类。它不是运行时复制函数，也不会替你配置 SRAM 电源或生成链接地址。完整的关键字语法、13 种段类型和头文件规则见 <a href="../autosar/a08.html">a08</a>，这里只保留最小系统必须懂的三点。</p>
+<h3>9.1 START / STOP 成对包裹</h3>
+<p>SWS_MemMap_00003（第 39 页）规定每个模块按五步包裹声明与定义：定义开始符号 → 包含映射头文件 → 写对象 → 定义结束符号 → 再次包含映射头文件。</p>
+<pre><code>/* 假想示例：名称与头文件不属于任何真实系统，不可直接编译 */
+#define DEMO_START_SEC_VAR_INIT_32
+#include "Demo_MemMap.h"
+static unsigned int sample_value = 7U;
+#define DEMO_STOP_SEC_VAR_INIT_32
+#include "Demo_MemMap.h"</code></pre>
+<p>映射头文件需要被同一源文件多次包含，所以不能给它加普通头文件那种一次性包含保护；标记漏写、错配或嵌套时，规范要求的检查会让预处理报错（第 41–44 页）。</p>
+<h3>9.2 三种初始化策略</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>R22-11 策略</th><th>标准语义（表 7.1）</th><th>在 CYT2BL 上的落点</th></tr></thead><tbody>
+<tr><td><code>INIT</code></td><td>任何复位都按初值初始化</td><td>运行地址在 SRAM，镜像在 Flash，进复制表</td></tr>
+<tr><td><code>CLEARED</code></td><td>任何复位都清零</td><td>进清零表</td></tr>
+<tr><td><code>POWER_ON_CLEARED</code></td><td>只在冷上电或欠压复位时清零，热复位不覆盖</td><td>单独输出段，放 SRAM0 首个 32 KB 块内、避开最后 6 KB；只能依赖 LV 类复位保留；32 位写；用 RES_CAUSE 判断冷上电；带版本与校验</td></tr>
+</tbody></table></div>
+<p>R22-11 第 27 页注明 <code>NO_INIT</code> 与 <code>POWER_ON_INIT</code> 后缀仍可用但已弃用；第 27–28 页的注释还要求：带 ECC 的存储在电压低于阈值时校验码失效、带自检的芯片会改写部分存储，这些区域不能用于 <code>POWER_ON_CLEARED</code>。对齐后缀（8、16、32、64、PTR 等）表示对齐要求，不是物理地址。</p>
+<h3>9.3 对齐后缀为什么和 ECC、保持有关</h3>
+<p>MemMap 的对齐后缀看似只是“编译器怎么排变量”，在 CYT2BL 上却和第五、八节的硬件规则连在一起。若一个保持段用 <code>_8</code> 或 <code>_16</code> 对齐，几个小变量会挤在同一个 32 位字里，每次更新其中一个都是部分写：硬件要先读出整字、合并再写回，而且这次写会进入写缓冲。冷上电后若这个字还没被 32 位写初始化，读出那一步就会触发 ECC 错误；软件复位前若写缓冲没排空，最后一次更新可能丢失。所以需要跨复位保持的变量，建议统一用 <code>_32</code> 对齐、按 32 位整字更新，并把版本号和校验和也做成整字。这是由芯片规则推出的集成建议，不是 MemMap 规范本身的要求。</p>
+<h3>9.4 Mcu_InitRamSection 不等于启动代码</h3>
+<p>R22-11 MCU Driver 第 26 页的 <code>Mcu_InitRamSection(RamSection)</code> 按配置把一段 RAM 写成默认值，且必须在 <code>Mcu_Init</code> 之后调用。它发生在 EcuM 初始化阶段，已经晚于 C 运行环境的建立，不能替代第七节的复制、清零和 ECC 初始化。如果它的范围与栈、.data 或保持段重叠，会直接覆盖它们。</p>
+
+<h2 id="linker">十、链接器与 map 文件</h2>
+<p>链接器根据链接描述完成两件事：声明允许使用的存储区域，把输入段匹配到输出段并安排运行位置与装载内容。命令语言、边界符号和复制表的形式随工具链而变。核对的顺序是：</p>
+<ol>
+<li><strong>列器件可用范围：</strong>从 D1 图 2 与当前 bank 模式确认边界，剔除 SRAM 前 2 KB、地址空洞和不存在的区域。</li>
+<li><strong>列对象与使用者：</strong>代码、常量、.data、.bss、保持段、每核栈、向量表、DMA 缓冲、共享区，以及谁能访问。</li>
+<li><strong>确定 MemMap 分类：</strong>按所用版本把模块段映射到配置的内存段；不把示意宏名当成生成结果。</li>
+<li><strong>写链接规则：</strong>约束起止、大小、对齐、装载与运行地址；保持段单独成段。</li>
+<li><strong>配置启动初始化：</strong>复制表、清零表覆盖所有需要的段，保持段按复位原因处理，两核不重复初始化。</li>
+<li><strong>读 map 核对：</strong>每个输出段实际落在哪个区域、有没有段进入“不存在的区域”、余量多少。</li>
+</ol>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>在 map 中要找到</th><th>检查问题</th></tr></thead><tbody>
+<tr><td>存储区域及边界</td><td>输出段是否都在 D1 图 2 的真实区域内？是否触及前 2 KB 或最后 6 KB（对保持段而言）？</td></tr>
+<tr><td>输入段 → 输出段</td><td>预期的 MemMap 段是否真的被匹配？有没有落进默认段或被丢弃？</td></tr>
+<tr><td>运行地址与装载信息</td><td>需要复制的段是否有初值内容、长度和复制表条目？</td></tr>
+<tr><td>栈、向量表、共享段</td><td>目标核、对齐、大小、重叠关系是否正确？</td></tr>
+<tr><td>余量</td><td>对齐空洞、库代码、多配置是否吃掉了空间？</td></tr>
+</tbody></table></div>
+<p>map 是某次构建的静态证据，它不能证明这个镜像已经装进设备；还要把构建标识、实际镜像和调试符号可靠地对应起来。</p>
+
+<h3>10.1 一个符号怎样从 map 查到初始化动作 <span class="ev hyp">假想示例</span></h3>
+<p>以假想变量 A（初值 7，运行时可写，不要求跨复位保持）为例，按四张纸逐步核对：</p>
+<ol>
+<li><strong>需求：</strong>它是可写变量、有初值、不跨复位，所以 MemMap 分类应是 INIT 一类。</li>
+<li><strong>编译：</strong>从预处理结果或目标文件找到 A 属于哪个输入段；确认它确实在一对 START/STOP 之间，而不是只看到一个 extern 声明。</li>
+<li><strong>链接：</strong>从 map 找到该输入段被放进哪个输出段、运行地址在 SRAM 的哪里、大小是否为 4 字节；再找该输出段的装载地址与复制表条目。</li>
+<li><strong>启动：</strong>确认复制发生在首次读取 A 之前，复制前目标 SRAM 已建立 ECC，后续没有别的初始化（例如 <code>Mcu_InitRamSection</code>）再覆盖这片区域。</li>
+</ol>
+<p>A 的值不对时，按这四步逐项排除，每次只改一个环节。同时改段名、链接地址和启动代码，往往就再也分不清是哪一步出了问题。</p>
+
+<h2 id="hb1">十一、课堂板 HB-1 实例：最小系统的内存清单 <span class="ev board">假想板卡</span></h2>
+<p>HB-1 用 CYT2BL3CAS（64-LQFP），SPI4 总线的片选 1 接一颗外部 SPI NOR Flash，写保护脚接 P18.3；XRES（第 54 脚）由 SBC 的复位输出驱动。把这些原理图事实代入前面几节，得到最小系统的内存结论：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>问题</th><th>结论</th><th>依据</th></tr></thead><tbody>
+<tr><td>外部 NOR 能不能放进链接脚本</td><td>不能。它不在地址图里，只能由 SPI 驱动加外部 Flash 驱动按命令读写；标定数据要先读进 SRAM 或片内 Flash 再用</td><td>D1 图 1 没有 SMIF；c03 第 05 节</td></tr>
+<tr><td>SBC 复位后保持段还在吗</td><td>不在。SBC 拉低 XRES，记为 RESET_XRES，属于 HV 类，SRAM 不保持</td><td>D3 表 19-1</td></tr>
+<tr><td>SBC 看门狗超时呢</td><td>同上。对 MCU 来说它也是从 XRES 脚进来的复位，不是片内 WDT 复位</td><td>a02 复位原因一节</td></tr>
+<tr><td>哪些复位能保留诊断信息</td><td>软件复位、MCWDT、故障复位、部分 CSV 复位，且写缓冲已排空</td><td>D3 表 19-1 注 i、k</td></tr>
+<tr><td>保持段放哪</td><td>SRAM0 首个 32 KB 块内、0x0800_0800 之后的一小段</td><td>D1 图 2 注释</td></tr>
+<tr><td>最后 6 KB 放什么</td><td>普通变量或栈可以，保持数据不行</td><td>D3 第 255 页</td></tr>
+<tr><td>Work Flash 能放常量吗</td><td>不建议，交给 Fls/Fee 管理</td><td>a05、c16</td></tr>
+</tbody></table></div>
+<p>由此推出两条设计约束。第一，第一节问题 2 想记录的“复位前状态”，如果主要想覆盖 SBC 复位，就不能靠 RAM 段实现，只能写入非易失存储（经存储栈），或者读 SBC 自己的状态寄存器 <span class="ev todo">待核实</span>（SBC 是否保留自身复位原因，以器件手册为准）。第二，因为 SBC 复位在 MCU 看来就是一次完整的 HV 复位，启动代码对“XRES”和“POR”的处理可以完全相同：初始化 SRAM、复制、清零、保持段清零。一份独立构造的完整布局示例见 <a href="../autosar/a08.html#hb1">a08 第十节</a>，这里不重复。</p>
+
+<h3>11.1 外部 NOR 里的数据怎样进入程序 <span class="ev hyp">假想示例</span></h3>
+<p>既然外部 NOR 不在地址图里，放在里面的标定表就必须由软件“搬”进 CPU 能直接寻址的地方。最小可行的做法是在 SRAM 里预留一个与表结构相同的 <code>CLEARED</code> 类缓冲区，由存储栈或一个专用驱动在初始化阶段读入：</p>
+<ol>
+<li>SPI 驱动初始化完成、外部 NOR 退出掉电模式之后，按器件命令读出表头，检查魔术字、版本和长度。</li>
+<li>按长度把表体读入 SRAM 缓冲，计算校验和并与表尾比对。</li>
+<li>校验通过才把“标定可用”标志置位；失败则使用 Code Flash 中编译进去的默认常量。</li>
+<li>使用者只读 SRAM 缓冲或默认常量，从不直接访问 NOR。</li>
+</ol>
+<p>这里有两个内存层面的后果。其一，SRAM 缓冲是 <code>CLEARED</code> 而不是 <code>INIT</code>：它的“初值”来自运行期读取，不来自镜像，启动代码只负责把它清零。其二，这个缓冲区的大小直接从 SRAM 预算里扣，必须进入第十节的 map 核对。HB-1 的 NOR 写保护脚接在 P18.3，读取不需要解除写保护；本篇不讨论任何写入、擦除或更新流程（见 <a href="../chip/c16.html">c16</a>）。</p>
+<h3>11.2 最小系统的内存验收清单</h3>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>验收项</th><th>证据</th><th>通过标准</th></tr></thead><tbody>
+<tr><td>所有输出段都在真实区域内</td><td>map 文件与 D1 图 2 对照</td><td>没有段落在前 2 KB、不存在的区域或地址空洞</td></tr>
+<tr><td>两核区域不重叠</td><td>两个核各自的 map</td><td>栈、.data、.bss、共享区两两不相交</td></tr>
+<tr><td>CM4 向量表对齐</td><td>map 中向量表地址</td><td>1024 B 对齐</td></tr>
+<tr><td>冷上电不触发 ECC 错误</td><td>多次断电上电后读故障结构</td><td>无 SRAM 不可纠正错误记录</td></tr>
+<tr><td>.data / .bss 正确</td><td>启动后第一条应用代码处读取样本变量</td><td>初值与零值符合预期</td></tr>
+<tr><td>保持段行为符合复位类别</td><td>分别制造软件复位与 XRES 复位</td><td>LV 类保留且校验通过，HV 类被清零</td></tr>
+<tr><td>栈余量</td><td>栈底填充特征值，长时间运行后检查</td><td>最大深度低于设计余量</td></tr>
+</tbody></table></div>
+
+<h2 id="calc">十二、算例：边界、重叠与复位判定</h2>
+<h3>12.1 边界与重叠 <span class="ev hyp">假想示例</span></h3>
+<p>设一个虚构的 64 字节可写区域，下列数字是区域内偏移，不是芯片地址。用“起点包含、终点不包含”的写法，可以避免把相邻误认为重叠。</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>对象</th><th>起始偏移</th><th>大小</th><th>占用区间</th></tr></thead><tbody>
+<tr><td>假想栈</td><td>0</td><td>16 字节</td><td>[0, 16)</td></tr><tr><td>初始化变量 A</td><td>16</td><td>4 字节</td><td>[16, 20)</td></tr><tr><td>清零变量 B</td><td>20</td><td>4 字节</td><td>[20, 24)</td></tr><tr><td>假想共享区</td><td>24</td><td>16 字节</td><td>[24, 40)</td></tr><tr><td>未分配余量</td><td>40</td><td>24 字节</td><td>[40, 64)</td></tr></tbody></table></div>
+<p>A 的终点是 16 + 4 = 20，B 从 20 开始，所以相邻不重叠；最大终点 40，余量 64 − 40 = 24 字节。若把 B 的起点改成 18，B 变为 [18, 22)，与 A 共同占用偏移 18、19，就重叠了。链接器能发现同一次链接里的一部分重叠，但两个核分别链接的结果、DMA 缓冲、保持段与原厂保留区之间的冲突，未必在同一个链接器里可见，需要系统级检查。</p>
+<h3>12.2 把真实地址代进去 <span class="ev ds">原厂手册</span></h3>
+<div class="calc">SRAM0 起点 0x0800_0000，前 2 KB = 0x800 字节保留 → 用户段最低起点 0x0800_0800
+首个 32 KB 块 = 0x8000 字节 → 块内上界（不含）0x0800_8000
+可用于保持段的范围 = [0x0800_0800, 0x0800_8000) = 0x7800 字节 = 30 KB
+最后 6 KB = 0x1800 字节 → 0x0808_0000 − 0x1800 = 0x0807_E800 起（按 512 KB 推算）</div>
+<h3>12.3 启动代码的复位判定 <span class="ev hyp">假想示例</span></h3>
+<p>启动代码第 ① 步读到 RES_CAUSE 后，怎样决定保持段的命运？下面用三组读数练习（位名见 a02 第六节）：</p>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>读到的原因</th><th>类别</th><th>保持段处理</th><th>理由</th></tr></thead><tbody>
+<tr><td>RESET_PORVDDD 置位</td><td>HV</td><td>32 位写清零</td><td>冷上电，内容与 ECC 都随机</td></tr>
+<tr><td>RESET_XRES 置位</td><td>HV</td><td>32 位写清零</td><td>SBC 拉的复位，SRAM 不保持；即使数值“看起来像对的”也不能用</td></tr>
+<tr><td>只有 RESET_SOFT 置位</td><td>LV</td><td>保留，交给应用校验</td><td>软件复位且触发前已确认写缓冲为空；应用还要检查版本号与校验和</td></tr>
+</tbody></table></div>
+<p>第三行仍然需要应用层校验，原因有三：触发复位前写缓冲是否真的排空，只有软件自己知道；新旧软件版本的结构布局可能不同；最后，任何一次中间发生过的 HV 复位都会让这块内容失效，而校验和是唯一能在事后发现它的手段。</p>
+
+<h2 id="debug">十三、排障：症状 → 证据 → 下一步</h2>
+<div class="table-wrap"><table class="regtbl"><thead><tr><th>症状</th><th>先看的证据</th><th>下一步</th></tr></thead><tbody>
+<tr><td>冷上电偶尔一启动就进故障处理</td><td>启动代码是否在初始化 SRAM 前读了 SRAM 中的标志；故障结构记录的地址</td><td>改用 RES_CAUSE 判断，SRAM 先写后读</td></tr>
+<tr><td>软件复位后保持数据正确，SBC 复位后错误</td><td>RES_CAUSE 是否为 RESET_XRES</td><td>HV 类复位不保持；改用非易失存储或 SBC 信息</td></tr>
+<tr><td>软件复位后保持数据偶尔少最后一个字节</td><td>最后一次更新是否为字节写；复位前是否确认写缓冲排空</td><td>改为 32 位写，复位前检查写缓冲状态</td></tr>
+<tr><td>保持段放在 SRAM 末尾，任何复位后都不对</td><td>map 中该段地址是否落在最后 6 KB</td><td>移到 SRAM0 首个 32 KB 块内</td></tr>
+<tr><td>链接器把常量放进了一个“地址区域”，运行时读出全 0xFF 或故障</td><td>MEMORY 中是否声明了本器件不存在的区域（更大的 Work Flash、SMIF 窗口）</td><td>按 D1 图 2 删除不存在的区域，重读 map</td></tr>
+<tr><td>有初值的变量启动后不是 7</td><td>该对象的输入段、输出段、复制表条目与长度</td><td>确认看的是当前镜像的符号，再查复制是否执行、是否被后续代码覆盖</td></tr>
+<tr><td>未初始化的静态变量不是 0</td><td>对象是否在清零表覆盖的段里</td><td>检查 MemMap 分类与清零表范围</td></tr>
+<tr><td>多核启动偶发失败</td><td>两核的栈、共享区、初始化所有者</td><td>确认一个核没有清掉另一个核正在用的区域</td></tr>
+<tr><td>MemMap 报配对错误</td><td>START/STOP 前缀、类别、后缀是否一致；头文件版本</td><td>查预处理结果；不要删除错误检查</td></tr>
+<tr><td>DeepSleep 醒来大缓冲内容全错</td><td>睡眠时 SRAM1 是否被关掉</td><td>大缓冲视为失效重建，或配置 SRAM1 保持（见 <a href="s06.html#asleep">s06 第七节</a>）</td></tr>
+</tbody></table></div>
+
+<h2 id="quiz">十四、自测</h2>
+<div class="quiz">
+<details><summary>1. 芯片地址图、链接布局和 MemMap 各回答什么问题？</summary><p>地址图回答哪里有存储、有什么约束；链接布局回答这次构建把对象放在哪里；MemMap 回答源码里的对象属于哪一类、用什么初始化策略。三者由不同资料与工具产生，任何一层都不能替代另外两层。</p></details>
+<details><summary>2. 一个初值为 7 的全局变量有几个地址？</summary><p>两个：Flash 镜像中保存 7 的装载地址，和 CPU 运行时读写的 SRAM 运行地址。启动代码必须在首次使用前把前者复制到后者。</p></details>
+<details><summary>3. SBC 拉低 XRES 之后，POWER_ON_CLEARED 段的值能用吗？</summary><p>不能。XRES 属于 HV 类复位，D3 表 19-1 规定 SRAM 不保持。规范的“热复位不覆盖”只是软件不去清它，硬件已经没有保留内容。</p></details>
+<details><summary>4. 为什么冷启动判断不能读 SRAM 里的魔术字？</summary><p>冷上电时 SRAM 内容和 ECC 都是随机的，先读会触发 ECC 错误，而且随机值也可能恰好等于魔术字。应读 RES_CAUSE。</p></details>
+<details><summary>5. 外部 SPI NOR 中的数据能用 const 指针直接访问吗？</summary><p>不能。CYT2BL 没有 SMIF，外部 NOR 不在 CPU 地址空间里，只能通过 SPI 驱动按命令读出。</p></details>
+<details><summary>6. 保持段能放在 0x0807_F000 吗？</summary><p>不能。按 512 KB 推算，它落在最后 6 KB（0x0807_E800 起），原厂引导固件可能改写，跨复位不保证保持。应放在 SRAM0 首个 32 KB 块内、0x0800_0800 之后。</p></details>
+<details><summary>7. 从 DeepSleep 醒来后，启动代码会重新复制 .data 吗？</summary><p>不会。DeepSleep 唤醒不是复位，CPU 从 WFI 的下一条指令继续执行，变量保持睡前的值；只有被关掉的 SRAM1 内容需要重建。Hibernate 唤醒则等于 HV 复位，会重新执行启动代码。</p></details>
+<details><summary>8. CM4 启动代码为什么不应该清零整片 SRAM？</summary><p>CM0+ 已经在用自己的栈和数据，共享区可能已由 CM0+ 初始化，保持段在 LV 复位后需要保留；整片清零还会让启动时间成倍增加。每个核只初始化自己拥有的区域。</p></details>
+</div>
+
+<h2 id="refs">十五、来源与边界</h2>
+<ul class="source">
+<li><a href="https://www.infineon.com/assets/row/public/documents/10/49/infineon-cyt2bl-traveo-tm-t2g-32-bit-automotive-mcu-based-on-arm-r-cortex-r--m4f-single-datasheet-en.pdf">CYT2BL Datasheet 002-28876 Rev. *J</a>：表 1（第 8 页）、图 1、图 2（第 21 页）、表 6–11（第 22 页）。<span class="ev ds">原厂手册</span></li>
+<li><a href="https://www.infineon.com/assets/row/public/documents/10/57/infineon-traveo-ii-automotive-body-controller-entry-family-architecture-additionaltechnicalinformation-en.zip">Body Entry Architecture TRM 002-19314 Rev. *J</a>：§10（第 157–163 页）、表 19-1（第 254 页）、第 255 页注释、第 39 页（家族地址表）。</li>
+<li><a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_MemoryMapping.pdf">AUTOSAR CP R22-11 SWS Memory Mapping</a>：第 25–30、39、41–48 页，表 7.1。</li>
+<li><a href="https://www.autosar.org/fileadmin/standards/R22-11/CP/AUTOSAR_SWS_MCUDriver.pdf">AUTOSAR CP R22-11 SWS MCU Driver</a>：第 26 页。</li>
+</ul>
+<p><strong>边界：</strong>所有链接片段、偏移和变量值都是独立构造的教学示意，不对应任何产品的布局。最后 6 KB 的地址按 512 KB 推算，原文是家族通用说明；原厂引导对 SRAM 的初始化范围、SBC 是否保留自身复位原因，均需按目标版本资料核实。相关章节：<a href="../chip/c03.html">c03</a>、<a href="../autosar/a08.html">a08</a>、<a href="s06.html">s06</a>、<a href="../chip/c16.html">c16</a>。</p>
+<div class="pager"><a href="s02.html">← 时钟树</a><a class="nx" href="s04.html">下一篇：中断与异常 →</a></div>
+</main></div></body></html>

@@ -1,0 +1,24 @@
+@startuml
+skinparam backgroundColor #0D1726
+skinparam shadowing false
+skinparam sequenceArrowThickness 2
+title c02 · 双核 IPC_STRUCT 硬件原子锁、门铃中断与 Errata [229] 规避时序图
+
+participant "CM4F 发起方\n(主应用核)" as P0
+participant "IPC_STRUCT[n]\n(硬件通道+锁)" as P1
+participant "IPC_INTR[k]\n(门铃中断路由)" as P2
+participant "CM0+ 执行方\n(安全/SROM核)" as P3
+
+P0 -> P1 : 1. 读 IPC_STRUCT[n].ACQUIRE (硬件原子测试并加锁)
+P1 --> P0 : 返回 SUCCESS=1（锁定归属 MASTER_ID=CM4）
+P0 -> P1 : 2. 写 DATA0=参数/指针 + __DSB() 确保共享区落盘
+P0 -> P1 : 3. 写 NOTIFY = (1 << intr_idx) 触发硬件门铃
+P1 -> P2 : 硬件置位 INTR.NOTIFY[n] 并拉高 CM0+ IRQ
+P2 -> P3 : 4. 触发 CM0+ IPC ISR（先 RW1C 清 NOTIFY 标志）
+P3 -> P1 : 5. 读 DATA0 执行 SROM API → 写回结果码到 DATA0
+P3 -> P1 : 6. 写 RELEASE = (1 << release_intr) 释放锁并回铃
+P1 --> P0 : 7. CM4 收到 RELEASE 中断/轮询 LOCK_STATUS==0 取结果
+P0 --> P1 : [Errata 229 红线] 绝不可在未持有锁时盲写 DATA0 或重复释放!
+
+note over P0,P3 : 核心口诀：先读 ACQUIRE 拿钥匙 → 写载荷+DSB → 敲 NOTIFY 门铃 → 对方办完敲 RELEASE 还钥匙！
+@enduml

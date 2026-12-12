@@ -1,0 +1,141 @@
+<!doctype html><html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>从 socket 到协议栈：套接字、sock、传输层入口 · 卷 06 | i.MX6ULL 学习手册</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/viz.css">
+<link rel="stylesheet" href="../assets/iviz.css">
+<link rel="stylesheet" href="../assets/anim2.css">
+<link rel="stylesheet" href="../assets/anim.css">
+<link rel="stylesheet" href="../assets/cpu3.css">
+<link rel="stylesheet" href="../assets/ikit.css">
+<link rel="stylesheet" href="../assets/doc-compat.css">
+<link rel="stylesheet" href="../assets/mobile.css">
+<script src="../assets/readmode.js"></script>
+<script src="../assets/ikit.js" defer></script>
+<script src="../assets/anime.iife.min.js" defer></script>
+<script src="../assets/viz.js" defer></script>
+<script src="../assets/iviz.js" defer></script>
+<script src="../assets/anim2.js" defer></script>
+<script src="../assets/cpu3.js" defer></script>
+<script src="../assets/cpu-cycle.js" defer></script>
+<script src="../assets/catalog.js" defer></script>
+<script src="../assets/sidebar.js" defer></script>
+</head><body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+    <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+    <div class="spacer"></div>
+    <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home hide-sm" href="../juan/j06.html">☰ 本卷目录</a>
+  <a class="home" href="../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+<aside id="sidebar" data-root="../" data-page="docs/d06-01.html"></aside>
+<main class="doc">
+  <div class="doc-kicker">卷 06<span>·</span>网络栈<span>·</span>06.01</div>
+  <h1>从 socket 到协议栈：套接字、sock、传输层入口</h1>
+  
+  <div class="doc-chips">
+    <span class="hot">★ 一读</span>
+    <span>纯读约 2 小时</span>
+    <span>左侧是本卷目录</span>
+    <span>理论为主 · 实作可跳</span>
+  </div>
+
+<p class="lead"><code>socket()</code> 返回的那个整数，和 <code>open()</code> 返回的没有任何区别：它只是进程 fd 表里的一个下标。真正干活的东西藏在三层结构后面——<code>struct file</code>、<code>struct socket</code>、<code>struct sock</code>。</p>
+
+<p>把这三层理清，你就能回答一个很实际的问题：<strong>write 返回成功的时候，数据到底到哪了？</strong>答案是：到内核的发送队列里，还没上 wire。</p>
+
+<h2 id="s1">先玩一下：write 之后数据经过谁的手</h2>
+
+<p>点「下一步」看这条链。注意第 5 站之后数据已经不在你的进程里了——这也是「write 返回 ≠ 对方收到」的原因。</p>
+
+<div class="ikit" data-type="hop" data-json='{"title":"一次 write 的七站","badge":"hop","packet":"payload",
+"nodes":[{"n":"应用","s":"write()"},{"n":"VFS","s":"file"},{"n":"socket","s":"sock_sendmsg"},{"n":"TCP","s":"tcp_sendmsg"},{"n":"IP","s":"ip_queue_xmit"},{"n":"驱动","s":"qdisc→ndo"},{"n":"DMA","s":"上 wire"}],
+"hops":[
+{"at":"应用","pkt":"1024 B","label":"进入系统调用","note":"此时数据还在用户空间缓冲区。"},
+{"at":"VFS","pkt":"file","label":"按 fd 找到 file","note":"file 的 f_op 是 socket_file_ops，write 指向 sock_write_iter。"},
+{"at":"socket","pkt":"sock","label":"拿到 struct sock","note":"socket 是「给用户看的壳」，sock 是「协议实现的本体」。"},
+{"at":"TCP","pkt":"skb","label":"拷贝进 sk_buff","note":"第一次拷贝：用户缓冲 → skb 线性区。若发送队列满，这里会阻塞或返回 EAGAIN。"},
+{"at":"IP","pkt":"IP 包","label":"查路由、填 IP 头","note":"还没有 MAC 地址，下一步才向邻居子系统要。"},
+{"at":"驱动","pkt":"帧","label":"进 qdisc，再调 ndo_start_xmit","note":"qdisc 可能排队、整形、丢弃；返回 busy 表示环满了。"},
+{"at":"DMA","pkt":"电信号","label":"DMA 搬到 FIFO","note":"第二次「搬运」是硬件做的，CPU 不参与；此时才真正离开内存。"}]}'></div>
+
+<p>所谓「两次拷贝」就是这么来的：一次 CPU 拷贝（用户 → skb），一次 DMA（内存 → 网卡）。零拷贝技术（<code>sendfile</code>、<code>splice</code>、<code>MSG_ZEROCOPY</code>）省掉的是第一次，或者把第一次也变成页的引用。</p>
+
+<h2 id="s2">一、三层结构，各管一件事</h2>
+
+<table>
+<thead><tr><th>结构</th><th>谁创建</th><th>管什么</th><th>你能在哪看到</th></tr></thead>
+<tbody>
+<tr><td><b>struct file</b></td><td><code>open</code>/<code>socket</code> 时由 VFS 建</td><td>fd 表项、引用计数、<code>f_op</code> 函数表</td><td><code>/proc/&lt;pid&gt;/fd</code> 的软链</td></tr>
+<tr><td><b>struct socket</b></td><td><code>__sock_create</code></td><td>类型（STREAM/DGRAM）、状态、<code>ops</code>（proto_ops）</td><td>基本只在代码里</td></tr>
+<tr><td><b>struct sock</b></td><td><code>inet_create</code> → 协议族创建</td><td>协议状态机、收发队列、定时器、选项</td><td><code>ss</code> 命令读的就是它</td></tr>
+</tbody></table>
+
+<p><code>proto_ops</code> 是「通用套接字接口」，<code>proto</code> 是「具体协议实现」。同一个 <code>sendmsg</code> 调用，先进 <code>sock_sendmsg</code>（通用层，处理等待、信号、超时），再到 <code>inet_sendmsg</code>（地址族层），最后由 <code>tcp_sendmsg</code>（协议层）真正干活。分层的目的很实际：让 AF_INET 和 AF_INET6 共用一套套接字语义，却各用各的地址处理。</p>
+
+<h2 id="s3">二、listen 与 accept 到底发生了什么</h2>
+
+<p>很多人对 <code>accept</code> 有误解，以为它「建立连接」。实际上：</p>
+
+<ul>
+  <li><code>listen(fd, backlog)</code>：把 sock 状态改为 <code>TCP_LISTEN</code>，并准备两个队列——<strong>半连接队列</strong>（收到 SYN、还没完成握手）与<strong>全连接队列</strong>（握手完成、等待被 accept）。<code>backlog</code> 影响的是后者（还有 <code>somaxconn</code> 上限）。</li>
+  <li>三次握手的最后一步 ACK 到达时，内核<strong>自己</strong>创建一个新的 sock，挂进全连接队列。你还没调 accept，连接已经建好了。</li>
+  <li><code>accept</code> 只是从这个队列里取一个出来，包一层新的 <code>struct socket</code> + <code>file</code>，返回新 fd。</li>
+</ul>
+
+<p>所以「服务端 accept 慢一点会不会丢连接」的答案是：只要队列没满就不会；满了之后新来的 SYN 会被丢弃或忽略（取决于 <code>tcp_abort_on_overflow</code>），客户端表现为超时重传。这是生产环境最常见的一类「玄学连接失败」。</p>
+
+<h2 id="s4">三、发送队列与「写完就算成功」</h2>
+
+<p><code>tcp_sendmsg</code> 会把数据切成不超过 MSS 的段，逐个塞进 <code>sk_write_queue</code>。这个队列有上限，由 <code>SO_SNDBUF</code>（以及 <code>net.ipv4.tcp_wmem</code> 的自动调优）决定。<code>write</code> 返回成功，只表示「成功放进队列」，不代表对端 ACK。</p>
+
+<p>要确认对端真的收到，只有两条路：应用层协议自己回 ACK（HTTP 响应、RPC 返回值），或者用 <code>TCP_INFO</code> 查 <code>tcpi_unacked</code>（能看到还有多少字节没被确认）。这也是为什么「发完就 close」的程序容易丢数据：<code>close</code> 会触发 FIN，但队列里没发完的数据仍会继续发，只是你再也拿不到错误通知了。</p>
+
+<div class="ikit" data-type="drag" data-json='{"title":"发送路径：把顺序拖对","badge":"drag",
+"items":[{"id":"vfs","text":"VFS：fd → file → f_op->write"},{"id":"sock","text":"sock_sendmsg：检查状态、处理阻塞"},{"id":"tcp","text":"tcp_sendmsg：切片、拷进 skb、入发送队列"},{"id":"ip","text":"ip_queue_xmit：查路由、填 IP 头"},{"id":"dev","text":"dev_queue_xmit：进 qdisc，调 ndo_start_xmit"},{"id":"dma","text":"驱动 DMA：把帧搬进网卡 FIFO"}],
+"answer":["vfs","sock","tcp","ip","dev","dma"],
+"explain":"越往下越「不通用」：VFS 不认识 TCP，IP 不认识网卡。每一层只负责自己那一段，靠函数指针串起来。"}'></div>
+
+<h2 id="s5">四、四个容易混的点</h2>
+
+<div class="cal warn"><span class="h">「socket 就是文件」对，但不完整</span>fd 层面它确实是文件；但它没有磁盘 inode，也没有页缓存。它的「读写」走的是 <code>proto_ops</code>，不是 <code>file_operations</code> 里那套常规实现。</div>
+
+<div class="cal warn"><span class="h">阻塞与非阻塞的差别不在 socket，而在等待方式</span>非阻塞时，队列满就返回 <code>EAGAIN</code>；阻塞时，进程挂到 sock 的等待队列上睡过去，直到有空间或被信号打断。同一个 <code>tcp_sendmsg</code>，两条分支。</div>
+
+<div class="cal tip"><span class="h">一个能立刻用的观察</span><code>ss -m -i</code> 能看到每个连接的 <code>skmem</code>（rmem/wmem 的分配量）与 <code>cwnd/rtt</code>。当 <code>wmem</code> 一直贴着上限，说明瓶颈在发送侧（对端窗口小或本机队列小），不是「网卡不行」。</div>
+
+<h2 id="s6">动手（可选）：看见 sk_buff 在涨</h2>
+
+<div class="cal q"><span class="h">只在 🔧 实作模式展开</span>PC 上即可；板子上结论一样。</div>
+
+<ol>
+  <li>起一个 <code>nc -l 9000</code> 当服务端（或者干脆连一个不读对端）。</li>
+  <li>客户端用 Python 连续 <code>send</code> 大量数据但不读响应，用 <code>ss -m</code> 观察 <code>wmem</code> 一路涨到 <code>sndbuf</code> 上限。</li>
+  <li>把 <code>SO_SNDBUF</code> 设成 4 KB 再试，<code>send</code> 会开始阻塞或返回 <code>EAGAIN</code>——你就亲手摸到了发送队列的边界。</li>
+  <li>用 <code>bpftrace</code>（或 <code>perf trace</code>）挂 <code>tcp_sendmsg</code> 的返回值，能看到每次实际拷贝了多少字节。</li>
+</ol>
+
+<h2 id="s7">离开这一篇，你应该能</h2>
+
+<ul class="qa">
+  <li>画出 fd → file → socket → sock 的包含关系，并说出 <code>proto_ops</code> 与 <code>proto</code> 的分工。</li>
+  <li>解释 <code>write</code> 返回成功时数据在哪，以及怎么确认对端收到。</li>
+  <li>说清 listen 的两个队列、accept 真正做的事，以及「连接失败」可能来自哪。</li>
+</ul>
+
+<p>结构清楚了，接下来看协议本身：TCP 的全部智能集中在一个状态机里。下一篇把那张图摊开。</p>
+
+
+<nav class="pager">
+  <a href="d05-01.html"><span>← 上一篇</span><b>ext4 磁盘布局：超级块、块组、inode 表、目录项与日志</b></a>
+  <a class="nx" href="d06-02.html"><span>下一篇 →</span><b>TCP 状态机与 sk_buff：一次数据往返的完整路径</b></a>
+</nav>
+<footer class="doc-foot">本篇属于《i.MX6ULL · 从比特到产品》十四卷主线，共 113 篇。左侧是本卷篇目；「动手 / 实作」段落默认折叠，右下角可一键展开。</footer>
+</main>
+</div>
+</body></html>

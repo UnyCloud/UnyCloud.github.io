@@ -1,0 +1,174 @@
+<!doctype html><html lang="zh-CN"><head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ext4 磁盘布局：超级块、块组、inode 表、目录项与日志 · 卷 05 | i.MX6ULL 学习手册</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="../assets/viz.css">
+<link rel="stylesheet" href="../assets/iviz.css">
+<link rel="stylesheet" href="../assets/anim2.css">
+<link rel="stylesheet" href="../assets/anim.css">
+<link rel="stylesheet" href="../assets/cpu3.css">
+<link rel="stylesheet" href="../assets/ikit.css">
+<link rel="stylesheet" href="../assets/doc-compat.css">
+<link rel="stylesheet" href="../assets/mobile.css">
+<script src="../assets/readmode.js"></script>
+<script src="../assets/ikit.js" defer></script>
+<script src="../assets/anime.iife.min.js" defer></script>
+<script src="../assets/viz.js" defer></script>
+<script src="../assets/iviz.js" defer></script>
+<script src="../assets/anim2.js" defer></script>
+<script src="../assets/cpu3.js" defer></script>
+<script src="../assets/cpu-cycle.js" defer></script>
+<script src="../assets/catalog.js" defer></script>
+<script src="../assets/sidebar.js" defer></script>
+</head><body>
+<input id="navChk" class="nav-chk" type="checkbox" aria-label="展开目录">
+<header id="topbar">
+    <div class="brand"><span class="dot"></span>i.MX6ULL 学习手册 <small>比特 → 电路 → CPU → 内核 → 板子</small></div>
+    <div class="spacer"></div>
+    <label for="navChk" class="nav-btn" aria-label="目录">☰ 目录</label>
+  <a class="home hide-sm" href="../juan/j05.html">☰ 本卷目录</a>
+  <a class="home" href="../index.html"><span class="lg">⌂ 学习站入口</span><span class="sm">⌂ 学习站</span></a>
+  <a class="home" href="../../../index.html"><span class="lg">⌂ 个人知识库</span><span class="sm">⌂ 知识库</span></a>
+</header>
+<label for="navChk" class="nav-mask" aria-hidden="true"></label>
+<div class="shell">
+<aside id="sidebar" data-root="../" data-page="docs/d05-01.html"></aside>
+<main class="doc">
+  <div class="doc-kicker">卷 05<span>·</span>文件与设备<span>·</span>05.03</div>
+  <h1>ext4 磁盘布局：超级块、块组、inode 表、目录项与日志</h1>
+  
+  <div class="doc-chips">
+    <span class="hot">★ 一读</span>
+    <span>纯读约 4 小时</span>
+    <span>左侧是本卷目录</span>
+    <span>理论为主 · 实作可跳</span>
+  </div>
+
+<p class="lead">文件系统不是「一个抽象层」，它是一张<strong>画在磁盘上的表</strong>。你在 shell 里敲 <code>ls</code>，内核做的第一件事是读这张表；你敲 <code>rm</code>，它做的最后一件事是改这张表里的一个计数。</p>
+
+<p>把这张表摊开之后，几个长期困扰人的问题会立刻有答案：为什么 <code>rm</code> 一个大文件只要一瞬间？为什么「删了文件但 <code>df</code> 不降」？为什么掉电之后 ext4 能自己恢复？</p>
+
+<h2 id="s1">先玩一下：一个块组里都放了什么</h2>
+
+<p>ext4 把磁盘切成一个个「块组」，每组自带一份账本。鼠标在条上移动，看每一块的分工。</p>
+
+<div class="ikit" data-type="mem" data-json='{"title":"一个 ext4 块组的内部结构","badge":"mem",
+"segments":[
+{"name":"超级块","len":6,"color":"rgba(95,241,239,.45)","addr":"偏移 1024","note":"全局参数：块大小、inode 大小、块组数、魔数 0xEF53。备份组里还有副本。"},
+{"name":"组描述符表","len":10,"color":"rgba(110,168,254,.36)","addr":"GDT","note":"每个块组一行：位图在哪、inode 表在哪、还有多少空闲块。"},
+{"name":"块位图","len":8,"color":"rgba(251,191,36,.4)","addr":"1 块","note":"一位一个块：1 表示已占用。分配数据块就是在这里找 0 并置 1。"},
+{"name":"inode 位图","len":8,"color":"rgba(52,211,153,.36)","addr":"1 块","note":"一位一个 inode：谁被用了、谁空着。"},
+{"name":"inode 表","len":26,"color":"rgba(167,139,250,.36)","addr":"连续若干块","note":"每个文件一条 256 字节的记录：权限、大小、时间、数据块指针（extent 树）。"},
+{"name":"数据块","len":42,"color":"rgba(251,113,133,.28)","addr":"剩余空间","note":"真正存文件内容的地方，按块分配，默认 4 KB 一块。"}]}'></div>
+
+<p>注意超级块的位置：<strong>偏移 1024 字节</strong>，不是 0。前 1 KB 留给引导扇区（历史上的 x86 习惯），所以你在文件开头 <code>dd</code> 出来的东西可能是空的。<code>0xEF53</code> 这个魔数就在超级块里，<code>file</code> 命令靠它认出「这是一个 ext 文件系统」。</p>
+
+<h2 id="s2">一、inode 才是文件，目录只是名字到号的映射</h2>
+
+<p>Linux 里一个文件由三样东西组成，分开存放：</p>
+
+<div class="cards">
+  <div class="k"><b>inode</b><span>这个文件的一切属性：类型、权限、大小、三个时间、链接数、数据块位置。<strong>没有文件名</strong>。</span></div>
+  <div class="k"><b>目录项（dentry）</b><span>「名字 → inode 号」的一行记录，存在目录文件的数据块里。</span></div>
+  <div class="k"><b>数据块</b><span>内容本体。可能不连续，由 inode 里的 extent 树描述。</span></div>
+</div>
+
+<p>所以「一个目录里有多少文件」不是查一张全局表，而是<strong>读那个目录自己的数据块</strong>。目录项结构大致是：<code>inode(4B) + rec_len(2B) + name_len(1B) + file_type(1B) + 名字</code>，最后按 4 字节对齐。删除一个文件，就是把这一项的 <code>inode</code> 置 0、把 <code>rec_len</code> 并给前一项——这就是 <code>rm</code> 为什么快。</p>
+
+<p>硬链接的本质也随之清楚：<strong>两个目录项指向同一个 inode 号</strong>，inode 里那个 <code>i_links_count</code> 加一。只有计数归零、且没有进程还开着它，数据块才被真正释放。这就是「删了文件但空间没回来」的第一种原因。</p>
+
+<div class="ikit" data-type="hop" data-json='{"title":"打开 /home/user/a.txt 走了几站","badge":"hop","packet":"路径",
+"nodes":[{"n":"根 inode","s":"2 号"},{"n":"home 目录","s":"数据块"},{"n":"user 目录","s":"数据块"},{"n":"a.txt","s":"inode"},{"n":"数据块","s":"extent"}],
+"hops":[
+{"at":"根 inode","pkt":"/","label":"读 2 号 inode","note":"ext4 的根目录固定是 inode 2，不需要名字。"},
+{"at":"home 目录","pkt":"home","label":"在根目录数据块里找名字","note":"线性扫描或 htree 索引，命中后拿到 home 的 inode 号。"},
+{"at":"user 目录","pkt":"user","label":"再读一层目录项","note":"每一层都是一次「读目录文件 + 查名字」。"},
+{"at":"a.txt","pkt":"inode 1314","label":"读 inode","note":"拿到权限、大小、extent 树根。"},
+{"at":"数据块","pkt":"内容","label":"按 extent 定位块","note":"extent 记录「起始块 + 长度」，比旧式 12 级间接指针高效得多。"}]}'></div>
+
+<h2 id="s3">二、extent：ext4 相对 ext3 最大的改动</h2>
+
+<p>ext2/ext3 的 inode 里有 12 个直接块指针 + 单/双/三重间接。文件一大，指针就变成一棵「指针的树」，读一个 100 MB 文件要追很多层。</p>
+
+<p>ext4 默认用 <strong>extent</strong>：一段连续的块用一条记录表示「逻辑块号 + 物理起始块 + 长度」。一个 inode 内联 4 条 extent（在 <code>i_block</code> 的 60 字节里），不够就长成一棵 B 树。文件越连续，元数据越少——这也是为什么「顺序写」的文件系统开销更低。</p>
+
+<table>
+<thead><tr><th>项</th><th>ext3</th><th>ext4</th></tr></thead>
+<tbody>
+<tr><td>块映射</td><td>直接/间接指针树</td><td>extent 树（默认）</td></tr>
+<tr><td>inode 大小</td><td>128 B</td><td>256 B（留出扩展空间）</td></tr>
+<tr><td>时间精度</td><td>秒</td><td>纳秒</td></tr>
+<tr><td>大文件</td><td>受指针层数限制</td><td>48 位块号，理论 1 EiB 级</td></tr>
+<tr><td>校验</td><td>无元数据校验</td><td>metadata_csum 校验超级块/位图/目录项</td></tr>
+</tbody></table>
+
+<h2 id="s4">三、日志：掉电之后靠什么恢复</h2>
+
+<p>一次写文件要改好几处元数据：分配数据块 → 置位图 → 更新 inode 大小 → 改目录项 → 更新时间戳。如果改到一半断电，磁盘上就是「半个状态」——这就是早期 ext2 需要 <code>fsck</code> 几十分钟的原因。</p>
+
+<p>ext4 用 <strong>JBD2</strong> 日志：先把「要改什么」写进日志区（journal，通常是 inode 8），写完一整条事务并打上提交记录，再去改真正的位置。断电重启后，只需重放「已提交但未落地」的事务，或丢弃「未提交」的事务。</p>
+
+<div class="ikit" data-type="seq" data-json='{"title":"一次文件写入的三阶段","badge":"seq",
+"actors":[{"name":"应用 / 内核","start":"write()"},{"name":"磁盘","start":"journal"}],
+"steps":[
+{"label":"改内存页 + 标记元数据脏","states":["脏页","journal"],"note":"write 只是写进页缓存，元数据标记为脏，此时磁盘上什么都没变。"},
+{"label":"事务开始：写日志描述块","states":["事务中","写入描述"],"note":"记录「哪个块、改成什么」，这是可重放的意图。"},
+{"label":"写日志数据块","states":["事务中","写入数据"],"note":"ordered 模式下，文件数据必须先落地，再提交元数据。"},
+{"label":"写提交记录（commit）","states":["已提交","commit"],"note":"这一条落盘，事务才算成立。此前的任何时刻断电都当作没发生。"},
+{"label":"checkpoint：元数据写回原位","states":["落地","原位更新"],"note":"异步进行，可以延后，也可以合并多个事务。"},
+{"label":"释放日志空间","states":["完成","循环复用"],"note":"日志是环形的，旧事务空间回收给新事务。"}]}'></div>
+
+<p>三种日志模式的取舍：</p>
+
+<table>
+<thead><tr><th>模式</th><th>记录什么</th><th>一致性</th><th>性能</th></tr></thead>
+<tbody>
+<tr><td><b>journal</b></td><td>元数据 + 数据都进日志</td><td>最强</td><td>最慢（数据写两遍）</td></tr>
+<tr><td><b>ordered</b>（默认）</td><td>只记元数据，但保证数据先落盘</td><td>不会出现「指向垃圾数据的 inode」</td><td>接近 writeback</td></tr>
+<tr><td><b>writeback</b></td><td>只记元数据，数据不管顺序</td><td>元数据一致，但内容可能是旧的</td><td>最快</td></tr>
+</tbody></table>
+
+<div class="cal tip"><span class="h">fsync 到底保证了什么</span>保证「这个文件的数据 + 让它可见的元数据」都已落盘。它<strong>不</strong>保证目录项也已落盘——所以「新建文件后 fsync 文件」在某些情况下仍会丢文件。要连目录一起保证，得 <code>fsync</code> 目录 fd（并确保文件系统支持）。</div>
+
+<h2 id="s5">四、四个常见误解</h2>
+
+<div class="cal warn"><span class="h">误解一：rm 会把数据擦掉</span>不会。它只改目录项和链接计数，数据块被标记为空闲。要真擦，得 <code>shred</code> 或往整盘写随机数。SSD 上更难，因为磨损均衡让你无法指定物理块。</div>
+
+<div class="cal warn"><span class="h">误解二：df 和 du 应该相等</span><code>du</code> 数的是「目录树里文件占的块」，<code>df</code> 数的是「文件系统元数据认为的空闲」。差异来自：被删除但仍被进程打开的文件、预留块（默认 5% 给 root）、日志区、以及稀疏文件的空洞。</div>
+
+<div class="cal warn"><span class="h">误解三：延迟分配（delalloc）很危险</span>它把「分配块」推到最后写回时刻，从而能把零散的小写合并成连续大块——顺序写性能的巨大提升就来自这里。代价是进程崩溃时最近的写可能丢（这正是 <code>fsync</code> 存在的理由）。</div>
+
+<div class="cal warn"><span class="h">误解四：ext4 目录里文件名是顺序查找</span>小目录是线性的；大目录会启用 <code>dir_index</code>（htree，一种 B 树），所以「一个目录放十万个文件」虽然不推荐，但查找并不是 O(n) 到底。</div>
+
+<h2 id="s6">动手（可选）：把一张表读出来</h2>
+
+<div class="cal q"><span class="h">只在 🔧 实作模式展开</span>PC 上做一个循环镜像，不需要板子，也不动你的真盘。</div>
+
+<ol>
+  <li><code>dd if=/dev/zero of=fs.img bs=1M count=32</code> 造一个 32 MB 的空文件。</li>
+  <li><code>mkfs.ext4 -b 4096 -I 256 fs.img</code> 格式化；<code>dumpe2fs -h fs.img</code> 看超级块摘要（块数、每块组块数、inode 数）。</li>
+  <li><code>debugfs -R "stats" fs.img</code> 看块组分布；<code>debugfs -R "ls -l /" fs.img</code> 看根目录的目录项。</li>
+  <li>挂上去（<code>mount -o loop fs.img /mnt</code>），建一个文件，<code>stat</code> 看 inode 号与块数，再 <code>debugfs -R "stat &lt;inode&gt;"</code> 看 extent 记录——你会发现「逻辑块 0 → 物理块 N，长度 M」这一行就是文件在盘上的位置。</li>
+  <li>删掉文件但保持一个进程打开它（<code>tail -f</code>），再 <code>df</code> 与 <code>du</code> 对比，亲眼看到那点差异。</li>
+</ol>
+
+<h2 id="s7">离开这一篇，你应该能</h2>
+
+<ul class="qa">
+  <li>画出「路径 → 目录项 → inode → extent → 数据块」这条链，并指出每一步读的是磁盘上哪块。</li>
+  <li>解释 <code>rm</code> 为什么是 O(1)，以及空间什么时候才真的回来。</li>
+  <li>说清 ordered 模式保证了什么、不保证什么，以及 <code>fsync</code> 的正确用法。</li>
+</ul>
+
+<p>文件系统是「持久化」的一端。下一卷转向另一端：一个包从应用写到网卡，中间要穿过多少层结构。</p>
+
+
+<nav class="pager">
+  <a href="course-th04.html"><span>← 上一篇</span><b>文件系统与 VFS（详解）</b></a>
+  <a class="nx" href="d06-01.html"><span>下一篇 →</span><b>从 socket 到协议栈：套接字、sock、传输层入口</b></a>
+</nav>
+<footer class="doc-foot">本篇属于《i.MX6ULL · 从比特到产品》十四卷主线，共 113 篇。左侧是本卷篇目；「动手 / 实作」段落默认折叠，右下角可一键展开。</footer>
+</main>
+</div>
+</body></html>
